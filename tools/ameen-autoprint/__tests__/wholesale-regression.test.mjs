@@ -269,7 +269,7 @@ await test("تدوير ٢: تدوير وحده (3000.98 + 0.02) ⇒ سطر «ت�
   const html = buildInvoiceHtml(sumInv({ total: 3000.98, extra: 0.02 }));
   assert.deepEqual(closingRows(html).slice(0, 4), [["تدوير", "$ 0.02"], ["الصافي", "$ 3,001"], ["المدفوع", "$ 0"], ["المتبقي من هذه الفاتورة", "$ 3,001"]]);
   assert.match(html, /<div class="big"><span dir="ltr">\$ 3,000.98<\/span><\/div>/, "صندوق إجمالي الفاتورة تغيّر");
-  assert.match(html, /<td colspan="2">إجمالي الفاتورة<span class="tot-amt"><span dir="ltr">\$ 3,000.98<\/span><\/span><\/td>\s*<td>2 كرتونة<br>1.5 علبة<\/td>/, "سطر مجموع الأسطر تغيّر");
+  assert.match(html, /<td colspan="2">إجمالي الفاتورة<span class="tot-amt"><span dir="ltr">\$ 3,000.98<\/span><\/span><\/td>\s*<td>2 كرتونة \+ 1.5 علبة<\/td>/, "سطر مجموع الأسطر تغيّر");
 });
 
 // ===== إجمالي الكميات في سطر «إجمالي الفاتورة» (2026-11-28) =====
@@ -293,7 +293,7 @@ await test("إجمالي الكميات ١: مجموع الكميات الفعل
 await test("إجمالي الكميات ٢: وحدتان مختلفتان لا تُجمعان — لكل وحدة مجموعها بترتيب أول ظهور", () => {
   const items = [{ qty: 2, unit: "كرتونة" }, { qty: 107.6, unit: "كف" }, { qty: 1.5, unit: "كرتونة" }, { qty: 20.4, unit: "كف" }];
   assert.deepEqual(quantityTotals(items), [{ qty: 3.5, unit: "كرتونة" }, { qty: 128, unit: "كف" }]);
-  assert.equal(totRow(buildInvoiceHtml(sumInv({ items })))[1][1], "3.5 كرتونة<br>128 كف");
+  assert.equal(totRow(buildInvoiceHtml(sumInv({ items })))[1][1], "3.5 كرتونة + 128 كف");
 });
 
 await test("إجمالي الكميات ٣: كمية غير رقمية في أي سطر ⇒ لا مجموع (بدل مجموع ناقص)، وبلا أسطر ⇒ خانة فارغة", () => {
@@ -305,9 +305,9 @@ await test("إجمالي الكميات ٣: كمية غير رقمية في أي
 
 await test("إجمالي الكميات ٤: بلا أسعار ⇒ ثلاث خانات (التسمية والمبلغ | الكمية)؛ بالأسعار ⇒ الكمية تحت عمودها وسعر الوحدة فارغ", () => {
   const plain = totRow(buildInvoiceHtml(sumInv({ total: 177.86 })));
-  assert.deepEqual(plain, [['colspan="2"', 'إجمالي الفاتورة<span class="tot-amt"><span dir="ltr">$ 177.86</span></span>'], ["", "2 كرتونة<br>1.5 علبة"]]);
+  assert.deepEqual(plain, [['colspan="2"', 'إجمالي الفاتورة<span class="tot-amt"><span dir="ltr">$ 177.86</span></span>'], ["", "2 كرتونة + 1.5 علبة"]]);
   const priced = totRow(buildInvoiceHtml(sumInv({ total: 177.86, items: ITEMS.map((it) => ({ ...it, unitPrice: 1, lineTotal: 1 })) }), { linePrices: true }));
-  assert.deepEqual(priced, [['colspan="2"', "إجمالي الفاتورة"], ["", "2 كرتونة<br>1.5 علبة"], ['class="num"', ""],
+  assert.deepEqual(priced, [['colspan="2"', "إجمالي الفاتورة"], ["", "2 كرتونة + 1.5 علبة"], ['class="num"', ""],
     ['class="num"', '<span dir="ltr">$ 177.86</span>']]);
 });
 

@@ -1197,7 +1197,7 @@ test("القالب بالخيار: عمودا سعر الوحدة والإجما
   assert.match(html, /<td>30 علبة<\/td><td class="num"><span dir="ltr">\$ 1.5<\/span><\/td><td class="num"><span dir="ltr">\$ 45<\/span><\/td>/);
   // سطر الإجمالي: مجموع الكميات تحت عمود الكمية (لكل وحدة مجموعها بترتيب أول ظهور)، خانة سعر الوحدة
   // فارغة، والإجمالي المالي في عموده كما كان (inv.total نفسه).
-  assert.match(html, /<td colspan="2">إجمالي الفاتورة<\/td>\s*<td>30 علبة<br>2 كرتونة<\/td>\s*<td class="num"><\/td>\s*<td class="num"><span dir="ltr">\$ 617<\/span><\/td>/);
+  assert.match(html, /<td colspan="2">إجمالي الفاتورة<\/td>\s*<td>30 علبة \+ 2 كرتونة<\/td>\s*<td class="num"><\/td>\s*<td class="num"><span dir="ltr">\$ 617<\/span><\/td>/);
   assert.match(html, /tr \{ break-inside:avoid; \}/, "السطر لا ينشطر بين صفحتين");
   const syp = template.buildInvoiceHtml({ ...priced, currencyIso: "SYP" }, { linePrices: true });
   assert.match(syp, /<td class="num"><span dir="ltr">286<\/span> ل.س<\/td>/);

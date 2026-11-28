@@ -92,8 +92,9 @@ function quantityTotals(items) {
   return [...totals].map(([unit, milli]) => ({ qty: milli / 1000, unit }));
 }
 
+// الوحدات على سطر واحد بـ« + »: سطر ثانٍ يطيل خانة الإجمالي فيدفع الملخص إلى ورقة ثانية (فاتورة 12 سطراً).
 function quantityTotalHtml(items) {
-  return quantityTotals(items).map((t) => `${money(t.qty)} ${esc(t.unit)}`.trim()).join("<br>");
+  return quantityTotals(items).map((t) => `${money(t.qty)} ${esc(t.unit)}`.trim()).join(" + ");
 }
 
 function buildInvoiceHtml(inv, { linePrices = false } = {}) {
