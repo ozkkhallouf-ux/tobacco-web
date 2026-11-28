@@ -38,11 +38,13 @@ const NAMES = ["اوسكار طويل", "اوسكار سليم فضي", "جيت�
 const LONG = " صنف باسم طويل جداً جداً لاختبار التفاف السطر داخل خلية الجدول عند الطباعة";
 
 // prices: عمودا سعر الوحدة والإجمالي (خيار عامل الأرشفة وحده) بأعرض أرقام متوقعة.
-function invoice(n, { discount = false, longItems = false, extra = false, prices = false } = {}) {
+// units: عدد الوحدات المختلفة بين الأسطر (سطر «إجمالي الفاتورة» يحمل مجموعاً لكل وحدة).
+const UNITS = ["كرتونة", "شرحة", "علبة"];
+function invoice(n, { discount = false, longItems = false, extra = false, prices = false, units = 1 } = {}) {
   return {
     number: 9001, date: "2026-10-25", customer: "زبون اختبار", currencyIso: "USD",
     total: 5538, discount: discount ? 38 : 0, extra: extra ? 0.17 : 0, firstPay: 0, customerBalanceFound: true, customerBalance: 12670,
-    items: Array.from({ length: n }, (_, i) => ({ name: NAMES[i % NAMES.length] + (longItems ? LONG : ""), unit: "كرتونة", qty: (i % 3) + 1,
+    items: Array.from({ length: n }, (_, i) => ({ name: NAMES[i % NAMES.length] + (longItems ? LONG : ""), unit: UNITS[i % units], qty: (i % 3) + 1,
       ...(prices ? { unitPrice: 12345.678, lineTotal: 123456.789 } : {}) })),
   };
 }
@@ -99,6 +101,21 @@ try {
     const one = await layout(n, opts);
     assert.equal(one.length, 1, `فاتورة ${n} أسطر ${JSON.stringify(opts)} تخرج صفحة واحدة`);
     assert.deepEqual(one[0], { row: true, sums: true, seal: true, foot: true }, "الجدول والملخص والختم والتذييل في الصفحة نفسها");
+  }
+
+  // ١ب) مجموع الكميات بعدة وحدات (#455) على سطر واحد: لا يطيل سطر الإجمالي فلا يزيد ورقة.
+  // العطل المصحَّح: الوحدات مفصولة بـ<br> جعلت فاتورة 12 سطراً بوحدتين صفحتين بدل واحدة.
+  const multi = await layout(12, { units: 2 });
+  assert.equal(multi.length, 1, "فاتورة 12 سطراً بوحدتين تخرج صفحة واحدة");
+  for (const opts of [{}, { prices: true }, { discount: true, extra: true }]) {
+    for (let n = 1; n <= 25; n++) {
+      const single = (await layout(n, opts)).length;
+      for (const units of [2, 3]) {
+        assert.equal((await layout(n, { ...opts, units })).length, single,
+          `${n} سطراً ${JSON.stringify(opts)} بـ${units} وحدات: عدد الصفحات كما بوحدة واحدة`);
+        cases++;
+      }
+    }
   }
 
   // ٢) لا قص ولا تصغير: أحجام الخط وعرض الجدول كما هي في وسط الطباعة.
