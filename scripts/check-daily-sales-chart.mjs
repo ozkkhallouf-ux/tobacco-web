@@ -106,10 +106,14 @@ assert.equal(todayLow.average, 316.67);
 const onlyToday = C.monthStats(C.buildMonth([{ report_date: "2026-11-01", net_sales: 70 }], "2026-11", "2026-11-01"));
 assert.equal(onlyToday.minPositive, null, "اليوم الحالي وحده ⇒ لا توجد مبيعات");
 assert.equal(onlyToday.total, 70);
-// أيام الصفر تبقى مرسومة كنقاط على الخط
-assert.equal((C.renderSvg(C.buildMonth([
-  { report_date: "2026-12-04", net_sales: 0 }, { report_date: "2026-12-05", net_sales: 100 }
-], "2026-12", "2026-12-05"), 600).match(/class="dsc-dot/g) || []).length, 2);
+// أيام الصفر الفعلي تُرسم علامةً على خط الصفر لا عموداً ولا فراغاً
+{
+  const zsvg = C.renderSvg(C.buildMonth([
+    { report_date: "2026-12-04", net_sales: 0 }, { report_date: "2026-12-05", net_sales: 100 }
+  ], "2026-12", "2026-12-05"), 600);
+  assert.equal((zsvg.match(/class="dsc-zero-mark/g) || []).length, 1, "صفر 4/12 = علامة على خط الصفر");
+  assert.equal((zsvg.match(/class="dsc-bar/g) || []).length, 1, "عمود واحد لـ 5/12");
+}
 const future = C.buildMonth([], "2027-01", "2026-11-25");
 assert.ok(future.days.every((d) => d.state === "future"));
 
@@ -122,14 +126,49 @@ assert.equal(C.formatAxisUsd(1500000), "$1.5M");
 assert.equal(C.formatAxisUsd(-500), "-$500");
 assert.doesNotMatch(C.formatUsd(9876.5), /[٠-٩]/);
 
-// 5) الرسم: الخط ينقطع عند يوم بلا بيانات، والمستقبل بلا نقاط
+// 5) الرسم أعمدة: عمود لكل يوم له قيمة غير صفرية، والأعلى مميّز وقيمته فوقه،
+//    والصفر علامة، وبلا بيانات فراغ بعلامة، والسالب تحت خط الصفر، والمستقبل فارغ.
 const svg = C.renderSvg(month, 700);
-assert.match(svg, /<svg class="dsc-svg" width="700"/);
-assert.equal((svg.match(/class="dsc-line"/g) || []).length, 2, "مقطعان: 1-2 ثم 4-6");
-assert.equal((svg.match(/class="dsc-missing"/g) || []).length, 1);
-assert.equal((svg.match(/class="dsc-dot/g) || []).length, 5);
+const L700 = C.layout(month, 700);
+assert.match(svg, new RegExp(`<svg class="dsc-svg" width="${L700.w}"`));
+assert.equal(L700.w, 700 - L700.axisW, "عرض الأعمدة = عرض الحاوية ناقص المحور الثابت");
+assert.equal(L700.scrollable, false, "30 يوماً تتسع في 700px بلا تمرير");
+const bars = svg.match(/<rect class="dsc-bar[^"]*"[^>]*>/g) || [];
+assert.equal(bars.length, 4, "أعمدة: 1 و4 (سالب) و5 و6 — الصفر علامة وبلا بيانات فراغ");
+assert.equal((svg.match(/class="dsc-zero-mark/g) || []).length, 1, "2/11 صفر فعلي");
+assert.equal((svg.match(/class="dsc-missing-day"/g) || []).length, 1, "3/11 بلا بيانات");
+assert.match(svg, />بلا بيانات</);
 assert.match(svg, /dsc-zero/);
-assert.match(C.renderSvg(month, 360), /width="360"/);
+const barOf = (i) => bars.find((b) => b.includes(`data-dsc-bar="${i}"`)) || "";
+const attr = (tag, name) => Number((tag.match(new RegExp(`${name}="([-\\d.]+)"`)) || [])[1]);
+const zeroY = L700.y(0);
+const neg = barOf(3);
+assert.match(neg, /is-negative/);
+assert.ok(Math.abs(attr(neg, "y") - zeroY) < 0.11, "السالب يبدأ من خط الصفر");
+assert.ok(attr(neg, "y") + attr(neg, "height") > zeroY + 1, "ويمتد تحته");
+const pos = barOf(0);
+assert.ok(Math.abs(attr(pos, "y") + attr(pos, "height") - zeroY) < 0.11, "الموجب ينتهي عند خط الصفر");
+assert.match(barOf(5), /is-peak/, "أعلى يوم (6/11) مميّز");
+assert.equal((svg.match(/is-peak/g) || []).length, 1, "يوم أعلى واحد فقط");
+assert.match(svg, /class="dsc-peak-label"[^>]*>\$1,200</, "قيمة الأعلى فوق العمود");
+assert.doesNotMatch(svg, /data-dsc-bar="(6|1[0-9]|2[0-9])"/, "المستقبل بلا أعمدة ولا علامات");
+// التعادل في الأعلى: أول يوم فقط، مطابق لبطاقة «أعلى يوم»
+const tieSvg = C.renderSvg(C.buildMonth([
+  { report_date: "2026-10-03", net_sales: 50 }, { report_date: "2026-10-08", net_sales: 50 }
+], "2026-10", "2026-10-31"), 700);
+assert.equal((tieSvg.match(/is-peak/g) || []).length, 1);
+assert.match(tieSvg, /data-dsc-bar="2"[^>]*\/>/);
+assert.ok(/class="dsc-bar is-peak" data-dsc-bar="2"/.test(tieSvg), "التعادل: أول يوم");
+// شهر كله سالب أو صفر: لا «أعلى» مميّز
+assert.doesNotMatch(C.renderSvg(C.buildMonth([{ report_date: "2026-10-03", net_sales: -20 }], "2026-10", "2026-10-31"), 700), /is-peak|dsc-peak-label/);
+// الموبايل: الخانة لا تقل عن 24px، فيصير الرسم أعرض من الشاشة ويتمرّر أفقياً
+const L360 = C.layout(month, 360);
+assert.equal(L360.scrollable, true, "360px لا تتسع لـ30 خانة ⇒ تمرير أفقي");
+assert.ok(L360.slot >= 24 - 1e-9, "خانة اللمس ≥ 24px");
+assert.ok(L360.barW >= 6);
+assert.match(C.renderSvg(month, 360), new RegExp(`width="${L360.w}"`));
+assert.match(C.renderAxisSvg(month, 360), /class="dsc-axis-svg" width="44"/);
+assert.match(C.renderAxisSvg(month, 700), /\$1\.2K|\$1K|\$1\.5K/);
 const tipNa = C.tooltipHtml(byDay(3));
 assert.match(tipNa, /لا تتوفر بيانات/);
 assert.match(C.tooltipHtml(byDay(4)), /-\$250\.00/);
