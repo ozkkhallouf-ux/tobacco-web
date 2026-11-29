@@ -15,7 +15,7 @@
 //   future  — يوم لم يأتِ بعد بتوقيت دمشق: فارغ.
 //
 // ملف مستقل بلا اعتماد على app.js: الحساب (buildMonth/monthStats) نقي وقابل
-// للفحص في Node، والرسم SVG يدوي بلا مكتبة خارجية.
+// للفحص في Node، والرسم أعمدة SVG يدوية بلا مكتبة خارجية.
 // ============================================================================
 (function (root) {
   "use strict";
@@ -217,75 +217,99 @@
     return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
-  // يبني SVG بعرض الحاوية الفعلي بالبكسل (لا تمطيط للنص على الموبايل).
+  // هندسة الرسم بالبكسل الفعلي (لا تمطيط للنص على الموبايل). المحور العمودي في
+  // SVG منفصل ثابت، والأعمدة في SVG ثانٍ يتمرّر أفقياً: لكل يوم «خانة» لا تقل عن
+  // minSlot، فإن ضاقت الحاوية عن أيام الشهر صار الرسم أعرض منها وتمرّر داخله
+  // (الأعمدة تبقى واضحة وسهلة اللمس) بدل أن تنضغط.
   function layout(month, width) {
-    const w = Math.max(280, Math.round(width || 0));
-    const narrow = w < 520;
-    const h = narrow ? 190 : 220;
-    const pad = { top: 14, right: 12, bottom: 26, left: narrow ? 44 : 54 };
+    const avail = Math.max(280, Math.round(width || 0));
+    const narrow = avail < 520;
+    const h = narrow ? 210 : 240;
+    const axisW = narrow ? 44 : 54;
+    const pad = { top: 24, right: 8, bottom: 26, left: 0 };
     const days = month.days;
+    const n = Math.max(1, days.length);
     const known = days.filter((d) => d.state === "value");
     const scale = niceScale(
       known.length ? Math.min(...known.map((d) => d.value)) : 0,
       known.length ? Math.max(...known.map((d) => d.value)) : 0,
       narrow ? 3 : 4
     );
+    const minSlot = narrow ? 24 : 18;
+    const fitW = avail - axisW;
+    const w = Math.max(fitW, n * minSlot + pad.right);
     const plotW = w - pad.left - pad.right;
     const plotH = h - pad.top - pad.bottom;
-    const n = Math.max(1, days.length);
-    const x = (day) => pad.left + (n === 1 ? plotW / 2 : ((day - 1) / (n - 1)) * plotW);
+    const slot = plotW / n;
+    const barW = Math.max(6, Math.min(28, slot * 0.66));
+    // مركز خانة اليوم (اليوم الأول يساراً، الرسم dir=ltr).
+    const x = (day) => pad.left + (day - 0.5) * slot;
     const y = (v) => pad.top + plotH - ((v - scale.lo) / (scale.hi - scale.lo)) * plotH;
-    return { w, h, pad, narrow, scale, plotW, plotH, x, y, n };
+    return { w, h, avail, axisW, pad, narrow, scale, plotW, plotH, slot, barW, x, y, n, scrollable: w > fitW + 0.5 };
   }
 
+  // أعلى يوم = نفس «أعلى يوم» في البطاقات (أول يوم عند التعادل)، ويُميَّز فقط إن كان موجباً.
+  function peakDate(month) {
+    const max = monthStats(month).max;
+    return max && max.value > 0 ? max.date : "";
+  }
+
+  // المحور العمودي وحده (ثابت لا يتمرّر مع الأعمدة).
+  function renderAxisSvg(month, width) {
+    if (!month?.days?.length) return "";
+    const L = layout(month, width);
+    const labels = L.scale.values.map((v) => {
+      const gy = L.y(v).toFixed(1);
+      return `<text class="dsc-ylab" x="${L.axisW - 6}" y="${gy}" dy="0.32em" text-anchor="end">${escapeXml(formatAxisUsd(v))}</text>`;
+    }).join("");
+    return `<svg class="dsc-axis-svg" width="${L.axisW}" height="${L.h}" viewBox="0 0 ${L.axisW} ${L.h}" aria-hidden="true" focusable="false">${labels}</svg>`;
+  }
+
+  // الأعمدة: لكل يوم عمود ذهبي من خط الصفر إلى صافي مبيعاته (تحته إن كان سالباً)،
+  // وأعلى يوم بذهبي أغمق وقيمته فوقه. الصفر الفعلي علامة على خط الصفر، واليوم
+  // الماضي بلا بيانات خانة فارغة بعلامة «بلا بيانات»، والمستقبل فارغ تماماً.
   function renderSvg(month, width) {
     const days = month?.days || [];
     if (!days.length) return "";
     const L = layout(month, width);
-    const { w, h, pad, scale, x, y } = L;
+    const { w, h, scale, x, y, barW } = L;
     const zeroY = y(0);
+    const peak = peakDate(month);
 
     const grid = scale.values.map((v) => {
       const gy = y(v).toFixed(1);
-      return `<line class="dsc-grid${v === 0 ? " dsc-zero" : ""}" x1="${pad.left}" x2="${w - pad.right}" y1="${gy}" y2="${gy}"/>`
-        + `<text class="dsc-ylab" x="${pad.left - 6}" y="${gy}" dy="0.32em" text-anchor="end">${escapeXml(formatAxisUsd(v))}</text>`;
+      return `<line class="dsc-grid${v === 0 ? " dsc-zero" : ""}" x1="0" x2="${w}" y1="${gy}" y2="${gy}"/>`;
     }).join("");
 
-    const step = L.narrow ? 5 : (w < 860 ? 3 : 2);
-    const xLabels = days.filter((d) => d.day === 1 || d.day === days.length || (d.day % step === 0 && days.length - d.day >= Math.ceil(step / 2)))
-      .map((d) => `<text class="dsc-xlab" x="${x(d.day).toFixed(1)}" y="${h - 8}" text-anchor="middle">${d.day}</text>`).join("");
+    const step = L.slot >= 30 ? 1 : (L.slot >= 18 ? 2 : 3);
+    const xLabels = days.filter((d) => d.day === 1 || d.day % step === 0 || d.day === days.length)
+      .map((d) => `<text class="dsc-xlab${d.isToday ? " is-today" : ""}" x="${x(d.day).toFixed(1)}" y="${h - 8}" text-anchor="middle">${d.day}</text>`).join("");
 
-    // المقاطع المتصلة: يوم بلا بيانات أو يوم مستقبلي يقطع الخط ولا يُرسم صفراً.
-    const segments = [];
-    let current = [];
-    for (const d of days) {
-      if (d.state === "value") current.push(d);
-      else if (current.length) { segments.push(current); current = []; }
-    }
-    if (current.length) segments.push(current);
-
-    const pt = (d) => `${x(d.day).toFixed(1)},${y(d.value).toFixed(1)}`;
-    const areas = segments.map((seg) => {
-      const first = x(seg[0].day).toFixed(1);
-      const last = x(seg[seg.length - 1].day).toFixed(1);
-      return `<path class="dsc-area" d="M${first},${zeroY.toFixed(1)} L${seg.map(pt).join(" L")} L${last},${zeroY.toFixed(1)} Z"/>`;
-    }).join("");
-    const lines = segments.map((seg) => `<path class="dsc-line" d="M${seg.map(pt).join(" L")}"/>`).join("");
-    const dots = days.map((d) => {
-      if (d.state === "value") {
-        return `<circle class="dsc-dot${d.isToday ? " dsc-today" : ""}" cx="${x(d.day).toFixed(1)}" cy="${y(d.value).toFixed(1)}" r="${d.isToday ? 3.6 : 2.6}"/>`;
-      }
+    let peakLabel = "";
+    const marks = days.map((d, i) => {
+      const cx = x(d.day);
+      const left = (cx - barW / 2).toFixed(1);
       if (d.state === "missing") {
-        return `<circle class="dsc-missing" cx="${x(d.day).toFixed(1)}" cy="${zeroY.toFixed(1)}" r="3"/>`;
+        return `<g class="dsc-missing-day" data-dsc-bar="${i}"><circle class="dsc-missing" cx="${cx.toFixed(1)}" cy="${zeroY.toFixed(1)}" r="3"/>`
+          + `<text class="dsc-na" x="${cx.toFixed(1)}" y="${(zeroY - 8).toFixed(1)}" transform="rotate(-90 ${cx.toFixed(1)} ${(zeroY - 8).toFixed(1)})" text-anchor="start" dy="0.32em">بلا بيانات</text></g>`;
       }
-      return "";
+      if (d.state !== "value") return "";
+      const cls = `${d.date === peak ? " is-peak" : ""}${d.isToday ? " dsc-today" : ""}`;
+      if (d.value === 0) {
+        return `<rect class="dsc-zero-mark${cls}" data-dsc-bar="${i}" x="${left}" y="${(zeroY - 1.5).toFixed(1)}" width="${barW.toFixed(1)}" height="3" rx="1.5"/>`;
+      }
+      const top = Math.min(zeroY, y(d.value));
+      const height = Math.max(1, Math.abs(y(d.value) - zeroY));
+      if (d.date === peak) {
+        const anchor = cx < 30 ? "start" : (cx > w - 30 ? "end" : "middle");
+        const lx = anchor === "start" ? cx - barW / 2 : (anchor === "end" ? cx + barW / 2 : cx);
+        peakLabel = `<text class="dsc-peak-label" x="${lx.toFixed(1)}" y="${(top - 6).toFixed(1)}" text-anchor="${anchor}">${escapeXml(formatUsd(d.value, 0))}</text>`;
+      }
+      return `<rect class="dsc-bar${d.value < 0 ? " is-negative" : ""}${cls}" data-dsc-bar="${i}" x="${left}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${height.toFixed(1)}" rx="2"/>`;
     }).join("");
 
     return `<svg class="dsc-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${escapeXml(`حركة المبيعات اليومية — ${monthLabel(month.key)}`)}" focusable="false">
-      <defs><linearGradient id="dscFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="currentColor" stop-opacity="0.26"/><stop offset="100%" stop-color="currentColor" stop-opacity="0.02"/></linearGradient></defs>
-      ${grid}${xLabels}${areas}${lines}${dots}
-      <line class="dsc-guide" x1="0" x2="0" y1="${pad.top}" y2="${h - pad.bottom}" visibility="hidden"/>
-      <circle class="dsc-focus" r="5" cx="0" cy="0" visibility="hidden"/>
+      ${grid}${xLabels}${marks}${peakLabel}
     </svg>`;
   }
 
@@ -304,6 +328,9 @@
 
   // يرسم داخل الحاوية ويربط التفاعل. يُستدعى بعد كل render للصفحة؛ يعيد
   // الرسم عند تغيّر العرض فقط. التمرير/اللمس لا يعيد رسم الصفحة.
+  // اللمس: الضغط (click) على يوم يختاره ويعرض تاريخه وقيمته حتى السنت، والضغط
+  // عليه مرة ثانية يخفي البطاقة؛ السحب الأفقي يمرّر الرسم ولا يختار شيئاً.
+  // الفأرة: المرور يعرض البطاقة، والخروج يخفيها. الأسهم تتنقّل بين الأيام.
   function mount(host, month) {
     if (!host || !month?.days?.length) return;
     const canvas = host.querySelector("[data-dsc-canvas]");
@@ -311,65 +338,88 @@
     if (!canvas || !tip) return;
     let L = null;
     let active = -1;
+    let scroller = null;
 
-    const draw = () => {
-      const width = canvas.clientWidth || host.clientWidth || 600;
-      canvas.innerHTML = renderSvg(month, width);
-      L = layout(month, width);
-      active = -1;
-      tip.hidden = true;
+    const markActive = (index) => {
+      canvas.querySelectorAll(".dsc-svg .is-active").forEach((el) => el.classList.remove("is-active"));
+      if (index >= 0) canvas.querySelector(`.dsc-svg [data-dsc-bar="${index}"]`)?.classList.add("is-active");
+    };
+
+    const place = () => {
+      const d = month.days[active];
+      if (!d || !L || !scroller) return;
+      const cx = L.axisW + L.x(d.day) - scroller.scrollLeft;
+      const cy = d.state === "value" ? Math.min(L.y(d.value), L.y(0)) : L.y(0);
+      const tipW = tip.offsetWidth || 150;
+      const boxW = canvas.clientWidth || L.avail;
+      tip.style.left = `${Math.min(Math.max(4, cx - tipW / 2), boxW - tipW - 4)}px`;
+      tip.style.top = `${Math.max(0, cy - (tip.offsetHeight || 60) - 10)}px`;
     };
 
     const show = (index) => {
-      const svg = canvas.querySelector("svg");
-      if (!svg || !L) return;
       const d = month.days[index];
-      if (!d) return;
+      if (!d || d.state === "future") return;
       active = index;
-      const cx = L.x(d.day);
-      const cy = d.state === "value" ? L.y(d.value) : L.y(0);
-      const guide = svg.querySelector(".dsc-guide");
-      const focus = svg.querySelector(".dsc-focus");
-      guide.setAttribute("x1", cx); guide.setAttribute("x2", cx); guide.setAttribute("visibility", "visible");
-      focus.setAttribute("cx", cx); focus.setAttribute("cy", cy);
-      focus.setAttribute("visibility", d.state === "future" ? "hidden" : "visible");
-      focus.setAttribute("class", `dsc-focus${d.state === "missing" ? " is-missing" : ""}`);
+      markActive(index);
       tip.innerHTML = tooltipHtml(d);
       tip.hidden = false;
-      const tipW = tip.offsetWidth || 150;
-      const left = Math.min(Math.max(4, cx - tipW / 2), L.w - tipW - 4);
-      tip.style.left = `${left}px`;
-      tip.style.top = `${Math.max(0, cy - (tip.offsetHeight || 60) - 12)}px`;
+      place();
     };
 
     const hide = () => {
       active = -1;
       tip.hidden = true;
-      const svg = canvas.querySelector("svg");
-      svg?.querySelector(".dsc-guide")?.setAttribute("visibility", "hidden");
-      svg?.querySelector(".dsc-focus")?.setAttribute("visibility", "hidden");
+      markActive(-1);
+    };
+
+    const draw = () => {
+      const width = canvas.clientWidth || host.clientWidth || 600;
+      L = layout(month, width);
+      canvas.innerHTML = `<div class="dsc-yaxis">${renderAxisSvg(month, width)}</div><div class="dsc-scroll${L.scrollable ? " is-scrollable" : ""}" data-dsc-scroll>${renderSvg(month, width)}</div>`;
+      scroller = canvas.querySelector("[data-dsc-scroll]");
+      active = -1;
+      tip.hidden = true;
+      // الشهر الجاري على شاشة ضيقة: ابدأ عند آخر يوم له بيانات لا عند أول الشهر.
+      if (L.scrollable) {
+        const last = month.days.reduce((acc, d) => (d.state !== "future" ? d.day : acc), 1);
+        scroller.scrollLeft = Math.max(0, L.x(last) - scroller.clientWidth + L.slot * 2);
+      }
+      scroller.addEventListener("scroll", () => { if (active >= 0) place(); }, { passive: true });
     };
 
     const indexAt = (clientX) => {
-      const svg = canvas.querySelector("svg");
+      const svg = canvas.querySelector(".dsc-svg");
       if (!svg || !L) return -1;
-      const rect = svg.getBoundingClientRect();
-      const px = clientX - rect.left;
-      const ratio = (px - L.pad.left) / Math.max(1, L.plotW);
-      const i = Math.round(ratio * (L.n - 1));
-      return Math.min(L.n - 1, Math.max(0, i));
+      const px = clientX - svg.getBoundingClientRect().left;
+      if (px < 0 || px > L.plotW) return -1;
+      return Math.min(L.n - 1, Math.max(0, Math.floor(px / L.slot)));
     };
 
-    canvas.addEventListener("pointermove", (e) => { const i = indexAt(e.clientX); if (i >= 0 && i !== active) show(i); });
-    canvas.addEventListener("pointerdown", (e) => { const i = indexAt(e.clientX); if (i >= 0) show(i); });
+    canvas.addEventListener("pointermove", (e) => {
+      if (e.pointerType !== "mouse") return;
+      const i = indexAt(e.clientX);
+      if (i < 0 || month.days[i]?.state === "future") { if (active >= 0) hide(); return; }
+      if (i !== active) show(i);
+    });
     canvas.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hide(); });
+    canvas.addEventListener("click", (e) => {
+      const i = indexAt(e.clientX);
+      if (i < 0 || month.days[i]?.state === "future") { hide(); return; }
+      if (i === active && e.pointerType !== "mouse") hide(); else show(i);
+    });
     canvas.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Escape") return;
       e.preventDefault();
       if (e.key === "Escape") { hide(); return; }
       const lastKnown = month.days.reduce((acc, d, i) => (d.state !== "future" ? i : acc), 0);
-      const next = active < 0 ? lastKnown : active + (e.key === "ArrowRight" ? 1 : -1);
-      show(Math.min(month.days.length - 1, Math.max(0, next)));
+      const next = active < 0 ? lastKnown : Math.min(lastKnown, Math.max(0, active + (e.key === "ArrowRight" ? 1 : -1)));
+      if (scroller && L) {
+        const cx = L.x(month.days[next].day);
+        if (cx < scroller.scrollLeft + L.slot || cx > scroller.scrollLeft + scroller.clientWidth - L.slot) {
+          scroller.scrollLeft = Math.max(0, cx - scroller.clientWidth / 2);
+        }
+      }
+      show(next);
     });
     canvas.addEventListener("blur", hide);
 
@@ -402,6 +452,8 @@
     formatDay,
     niceScale,
     renderSvg,
+    renderAxisSvg,
+    layout,
     tooltipHtml,
     mount
   };
