@@ -1,0 +1,17 @@
+{
+  "_comment": "Edari (Edari 4.11.429 / NexusDB V4) counterparts of ameen.constants.json. Every value is null on purpose: no Edari identifier, table or field has been verified (2026-11-29). A value may be filled only with evidence (developer answer or a read on an isolated copy) recorded in evidence, and only after owner approval. The Edari provider refuses to run while any required value is null.",
+  "provider": "edari",
+  "verified": false,
+  "constants": {
+    "bill_type.sales": { "value": null, "evidence": null },
+    "bill_type.sales_syp": { "value": null, "evidence": null },
+    "bill_type.sales_center": { "value": null, "evidence": null },
+    "bill_type.purchase": { "value": null, "evidence": null },
+    "store.amanat": { "value": null, "evidence": null },
+    "account.cash_root": { "value": null, "evidence": null },
+    "account.cash_difference": { "value": null, "evidence": null },
+    "account.customer_root": { "value": null, "evidence": null },
+    "entry_type.opening": { "value": null, "evidence": null },
+    "user.khalil": { "value": null, "evidence": null }
+  }
+}

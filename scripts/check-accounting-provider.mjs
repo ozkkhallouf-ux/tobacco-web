@@ -1,0 +1,96 @@
+// ============================================================================
+// بوابة Accounting Provider — المرحلة 1 (accounting-provider):
+//   1. ثوابت الأمين في config/ameen.constants.json مطابقة حرفياً لكل ملف إنتاجي
+//      يستعملها اليوم. فالإعداد المستقل لا ينجرف عن السلوك الحالي أبداً.
+//   2. ثوابت الإداري كلها null وverified=false: لا معرّف إداري مخترع.
+//   3. مزوّد الإداري لا يذكر جداول أو حقولاً أو أدوات اتصال (لا File15n، لا .nx1،
+//      لا NxEm، لا ODBC، لا mssql): أي وصول يأتي من محوّل يُحقن بعد إثبات مساره.
+//   4. لا ملف إنتاجي يستورد الوحدة بعد: المرحلة 1 لا تغيّر سلوك الإنتاج.
+//   5. كل ملف يذكره وصف مزوّد الأمين موجود.
+//   6. اختبارات الوحدة ببيانات وهمية.
+// ============================================================================
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const toolRel = "accounting-provider";
+const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+const require = createRequire(import.meta.url);
+
+// ١) ثوابت الأمين = السلوك الحالي
+const ameen = JSON.parse(read(`${toolRel}/config/ameen.constants.json`));
+assert.equal(ameen.provider, "ameen");
+const guidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+for (const [name, c] of Object.entries(ameen.constants)) {
+  assert.match(c.value, guidRe, `${name}: قيمة GUID صغيرة الأحرف`);
+  assert.ok(Array.isArray(c.usedIn) && c.usedIn.length > 0, `${name}: usedIn فارغ`);
+  for (const rel of c.usedIn) {
+    assert.ok(fs.existsSync(path.join(root, rel)), `${name}: الملف ${rel} غير موجود`);
+    assert.ok(read(rel).toLowerCase().includes(c.value), `${name}: القيمة لم تعد موجودة في ${rel} — الإعداد انجرف عن الكود`);
+  }
+}
+
+// ٢) ثوابت الإداري غير مخترعة
+const edari = JSON.parse(read(`${toolRel}/config/edari.constants.json`));
+assert.equal(edari.verified, false, "ثوابت الإداري يجب أن تبقى غير متحقق منها حتى دليل وموافقة");
+assert.deepEqual(Object.keys(edari.constants).sort(), Object.keys(ameen.constants).sort(), "مفاتيح الإداري = مفاتيح الأمين");
+for (const [name, c] of Object.entries(edari.constants)) {
+  assert.equal(c.value, null, `${name}: قيمة إداري بلا دليل`);
+}
+
+// ٣) لا افتراض لبنية الإداري ولا أدوات اتصال
+const libDir = path.join(root, toolRel, "lib");
+const libFiles = [];
+(function walk(d) {
+  for (const f of fs.readdirSync(d)) {
+    const p = path.join(d, f);
+    if (fs.statSync(p).isDirectory()) walk(p);
+    else if (f.endsWith(".js")) libFiles.push(p);
+  }
+})(libDir);
+const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+for (const p of libFiles) {
+  const code = stripComments(fs.readFileSync(p, "utf8"));
+  const rel = path.relative(root, p);
+  assert.doesNotMatch(code, /\bfile\d+[a-z]*n\b|\.nx1\b|NxEm|nxServer|odbc|mssql|tedious|SqlConnection|Edari429|require\(["']child_process["']\)|require\(["']net["']\)|fetch\(/i,
+    `${rel}: يذكر بنية أو أداة اتصال — الوحدة يجب أن تبقى بلا وصول`);
+}
+
+// ٤) لا مستهلك إنتاجي بعد
+const prodRoots = ["src", "tools", "ozk-print-bridge", "supabase/functions", "scripts"];
+const offenders = [];
+for (const r of prodRoots) {
+  (function walk(d) {
+    if (!fs.existsSync(d)) return;
+    for (const f of fs.readdirSync(d)) {
+      const p = path.join(d, f);
+      if (f === "node_modules" || f === "__tests__") continue;
+      if (p.startsWith(path.join(root, toolRel))) continue;
+      if (fs.statSync(p).isDirectory()) { walk(p); continue; }
+      if (!/\.(m?js|ts|ps1|psm1)$/.test(f)) continue;
+      if (p === fileURLToPath(import.meta.url)) continue;
+      if (/accounting-provider[\\/]/.test(fs.readFileSync(p, "utf8"))) offenders.push(path.relative(root, p));
+    }
+  })(path.join(root, r));
+}
+assert.deepEqual(offenders, [], "المرحلة 1: لا ملف إنتاجي يعتمد على accounting-provider بعد");
+
+// ٥) وصف مزوّد الأمين يشير إلى ملفات حقيقية
+const { ameenProviderDescriptor } = require(path.join(root, toolRel, "lib/providers/ameen.js"));
+for (const [domain, files] of Object.entries(ameenProviderDescriptor.implementedBy)) {
+  for (const rel of files) assert.ok(fs.existsSync(path.join(root, rel)), `${domain}: ${rel} غير موجود`);
+}
+
+// ٦) اختبارات الوحدة
+const run = spawnSync(process.execPath, ["--test", path.join(root, toolRel, "__tests__", "accounting-provider.test.mjs")], { encoding: "utf8" });
+if (run.status !== 0) {
+  process.stdout.write(run.stdout || "");
+  process.stderr.write(run.stderr || "");
+}
+assert.equal(run.status, 0, "اختبارات accounting-provider فشلت");
+const passed = /# pass (\d+)/.exec(run.stdout || "");
+console.log(`✓ accounting-provider: ${Object.keys(ameen.constants).length} ثابتاً مطابقاً للكود، ثوابت الإداري فارغة، لا مستهلك إنتاجي، ${passed ? passed[1] : "?"} اختباراً ناجحاً`);
