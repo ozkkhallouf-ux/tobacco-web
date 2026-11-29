@@ -1,0 +1,109 @@
+{
+  "_purpose": "كتالوج ثوابت الأمين كما هي اليوم في الكود الإنتاجي. هذا الملف لا يغيّر أي سلوك: السكربتات الحالية ما زالت تقرأ قيمها من ملفاتها، وscripts/check-accounting-provider.mjs يثبت أن كل قيمة هنا مطابقة حرفياً لمصدرها.",
+  "_rule": "لا أسرار ولا سلاسل اتصال هنا — تبقى في tools/.env فقط.",
+  "providerId": "ameen",
+  "displayName": "الأمين (SQL Server)",
+  "constants": {
+    "salesDatabase": {
+      "value": "AmnDb002",
+      "sources": [
+        { "file": "tools/ameen-invoice-event-agent.ps1", "literal": "[string]$ExpectedDatabase = \"AmnDb002\"" },
+        { "file": "tools/setup-ameen-sync-env.ps1", "literal": "[string]$Database = \"AmnDb002\"" },
+        { "file": "tools/push-ameen-account-balances.ps1", "literal": "sourceDatabase = \"AmnDb002\"" },
+        { "file": "tools/ameen-autoprint/watcher.js", "literal": "|| \"AmnDb002\"" }
+      ]
+    },
+    "salesBillTypes": {
+      "value": [1, 3],
+      "sources": [
+        { "file": "tools/ameen-invoice-events-lib.ps1", "literal": "bt.BillType IN (1,3)" }
+      ]
+    },
+    "wholesaleSalesTypeGuid": {
+      "value": "7f5b0921-61f3-4f23-a1f4-fbfae4144bf4",
+      "sources": [
+        { "file": "tools/ameen-autoprint/config.js", "literal": "wholesaleTypeGuid: \"7f5b0921-61f3-4f23-a1f4-fbfae4144bf4\"" }
+      ]
+    },
+    "purchaseTypeGuid": {
+      "value": "91377a56-ebfc-48c0-b79e-72063e1d7e3a",
+      "sources": [
+        { "file": "tools/pull-purchase-invoices-from-ameen.ps1", "literal": "$PURCHASE_TYPE_GUID = \"91377a56-ebfc-48c0-b79e-72063e1d7e3a\"" }
+      ]
+    },
+    "purchaseReturnTypeGuid": {
+      "value": "c9aca8fe-f50e-46eb-91ac-29ee32acbb3e",
+      "sources": [
+        { "file": "tools/pull-purchase-invoices-from-ameen.ps1", "literal": "$PURCHASE_RETURN_TYPE_GUID = \"c9aca8fe-f50e-46eb-91ac-29ee32acbb3e\"" }
+      ]
+    },
+    "billHeaderTable": {
+      "value": "bu000",
+      "sources": [
+        { "file": "tools/ameen-invoice-events-lib.ps1", "literal": "dbo.bu000" },
+        { "file": "tools/ameen-purchase-config.json", "literal": "\"ameenBillHeaderTable\": \"bu000\"" }
+      ]
+    },
+    "billLineTable": {
+      "value": "bi000",
+      "sources": [{ "file": "tools/ameen-invoice-events-lib.ps1", "literal": "dbo.bi000" }]
+    },
+    "billTypeTable": {
+      "value": "bt000",
+      "sources": [{ "file": "tools/ameen-invoice-events-lib.ps1", "literal": "dbo.bt000" }]
+    },
+    "changeLogTable": {
+      "value": "log000",
+      "sources": [{ "file": "tools/ameen-invoice-events-lib.ps1", "literal": "dbo.log000" }]
+    },
+    "materialTable": {
+      "value": "mt000",
+      "sources": [{ "file": "tools/ameen-stock-query.sql", "literal": "from dbo.mt000" }]
+    },
+    "accountTable": {
+      "value": "ac000",
+      "sources": [{ "file": "tools/push-ameen-account-balances.ps1", "literal": "ac000" }]
+    },
+    "autoprintPrinterName": {
+      "value": "Canon G3410 WiFi",
+      "sources": [{ "file": "tools/ameen-autoprint/config.js", "literal": "printerName: \"Canon G3410 WiFi\"" }]
+    },
+    "autoprintPollIntervalMs": {
+      "value": 5000,
+      "sources": [{ "file": "tools/ameen-autoprint/config.js", "literal": "pollIntervalMs: 5000" }]
+    },
+    "autoprintSingleInstancePort": {
+      "value": 47615,
+      "sources": [{ "file": "tools/ameen-autoprint/config.js", "literal": "singleInstancePort: 47615" }]
+    },
+    "readWorkerStaleThresholdMinutes": {
+      "value": 5,
+      "sources": [{ "file": "tools/ensure-ameen-sync.ps1", "literal": "$ameenWorkerStaleThresholdMinutes = 5" }]
+    },
+    "liveReadResources": {
+      "value": ["health", "stock", "customers"],
+      "sources": [{ "file": "src/ameen-live-client.js", "literal": "new Set([\"health\",\"stock\",\"customers\"])" }]
+    },
+    "liveReadTimeoutMs": {
+      "value": 60000,
+      "sources": [{ "file": "src/ameen-live-client.js", "literal": "AMEEN_REQUEST_TIMEOUT_MS=60000" }]
+    }
+  },
+  "capabilities": {
+    "items.read":     { "status": "implemented-elsewhere", "implementation": "tools/refresh-ameen-item-snapshot.ps1 / scripts/refresh-ameen-item-snapshot.mjs", "access": "read" },
+    "prices.read":    { "status": "implemented-elsewhere", "implementation": "tools/auto-sync-price-lists.ps1", "access": "read" },
+    "prices.write":   { "status": "implemented-elsewhere", "implementation": "tools/sync-approved-prices-to-ameen.ps1 -Apply (مهمة Approved Prices Pull)", "access": "write" },
+    "invoices.read":  { "status": "implemented-elsewhere", "implementation": "tools/ameen-invoice-event-agent.ps1 + tools/push-customer-invoices.ps1", "access": "read" },
+    "invoices.write": { "status": "implemented-elsewhere", "implementation": "tools/pull-purchase-invoices-from-ameen.ps1 (مهمة Purchase Invoices Pull)", "access": "write" },
+    "print.source":   { "status": "implemented-elsewhere", "implementation": "tools/ameen-autoprint/watcher.js", "access": "read" },
+    "sync.pull":      { "status": "implemented-elsewhere", "implementation": "tools/ameen-sync-agent.ps1", "access": "read" },
+    "sync.push":      { "status": "implemented-elsewhere", "implementation": "tools/apply-approved-prices-to-ameen.ps1", "access": "write" },
+    "ids.validate":   { "status": "implemented", "implementation": "src/accounting/providers/ameen.mjs", "access": "none" }
+  },
+  "idFormats": {
+    "item": "guid",
+    "invoice": "guid",
+    "billType": "guid",
+    "account": "guid"
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "_purpose": "إعداد مزوّد الإداري (Edari 4.11.429 على nxServer/NexusDB 4.75). كل حقل ربط هنا null عمداً: لا نفترض أسماء جداول أو حقول قبل جواب الشركة المطورة ووسيلة اتصال رسمية مرخّصة.",
+  "_rule": "ممنوع استخدام NxEm أو أي أداة تتجاوز الحماية أو الترخيص. ممنوع الكتابة المباشرة على ملفات .nx1. الإنتاج للقراءة فقط.",
+  "providerId": "edari",
+  "displayName": "الإداري (NexusDB)",
+  "verified": false,
+  "verification": {
+    "vendorAnswersReceived": false,
+    "officialConnectorConfirmed": false,
+    "licenseImpactConfirmed": false,
+    "testedOnIsolatedCopy": false
+  },
+  "writePolicy": "forbidden-until-vendor-approval",
+  "connection": {
+    "kind": null,
+    "driver": null,
+    "notes": "يُملأ فقط بعد تأكيد الشركة المطورة لوسيلة الاتصال المدعومة (ODBC / ADO.NET / API) وأثرها على عدد المستخدمين."
+  },
+  "mapping": {
+    "items":         { "table": null, "idField": null, "codeField": null, "nameField": null },
+    "prices":        { "table": null, "itemIdField": null, "priceFields": null, "currencyField": null },
+    "invoiceHeader": { "table": null, "idField": null, "numberField": null, "dateField": null, "customerField": null, "typeField": null },
+    "invoiceLines":  { "table": null, "parentField": null, "itemIdField": null, "qtyField": null, "unitField": null, "priceField": null },
+    "accounts":      { "table": null, "idField": null, "codeField": null, "nameField": null },
+    "exchangeRates": { "table": null, "dateField": null, "rateField": null },
+    "encoding": null
+  },
+  "idFormats": {
+    "item": null,
+    "invoice": null,
+    "billType": null,
+    "account": null
+  },
+  "capabilities": {
+    "items.read":     { "status": "not-configured", "access": "read" },
+    "prices.read":    { "status": "not-configured", "access": "read" },
+    "prices.write":   { "status": "not-configured", "access": "write" },
+    "invoices.read":  { "status": "not-configured", "access": "read" },
+    "invoices.write": { "status": "not-configured", "access": "write" },
+    "print.source":   { "status": "not-configured", "access": "read" },
+    "sync.pull":      { "status": "not-configured", "access": "read" },
+    "sync.push":      { "status": "not-configured", "access": "write" },
+    "ids.validate":   { "status": "not-configured", "access": "none" }
+  }
+}

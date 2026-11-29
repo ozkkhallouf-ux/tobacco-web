@@ -1,0 +1,37 @@
+{
+  "_note": "بيانات وهمية بالكامل للاختبار — لا تمثّل أي مادة أو زبون أو فاتورة حقيقية.",
+  "items": [
+    { "id": "MOCK-ITEM-001", "code": "T-001", "name": "مادة تجريبية أ", "unit": "كروز" },
+    { "id": "MOCK-ITEM-002", "code": "T-002", "name": "مادة تجريبية ب", "unit": "كروز" },
+    { "id": "MOCK-ITEM-003", "code": "T-003", "name": "مادة تجريبية ج", "unit": "علبة" }
+  ],
+  "prices": [
+    { "externalId": "MOCK-ITEM-001", "price": 10 },
+    { "externalId": "MOCK-ITEM-002", "price": 12.5 },
+    { "externalId": "MOCK-ITEM-003", "price": 3 }
+  ],
+  "idMap": [
+    { "siteKey": "site-a", "externalId": "MOCK-ITEM-001" },
+    { "siteKey": "site-b", "externalId": "MOCK-ITEM-002" },
+    { "siteKey": "site-c", "externalId": "MOCK-ITEM-003" }
+  ],
+  "sitePrices": [
+    { "siteKey": "site-a", "price": 11 },
+    { "siteKey": "site-b", "price": 12.5 },
+    { "siteKey": "site-z", "price": 9 }
+  ],
+  "invoices": [
+    {
+      "id": "MOCK-INV-001",
+      "number": "1001",
+      "date": "2026-11-01",
+      "customer": { "id": "MOCK-CUST-001", "name": "زبون تجريبي" },
+      "currency": "USD",
+      "lines": [
+        { "itemId": "MOCK-ITEM-001", "name": "مادة تجريبية أ", "qty": 2, "unit": "كروز", "price": 10, "total": 20 },
+        { "itemId": "MOCK-ITEM-003", "name": "مادة تجريبية ج", "qty": 5, "unit": "علبة", "price": 3, "total": 15 }
+      ],
+      "totals": { "subtotal": 35, "discount": 5, "net": 30 }
+    }
+  ]
+}
