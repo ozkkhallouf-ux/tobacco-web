@@ -8423,7 +8423,7 @@ function receivablesReportModel(items, mode = "print") {
             name: String(e.item.name || ""),
             amount: e.amount,
             currency,
-            html: `<tr><td class="n">${escapeHtml(seq)}</td><td class="nm">${text(e.item.name || "")}${key === "other" ? `<span class="nature">${escapeHtml(RECEIVABLES_CLASS_LABELS[e.item?.accountClass] || "حساب")}</span>` : ""}</td>`
+            html: `<tr><td class="n">${escapeHtml(seq)}</td><td class="nm">${text(e.item.name || "")}${key === "other" ? `<span class="nature">${escapeHtml(RECEIVABLES_CLASS_LABELS[e.item.accountClass] || "حساب")}</span>` : ""}</td>`
               + `<td class="${tone}">${receivablesMoneyHtml(value, currency)}${key === "other" ? `<span class="nature">${e.amount > 0 ? "مدين (عليه)" : "دائن (له)"}</span>` : ""}</td>`
               + `<td>${receivablesInvoiceCellHtml(e.item, withActivity)}</td>`
               + `<td>${receivablesPaymentCellHtml(e.item, withActivity)}</td><td class="notes"></td></tr>`
