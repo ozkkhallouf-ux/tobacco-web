@@ -7575,10 +7575,7 @@ function invoicePrintFitZoom(bodyHtml) {
 // iCloud — فيستحيل أن يفترق الاسمان. كان المستدعي يمرّر اسم ملف مبنيّاً يدوياً
 // («سند-قبض-حسن_عباس-2026-09-06.pdf») يُستعمل على الهاتف فقط، فخرج للمالك اسم
 // بشرطات سفلية وبتاريخ اليوم بدل تاريخ المستند، ومختلف عن نسخة الأرشيف.
-// `printOptions.pageMargin`: هامش @page لورقة الطباعة الأصلية (الافتراضي 10mm لكل التقارير
-// كما كان). تقرير يرسم هامشه الآمن بنفسه داخل كل ورقة يمرّر "0" فلا يبقى مكان لترويسة
-// المتصفح وتذييله (العنوان والرابط). لا أثر له على مسار PDF الهاتف.
-async function exportReportPdf(bodyHtml, archive, printOptions = {}) {
+async function exportReportPdf(bodyHtml, archive) {
   const docType = archive && archive.docType;
   const title = docType ? archiveDocumentTitle(docType, archive.meta) : "تقرير";
   const filename = `${title}.pdf`;
@@ -7597,13 +7594,11 @@ async function exportReportPdf(bodyHtml, archive, printOptions = {}) {
   }
   if (typeof OZK_FONT !== "undefined" && String(bodyHtml).includes('class="ozk-inv"')) await OZK_FONT.ready();
   const fitZoom = invoicePrintFitZoom(bodyHtml);
-  const requestedMargin = String(printOptions.pageMargin ?? "");
-  const pageMargin = /^(0|\d+(\.\d+)?mm)$/.test(requestedMargin) ? requestedMargin : "10mm";
   const doc =
     '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
     '<base href="' + window.location.href + '">' +
     '<title>' + title + '</title>' +
-    '<style>@page{size:A4 portrait;margin:' + pageMargin + '}' +
+    '<style>@page{size:A4 portrait;margin:10mm}' +
     'html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
     'img{max-width:100%}table{page-break-inside:auto}tr{page-break-inside:avoid}thead{display:table-header-group}tfoot{display:table-footer-group}' +
     '@media print{.ozk-rpt,.ozk-inv{padding:0}}</style>' +
@@ -8250,8 +8245,9 @@ function receivablesReportGroups(items) {
 // التوزيع على الصفحات صريح (مثل تقرير المخزون): تُقاس الصفوف بعرضها الحقيقي، ثم تُملأ
 // كل ورقة حتى آخرها، ولكل ورقة رأسها ورقمها («صفحة 2 من 5») ورأس جدولها. فلا ينقسم
 // صف ولا يضيع رأس الأعمدة على أي مسار (طباعة اللابتوب أو PDF الهاتف)، والترقيم
-// متصل داخل كل جدول عبر الصفحات. في الطباعة الأصلية @page بلا هوامش، فلا يبقى مكان
-// لترويسة المتصفح وتذييله (العنوان والرابط والتاريخ)، والهامش الآمن حشوة كل ورقة.
+// متصل داخل كل جدول عبر الصفحات. في الطباعة الأصلية @page بلا هوامش (قاعدة داخل مستند
+// التقرير نفسه)، فلا يبقى مكان لترويسة المتصفح وتذييله (العنوان والرابط والتاريخ)،
+// والهامش الآمن حشوة كل ورقة.
 const RECEIVABLES_PAGE_SAFETY_PX = 12;
 const RECEIVABLES_PRINT_PADDING_MM = { top: 10, side: 9, bottom: 10 };
 
@@ -8597,7 +8593,10 @@ function receivablesPdfMarkup(mode = "print") {
     ${page.chunks.map((chunk) => `${receivablesTableHead(chunk.table, chunk.continued)}<tbody>${chunk.blocks.map((b) => b.html).join("")}</tbody></table>`).join("")}
     ${index === pages.length - 1 ? model.footHtml : ""}
   </section>`).join("");
-  return `${REPORT_STYLE}${RECEIVABLES_REPORT_STYLE}<div class="ozk-rpt recv-rpt">${body}</div>`;
+  // @page بلا هوامش يحمله المستند نفسه (يتلو @page 10mm في وثيقة exportReportPdf فيغلبه)،
+  // فلا يتغيّر شيء لبقية التقارير. الهامش الآمن حشوة كل ورقة (RECEIVABLES_PRINT_PADDING_MM).
+  const pageRule = mode === "print" ? "<style>@page{size:A4 portrait;margin:0}</style>" : "";
+  return `${pageRule}${REPORT_STYLE}${RECEIVABLES_REPORT_STYLE}<div class="ozk-rpt recv-rpt">${body}</div>`;
 }
 
 async function exportReceivablesPdf() {
@@ -8611,8 +8610,7 @@ async function exportReceivablesPdf() {
   if (typeof OZK_FONT !== "undefined") await OZK_FONT.ready();
   const exported = await exportReportPdf(
     receivablesPdfMarkup(isHandheldDevice() ? "canvas" : "print"),
-    { docType: "receivables_report", meta: { date: todayIsoDate() } },
-    { pageMargin: "0" }
+    { docType: "receivables_report", meta: { date: todayIsoDate() } }
   );
   if (exported) setNotice("success", "تم تجهيز تقرير الذمم PDF.");
   render();

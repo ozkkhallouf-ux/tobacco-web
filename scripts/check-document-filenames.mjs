@@ -396,9 +396,7 @@ console.log("\n٤) مسار الهاتف (تنزيل / مشاركة في الم�
 // ===========================================================================
 console.log("\n٥) حارس المصدر الواحد:");
 check("`exportReportPdf` لا يقبل اسم ملف من المستدعي",
-  // الوسيط الثالث (printOptions) هامش @page فقط (تقرير الذمم A4، 2026-11-30) — لا اسم ولا عنوان.
-  /async function exportReportPdf\(bodyHtml, archive(?:, printOptions = \{\})?\)/.test(appJs)
-    && !/printOptions\.(?:filename|fileName|title|name)\b/.test(appJs),
+  /async function exportReportPdf\(bodyHtml, archive\)/.test(appJs),
   "توقيع الدالة عاد يقبل اسم ملف مبنيّاً في موضع الاستدعاء");
 check("`printHtmlDocument` يرفع العنوان إلى المستند الأعلى",
   appJs.includes("const releasePrintTitle = holdPrintDocumentTitle(options.title);")

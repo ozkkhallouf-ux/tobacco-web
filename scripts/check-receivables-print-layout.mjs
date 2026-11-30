@@ -11,7 +11,7 @@
 //   • كل حساب يظهر مرة واحدة بالضبط، والترقيم متصل داخل كل جدول عبر الأوراق.
 //   • رأس الأعمدة في كل ورقة فيها جدول، وخانات الملاحظات فارغة وعمودها ≥ 30%.
 //   • التاريخ والمبالغ لا تلتف (white-space:nowrap فعلياً).
-//   • exportReportPdf يُبقي هامش 10mm لكل التقارير الأخرى.
+//   • exportReportPdf بلا تغيير (10mm)، وقاعدة @page بلا هوامش داخل مستند الذمم تغلبه.
 // كل البيانات مصطنعة؛ الدوال حقيقية من src/app.js.
 // ============================================================================
 import { chromium } from "playwright";
@@ -44,12 +44,12 @@ const ENGINE = [
   grab(/const RECEIVABLES_PAGE_SAFETY_PX = [\s\S]*?\nfunction receivablesPdfMarkup\(mode = "print"\) \{[\s\S]*?\n\}\n/, "receivablesReport")
 ].join("\n");
 
-// exportReportPdf: الهامش الافتراضي 10mm لا يتغيّر، و"0" لتقرير الذمم وحده.
-check("exportReportPdf يُبقي @page 10mm افتراضياً",
-  /const pageMargin = \/\^\(0\|\\d\+\(\\\.\\d\+\)\?mm\)\$\/\.test\(requestedMargin\) \? requestedMargin : "10mm";/.test(appJs));
-check("تقرير الذمم وحده يطلب @page بلا هوامش",
-  (appJs.match(/\{ pageMargin: "0" \}/g) || []).length === 1
-  && /function exportReceivablesPdf\(\) \{[\s\S]*?\{ pageMargin: "0" \}/.test(appJs));
+// exportReportPdf لا يتغيّر (10mm لكل التقارير)، وتقرير الذمم يحمل @page بلا هوامش في مستنده.
+check("exportReportPdf يُبقي @page 10mm وتوقيعه",
+  /async function exportReportPdf\(bodyHtml, archive\) \{/.test(appJs)
+  && appJs.includes("'<style>@page{size:A4 portrait;margin:10mm}' +"));
+check("مستند الذمم المطبوع يحمل @page بلا هوامش",
+  appJs.includes('const pageRule = mode === "print" ? "<style>@page{size:A4 portrait;margin:0}</style>" : "";'));
 if (failed) process.exit(1);
 
 // بيانات مصطنعة: زبائن مدينون ودائنون بالدولار والليرة، موردون دائنون ومدينون، حساب
@@ -85,7 +85,7 @@ function fixture(n) {
 }
 
 const DOC = (body) => '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>تقرير الذمم</title>'
-  + '<style>@page{size:A4 portrait;margin:0}'
+  + '<style>@page{size:A4 portrait;margin:10mm}'
   + 'html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
   + 'img{max-width:100%}table{page-break-inside:auto}tr{page-break-inside:avoid}thead{display:table-header-group}tfoot{display:table-footer-group}'
   + '@media print{.ozk-rpt,.ozk-inv{padding:0}}</style></head><body>' + body + '</body></html>';
