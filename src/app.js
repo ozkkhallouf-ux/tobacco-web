@@ -8224,86 +8224,379 @@ function receivablesReportGroups(items) {
   return { base, native, nativeTotals, settled };
 }
 
-function receivablesPdfMarkup() {
-  const items = latestCustomerBalanceItems();
+// ===== تقرير الذمم الإجمالي — A4 مطبوع وPDF =====
+//
+// جدول مستقل لكل فئة بدل جدول واحد بعمودَي مدين ودائن نصفهما فارغ دائماً:
+//   • الزبائن: # | اسم الزبون | مدين (عليه) | آخر فاتورة | آخر دفعة | ملاحظات
+//   • الموردون: # | اسم المورد | دائن (له) | آخر فاتورة | آخر دفعة | ملاحظات
+//   • حسابات أخرى (أصل، موظف، مصروف...): نفس الأعمدة بعمود «الرصيد» موقَّع.
+// الفئة من شجرة الحسابات (`accountClass`) لا من الاسم، وبلاها (تقرير قديم) من
+// `isSupplier` كما يفعل lastActivityRole.
+//
+// لا حساب يسقط بسبب اتجاه رصيده: الزبون الدائن والمورد المدين يُعرضان في قسم فرعي
+// بآخر جدول فئتهما، برصيد سالب بالنسبة لعنوان العمود (−$ في عمود «مدين» = له)
+// وبلون اتجاهه الحقيقي، ولكل قسم إجماليه — فلا يُطرح «له» من «عليه» داخل إجمالي واحد.
+//
+// الأرصدة والإجماليات من receivablesReportGroups وcustomerBalanceTotals نفسيهما بلا
+// أي تغيير: نفس الحسابات (بما فيها حكم الحساب الليري بعملته) ونفس البطاقات. التنسيق
+// وحده جديد: الدولار بمنزلتين كحد أقصى ورمز $ قبل الرقم والإشارة قبله، والليرة بلا
+// كسور (ما دون 1 ل.س مسدَّد أصلاً).
+//
+// التوزيع على الصفحات صريح (مثل تقرير المخزون): تُقاس الصفوف بعرضها الحقيقي، ثم تُملأ
+// كل ورقة حتى آخرها، ولكل ورقة رأسها ورقمها («صفحة 2 من 5») ورأس جدولها. فلا ينقسم
+// صف ولا يضيع رأس الأعمدة على أي مسار (طباعة اللابتوب أو PDF الهاتف)، والترقيم
+// متصل داخل كل جدول عبر الصفحات. في الطباعة الأصلية @page بلا هوامش (قاعدة داخل مستند
+// التقرير نفسه)، فلا يبقى مكان لترويسة المتصفح وتذييله (العنوان والرابط والتاريخ)،
+// والهامش الآمن حشوة كل ورقة.
+const RECEIVABLES_PAGE_SAFETY_PX = 12;
+const RECEIVABLES_PRINT_PADDING_MM = { top: 10, side: 9, bottom: 10 };
+
+const RECEIVABLES_REPORT_STYLE = `<style>
+.ozk-rpt.recv-rpt{color-scheme:light;background:#fff}
+.ozk-rpt.recv-rpt,.ozk-rpt.recv-rpt *{box-sizing:content-box}
+.ozk-rpt.recv-rpt .recv-page{background:#fff;break-after:page;page-break-after:always}
+.ozk-rpt.recv-rpt .recv-page:last-child{break-after:auto;page-break-after:auto}
+.ozk-rpt.recv-rpt .rhead{margin-bottom:6px;padding-bottom:5px;align-items:center}
+.ozk-rpt.recv-rpt .rhead .rlogo{height:34px}
+.ozk-rpt.recv-rpt .rhead .brand{font-size:16px}
+.ozk-rpt.recv-rpt .rtitle h2{font-size:14px}
+.ozk-rpt.recv-rpt .cards{grid-template-columns:repeat(var(--recv-cards,3),minmax(0,1fr));gap:6px;margin-bottom:6px}
+.ozk-rpt.recv-rpt .rcard{padding:5px 6px}
+.ozk-rpt.recv-rpt .rcard .v{font-size:16px;white-space:nowrap}
+.ozk-rpt.recv-rpt .rcard .l{font-size:9px;line-height:1.3}
+.ozk-rpt.recv-rpt .sec{margin:6px 0 3px;font-size:12px}
+.ozk-rpt.recv-rpt .sec small{font-weight:600;color:#6b5535;font-size:10px}
+.ozk-rpt.recv-rpt table{table-layout:fixed;font-size:10.5px}
+.ozk-rpt.recv-rpt th{padding:4px 5px;font-size:10px;white-space:nowrap}
+.ozk-rpt.recv-rpt td{padding:3px 5px;height:40px;line-height:1.3;vertical-align:middle}
+.ozk-rpt.recv-rpt tbody tr:not(.sub):not(.closing) td{height:calc(40px + var(--recv-row-extra, 0px))}
+.ozk-rpt.recv-rpt td.n{text-align:center;color:#6b5535}
+.ozk-rpt.recv-rpt td.nm{font-weight:700}
+.ozk-rpt.recv-rpt .w{display:inline-block;margin-left:.3em}
+.ozk-rpt.recv-rpt .amt,.ozk-rpt.recv-rpt .dt,.ozk-rpt.recv-rpt .pay-amt{white-space:nowrap}
+.ozk-rpt.recv-rpt .amt{font-size:11.5px}
+.ozk-rpt.recv-rpt .ln{display:block;white-space:nowrap}
+.ozk-rpt.recv-rpt .dt{display:block;font-size:9px;color:#6b5535}
+.ozk-rpt.recv-rpt .pay-amt{display:block;font-weight:900;font-size:11.5px;color:#221808}
+.ozk-rpt.recv-rpt .tag{font-weight:800}
+.ozk-rpt.recv-rpt td.notes{background:#fff!important}
+.ozk-rpt.recv-rpt tr.sub td{height:auto;background:#f6ead0!important;font-weight:800;font-size:10.5px;border-top:1.5px solid #b8892a;padding:4px 6px}
+.ozk-rpt.recv-rpt tr.sub-cred td{color:#16794f;background:#e3f3ea!important;border-top-color:#16794f}
+.ozk-rpt.recv-rpt tr.sub-deb td{color:#c0271f;background:#fbe7e5!important;border-top-color:#c0271f}
+.ozk-rpt.recv-rpt tr.sub small{font-weight:600;font-size:9px;margin-right:6px}
+.ozk-rpt.recv-rpt .nature{display:block;font-size:9px;font-weight:600;color:#6b5535}
+.ozk-rpt.recv-rpt tr.closing td{height:auto;padding:5px 6px}
+.ozk-rpt.recv-rpt .recv-foot{margin:6px 0 0;font-size:9.5px}
+@media print{.ozk-rpt.recv-rpt{padding:0!important}.ozk-rpt.recv-rpt .recv-page{padding:${RECEIVABLES_PRINT_PADDING_MM.top}mm ${RECEIVABLES_PRINT_PADDING_MM.side}mm 0}}
+</style>`;
+
+// هندسة صفحة A4 لكل مسار (راجع inventoryPageGeometry للمسار canvas):
+//  - print: @page{margin:0} وحشوة الورقة 10mm/9mm ⇒ منطقة 192mm × 277mm.
+//  - canvas: html2pdf بهامش 8mm يرصف بعرض 733px وورقة ≈1061px، وحشوة .ozk-rpt (6px 10px).
+function receivablesPageGeometry(mode) {
+  if (mode === "canvas") return inventoryPageGeometry("canvas");
+  const pxPerMm = 96 / 25.4;
+  const p = RECEIVABLES_PRINT_PADDING_MM;
+  return { contentWidthPx: (210 - p.side * 2) * pxPerMm, pageHeightPx: (297 - p.top - p.bottom) * pxPerMm };
+}
+
+function receivablesAccountSection(item) {
+  const cls = String(item?.accountClass || "").trim();
+  if (cls) return cls === "customer" ? "customer" : cls === "supplier" ? "supplier" : "other";
+  return item?.isSupplier === true ? "supplier" : "customer";
+}
+
+// المبلغ للعرض فقط: الدولار $ قبل الرقم بمنزلتين كحد أقصى، والليرة بلا كسور بعد الرقم،
+// والإشارة قبل كل شيء. dir="ltr" يعزل المقطع فلا يقلب خوارزم الاتجاه ترتيبه.
+function receivablesMoney(amount, currency = "$") {
+  const value = Number(amount || 0);
+  const usd = !currency || currency === "$";
+  const abs = Math.abs(value);
+  const cents = usd && Math.round(abs * 100) % 100 !== 0;
+  const digits = new Intl.NumberFormat("en-US", { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 }).format(abs);
+  const sign = value < 0 && /[1-9]/.test(digits) ? "-" : "";
+  return usd ? `${sign}$${digits}` : `${sign}${digits} ${currency}`;
+}
+
+// المقطع كله LTR معزول («-2,000 ل.س.» و«-$1,121.50»): الإشارة أقصى اليسار ملاصقة للرقم،
+// فلا تلتصق برمز العملة العربي فتُقرأ «2,000-». رمز الليرة نفسه معزول RTL داخله.
+function receivablesMoneyHtml(amount, currency, cls = "") {
+  const text = receivablesMoney(amount, currency);
+  const usd = !currency || currency === "$";
+  const number = usd ? text : text.slice(0, text.length - String(currency).length - 1);
+  return `<span class="amt${cls ? ` ${cls}` : ""}" dir="ltr">${escapeHtml(number)}${usd ? "" : ` <span dir="rtl">${escapeHtml(currency)}</span>`}</span>`;
+}
+
+// أسطر الخلية: المدة، ثم التاريخ بخط أصغر. الحساب ذو الدورين يحمل سطراً موسوماً لكل دور.
+function receivablesActivityLines(row, extraHtml = "") {
+  const dated = row.state === "ok" || row.state === "future";
+  // الوسم بخط عريض بلا نقطتين: html2canvas (PDF الهاتف) يقلب النقطتين إلى أول السطر.
+  return `<span class="ln">${row.tagged ? `<span class="tag">${escapeHtml(row.tag)}</span> ` : ""}${escapeHtml(row.label)}</span>`
+    + (dated ? `<span class="dt" dir="ltr">${escapeHtml(String(row.value).slice(0, 10))}</span>` : "")
+    + extraHtml;
+}
+
+// قيمة آخر دفعة (en000 بعملة الأساس، الدولار دائماً) تُربط بسطر الدور الأساسي وحده،
+// وبشرط أن يكون تاريخها هو نفسه تاريخ ذلك السطر — فلا يُطبع مبلغ تحت تاريخ دفعة أخرى.
+function receivablesPaymentCellHtml(item, withActivity) {
+  const amount = customerLastPaymentAmount(item);
+  const paidOn = String(customerLastPaymentDate(item) || "").slice(0, 10);
+  const amountHtml = amount > 0 ? `<span class="pay-amt" dir="ltr">${escapeHtml(receivablesMoney(amount, "$"))}</span>` : "";
+  if (!withActivity) {
+    if (!paidOn) return `<span class="ln">لا توجد دفعات</span>`;
+    const cell = lastActivityCell(paidOn, "لا توجد دفعات", true);
+    return receivablesActivityLines({ ...cell, value: paidOn, tagged: false }, amountHtml);
+  }
+  const rows = customerLastActivity(item, true).payment;
+  return rows.map((row, index) => {
+    const matches = index === 0 && amountHtml && (row.state === "ok" || row.state === "future")
+      && String(row.value).slice(0, 10) === paidOn;
+    return receivablesActivityLines(row, matches ? amountHtml : "");
+  }).join("");
+}
+
+function receivablesInvoiceCellHtml(item, withActivity) {
+  if (!withActivity) return `<span class="ln muted">بانتظار المزامنة</span>`;
+  return customerLastActivity(item, true).invoice.map((row) => receivablesActivityLines(row)).join("");
+}
+
+const RECEIVABLES_CLASS_LABELS = { employee: "حساب موظف", asset: "حساب أصل", expense: "حساب مصروف", revenue: "حساب إيراد", cost: "حساب تكلفة", goods: "حساب بضاعة", other: "حساب آخر" };
+
+const RECEIVABLES_TABLES = {
+  customer: {
+    title: "أرصدة الزبائن", nameHead: "اسم الزبون", balanceHead: "مدين (عليه)", unit: "زبون",
+    normal: (amount) => amount > 0, normalLabel: "زبائن مدينون (عليهم)",
+    oppositeTitle: "زبائن لهم رصيد", oppositeNote: "دائن (له) — الإشارة السالبة تعني أن الرصيد لهم", oppositeTone: "cred", oppositeLabel: "زبائن لهم رصيد (دائن)"
+  },
+  supplier: {
+    title: "أرصدة الموردين", nameHead: "اسم المورد", balanceHead: "دائن (له)", unit: "مورد",
+    normal: (amount) => amount < 0, normalLabel: "موردون دائنون (لهم)",
+    oppositeTitle: "موردون عليهم رصيد", oppositeNote: "مدين (عليه) — الإشارة السالبة تعني أن الرصيد عليهم", oppositeTone: "deb", oppositeLabel: "موردون عليهم رصيد (مدين)"
+  },
+  other: {
+    title: "حسابات أخرى", nameHead: "اسم الحساب", balanceHead: "الرصيد", unit: "حساب",
+    normal: () => true, normalLabel: "حسابات أخرى"
+  }
+};
+
+// نموذج التقرير بلا DOM: الجداول بصفوفها (بيانات/عنوان قسم/إجمالي) جاهزة HTML، والأرقام
+// المحاسبية معها (`amount` بعملة الصف، مع `currency`) كي تُطابَق في الفحوص.
+function receivablesReportModel(items, mode = "print") {
+  // PDF الهاتف (html2canvas): pinArabicSpacesForCanvas يثبّت المسافات العربية فلا يلتف
+  // الاسم ويفيض فوق عمود الرصيد، وpdfArWrap (<wbr>) أسقط المسافة بين الكلمات في هذا الجدول
+  // («ابو جادفطوم»). كل كلمة كتلة inline-block بهامش بدل المسافة: يلتف السطر بين الكتل،
+  // ولا مسافة نصية يُسقطها الرسم.
+  const text = (value) => (mode === "canvas"
+    ? String(value ?? "").trim().split(/\s+/).filter(Boolean).map((word) => `<span class="w">${escapeHtml(word)}</span>`).join("")
+    : escapeHtml(value));
   const groups = receivablesReportGroups(items);
   const totals = customerBalanceTotals(groups.base);
-  const totalDebit = totals.totalDebitBalance;              // مجموع المدين (موجب)
-  const totalCredit = Math.abs(totals.totalCreditBalance);  // مجموع الدائن (نعرضه موجباً)
-  const net = totalDebit - totalCredit;                     // صافي الذمم لصالحنا
-  // كل الزبائن أصحاب رصيد (مدين موجب أو دائن سالب) — بلا قصّ. المدينون أولاً ثم الدائنون.
-  const withBalance = groups.base
-    .sort((a, b) => customerBalanceSortValue(b) - customerBalanceSortValue(a));
-  const rowCount = withBalance.length + groups.native.length;
-  // عمودا «آخر فاتورة» و«آخر دفعة» يظهران فقط حين يحمل التقرير أعمدتهما (lastActivity).
   const withActivity = customerReportHasLastActivity();
-  const activityPdf = (rows) => rows.map((r) => (r.tagged ? `${escapeHtml(r.tag)}: ` : "") + escapeHtml(r.label)
-    + (r.state === "ok" || r.state === "future" ? `<br><small class="muted">${escapeHtml(String(r.value).slice(0, 10))}</small>` : "")).join("<br>");
-  const activityCells = (it) => {
-    if (!withActivity) return "";
-    const a = customerLastActivity(it, true);
-    return `<td>${activityPdf(a.invoice)}</td><td>${activityPdf(a.payment)}</td>`;
-  };
-  const activityBlank = withActivity ? "<td></td><td></td>" : "";
-  const columnCount = withActivity ? 8 : 6;
-  // قيمة آخر دفعة تأتي من en000.Credit بعملة الأساس دائماً؛ على صف معروض بعملة
-  // أخرى تُوسم بالدولار صراحةً كي لا تُقرأ بعملة الرصيد المجاور.
-  const paymentCells = (it, usdLabel = "") => {
-    const ld = customerLastPaymentDate(it);
-    const la = customerLastPaymentAmount(it);
-    return `<td>${ld ? escapeHtml(String(ld).slice(0, 10)) : "—"}</td>`
-      + `<td>${la > 0 ? escapeHtml(formatMoney(la) + usdLabel) : "—"}</td></tr>`;
-  };
-  const baseRows = withBalance.map((it, idx) => {
-    const bal = customerBalance(it);
-    const isDebit = bal > 0;
-    return `<tr><td>${idx + 1}</td><td>${escapeHtml(it.name || "")}</td>`
-      + `<td class="deb">${isDebit ? escapeHtml(formatMoney(bal)) : "—"}</td>`
-      + `<td class="cred">${isDebit ? "—" : escapeHtml(formatMoney(Math.abs(bal)))}</td>`
-      + activityCells(it)
-      + paymentCells(it);
-  }).join("");
-  const nativeRows = groups.native.map(({ item: it, amount, currency }, idx) => {
-    const text = escapeHtml(`${formatMoney(Math.abs(amount))} ${currency}`);
-    return `<tr><td>${withBalance.length + idx + 1}</td><td>${escapeHtml(it.name || "")}</td>`
-      + `<td class="deb">${amount > 0 ? text : "—"}</td>`
-      + `<td class="cred">${amount > 0 ? "—" : text}</td>`
-      + activityCells(it)
-      + paymentCells(it, " $");
-  }).join("");
-  const nativeTotalRows = [...groups.nativeTotals].map(([currency, t]) =>
-    `<tr class="closing"><td></td><td>الإجمالي بـ${escapeHtml(currency)} (${escapeHtml(t.debitCustomers + t.creditCustomers)} زبون)</td>`
-      + `<td class="deb">${escapeHtml(formatMoney(t.debit))}</td>`
-      + `<td class="cred">${escapeHtml(formatMoney(t.credit))}</td>${activityBlank}<td></td><td></td></tr>`).join("");
+  const entries = [
+    ...groups.base.map((item) => ({ item, amount: customerBalance(item), currency: "$" })),
+    ...groups.native.map(({ item, amount, currency }) => ({ item, amount, currency }))
+  ];
+  const currencyOrder = (c) => (c === "$" ? "" : c);
+  const tables = ["customer", "supplier", "other"].map((key) => {
+    const spec = RECEIVABLES_TABLES[key];
+    const own = entries.filter((e) => receivablesAccountSection(e.item) === key);
+    if (!own.length) return null;
+    // عرض الرصيد بالنسبة لعنوان العمود: عمود «دائن (له)» للموردين يُظهر الدائن موجباً.
+    const shown = (e) => (key === "supplier" ? -e.amount : e.amount);
+    const blocks = [];
+    let seq = 0;
+    const totalsOut = [];
+    const pushPart = (list, opposite) => {
+      if (!list.length) return;
+      if (opposite) blocks.push({ kind: "sub", html: `<tr class="sub sub-${spec.oppositeTone}"><td colspan="6">${escapeHtml(spec.oppositeTitle)} (${escapeHtml(list.length)} ${escapeHtml(spec.unit)}) <small>${escapeHtml(spec.oppositeNote)}</small></td></tr>` });
+      const currencies = [...new Set(list.map((e) => e.currency))].sort((a, b) => currencyOrder(a).localeCompare(currencyOrder(b)));
+      currencies.forEach((currency) => {
+        const rows = list.filter((e) => e.currency === currency)
+          .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+        // فاصل صريح قبل حسابات كل عملة غير الدولار، فلا تُقرأ أرقامها امتداداً لعمود الدولار.
+        if (currency !== "$") blocks.push({ kind: "sub", html: `<tr class="sub sub-ccy"><td colspan="6">حسابات بـ${escapeHtml(currency)} (${escapeHtml(rows.length)} ${escapeHtml(spec.unit)}) <small>الرصيد بعملة الحساب، وقيمة آخر دفعة بالدولار</small></td></tr>` });
+        rows.forEach((e) => {
+          seq += 1;
+          const value = shown(e);
+          const tone = e.amount > 0 ? "deb" : "cred";
+          blocks.push({
+            kind: "row",
+            name: String(e.item.name || ""),
+            amount: e.amount,
+            currency,
+            html: `<tr><td class="n">${escapeHtml(seq)}</td><td class="nm">${text(e.item.name || "")}${key === "other" ? `<span class="nature">${escapeHtml(RECEIVABLES_CLASS_LABELS[e.item.accountClass] || "حساب")}</span>` : ""}</td>`
+              + `<td class="${tone}">${receivablesMoneyHtml(value, currency)}${key === "other" ? `<span class="nature">${e.amount > 0 ? "مدين (عليه)" : "دائن (له)"}</span>` : ""}</td>`
+              + `<td>${receivablesInvoiceCellHtml(e.item, withActivity)}</td>`
+              + `<td>${receivablesPaymentCellHtml(e.item, withActivity)}</td><td class="notes"></td></tr>`
+          });
+        });
+        const sum = rows.reduce((acc, e) => acc + shown(e), 0);
+        const raw = rows.reduce((acc, e) => acc + e.amount, 0);
+        const label = `الإجمالي ${currency === "$" ? "بالدولار" : `بـ${currency}`}`;
+        const detail = `${opposite ? spec.oppositeLabel : spec.normalLabel} (${rows.length} ${spec.unit})`;
+        totalsOut.push({ opposite, currency, count: rows.length, amount: raw });
+        blocks.push({
+          kind: "total",
+          html: `<tr class="closing"><td></td><td>${text(label)}</td><td class="${raw > 0 ? "deb" : "cred"}">${receivablesMoneyHtml(sum, currency)}</td><td colspan="3">${text(detail)}</td></tr>`
+        });
+      });
+    };
+    pushPart(own.filter((e) => spec.normal(e.amount)), false);
+    pushPart(own.filter((e) => !spec.normal(e.amount)), true);
+    return { key, spec, count: own.length, blocks, totals: totalsOut };
+  }).filter(Boolean);
+
+  const totalDebit = totals.totalDebitBalance;
+  const totalCredit = Math.abs(totals.totalCreditBalance);
   const nativeCards = [...groups.nativeTotals].map(([currency, t]) =>
-    `<div class="rcard"><div class="v red">${escapeHtml(formatMoney(t.debit - t.credit))} ${escapeHtml(currency)}</div><div class="l">صافي حسابات ${escapeHtml(currency)} بعملتها (مدين ${escapeHtml(t.debitCustomers)} · دائن ${escapeHtml(t.creditCustomers)})</div></div>`).join("");
-  const rows = rowCount
-    ? baseRows
-      + `<tr class="closing"><td></td><td>الإجمالي بالدولار (${escapeHtml(withBalance.length)} زبون)</td>`
-      + `<td class="deb">${escapeHtml(formatMoney(totalDebit))}</td>`
-      + `<td class="cred">${escapeHtml(formatMoney(totalCredit))}</td>${activityBlank}<td></td><td></td></tr>`
-      + nativeRows
-      + nativeTotalRows
-    : `<tr><td colspan="${columnCount}" class="muted">لا يوجد زبائن أصحاب أرصدة</td></tr>`;
+    `<div class="rcard"><div class="v red">${receivablesMoneyHtml(t.debit - t.credit, currency)}</div><div class="l">صافي حسابات ${escapeHtml(currency)} بعملتها (مدين ${escapeHtml(t.debitCustomers)} · دائن ${escapeHtml(t.creditCustomers)})</div></div>`);
+  const cards = [
+    `<div class="rcard"><div class="v red" dir="ltr">${escapeHtml(receivablesMoney(totalDebit))}</div><div class="l">إجمالي المدين بالدولار — مستحق لنا (${escapeHtml(totals.debitCustomers)} حساب)</div></div>`,
+    `<div class="rcard"><div class="v green" dir="ltr">${escapeHtml(receivablesMoney(totalCredit))}</div><div class="l">إجمالي الدائن بالدولار — لهم عندنا (${escapeHtml(totals.creditCustomers)} حساب)</div></div>`,
+    `<div class="rcard"><div class="v gold" dir="ltr">${escapeHtml(receivablesMoney(totalDebit - totalCredit))}</div><div class="l">صافي الذمم بالدولار لصالحنا</div></div>`,
+    ...nativeCards
+  ];
   const settledNote = groups.settled
-    ? `<p class="muted" style="margin:8px 0 0">${escapeHtml(groups.settled)} حساب بعملة غير الدولار مسدَّد بعملته (أقل من ${escapeHtml(RECEIVABLES_NATIVE_SETTLED_BELOW)} بعملة الحساب) فلا يُعرض ذمة؛ الباقي عليه بالدولار فرق صرف فقط.</p>`
+    ? `${escapeHtml(groups.settled)} حساب بعملة غير الدولار مسدَّد بعملته (أقل من ${escapeHtml(RECEIVABLES_NATIVE_SETTLED_BELOW)} بعملة الحساب) فلا يُعرض ذمة؛ الباقي عليه بالدولار فرق صرف فقط. `
     : "";
-  return `${REPORT_STYLE}<div class="ozk-rpt">
-    <div class="rhead"><div class="brand">OZK TOBACCO<small>تقرير الذمم الإجمالي</small></div>
-      <div class="rtitle"><h2>الذمم</h2><span>بتاريخ ${escapeHtml(todayIsoDate())}</span></div></div>
-    <div class="cards">
-      <div class="rcard"><div class="v red">${escapeHtml(formatMoney(totalDebit))}</div><div class="l">إجمالي المدين بالدولار — مستحق لنا (${escapeHtml(totals.debitCustomers)} زبون)</div></div>
-      <div class="rcard"><div class="v green">${escapeHtml(formatMoney(totalCredit))}</div><div class="l">إجمالي الدائن بالدولار — لهم عندنا (${escapeHtml(totals.creditCustomers)} زبون)</div></div>
-      <div class="rcard"><div class="v gold">${escapeHtml(formatMoney(net))}</div><div class="l">صافي الذمم بالدولار لصالحنا</div></div>
-      ${nativeCards}
-    </div>
-    <div class="sec">أرصدة الزبائن — المدين والدائن (${escapeHtml(rowCount)} زبون)</div>
-    <table>
-      <thead><tr><th>#</th><th>الزبون</th><th>مدين (عليه)</th><th>دائن (له)</th>${withActivity ? "<th>آخر فاتورة</th><th>آخر دفعة (منذ)</th>" : ""}<th>تاريخ آخر دفعة</th><th>قيمة آخر دفعة</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-    ${settledNote}
-  </div>`;
+  const footHtml = `<p class="muted recv-foot">${settledNote}قيمة آخر دفعة بالدولار دائماً. خانة «ملاحظات» فارغة عمداً للكتابة اليدوية.</p>`;
+  return {
+    tables,
+    rowCount: entries.length,
+    totals: { totalDebit, totalCredit, net: totalDebit - totalCredit, debitAccounts: totals.debitCustomers, creditAccounts: totals.creditCustomers, nativeTotals: groups.nativeTotals },
+    cardsHtml: `<div class="cards" style="--recv-cards:${cards.length}">${cards.join("")}</div>`,
+    footHtml
+  };
+}
+
+function receivablesTableHead(table, continued) {
+  const s = table.spec;
+  return `<div class="sec">${escapeHtml(s.title)} <small>(${escapeHtml(table.count)} ${escapeHtml(s.unit)})${continued ? " — تابع" : ""}</small></div>`
+    + `<table><colgroup><col style="width:4.5%"><col style="width:20%"><col style="width:14%"><col style="width:14%"><col style="width:15.5%"><col style="width:32%"></colgroup>`
+    + `<thead><tr><th>#</th><th>${escapeHtml(s.nameHead)}</th><th>${escapeHtml(s.balanceHead)}</th><th>آخر فاتورة</th><th>آخر دفعة</th><th>ملاحظات</th></tr></thead>`;
+}
+
+function receivablesPageHead(pageIndex, pageCount) {
+  return `<div class="rhead"><div style="display:flex;align-items:center;gap:8px"><img src="public/icons/ozk-logo.png" class="rlogo" alt="OZK" onerror="this.style.display='none'"><div class="brand">OZK TOBACCO<small>تقرير الذمم الإجمالي</small></div></div>
+      <div class="rtitle"><h2>الذمم</h2><span>بتاريخ ${escapeHtml(todayIsoDate())} · صفحة ${escapeHtml(pageIndex + 1)} من ${escapeHtml(pageCount)}</span></div></div>`;
+}
+
+// يقيس كل كتلة بعرض الصفحة الحقيقي. null بلا DOM (الفحوص)، فيُقدَّر بعدد الأسطر.
+function measureReceivablesBlocks(model, geometry) {
+  if (typeof document === "undefined" || !document.body) return null;
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText = `position:fixed;left:-10000px;top:0;width:${geometry.contentWidthPx}px;visibility:hidden;pointer-events:none`;
+  probe.innerHTML = `${REPORT_STYLE}${RECEIVABLES_REPORT_STYLE}<div class="ozk-rpt recv-rpt" style="padding:0"><section class="recv-page" style="padding:0">
+    ${receivablesPageHead(0, 1)}${model.cardsHtml}
+    ${model.tables.map((t, i) => `<div data-probe-table="${i}">${receivablesTableHead(t, false)}<tbody>${t.blocks.map((b) => b.html).join("")}</tbody></table></div>`).join("")}
+    ${model.footHtml}</section></div>`;
+  document.body.appendChild(probe);
+  try {
+    const outer = (el) => {
+      if (!el) return 0;
+      const st = getComputedStyle(el);
+      return el.getBoundingClientRect().height + (parseFloat(st.marginTop) || 0) + (parseFloat(st.marginBottom) || 0);
+    };
+    const tables = model.tables.map((t, i) => {
+      const wrap = probe.querySelector(`[data-probe-table="${i}"]`);
+      const rows = [...wrap.querySelectorAll("tbody > tr")].map((tr) => tr.getBoundingClientRect().height);
+      const theadPx = wrap.querySelector("thead").getBoundingClientRect().height;
+      return { titlePx: outer(wrap.querySelector(".sec")), theadPx, rows };
+    });
+    if (tables.some((t, i) => t.rows.length !== model.tables[i].blocks.length || t.rows.some((h) => !(h > 0)))) return null;
+    return { headPx: outer(probe.querySelector(".rhead")), cardsPx: outer(probe.querySelector(".cards")), footPx: outer(probe.querySelector(".recv-foot")), tables };
+  } finally {
+    probe.remove();
+  }
+}
+
+function receivablesEstimatedBlocks(model) {
+  return {
+    headPx: 50, cardsPx: 60, footPx: 20,
+    tables: model.tables.map((t) => ({ titlePx: 22, theadPx: 24, rows: t.blocks.map((b) => (b.kind === "row" ? 44 : 26)) }))
+  };
+}
+
+// تعبئة جشعة بترتيب ثابت: كل صف كاملاً في الورقة الحالية إن اتّسع، وإلا ورقة جديدة يتكرر
+// فيها رأس الجدول. عنوان قسم فرعي لا يبقى آخر ما في الورقة (يلتصق بصفه الأول)، وجدول
+// لا يبدأ في ذيل ورقة لا تتسع لعنوانه ورأسه وصفه الأول. صف أطول من ورقة كاملة يأخذ
+// ورقته وحده (لا يُقسَّم).
+function receivablesPackPages(model, measured, pageHeightPx, reserveLastPx = 0) {
+  const pages = [];
+  let page = null;
+  let used = 0;
+  const limit = (index) => pageHeightPx - measured.headPx - (index === 0 ? measured.cardsPx : 0) - RECEIVABLES_PAGE_SAFETY_PX;
+  const newPage = () => {
+    if (page) page.used = used;
+    page = { chunks: [], used: 0, dataRows: 0 };
+    pages.push(page);
+    used = 0;
+  };
+  newPage();
+  model.tables.forEach((table, ti) => {
+    const m = measured.tables[ti];
+    let chunk = null;
+    const openChunk = (continued) => {
+      chunk = { table, continued, blocks: [] };
+      page.chunks.push(chunk);
+      used += m.titlePx + m.theadPx;
+    };
+    table.blocks.forEach((block, bi) => {
+      const h = m.rows[bi];
+      // عنوان قسم فرعي يحتاج مكان صفه التالي معه.
+      let need = h;
+      for (let k = bi; table.blocks[k]?.kind === "sub" && k + 1 < table.blocks.length; k += 1) need += m.rows[k + 1];
+      const head = chunk ? 0 : m.titlePx + m.theadPx;
+      if (used + head + need > limit(pages.length - 1) && (used > 0)) {
+        newPage();
+        chunk = null;
+      }
+      if (!chunk) openChunk(bi > 0);
+      chunk.blocks.push(block);
+      if (block.kind === "row") page.dataRows += 1;
+      used += h;
+    });
+  });
+  page.used = used;
+  // استغلال كامل ارتفاع الورقة: الفراغ الباقي (أقل من صف) يُوزَّع حشوةً على صفوف الورقة،
+  // فيزيد مكان الكتابة اليدوية بدل بياض في ذيلها. الأخيرة تبقى كما هي (فيها التذييل).
+  pages.forEach((p, index) => {
+    const spare = limit(index) - p.used;
+    p.rowExtraPx = index < pages.length - 1 && p.dataRows > 0 && spare > 0
+      ? Math.min(24, Math.floor(spare / p.dataRows)) : 0;
+  });
+  // سطر التذييل على الورقة الأخيرة؛ إن لم يتّسع تُعاد التعبئة بحجزه من الأخيرة.
+  return { pages, fits: used + measured.footPx + reserveLastPx <= limit(pages.length - 1) };
+}
+
+function receivablesReportPages(model, mode) {
+  const geometry = receivablesPageGeometry(mode);
+  const measured = measureReceivablesBlocks(model, geometry) || receivablesEstimatedBlocks(model);
+  let packed = receivablesPackPages(model, measured, geometry.pageHeightPx);
+  if (!packed.fits) {
+    // حجز التذييل من كل ورقة يضمن اتّساعه حيثما انتهت التعبئة؛ يكلّف أسطراً لا ورقة.
+    packed = receivablesPackPages(model, { ...measured, headPx: measured.headPx + measured.footPx }, geometry.pageHeightPx);
+  }
+  return packed.pages;
+}
+
+function receivablesPdfMarkup(mode = "print") {
+  const model = receivablesReportModel(latestCustomerBalanceItems(), mode);
+  if (!model.tables.length) {
+    return `${REPORT_STYLE}${RECEIVABLES_REPORT_STYLE}<div class="ozk-rpt recv-rpt"><section class="recv-page">${receivablesPageHead(0, 1)}${model.cardsHtml}<p class="muted">لا يوجد زبائن أصحاب أرصدة</p>${model.footHtml}</section></div>`;
+  }
+  const pages = receivablesReportPages(model, mode);
+  const body = pages.map((page, index) => `<section class="recv-page"${page.rowExtraPx ? ` style="--recv-row-extra:${page.rowExtraPx}px"` : ""}>
+    ${receivablesPageHead(index, pages.length)}
+    ${index === 0 ? model.cardsHtml : ""}
+    ${page.chunks.map((chunk) => `${receivablesTableHead(chunk.table, chunk.continued)}<tbody>${chunk.blocks.map((b) => b.html).join("")}</tbody></table>`).join("")}
+    ${index === pages.length - 1 ? model.footHtml : ""}
+  </section>`).join("");
+  // @page بلا هوامش يحمله المستند نفسه (يتلو @page 10mm في وثيقة exportReportPdf فيغلبه)،
+  // فلا يتغيّر شيء لبقية التقارير. الهامش الآمن حشوة كل ورقة (RECEIVABLES_PRINT_PADDING_MM).
+  const pageRule = mode === "print" ? "<style>@page{size:A4 portrait;margin:0}</style>" : "";
+  return `${pageRule}${REPORT_STYLE}${RECEIVABLES_REPORT_STYLE}<div class="ozk-rpt recv-rpt">${body}</div>`;
 }
 
 async function exportReceivablesPdf() {
@@ -8313,8 +8606,10 @@ async function exportReceivablesPdf() {
     render();
     return;
   }
+  // التوزيع يقيس النص في مستند التطبيق: القياس بخط احتياطي ثم الطباعة بـCairo يغيّر الالتفاف.
+  if (typeof OZK_FONT !== "undefined") await OZK_FONT.ready();
   const exported = await exportReportPdf(
-    receivablesPdfMarkup(),
+    receivablesPdfMarkup(isHandheldDevice() ? "canvas" : "print"),
     { docType: "receivables_report", meta: { date: todayIsoDate() } }
   );
   if (exported) setNotice("success", "تم تجهيز تقرير الذمم PDF.");

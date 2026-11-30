@@ -132,6 +132,7 @@ export const CHECKS = [
   'check-push-expense-entries-dryrun-safety.mjs',
   'check-receivables-account-currency.mjs',
   'check-receivables-last-activity.mjs',
+  'check-receivables-print-layout.mjs',
   'check-replace-path-item-guid.mjs',
   'check-run-checks-shard.mjs',
   'check-sales-invoice-pdf-bidi.mjs',
