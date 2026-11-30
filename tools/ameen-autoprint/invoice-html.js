@@ -101,6 +101,9 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const { extra, net, remaining } = invoiceSummary(inv);
   const priced = linePrices === true && pricedItems(items);
+  // بلا أعمدة أسعار (الطباعة اليدوية والتلقائية): مبلغ الفاتورة في آخر خانة كما كان قبل #455،
+  // ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» (طلب المالك 2026-11-30، فاتورة 1400).
+  const qtyTotal = quantityTotalHtml(items);
 
   const rows = items.length
     ? items.map((it, i) =>
@@ -223,12 +226,12 @@ ${priced ? PRICE_CSS : ""}</head>
       <tr class="totrow">${priced
         ? `
         <td colspan="2">إجمالي الفاتورة</td>
-        <td>${quantityTotalHtml(items)}</td>
+        <td>${qtyTotal}</td>
         <td class="num"></td>
         <td class="num">${amt(inv, inv.total)}</td>`
         : `
-        <td colspan="2">إجمالي الفاتورة<span class="tot-amt">${amt(inv, inv.total)}</span></td>
-        <td>${quantityTotalHtml(items)}</td>`}
+        <td colspan="2">إجمالي الفاتورة${qtyTotal ? `<span class="tot-amt">${qtyTotal}</span>` : ""}</td>
+        <td>${amt(inv, inv.total)}</td>`}
       </tr>
       </tbody>
     </table>
