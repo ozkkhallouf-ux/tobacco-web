@@ -245,7 +245,12 @@ test("balance لا يُعدَّل على العناصر", () => {
   assert.deepEqual(items.map((i) => i.balance), fixture().map((i) => i.balance));
 });
 // نص خلية بلا وسوم (للمطابقة على المحتوى المعروض لا على تفاصيل التنسيق).
-const plain = (html) => html.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+// يُعاد النزع حتى يستقر النص ثم تُحذف أي أقواس متبقية، فلا يبقى وسم مُركَّب من بقايا النزع.
+const plain = (html) => {
+  let text = String(html);
+  for (let prev = ""; prev !== text;) { prev = text; text = text.replace(/<[^>]*>/g, ""); }
+  return text.replace(/[<>]/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+};
 const totalRow = (html, label) => {
   // صف الإجمالي: «الإجمالي بالعملة» | المبلغ | وصف القسم وعدده.
   const esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
