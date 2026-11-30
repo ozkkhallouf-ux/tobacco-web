@@ -8566,8 +8566,7 @@ function receivablesPackPages(model, measured, pageHeightPx, reserveLastPx = 0) 
       ? Math.min(24, Math.floor(spare / p.dataRows)) : 0;
   });
   // سطر التذييل على الورقة الأخيرة؛ إن لم يتّسع تُعاد التعبئة بحجزه من الأخيرة.
-  const lastUsed = used;
-  return { pages, fits: lastUsed + measured.footPx + reserveLastPx <= limit(pages.length - 1) || pages.length === 0 };
+  return { pages, fits: used + measured.footPx + reserveLastPx <= limit(pages.length - 1) };
 }
 
 function receivablesReportPages(model, mode) {
