@@ -150,7 +150,14 @@ const unisolate = (html) => html.split(BRAND_ISOLATED).join(" OZK TOBACCO");
 // 3px ⇒ 2px تعويضاً عن ارتفاعه كي تبقى الورقة الواحدة حتى 15 صنفاً، والسطر نفسه آخر
 // <tbody>. حذف هذه الثلاثة نصياً يعيد البصمات المعتمدة حرفياً، فلا نص ولا رقم ولا صف آخر تغيّر.
 const TOTAL_ROW_STYLE = "\n.ozk-inv .items-table tr.items-total td{background:#ece6d4;font-weight:900}";
-const untotal = (html) => html
+// وتوزيع الصفحات الديناميكي (2026-11-30، فاتورة 1400): قاعدة «.inv-closing كتلة واحدة» صارت
+// قاعدة كتل مستقلة، والختم مع التذييل داخل غلاف `.inv-tail`. إعادة القاعدة القديمة وحذف وسمي
+// الغلاف نصياً يعيد البصمات المعتمدة حرفياً، فلا نص ولا رقم ولا صف تغيّر.
+const PAGINATION_STYLE = ".ozk-inv .inv-closing>p,.ozk-inv .legalbox,.ozk-inv .inv-tail{page-break-inside:avoid;break-inside:avoid}";
+const untail = (html) => html
+  .replace(PAGINATION_STYLE, ".ozk-inv .inv-closing{page-break-inside:avoid;break-inside:avoid}")
+  .replace(/<div class="inv-tail">([\s\S]*?<div class="rfoot">[^\n]*)\n {4}<\/div>/, "$1");
+const untotal = (html) => untail(html)
   .replace(TOTAL_ROW_STYLE, "")
   .replace(".ozk-inv .items-table td{padding:2px 8px}", ".ozk-inv .items-table td{padding:3px 8px}")
   .replace(/<tr class="items-total">[\s\S]*?<\/tr><\/tbody>/, "</tbody>");
