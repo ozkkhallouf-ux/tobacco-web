@@ -8253,6 +8253,7 @@ const RECEIVABLES_PRINT_PADDING_MM = { top: 10, side: 9, bottom: 10 };
 
 const RECEIVABLES_REPORT_STYLE = `<style>
 .ozk-rpt.recv-rpt{color-scheme:light;background:#fff}
+.ozk-rpt.recv-rpt,.ozk-rpt.recv-rpt *{box-sizing:content-box}
 .ozk-rpt.recv-rpt .recv-page{background:#fff;break-after:page;page-break-after:always}
 .ozk-rpt.recv-rpt .recv-page:last-child{break-after:auto;page-break-after:auto}
 .ozk-rpt.recv-rpt .rhead{margin-bottom:6px;padding-bottom:5px;align-items:center}

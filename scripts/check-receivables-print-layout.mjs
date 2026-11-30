@@ -96,7 +96,9 @@ const browser = await chromium.launch();
 try {
   for (const [label, size] of SCENARIOS) {
     const page = await browser.newPage({ viewport: { width: 794, height: 1123 } });
-    await page.setContent('<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"></head><body></body></html>');
+    // صفحة القياس تحمل إعادة الضبط العامة للتطبيق (src/styles.css: border-box)، بينما وثيقة
+    // الطباعة لا تحملها؛ القياس يجب أن يطابق الطباعة رغم هذا الفرق.
+    await page.setContent('<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>*,*::before,*::after{box-sizing:border-box}</style></head><body></body></html>');
     const items = fixture(size);
     const built = await page.evaluate(({ engine, items }) => {
       const esc = (v) => String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
