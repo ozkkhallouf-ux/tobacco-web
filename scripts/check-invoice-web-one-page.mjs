@@ -7,9 +7,10 @@
 // ومن 35 إلى 38 (ورقة ثالثة بالتذييل وحده).
 //
 // الإصلاح في src/documents/invoice/ozk-invoice.js:
-//   • كتلة `.inv-closing` واحدة لا تنشطر: الأرصدة، والملاحظة، وصفة البيع، والختم،
-//     والتذييل. فلا تبدأ ورقة بالختم أو التذييل وحدهما؛ إن لم تتسع الكتلة انتقلت كاملةً
-//     ومعها الأرصدة، وهي محتوى حقيقي.
+//   • (2026-11-30، توزيع ديناميكي) كل قسم من `.inv-closing` كتلة مستقلة لا تنشطر: أسطر
+//     الأرصدة (tr)، والملاحظة، وصفة البيع، و`.inv-tail` التي تضم الختم مع التذييل. ما يتسع
+//     يبقى تحت الجدول وما لا يتسع ينتقل وحده. كانت `.inv-closing` كلها كتلة واحدة، فإن لم
+//     تتسع انتقلت كاملةً وتركت فراغاً كبيراً تحت الجدول (16 صنفاً: نحو 7 سم).
 //   • حشوة رأسية أقل في خلايا الجدولين وهامشا الختم والتذييل. أحجام الخط كما هي.
 // وفي createPortablePdfBlob (src/app.js): البياض الذي يدرجه html2pdf عمداً لدفع كتلة
 // كاملة لم يعد يُحسب «صفحة فارغة» ويُفشل التصدير.
@@ -61,10 +62,11 @@ const PRINT_DOC = grab(/const doc =\n\s+'<!doctype html>[\s\S]*?'<\/body><\/html
 if (failed) process.exit(1);
 
 // ===== حرّاس نصّيون =====
-check("ختام الفاتورة كتلة واحدة لا تنشطر",
-  invJs.includes(".ozk-inv .inv-closing{page-break-inside:avoid;break-inside:avoid}"));
-check("الأرصدة والملاحظة وصفة البيع والختم والتذييل داخل .inv-closing بهذا الترتيب",
-  /<div class="inv-closing">\s*<table>\$\{infoRows\}<\/table>\s*<p class="muted"[^\n]*\n\s*\$\{kind\.legal \? legalBox\(esc\) : ""\}\s*\$\{kind\.seal \? SEAL : ""\}\s*<div class="rfoot">[^\n]*\n\s*<\/div>/.test(invJs));
+check("ختام الفاتورة أقسام مستقلة لا ينشطر أيّ منها، والختم مع التذييل كتلة واحدة",
+  invJs.includes(".ozk-inv .inv-closing>p,.ozk-inv .legalbox,.ozk-inv .inv-tail{page-break-inside:avoid;break-inside:avoid}")
+  && !invJs.includes(".ozk-inv .inv-closing{page-break-inside:avoid"));
+check("الأرصدة والملاحظة وصفة البيع ثم الختم والتذييل داخل .inv-tail بهذا الترتيب",
+  /<div class="inv-closing">\s*<table>\$\{infoRows\}<\/table>\s*<p class="muted"[^\n]*\n\s*\$\{kind\.legal \? legalBox\(esc\) : ""\}\s*<div class="inv-tail">\$\{kind\.seal \? SEAL : ""\}\s*<div class="rfoot">[^\n]*\n\s*<\/div>\s*<\/div>/.test(invJs));
 // سطر «الإجمالي» (2026-11-28) يضيف نحو 23px؛ حشوة خلايا الأصناف 3px ⇒ 2px تعوّضها، فتبقى
 // الورقة الواحدة حتى 15 صنفاً بأطول أرصدة (قِيس بلا تعويض: 14 فقط).
 check("حشوة خلايا الأصناف الرأسية 2px (تعويض ارتفاع سطر الإجمالي)",
@@ -130,7 +132,7 @@ async function phone(n,o){
 // عمليات النص في كل ورقة. الدفق يُقرأ بطول /Length المعلن (مباشراً أو مرجعاً)، لا بتعبير
 // نمطي حتى «endstream»: بايتات الدفق المضغوط قد تحوي تلك السلسلة فيُقطع مبكراً ويُقرأ صفراً
 // (وقع على CI: ورقة كاملة قيست 0).
-function textOpsPerPage(pdf) {
+function pageStreams(pdf) {
   const s = pdf.toString("latin1");
   const objs = new Map();
   for (const m of s.matchAll(/(?:^|[\r\n])(\d+)\s+0\s+obj\b/g)) objs.set(+m[1], m.index + m[0].length);
@@ -141,20 +143,30 @@ function textOpsPerPage(pdf) {
   };
   const streamOps = (id) => {
     const start = objs.get(id);
-    if (start === undefined) return -1;
+    if (start === undefined) return null;
     const at = s.indexOf("stream", start);
     const length = lengthOf(s.slice(start, at));
-    if (!(length > 0)) return -1;
+    if (!(length > 0)) return null;
     const bodyStart = at + 6 + (s[at + 6] === "\r" ? 2 : 1);
     let d = Buffer.from(s.slice(bodyStart, bodyStart + length), "latin1");
     try { d = zlib.inflateSync(d); } catch { /* غير مضغوط */ }
-    return (d.toString("latin1").match(/\bTJ\b|\bTj\b/g) || []).length;
+    return d.toString("latin1");
   };
   return [...s.matchAll(/\/Type\s*\/Page[^s][\s\S]{0,400}?\/Contents\s+(\d+)\s+0\s+R/g)].map((m) => streamOps(+m[1]));
 }
+// علامات لونية للفحص وحده (لون فقط، بلا أثر على التخطيط): أسطر الأرصدة والختم والتذييل.
+// شفافية الختم تُلغى هنا كي يُرسم في تيار الصفحة لا في XObject منفصل.
+const MARK = { sums: "1 0 1 rg", seal: "0 1 1 rg", foot: "0 0 1 rg" };
+const MARK_CSS = "<style>.ozk-inv .inv-closing table td,.ozk-inv .inv-closing table td *{color:#ff00ff!important}"
+  + ".ozk-inv .seal,.ozk-inv .seal div{color:#00ffff!important;opacity:1!important}"
+  + ".ozk-inv .rfoot,.ozk-inv .rfoot span,.ozk-inv .rfoot bdi{color:#0000ff!important}</style>";
+function pagesOf(pdf) {
+  return pageStreams(pdf).map((c) => ({
+    ops: c === null ? -1 : (c.match(/\bTJ\b|\bTj\b/g) || []).length,
+    ...Object.fromEntries(Object.entries(MARK).map(([k, v]) => [k, c !== null && new RegExp(`(^|\\s)${v}(\\s|$)`).test(c)]))
+  }));
+}
 
-// ورقة التذييل وحده = 78 عملية نص، وكتلة الختام كاملة ≥ 290. الحد بينهما.
-const NEAR_EMPTY_OPS = 200;
 // كل فاتورة حتى هذا العدد بأطول أرصدة تتسع لورقة واحدة: على اللابتوب بتصغير الملاءمة
 // (قِيس: 15؛ كانت 12)، وعلى الهاتف بلا تصغير (html2pdf لم يتغيّر، قِيس: 12).
 const DESK_ONE_PAGE_UP_TO = 15;
@@ -176,18 +188,19 @@ try {
   const desk = async (n, o) => {
     const body = await page.evaluate(([n, o]) => window.__invoice(n, o), [n, o]);
     // eval للوثيقة المستخرجة نفسها: bodyHtml وtitle هما متغيّرا exportReportPdf.
-    const { html, fitZoom } = await page.evaluate(([bodyHtml, src]) => {
+    const { html, fitZoom } = await page.evaluate(([bodyHtml, src, markCss]) => {
       const title = "فاتورة";
       const fitZoom = invoicePrintFitZoom(bodyHtml);
-      return { html: OZK_FONT.withFaces(eval(src + "\ndoc")), fitZoom };
-    }, [body, PRINT_DOC]);
+      return { html: OZK_FONT.withFaces(eval(src + "\ndoc")).replace("</head>", markCss + "</head>"), fitZoom };
+    }, [body, PRINT_DOC, MARK_CSS]);
     await printPage.goto(base);
     await printPage.evaluate((h) => { document.open(); document.write(h); document.close(); }, html);
     await printPage.waitForLoadState("load");
     await printPage.evaluate(() => document.fonts.ready);
     const rows = await printPage.evaluate(() => document.querySelectorAll(".items-table tbody tr:not(.items-total)").length);
     const totals = await printPage.evaluate(() => document.querySelectorAll(".items-table tbody tr.items-total").length);
-    return { ops: textOpsPerPage(await printPage.pdf({ format: "A4", printBackground: true, preferCSSPageSize: true })), rows, totals, fitZoom };
+    const pages = pagesOf(await printPage.pdf({ format: "A4", printBackground: true, preferCSSPageSize: true }));
+    return { pages, ops: pages.map((p) => p.ops), rows, totals, fitZoom };
   };
 
   // 1) الفاتورة المبلَّغ عنها: 11 صنفاً، بأرصدة قصيرة وطويلة وأسماء طويلة ⇒ ورقة واحدة
@@ -207,14 +220,22 @@ try {
   check("التقارير (بلا .ozk-inv) لا يمسّها تصغير الملاءمة",
     await page.evaluate(() => invoicePrintFitZoom('<div class="ozk-rpt">' + "<p>سطر</p>".repeat(400) + "</div>") === null));
   const r45 = await desk(45, { full: true });
-  check(`اللابتوب 45 صنفاً: عدة أوراق بلا ورقة شبه فارغة وكل الأصناف مطبوعة (${r45.ops.join("/")})`,
-    r45.ops.length >= 2 && r45.ops.every((ops) => ops >= NEAR_EMPTY_OPS) && r45.rows === 45 && r45.fitZoom === null);
+  check(`اللابتوب 45 صنفاً: عدة أوراق وكل الأصناف مطبوعة والختم مع التذييل آخرها (${r45.ops.join("/")})`,
+    r45.ops.length >= 2 && r45.rows === 45 && r45.fitZoom === null && r45.pages.at(-1).seal && r45.pages.at(-1).foot);
+  // شكل بلاغ 1400 على الموقع (2026-11-30): 16 صنفاً لا تتسع لورقة ولو بتصغير 90%. كانت الخاتمة
+  // كلها تنتقل وتترك نحو 7 سم فارغة؛ الآن تبقى الأرصدة تحت الجدول ولا ينتقل إلا الختم مع التذييل.
+  const r16 = await desk(16, { full: true });
+  check(`اللابتوب 16 صنفاً: الأرصدة في الورقة الأولى تحت الجدول، والختم مع التذييل في الثانية (${JSON.stringify(r16.pages)})`,
+    r16.pages.length === 2 && r16.pages[0].sums && !r16.pages[0].seal && !r16.pages[0].foot
+    && r16.pages[1].seal && r16.pages[1].foot);
 
   // 2) مسح من 1 إلى 40 صنفاً بأطول أرصدة على مسار الطباعة الأصلية
   for (let n = 1; n <= 40; n++) {
     const r = await desk(n, { full: true });
-    const nearEmpty = r.ops.map((ops, i) => (ops < NEAR_EMPTY_OPS ? i + 1 : null)).filter(Boolean);
-    check(`اللابتوب ${n} صنفاً: ${r.ops.length} ورقة، لا ورقة شبه فارغة (${r.ops.join("/")})`, nearEmpty.length === 0);
+    // لا ورقة فارغة، والتذييل لا يُطبع وحده: الختم والتذييل في الورقة نفسها، وهي الأخيرة.
+    const bad = r.pages.map((p, i) => (p.ops <= 0 || p.seal !== p.foot || (i < r.pages.length - 1 && p.foot) ? i + 1 : null)).filter(Boolean);
+    check(`اللابتوب ${n} صنفاً: ${r.ops.length} ورقة، لا ورقة فارغة ولا تذييل منفصل عن الختم (${r.ops.join("/")})`,
+      bad.length === 0 && r.pages.at(-1).foot && r.pages.some((p) => p.sums));
     if (n <= DESK_ONE_PAGE_UP_TO) check(`اللابتوب ${n} صنفاً: ورقة واحدة`, r.ops.length === 1);
     check(`اللابتوب ${n} صنفاً: كل الأصناف مطبوعة (${r.rows}/${n})`, r.rows === n);
     check(`اللابتوب ${n} صنفاً: سطر «الإجمالي» مرة واحدة آخر الجدول (${r.totals})`, r.totals === 1);
