@@ -239,13 +239,12 @@ function closingRows(html) {
 }
 const noFont = (html) => html.replace(/<style>@font-face[^<]*<\/style>/, "<style></style>");
 // إضافة «إجمالي الكميات» (2026-11-28) هي الفرق الوحيد المعتمد عن بصمات 27311e2: قاعدة CSS
-// واحدة، وسطر «إجمالي الفاتورة» الذي صار يحمل الكمية تحت عمودها والمبلغ بجانبها. هذا
-// التحويل يعيد ذلك السطر إلى شكله القديم حرفياً (والمبلغ نفسه ينتقل كما هو)، فأي فرق آخر
-// — رقم أو صف أو نص — يُسقط البصمة.
+// واحدة، ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» في سطرها، والمبلغ باقٍ في آخر خانة
+// كما كان (2026-11-30، فاتورة 1400). هذا التحويل يحذف المجموع وحده، فأي فرق آخر — رقم أو صف
+// أو نص أو موضع المبلغ — يُسقط البصمة.
 const legacyTotalRow = (html) => html
   .replace("\n  .totrow .tot-amt { float:left; }", "")
-  .replace(/<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة<span class="tot-amt">([\s\S]*?)<\/span><\/td>\n {8}<td>[^\n]*<\/td>\n {6}<\/tr>/,
-    '<tr class="totrow">\n        <td colspan="2">إجمالي الفاتورة</td>\n        <td>$1</td>\n      </tr>');
+  .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");
 const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
 await test("تدوير ١: فاتورة بلا تدوير ⇒ ناتج main نفسه بايتاً ببايت (بصمات مرجعية من 27311e2، بلا الخط المضمَّن)", () => {
@@ -269,7 +268,7 @@ await test("تدوير ٢: تدوير وحده (3000.98 + 0.02) ⇒ سطر «ت�
   const html = buildInvoiceHtml(sumInv({ total: 3000.98, extra: 0.02 }));
   assert.deepEqual(closingRows(html).slice(0, 4), [["تدوير", "$ 0.02"], ["الصافي", "$ 3,001"], ["المدفوع", "$ 0"], ["المتبقي من هذه الفاتورة", "$ 3,001"]]);
   assert.match(html, /<div class="big"><span dir="ltr">\$ 3,000.98<\/span><\/div>/, "صندوق إجمالي الفاتورة تغيّر");
-  assert.match(html, /<td colspan="2">إجمالي الفاتورة<span class="tot-amt"><span dir="ltr">\$ 3,000.98<\/span><\/span><\/td>\s*<td>2 كرتونة \+ 1.5 علبة<\/td>/, "سطر مجموع الأسطر تغيّر");
+  assert.match(html, /<td colspan="2">إجمالي الفاتورة<span class="tot-amt">2 كرتونة \+ 1.5 علبة<\/span><\/td>\s*<td><span dir="ltr">\$ 3,000.98<\/span><\/td>/, "سطر مجموع الأسطر تغيّر");
 });
 
 // ===== إجمالي الكميات في سطر «إجمالي الفاتورة» (2026-11-28) =====
@@ -287,25 +286,25 @@ await test("إجمالي الكميات ١: مجموع الكميات الفعل
   // عشرة أسطر 0.001 = 0.01 (لا 0.009999…)، وأسطر كثيرة لا تتراكم فيها أخطاء.
   assert.deepEqual(quantityTotals(Array.from({ length: 10 }, () => ({ qty: 0.001, unit: "كف" }))), [{ qty: 0.01, unit: "كف" }]);
   const html = buildInvoiceHtml(sumInv({ items }));
-  assert.deepEqual(totRow(html)?.[1], ["", "5.875 كرتونة"], "الكمية ليست تحت عمودها");
+  assert.deepEqual(totRow(html)?.[0], ['colspan="2"', 'إجمالي الفاتورة<span class="tot-amt">5.875 كرتونة</span>'], "الكمية ليست بجانب العبارة");
 });
 
 await test("إجمالي الكميات ٢: وحدتان مختلفتان لا تُجمعان — لكل وحدة مجموعها بترتيب أول ظهور", () => {
   const items = [{ qty: 2, unit: "كرتونة" }, { qty: 107.6, unit: "كف" }, { qty: 1.5, unit: "كرتونة" }, { qty: 20.4, unit: "كف" }];
   assert.deepEqual(quantityTotals(items), [{ qty: 3.5, unit: "كرتونة" }, { qty: 128, unit: "كف" }]);
-  assert.equal(totRow(buildInvoiceHtml(sumInv({ items })))[1][1], "3.5 كرتونة + 128 كف");
+  assert.equal(totRow(buildInvoiceHtml(sumInv({ items })))[0][1], 'إجمالي الفاتورة<span class="tot-amt">3.5 كرتونة + 128 كف</span>');
 });
 
 await test("إجمالي الكميات ٣: كمية غير رقمية في أي سطر ⇒ لا مجموع (بدل مجموع ناقص)، وبلا أسطر ⇒ خانة فارغة", () => {
   for (const bad of [undefined, null, "", "abc", NaN, Infinity]) {
     assert.deepEqual(quantityTotals([{ qty: 2, unit: "كرتونة" }, { qty: bad, unit: "كرتونة" }]), [], `qty=${String(bad)}`);
   }
-  assert.equal(totRow(buildInvoiceHtml(sumInv({ items: [] })))[1][1], "");
+  assert.deepEqual(totRow(buildInvoiceHtml(sumInv({ items: [] }))), [['colspan="2"', "إجمالي الفاتورة"], ["", '<span dir="ltr">$ 100</span>']]);
 });
 
-await test("إجمالي الكميات ٤: بلا أسعار ⇒ ثلاث خانات (التسمية والمبلغ | الكمية)؛ بالأسعار ⇒ الكمية تحت عمودها وسعر الوحدة فارغ", () => {
+await test("إجمالي الكميات ٤: بلا أسعار ⇒ (التسمية والكمية | المبلغ في آخر خانة كما قبل #455)؛ بالأسعار ⇒ الكمية تحت عمودها وسعر الوحدة فارغ", () => {
   const plain = totRow(buildInvoiceHtml(sumInv({ total: 177.86 })));
-  assert.deepEqual(plain, [['colspan="2"', 'إجمالي الفاتورة<span class="tot-amt"><span dir="ltr">$ 177.86</span></span>'], ["", "2 كرتونة + 1.5 علبة"]]);
+  assert.deepEqual(plain, [['colspan="2"', 'إجمالي الفاتورة<span class="tot-amt">2 كرتونة + 1.5 علبة</span>'], ["", '<span dir="ltr">$ 177.86</span>']]);
   const priced = totRow(buildInvoiceHtml(sumInv({ total: 177.86, items: ITEMS.map((it) => ({ ...it, unitPrice: 1, lineTotal: 1 })) }), { linePrices: true }));
   assert.deepEqual(priced, [['colspan="2"', "إجمالي الفاتورة"], ["", "2 كرتونة + 1.5 علبة"], ['class="num"', ""],
     ['class="num"', '<span dir="ltr">$ 177.86</span>']]);
