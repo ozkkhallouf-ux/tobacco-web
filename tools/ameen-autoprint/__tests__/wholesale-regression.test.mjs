@@ -242,7 +242,17 @@ const noFont = (html) => html.replace(/<style>@font-face[^<]*<\/style>/, "<style
 // واحدة، ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» في سطرها، والمبلغ باقٍ في آخر خانة
 // كما كان (2026-11-30، فاتورة 1400). هذا التحويل يحذف المجموع وحده، فأي فرق آخر — رقم أو صف
 // أو نص أو موضع المبلغ — يُسقط البصمة.
+// وتوزيع الصفحات الديناميكي (2026-11-30، فاتورة 1400) يستبدل قاعدة «الخاتمة كتلة واحدة»
+// بقواعد كتل مستقلة: CSS طباعة فقط، يُعاد هنا إلى نصه القديم حرفياً قبل البصمة.
+const PAGINATION_CSS = new RegExp("  /\\* فاصل الصفحات ديناميكي[\\s\\S]*?\\.stamp-wrap \\{ break-after:avoid; \\}\n");
+const PAGINATION_CSS_27311e2 = `  /* فاصل الصفحات: سطر الجدول لا يُشطر، ورأس الجدول يتكرر في كل صفحة، والختم مع
+     التذييل كتلة واحدة مع ملخص الدفع وصفة البيع — فلا تبدأ صفحة بالختم أو
+     بالتذييل وحدهما. */
+  tr { break-inside:avoid; }
+  .closing { break-inside:avoid; }
+`;
 const legacyTotalRow = (html) => html
+  .replace(PAGINATION_CSS, () => PAGINATION_CSS_27311e2)
   .replace("\n  .totrow .tot-amt { float:left; }", "")
   .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");
 const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
