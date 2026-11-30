@@ -190,13 +190,15 @@ test("استخراج دوال تقرير الذمم", () => {
     threshold: /const RECEIVABLES_NATIVE_SETTLED_BELOW = [^;]+;/,
     receivablesNativeBalance: /function receivablesNativeBalance\(item\) \{[\s\S]*?\n\}\n/,
     receivablesReportGroups: /function receivablesReportGroups\(items\) \{[\s\S]*?\n\}\n/,
-    receivablesPdfMarkup: /function receivablesPdfMarkup\(\) \{[\s\S]*?\n\}\n/,
+    // مستند الذمم كله (التصميم A4 بجداول الفئات، 2026-11-30): من ثوابته حتى receivablesPdfMarkup.
+    receivablesReport: /const RECEIVABLES_PAGE_SAFETY_PX = [\s\S]*?\nfunction receivablesPdfMarkup\(mode = "print"\) \{[\s\S]*?\n\}\n/,
     // أعمدة آخر فاتورة/آخر دفعة (تُفحص بنفسها في check-receivables-last-activity.mjs)؛
     // هنا تُستخرج فقط كي يعمل مستند الذمم، وتقارير هذا الفحص بلا العلامة فلا تظهر.
     lastActivity: /const LAST_ACTIVITY_MARKER = [\s\S]*?\nfunction customerLastActivityHtml\(rows\) \{[\s\S]*?\n\}\n/
   });
   box = {
     REPORT_STYLE: "",
+    inventoryPageGeometry: () => ({ contentWidthPx: 713, pageHeightPx: 1049 }),
     escapeHtml: (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
     formatMoney: (v) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 }).format(Number(v || 0)),
     todayIsoDate: () => "2026-01-01",
@@ -242,25 +244,42 @@ test("balance لا يُعدَّل على العناصر", () => {
   box.receivablesReportGroups(items);
   assert.deepEqual(items.map((i) => i.balance), fixture().map((i) => i.balance));
 });
-test("مستند الذمم: إجمالي الدولار بلا حسابات الليرة، والليرة بسطر مستقل", () => {
+// نص خلية بلا وسوم (للمطابقة على المحتوى المعروض لا على تفاصيل التنسيق).
+const plain = (html) => html.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+const totalRow = (html, label) => {
+  // صف الإجمالي: «الإجمالي بالعملة» | المبلغ | وصف القسم وعدده.
+  const esc = (v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = html.match(new RegExp(`<tr class="closing"><td></td><td>[^<]*</td><td class="(deb|cred)">((?:(?!</td>)[\\s\\S])*)</td><td colspan="3">${esc(label)}</td></tr>`));
+  return m ? { tone: m[1], text: plain(m[2]) } : null;
+};
+test("مستند الذمم: إجمالي الدولار بلا حسابات الليرة، والليرة بإجماليها المستقل", () => {
   box.__items = fixture();
   const html = box.receivablesPdfMarkup();
   assert.ok(!html.includes("حساب ليري مسدَّد"), "حساب مسدَّد بعملته ظهر في التقرير");
   assert.ok(!html.includes("حساب ليري بكسر ليرة"), "حساب رصيده أقل من 1 ل.س ظهر في التقرير");
-  assert.match(html, /الإجمالي بالدولار \(3 زبون\)<\/td><td class="deb">160<\/td><td class="cred">0<\/td>/);
-  assert.match(html, /حساب ليري اتجاهه مقلوب<\/td><td class="deb">500 ل\.س\.<\/td><td class="cred">—<\/td>/);
-  // آخر دفعة بعملة الأساس: موسومة بالدولار على صف معروض بالليرة، وبلا وسم على صف دولاري.
-  assert.match(html, /حساب ليري اتجاهه مقلوب<\/td>[^\n]*?<td>2026-01-01<\/td><td>75\.47 \$<\/td><\/tr>/);
-  assert.match(html, /الإجمالي بـل\.س\. \(2 زبون\)<\/td><td class="deb">500<\/td><td class="cred">500<\/td>/);
+  assert.deepEqual({ ...totalRow(html, "زبائن مدينون (عليهم) (3 زبون)") }, { tone: "deb", text: "$160" });
+  assert.deepEqual({ ...totalRow(html, "زبائن مدينون (عليهم) (1 زبون)") }, { tone: "deb", text: "500 ل.س." });
+  // الدائن بالليرة لا يُطرح من المدين: قسم «زبائن لهم رصيد» بإجماليه الخاص.
+  assert.deepEqual({ ...totalRow(html, "زبائن لهم رصيد (دائن) (1 زبون)") }, { tone: "cred", text: "-500 ل.س." });
+  const flipped = html.match(/<td class="nm">حساب ليري اتجاهه مقلوب<\/td><td class="deb">([\s\S]*?)<\/td><td>[\s\S]*?<\/td><td>([\s\S]*?)<\/td><td class="notes"><\/td><\/tr>/);
+  assert.ok(flipped, "صف الحساب الليري مفقود");
+  assert.equal(plain(flipped[1]), "500 ل.س.");
+  // آخر دفعة بعملة الأساس دائماً: $ قبل المبلغ حتى على صف معروض بالليرة، مع تاريخها.
+  assert.match(plain(flipped[2]), /2026-01-01 ?\$75\.47$/);
   assert.match(html, /2 حساب بعملة غير الدولار مسدَّد بعملته/);
-  assert.ok(!html.includes("111.111"), "فرق الصرف ظهر رقماً في التقرير");
+  assert.ok(!html.includes("111.111") && !html.includes("111.11"), "فرق الصرف ظهر رقماً في التقرير");
+  // البطاقات: الإجماليات نفسها كما قبل التصميم الجديد.
+  const cards = [...html.matchAll(/<div class="v (red|green|gold)"[^>]*>([\s\S]*?)<\/div><div class="l">/g)].map((m) => plain(m[2]));
+  assert.deepEqual(cards.join(" | "), "$160 | $0 | $160 | 0 ل.س.");
 });
 test("تقرير قديم كلّه بلا الحقول الجديدة يُنتج الأرقام السابقة نفسها", () => {
   box.__items = [{ name: "أ", balance: 30 }, { name: "ب", balance: -12.5 }, { name: "ج", balance: 0 }];
   const html = box.receivablesPdfMarkup();
-  assert.match(html, /الإجمالي بالدولار \(2 زبون\)<\/td><td class="deb">30<\/td><td class="cred">12.5<\/td>/);
-  assert.ok(!html.includes("الإجمالي بـ"), "ظهر سطر عملة بلا حسابات بعملة أخرى");
+  assert.deepEqual({ ...totalRow(html, "زبائن مدينون (عليهم) (1 زبون)") }, { tone: "deb", text: "$30" });
+  assert.deepEqual({ ...totalRow(html, "زبائن لهم رصيد (دائن) (1 زبون)") }, { tone: "cred", text: "-$12.50" });
+  assert.ok(!html.includes("ل.س."), "ظهر سطر عملة بلا حسابات بعملة أخرى");
   assert.ok(!html.includes("مسدَّد بعملته"));
+  assert.ok(!html.includes(">ج<"), "حساب رصيده صفر ظهر في التقرير");
 });
 
 test("الحقول الجديدة لا يقرؤها في الواجهة إلا تقرير الذمم", () => {
