@@ -45,6 +45,16 @@ export function isAuthorizedRecipient(user: MaybeUser): boolean {
   return role === "owner" && isListedRecipientId(user?.id);
 }
 
+// أدوار خدمية لا تستعمل الإشعارات إطلاقاً: لا تقرأ المفتاح العام ولا تحفظ اشتراكاً ولا تطلب إرسال اختبار.
+// عامل المحاسبة (accounting_worker) حساب آلي لمزوّد المحاسبة، فلا يُنشئ أثراً في جدول الاشتراكات
+// ولا يستهلك مفاتيح VAPID. الحسابات الحالية (owner، employee، inventory_counter، بلا دور) لا تتأثر.
+export const PUSH_BLOCKED_ROLES: readonly string[] = ["accounting_worker"];
+
+export function isPushBlockedCaller(user: MaybeUser): boolean {
+  const role = String(user?.app_metadata?.role ?? "").trim().toLowerCase();
+  return PUSH_BLOCKED_ROLES.includes(role);
+}
+
 export type PushErrorKind = "expired" | "transient" | "rejected";
 
 // 404/410: الاشتراك انتهى نهائياً ⇒ يُعطَّل. 429/5xx/بلا رمز (شبكة): عابر ⇒ يُسجَّل ويُعاد بحدود.
