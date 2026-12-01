@@ -46,6 +46,7 @@ export const CHECKS = [
   'check-business-audit-item-identity.mjs',
   'check-cashier-reprint.mjs',
   'check-checks-manifest.mjs',
+  'check-claude-assistant-authorization.mjs',
   'check-codex-review-gate-logic.mjs',
   'check-collection-priority.mjs',
   'check-command-center.mjs',
