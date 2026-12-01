@@ -81,7 +81,8 @@ const SERVED = new Map([
   ["/src/ozk-font.js", { type: "text/javascript", data: readFileSync(join(root, "src/ozk-font.js")) }],
   ["/src/documents/invoice/ozk-invoice.js", { type: "text/javascript", data: Buffer.from(invJs) }],
   ["/public/vendor/html2pdf.bundle.min.js", { type: "text/javascript", data: readFileSync(join(root, "public/vendor/html2pdf.bundle.min.js")) }],
-  ["/public/icons/ozk-logo.png", { type: "image/png", data: readFileSync(join(root, "public/icons/ozk-logo.png")) }],
+  ...["ozk-logo-2026-lockup.png", "ozk-watermark-2026.png"].map((name) =>
+    [`/public/icons/${name}`, { type: "image/png", data: readFileSync(join(root, "public/icons", name)) }]),
   ...readdirSync(join(root, "public/fonts/cairo")).filter((name) => name.endsWith(".woff2"))
     .map((name) => [`/public/fonts/cairo/${name}`, { type: "font/woff2", data: readFileSync(join(root, "public/fonts/cairo", name)) }])
 ]);

@@ -32,6 +32,28 @@ function officialFont() {
   return result;
 }
 
+// شعار OZK 2026 والعلامة المائية الذهبية، مضمَّنان data URI للسبب نفسه (setContent بلا أصل).
+// ملف ناقص في نسخة منشورة جزئياً ⇒ نص فارغ، فتُطبع الفاتورة بلا شعار كما كانت — لا تتوقف الطباعة.
+// الشعار بارتفاع 46px لا يتجاوز عمود العنوان (≈47px) فلا يزيد ارتفاع الرأس، والعلامة المائية
+// position:fixed خارج التخطيط فلا تغيّر عدد الأوراق (scripts/check-brand-logo-2026.mjs).
+const BRAND_FILES = Object.freeze({
+  logo: "public/icons/ozk-logo-2026-lockup.png",
+  watermark: "public/icons/ozk-watermark-2026.png",
+});
+let brandImagesCache = null;
+function brandImages() {
+  if (brandImagesCache) return brandImagesCache;
+  const read = (rel) => {
+    try {
+      return "data:image/png;base64," + fs.readFileSync(path.join(REPO_ROOT, ...rel.split("/"))).toString("base64");
+    } catch {
+      return "";
+    }
+  };
+  brandImagesCache = { logo: read(BRAND_FILES.logo), watermark: read(BRAND_FILES.watermark) };
+  return brandImagesCache;
+}
+
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])
@@ -104,6 +126,7 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   // بلا أعمدة أسعار (الطباعة اليدوية والتلقائية): مبلغ الفاتورة في آخر خانة كما كان قبل #455،
   // ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» (طلب المالك 2026-11-30، فاتورة 1400).
   const qtyTotal = quantityTotalHtml(items);
+  const brand = brandImages();
 
   const rows = items.length
     ? items.map((it, i) =>
@@ -136,6 +159,11 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
           border-bottom:2px solid var(--gold); padding-bottom:12px;
           margin-bottom:16px; gap:10px; }
   .brand { font-weight:900; font-size:20px; }
+  .logo { height:46px; width:auto; display:block; }
+  /* العلامة المائية: ذهبية بشفافية مدمجة في الملف، في وسط كل ورقة مطبوعة (fixed يتكرر). */
+  .wm { display:none; }
+  @media print { .wm { display:block; position:fixed; left:50%; top:50%; width:58%; height:auto;
+                       transform:translate(-50%,-50%); pointer-events:none; z-index:3; } }
   .brand small { display:block; font-weight:400; font-size:11px; color:var(--muted); }
   .reg-line { text-align:center; font-size:12px; font-weight:700; color:var(--muted);
               margin-bottom:14px; }
@@ -200,6 +228,7 @@ ${priced ? PRICE_CSS : ""}</head>
   <div class="doc">
     <div class="head">
       <div style="display:flex;align-items:center;gap:10px">
+        ${brand.logo ? `<img class="logo" src="${brand.logo}" alt="OZK TOBACCO">` : ""}
         <div class="brand">OZK TOBACCO
           <small>مركز أبو زياد — لتجارة الدخان</small>
         </div>
@@ -270,6 +299,7 @@ ${priced ? PRICE_CSS : ""}</head>
     </div>
   </div>
 </div>
+${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </body>
 </html>`;
 }

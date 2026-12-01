@@ -235,10 +235,12 @@
     const shadow = String(f.get("shadow") || "") || null;
     if (!DOMAINS.some(([k]) => k === domain) || !PROVIDER_LABEL[to]) return;
     if (shadow && shadow === to) { message("الظل لا يكون نفس المصدر."); return; }
-    // موعد القطع: القاعدة ترفض الإداري بلا موعد مستقبلي (cutover_required)، فيُجمع هنا
-    // ويُرسل بتوقيت UTC. لا يُرسل لغير الإداري كي لا يُوهم بقطع لا معنى له.
+    // موعد القطع: القاعدة ترفض الانتقال إلى الإداري بلا موعد مستقبلي (cutover_required)، فيُجمع
+    // هنا ويُرسل بتوقيت UTC. لا يُرسل لغير الإداري (cutover_only_for_edari).
+    // البقاء على الإداري (تعديل الظل وحده) لا يقبل موعداً جديداً: موعد التحويل الأصلي ثابت.
+    const row = lastView && lastView.rows ? lastView.rows.find((r) => r.key === domain) : null;
     let cutoverAt = null;
-    if (to === "edari") {
+    if (to === "edari" && !(row && row.primary === "edari")) {
       const raw = String(f.get("cutover") || "");
       const at = raw ? new Date(raw) : null;
       if (!at || Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) { message("الإداري يتطلب موعد قطع مستقبلياً."); return; }

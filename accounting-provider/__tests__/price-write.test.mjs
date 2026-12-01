@@ -96,7 +96,31 @@ test("lease lost mid-write (expired, then broken): result is not trusted, batch 
   assert.equal(r.batchResult, "verified:lease_lost");
   assert.equal(lease.batches[0].status, "in_doubt");
   const next = await runPriceWrite({ modes: m, target: createMockPriceTarget("edari"), lease, rows: ROWS, mapResult: MAP, token: "run-next", apply: true });
-  assert.equal(next.status, "lease_refused:write_batch_in_doubt");
+  assert.equal(next.status, "lease_refused:write_batch_unreconciled");
+});
+
+test("a read-back mismatch blocks every new write until the owner reconciles it", async () => {
+  const m = edariTarget();
+  const lease = createMemoryLease(() => m);
+  const bad = await runPriceWrite({ modes: m, target: createMockPriceTarget("edari", [], { corrupt: (e) => e.itemId === "E-2" }), lease, rows: ROWS, mapResult: MAP, token: "run-mm-1", apply: true });
+  assert.equal(bad.status, "written_mismatch");
+  assert.equal(lease.batches[0].status, "mismatch");
+  const t = createMockPriceTarget("edari");
+  const blocked = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-mm-2", apply: true });
+  assert.equal(blocked.status, "lease_refused:write_batch_unreconciled");
+  assert.equal(t.writes.length, 0);
+  assert.equal(lease.reconcile(1, "applied"), "reconciled_applied");
+  const ok = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-mm-3", apply: true });
+  assert.equal(ok.status, "written_verified");
+});
+
+test("lease lost while the write itself failed: even a declared no-op failure is in_doubt", async () => {
+  const m = edariTarget();
+  const lease = createMemoryLease(() => m);
+  const t = createMockPriceTarget("edari", [], { onWrite: async () => { lease.tick(301000); }, fail: Object.assign(new Error("db down"), { notApplied: true }) });
+  const r = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-fl-1", apply: true });
+  assert.equal(lease.batches[0].status, "in_doubt");
+  assert.match(String(r.batchResult), /lease_lost/);
 });
 
 test("an old writer woken after its lease was broken cannot start or close a batch", async () => {
@@ -129,7 +153,7 @@ test("write succeeds but read-back fails: batch closed in_doubt before release, 
   assert.match(r.error, /read-back timeout/);
   assert.equal(lease.batches[0].status, "in_doubt");
   assert.equal(lease.current(), null, "القفل حُرِّر");
-  assert.equal((await lease.acquire("prices_write", "edari", "run-next")).reason, "write_batch_in_doubt");
+  assert.equal((await lease.acquire("prices_write", "edari", "run-next")).reason, "write_batch_unreconciled");
 });
 
 test("runner refuses an Ameen target: its plan carries Edari ids, Ameen keeps its own PowerShell path", async () => {

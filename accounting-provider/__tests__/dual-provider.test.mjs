@@ -15,6 +15,7 @@ const edariConstants = require("../config/edari.constants.json");
 
 const NOW = "2026-12-01T12:00:00Z";
 const CUT = "2026-12-05T00:00:00Z";
+const AFTER_CUT = "2026-12-06T00:00:00Z";
 const REAL_ACCESS = edariConstants.access; // كما في المستودع: غير متحقق منه
 const FAKE_READ = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: false, method: null, evidence: null } };
 const FAKE_RW = { read: FAKE_READ.read, write: { verified: true, method: "test-only", evidence: "fixture" } };
@@ -152,7 +153,7 @@ test("switch to edari is refused without a clean shadow period", () => {
 test("switch to edari allowed after 7 clean shadow days with verified official read", () => {
   const m = modesLib.validateModes(withDomains({ stock: { primary: "ameen", shadow: "edari" } }), FAKE_READ);
   const req = { domain: "stock", toPrimary: "edari", toShadow: "ameen", ...approve };
-  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 } });
+  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 }, now: AFTER_CUT });
   assert.deepEqual(r.reasons, []);
   assert.equal(r.next.domains.stock.primary, "edari");
   const blocked = sw.evaluateSwitch(m, req, { edariAccess: REAL_ACCESS, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 } });
@@ -163,7 +164,7 @@ test("emitter switch to edari rests on the invoices shadow period, not on a forb
   const offEmitters = { print_auto: { primary: "off", shadow: null }, print_manual: { primary: "off", shadow: null }, reprint: { primary: "off", shadow: null }, archive: { primary: "off", shadow: null } };
   const m = modesLib.validateModes(withDomains({ invoices: { primary: "edari", shadow: "ameen", ...approve }, ...offEmitters }), FAKE_READ);
   const req = { domain: "print_auto", toPrimary: "edari", toShadow: null, ...approve };
-  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ });
+  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, now: AFTER_CUT });
   assert.deepEqual(r.reasons, []);
   assert.equal(r.next.domains.print_auto.primary, "edari");
   const onAmeen = modesLib.validateModes(modesLib.defaultModes(), REAL_ACCESS);
@@ -185,6 +186,29 @@ test("rollback to ameen is blocked while any Edari operation is missing in Ameen
   assert.ok(older.reasons.includes("ameen_older_than_edari"));
   const full = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, rollback: { edariOpsSince: ops, foundInAmeen: new Set(["invoice:E-1", "receipt:E-2"]), ameenLastTxnAt: "2026-12-06T10:00:00Z", edariLastTxnAt: "2026-12-06T09:00:00Z" } });
   assert.equal(full.allowed, true);
+});
+
+test("final owner review: cutover not reached defers, shadow edit keeps cutover, emergency off needs no rollback but return to ameen does", () => {
+  const m = modesLib.validateModes(withDomains({ stock: { primary: "ameen", shadow: "edari" } }), FAKE_READ);
+  const early = sw.evaluateSwitch(m, { domain: "stock", toPrimary: "edari", toShadow: "ameen", ...approve },
+    { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 }, now: "2026-11-01T00:00:00Z" });
+  assert.equal(early.allowed, false);
+  assert.equal(early.deferred, true);
+  assert.deepEqual(early.reasons, ["cutover_not_reached"]);
+
+  const onEdari = modesLib.validateModes(withDomains({ receivables: { primary: "edari", shadow: null, ...approve } }), FAKE_READ);
+  const shadowOnly = sw.evaluateSwitch(onEdari, { domain: "receivables", toPrimary: "edari", toShadow: "ameen", approvedBy: "owner-test", approvedAt: NOW }, { edariAccess: FAKE_READ });
+  assert.deepEqual(shadowOnly.reasons, []);
+  assert.equal(shadowOnly.next.domains.receivables.cutoverAt, CUT, "موعد التحويل الأصلي ثابت");
+  const moved = sw.evaluateSwitch(onEdari, { domain: "receivables", toPrimary: "edari", toShadow: "ameen", cutoverAt: "2027-01-01T00:00:00Z", approvedBy: "o", approvedAt: NOW }, { edariAccess: FAKE_READ });
+  assert.ok(moved.reasons.includes("cutover_immutable"));
+
+  const off = sw.evaluateSwitch(onEdari, { domain: "receivables", toPrimary: "off", toShadow: null, approvedBy: "owner-test", approvedAt: NOW },
+    { edariAccess: FAKE_READ, inFlight: { leases: ["receivables"], unconfirmedEmissions: ["receivables"] } });
+  assert.deepEqual(off.reasons, [], "الإيقاف الطارئ لا ينتظر الجاري ولا يشترط دليل عودة");
+  assert.equal(off.next.domains.receivables.offFrom, "edari");
+  const back = sw.evaluateSwitch(off.next, { domain: "receivables", toPrimary: "ameen", toShadow: null, approvedBy: "owner-test", approvedAt: NOW }, { edariAccess: FAKE_READ });
+  assert.ok(back.reasons.includes("rollback_evidence_missing"), "العودة من إطفاء الإداري تحتاج دليل التراجع");
 });
 
 test("unexplained shadow diffs cannot be waved through; in-flight work blocks the switch", () => {

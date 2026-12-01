@@ -218,6 +218,21 @@ try {
     assert.equal(rpcs[0].args.p_to_primary, "edari");
     assert.match(String(rpcs[0].args.p_cutover_at), /^2099-01-01T\d{2}:00:00\.000Z$/);
   });
+  await test("المتصفح: مجال على الإداري أصلاً ⇒ تعديل الظل يُرسل بلا موعد قطع (الموعد الأصلي ثابت)", async () => {
+    const onEdari = { ...owner, accounting_provider_modes: ALL_AMEEN.map((m) => (m.domain === "stock" ? { ...m, primary_provider: "edari", cutover_at: "2026-12-05T00:00:00Z" } : m)) };
+    const r = await load({ panelUi: true }, onEdari, async (page) => {
+      await page.click("[data-ozk-accounting-provider]");
+      await page.selectOption("[data-switch] select[name=domain]", "stock");
+      await page.selectOption("[data-switch] select[name=to]", "edari");
+      await page.selectOption("[data-switch] select[name=shadow]", "ameen");
+      await page.fill("[data-switch] input[name=cutover]", "2099-01-01T10:00");
+      await page.click("[data-switch] button");
+      await page.waitForTimeout(300);
+    });
+    const rpcs = r.calls.filter((c) => c.kind === "rpc");
+    assert.equal(rpcs.length, 1);
+    assert.equal(rpcs[0].args.p_cutover_at, null);
+  });
   await test("المتصفح: الظل = المصدر ⇒ رفض محلي بلا أي نداء", async () => {
     const r = await load({ panelUi: true }, owner, async (page) => {
       await page.click("[data-ozk-accounting-provider]");

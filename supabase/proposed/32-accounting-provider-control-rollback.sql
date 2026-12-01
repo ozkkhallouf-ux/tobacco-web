@@ -9,17 +9,35 @@
 --   4. لا مطالبة إصدار غير مؤكدة (جارية أو غير محسومة).
 --   5. لا طلب تبديل معلّق.
 --   6. لا نشاط على هذه الجداول منذ 15 دقيقة على الأقل (دليل توقف فعلي، لا افتراض).
+--   7. لا مجال أُطفئ من الإداري دون عودة محاسبية للأمين (off_from_provider = edari).
+--
+-- التزامن: قبل أي فحص تُقفل الجداول الثلاثة عشر قفلاً حصرياً (access exclusive) حتى نهاية
+-- المعاملة، فلا تستطيع أي دالة قراءة أو كتابة بين الفحص والأرشفة والحذف. عملية جارية تمسك
+-- قفلاً ⇒ ينتظرها التراجع حتى lock_timeout ثم يفشل كاملاً بلا أثر، ويُعاد لاحقاً.
 -- ثم تُحفظ كل الجداول كما هي (JSON) في accounting_provider_archive.snapshots، وهو مخطط
 -- خاص لا يصل إليه anon ولا authenticated ولا service_role، ويبقى بعد التراجع للتدقيق.
 
 begin;
 
+set local lock_timeout = '10s';
+
 do $$ begin
   if to_regclass('public.accounting_provider_modes') is null then
     raise exception 'migration 32 is not applied';
   end if;
+  lock table public.accounting_provider_edari_access, public.accounting_provider_workers, public.accounting_provider_modes,
+    public.accounting_provider_modes_audit, public.accounting_provider_status, public.accounting_provider_switch_requests,
+    public.accounting_shadow_compare_runs, public.accounting_rollback_checks, public.accounting_write_leases,
+    public.accounting_write_batches, public.accounting_write_lease_breaks, public.accounting_emitter_ledger,
+    public.accounting_emitter_reconciliations in access exclusive mode;
+end $$;
+
+do $$ begin
   if exists (select 1 from public.accounting_provider_modes where primary_provider not in ('ameen', 'off') or shadow_provider is not null) then
     raise exception 'refusing rollback: some domain is on edari or has a shadow';
+  end if;
+  if exists (select 1 from public.accounting_provider_modes where off_from_provider = 'edari') then
+    raise exception 'refusing rollback: a domain was stopped from edari without an accounting return to ameen';
   end if;
   if exists (select 1 from public.accounting_provider_workers) then
     raise exception 'refusing rollback: workers still registered (stop and remove consumers first)';
@@ -27,7 +45,7 @@ do $$ begin
   if exists (select 1 from public.accounting_write_leases) then
     raise exception 'refusing rollback: a write lease is held';
   end if;
-  if exists (select 1 from public.accounting_write_batches where status in ('started', 'in_doubt')) then
+  if exists (select 1 from public.accounting_write_batches where status in ('started', 'in_doubt', 'mismatch')) then
     raise exception 'refusing rollback: unresolved write batch';
   end if;
   if exists (select 1 from public.accounting_emitter_ledger where confirmed_at is null) then
@@ -44,6 +62,9 @@ do $$ begin
         union all select max(checked_at) from public.accounting_rollback_checks
         union all select max(greatest(requested_at, decided_at)) from public.accounting_provider_switch_requests
         union all select max(updated_at) from public.accounting_provider_modes where updated_by_email <> ''
+        union all select max(changed_at) from public.accounting_provider_modes_audit
+        union all select max(broken_at) from public.accounting_write_lease_breaks
+        union all select max(decided_at) from public.accounting_emitter_reconciliations
       ) a) > now() - interval '15 minutes' then
     raise exception 'refusing rollback: activity within the last 15 minutes (consumers not stopped)';
   end if;
@@ -86,6 +107,7 @@ drop function if exists public.accounting_provider_record_rollback_check(text, i
 drop function if exists public.accounting_shadow_record_run(text, integer, jsonb, jsonb);
 drop function if exists public.accounting_provider_report_status(text, text, text, timestamptz, timestamptz, text, timestamptz, integer);
 drop function if exists public.accounting_provider_resolve_switch(bigint);
+drop function if exists public.accounting_provider_emergency_off(text, text);
 drop function if exists public.accounting_provider_cancel_switch(bigint);
 drop function if exists public.accounting_provider_request_switch(text, text, text, timestamptz, text);
 drop table if exists public.accounting_emitter_reconciliations;

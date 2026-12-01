@@ -157,7 +157,20 @@ const PAGINATION_STYLE = ".ozk-inv .inv-closing>p,.ozk-inv .legalbox,.ozk-inv .i
 const untail = (html) => html
   .replace(PAGINATION_STYLE, ".ozk-inv .inv-closing{page-break-inside:avoid;break-inside:avoid}")
   .replace(/<div class="inv-tail">([\s\S]*?<div class="rfoot">[^\n]*)\n {4}<\/div>/, "$1");
-const untotal = (html) => untail(html)
+// شعار OZK 2026 (2026-12-01): الشعار الأفقي بدل القديم في رأس القالب والسندات، وقاعدتا CSS
+// للعلامة المائية، ووسمها آخر الفاتورة. كل واحد يُعاد حرفياً بنصه القديم أو يُحذف، مرة واحدة
+// بالضبط في مخرج القالب الرئيسي، فأي فرق آخر — رقم أو صف أو نص — يُسقط البصمة.
+const BRAND_INV_LOGO = ['<img src="public/icons/ozk-logo-2026-lockup.png" class="rlogo" alt="OZK TOBACCO"', '<img src="public/icons/ozk-logo.png" class="rlogo" alt="OZK"'];
+const BRAND_RPT_LOGO = ['<img src="public/icons/ozk-logo-2026-lockup.png" class="rlogo" alt="OZK"', '<img src="public/icons/ozk-logo.png" class="rlogo" alt="OZK"'];
+const BRAND_WM_STYLE = "\n.ozk-inv .inv-wm{display:none}\n@media print{.ozk-inv .inv-wm{display:block;position:fixed;left:50%;top:50%;width:118mm;height:auto;transform:translate(-50%,-50%);pointer-events:none;z-index:3}}";
+const BRAND_WM_TAG = '\n    <img src="public/icons/ozk-watermark-2026.png" class="inv-wm" alt="" aria-hidden="true" onerror="this.remove()">';
+const once = (html, text) => { assert.equal(html.split(text).length - 1, 1, `شعار 2026: «${text.slice(0, 60)}» ليس مرة واحدة`); return html; };
+const unbrand = (html) => {
+  if (!html.includes('class="ozk-inv"')) return html.replace(BRAND_RPT_LOGO[0], BRAND_RPT_LOGO[1]);
+  for (const text of [BRAND_INV_LOGO[0], BRAND_WM_STYLE, BRAND_WM_TAG]) once(html, text);
+  return html.replace(BRAND_INV_LOGO[0], BRAND_INV_LOGO[1]).replace(BRAND_WM_STYLE, "").replace(BRAND_WM_TAG, "");
+};
+const untotal = (html) => untail(unbrand(html))
   .replace(TOTAL_ROW_STYLE, "")
   .replace(".ozk-inv .items-table td{padding:2px 8px}", ".ozk-inv .items-table td{padding:3px 8px}")
   .replace(/<tr class="items-total">[\s\S]*?<\/tr><\/tbody>/, "</tbody>");

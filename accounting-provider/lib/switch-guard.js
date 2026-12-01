@@ -29,7 +29,13 @@ function evaluateSwitch(modes, request, evidence) {
 
   const next = JSON.parse(JSON.stringify(modes));
   const entry = { primary: request.toPrimary, shadow: request.toShadow === undefined ? current.shadow : request.toShadow };
-  if (request.toPrimary === "edari") Object.assign(entry, { cutoverAt: request.cutoverAt, approvedBy: request.approvedBy, approvedAt: request.approvedAt });
+  // البقاء على الإداري (تعديل الظل وحده) لا يغيّر موعد التحويل الأصلي، كما في القاعدة.
+  const stayingOnEdari = request.toPrimary === "edari" && current.primary === "edari";
+  if (stayingOnEdari) {
+    Object.assign(entry, { cutoverAt: current.cutoverAt, approvedBy: current.approvedBy, approvedAt: current.approvedAt });
+    if (request.cutoverAt) reasons.push("cutover_immutable");
+  } else if (request.toPrimary === "edari") Object.assign(entry, { cutoverAt: request.cutoverAt, approvedBy: request.approvedBy, approvedAt: request.approvedAt });
+  if (request.toPrimary === "off") entry.offFrom = current.primary === "off" ? current.offFrom : current.primary;
   next.domains[request.domain] = entry;
   // تبديل الفواتير يجرّ كل مُصدِر يتبعها (غير المطفأ) في الخطوة نفسها، كما في القاعدة.
   const targets = [request.domain];
@@ -58,7 +64,9 @@ function evaluateSwitch(modes, request, evidence) {
   }
 
   let missing = [];
-  if (request.toPrimary === "ameen" && current.primary === "edari") {
+  // العودة المحاسبية إلى الأمين، من الإداري أو من إطفاء طارئ له، تحتاج دليل التراجع.
+  const fromEdari = current.primary === "edari" || (current.primary === "off" && current.offFrom === "edari");
+  if (request.toPrimary === "ameen" && fromEdari && def.kind !== "emitter") {
     const rb = evidence.rollback;
     if (!rb) reasons.push("rollback_evidence_missing");
     else {
@@ -70,8 +78,10 @@ function evaluateSwitch(modes, request, evidence) {
     }
   }
 
-  // لا تبديل أثناء كتابة أو إصدار جارٍ أو غير محسوم في أي مجال سيتغير.
-  const f = evidence.inFlight || {};
+  // لا تبديل أثناء كتابة أو إصدار جارٍ أو غير محسوم في أي مجال سيتغير، عدا إيقاف الإداري
+  // الطارئ (off): لا يُفعّل مزوّداً، فلا يُنتظر الجاري ولا يُشترط دليل عودة للأمين.
+  const emergencyOff = current.primary === "edari" && request.toPrimary === "off";
+  const f = emergencyOff ? {} : evidence.inFlight || {};
   const touches = (list) => (list || []).some((d) => targets.includes(d));
   if (touches(f.leases)) reasons.push("write_lease_active");
   if (touches(f.unresolvedBatches)) reasons.push("write_batch_unresolved");
@@ -82,6 +92,11 @@ function evaluateSwitch(modes, request, evidence) {
     validateModes(next, evidence.edariAccess);
   } catch (err) {
     reasons.push(`invalid_result:${err.code}`);
+  }
+  // الشروط مستوفاة لكن موعد التحويل لم يحن: الطلب يبقى معلّقاً بلا تغيير.
+  const nowMs = Date.parse(evidence.now || new Date().toISOString());
+  if (reasons.length === 0 && request.toPrimary === "edari" && current.primary !== "edari" && Date.parse(request.cutoverAt || "") > nowMs) {
+    return { allowed: false, deferred: true, reasons: ["cutover_not_reached"], missing, targets, next: null };
   }
   return { allowed: reasons.length === 0, reasons, missing, targets, next: reasons.length === 0 ? next : null };
 }

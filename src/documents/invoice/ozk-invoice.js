@@ -43,6 +43,8 @@ const OZK_INVOICE = (() => {
 .ozk-inv tr:nth-child(even) td{background:#faf6ec}
 .ozk-inv .deb{color:#c0271f;font-weight:700}.ozk-inv .cred{color:#16794f;font-weight:700}
 .ozk-inv .rlogo{height:46px;width:auto}
+.ozk-inv .inv-wm{display:none}
+@media print{.ozk-inv .inv-wm{display:block;position:fixed;left:50%;top:50%;width:118mm;height:auto;transform:translate(-50%,-50%);pointer-events:none;z-index:3}}
 .ozk-inv .legalbox{margin:10px 0 0;padding:7px 10px;border:1px solid #c8b890;border-radius:6px;background:#f6ead0;font-size:11.5px;font-weight:700;text-align:center}
 .ozk-inv .rfoot{margin-top:16px;border-top:1.5px solid #b8892a;padding-top:7px;font-size:10px;color:#6b5535;display:flex;justify-content:space-between}
 .ozk-inv .items-table{table-layout:fixed}
@@ -75,6 +77,12 @@ const OZK_INVOICE = (() => {
   //    يُغيَّر لونه ولا حدوده ولا دورانه ولا شفافيته ولا محاذاته ولا نصّه.
   // ==========================================================================
   const SEAL_COLOR = "#16357a";
+
+  // العلامة المائية: الشعار الكامل بلون ذهبي واحد وشفافية مدمجة في الملف نفسه (≈8.5%)،
+  // بلا أي أسود فلا هالة ولا حبر يُذكر. تظهر في الطباعة وحدها (position:fixed ⇒ تتكرر
+  // على كل ورقة في طباعة المتصفح، ولا تأخذ مكاناً في التخطيط فلا تغيّر عدد الأوراق).
+  // مسار PDF الهاتف (html2pdf) يرسمها على كل ورقة بعد التصوير: createPortablePdfBlob.
+  const WATERMARK_SRC = "public/icons/ozk-watermark-2026.png";
   const SEAL = `
     <div class="stamp-wrap"><div class="seal">
       <div class="s-name">مركز أبو زياد</div>
@@ -288,7 +296,7 @@ const OZK_INVOICE = (() => {
     return `${STYLE}<div class="ozk-inv">
     <div class="rhead">
       <div style="display:flex;align-items:center;gap:10px">
-        <img src="public/icons/ozk-logo.png" class="rlogo" alt="OZK" onerror="this.style.display='none'">
+        <img src="public/icons/ozk-logo-2026-lockup.png" class="rlogo" alt="OZK TOBACCO" onerror="this.style.display='none'">
         <div class="brand">OZK TOBACCO<small>مركز أبو زياد — لتجارة الدخان</small></div>
       </div>
       <div class="rtitle"><h2>${esc(doc.title || kind.title)}</h2><span>رقم: ${esc(doc.no || "")} · ${dateHtml}</span></div>
@@ -307,10 +315,11 @@ const OZK_INVOICE = (() => {
     <div class="rfoot"><span>صادر آليًا عن نظام${BRAND} · رقم المركز: 0994092038</span><span dir="ltr">0985000771 — 0984000662</span></div>
     </div>
     </div>
+    <img src="${WATERMARK_SRC}" class="inv-wm" alt="" aria-hidden="true" onerror="this.remove()">
   </div>`;
   }
 
-  return { STYLE, SEAL, SEAL_COLOR, KINDS, legalBox, markup, quantityTotals, COLUMN_WIDTHS, COLUMN_HEADS };
+  return { STYLE, WATERMARK_SRC, SEAL, SEAL_COLOR, KINDS, legalBox, markup, quantityTotals, COLUMN_WIDTHS, COLUMN_HEADS };
 })();
 
 if (typeof window !== "undefined") window.OZK_INVOICE = OZK_INVOICE;
