@@ -46,6 +46,11 @@ test("محوّل أسعار معطوب يُكشف: يقرأ كل شيء، أو �
   assert.equal((await priceTargetConformance(dup, fixture)).ok, false);
 });
 
+test("بلا محوّل: الحزمتان ترجعان فشلاً صريحاً لا استثناء", async () => {
+  assert.equal((await priceTargetConformance(null, fixture)).ok, false);
+  assert.equal((await invoiceReaderConformance(undefined, "edari", { expectedDocIds: [] })).ok, false);
+});
+
 test("المنفّذ يرفض هدفاً لا يطابق العقد قبل أي قفل أو كتابة", async () => {
   let acquired = false;
   const lease = { acquire: async () => { acquired = true; return { granted: true, fence: 1 }; } };

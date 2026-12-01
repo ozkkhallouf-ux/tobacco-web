@@ -28,9 +28,13 @@ function must(cond, msg) { if (!cond) throw new Error(msg); }
 //            values(itemId, level, round) → {unit1, unit2} (قيم مختلفة لكل جولة) }
 async function priceTargetConformance(target, fixture) {
   const results = [];
+  if (!target || typeof target !== "object") {
+    results.push({ name: "shape: id + readPrices + writePrices", ok: false, detail: "لا محوّل" });
+    return summarize("price-target", null, results);
+  }
   const { items, levels } = fixture;
   await check(results, "shape: id + readPrices + writePrices", async () => {
-    must(target && typeof target.id === "string" && target.id, "target.id مفقود");
+    must(typeof target.id === "string" && target.id, "target.id مفقود");
     must(typeof target.readPrices === "function", "readPrices مفقودة");
     must(typeof target.writePrices === "function", "writePrices مفقودة");
   });
@@ -68,13 +72,17 @@ async function priceTargetConformance(target, fixture) {
     const back = (await target.readPrices([items[0]])).filter((p) => key(p) === key(e));
     must(back.length === 1 && sameValue(back[0], e), "تكرار الكتابة غيّر النتيجة أو كرر السطر");
   });
-  return summarize("price-target", target && target.id, results);
+  return summarize("price-target", target.id, results);
 }
 
 // ── قراءة الفواتير: عقد read.invoices = getInvoicesChangedSince + getInvoice ────────────
 // fixture: { expectedDocIds: [...] (كل ما يجب أن يظهر من بداية المؤشر)، maxPages (حماية من حلقة) }
 async function invoiceReaderConformance(adapter, provider, fixture) {
   const results = [];
+  if (!adapter || typeof adapter !== "object") {
+    results.push({ name: "shape: getInvoicesChangedSince + getInvoice", ok: false, detail: "لا محوّل" });
+    return summarize("invoice-reader", provider, results);
+  }
   const maxPages = fixture.maxPages || 1000;
   const seen = new Map();
   await check(results, "shape: getInvoicesChangedSince + getInvoice", async () => {
@@ -86,7 +94,7 @@ async function invoiceReaderConformance(adapter, provider, fixture) {
     for (let page = 0; ; page++) {
       must(page < maxPages, "تجاوز حد الصفحات: المؤشر لا يتقدم");
       const res = await adapter.getInvoicesChangedSince(cursor);
-      must(res && Array.isArray(res.items), "الصفحة بلا items");
+      if (!res || !Array.isArray(res.items)) throw new Error("الصفحة بلا items");
       for (const raw of res.items) {
         const id = lower(raw.docId);
         must(!seen.has(id), `docId مكرر عبر الصفحات: ${id}`);
