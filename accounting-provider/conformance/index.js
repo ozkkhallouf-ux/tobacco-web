@@ -147,7 +147,7 @@ async function itemsReaderConformance(adapter, fixture) {
     must(Array.isArray(items), "الناتج ليس مصفوفة");
     const seen = new Set();
     for (const it of items) {
-      must(it !== null && typeof it === "object", "سطر صنف غير صالح");
+      if (it === null || typeof it !== "object") throw new Error("سطر صنف غير صالح");
       const id = lower(it.itemId);
       must(id, "itemId مفقود");
       must(!seen.has(id), `itemId مكرر: ${id}`);
@@ -163,8 +163,10 @@ async function itemsReaderConformance(adapter, fixture) {
     const again = await adapter.getItems();
     must(Array.isArray(again), "الناتج ليس مصفوفة");
     const a = items.map((x) => lower(x.itemId)).sort().join(",");
-    must(again.every((x) => x !== null && typeof x === "object"), "سطر صنف غير صالح");
-    const b = again.map((x) => lower(x.itemId)).sort().join(",");
+    const b = again.map((x) => {
+      if (x === null || typeof x !== "object") throw new Error("سطر صنف غير صالح");
+      return lower(x.itemId);
+    }).sort().join(",");
     must(a === b, "مجموعة الأصناف تغيّرت بين نداءين");
   });
   await check(results, "prices: بالمعرّف وحده دون حساسية للأحرف، وكل مستوى مطلوب موجود مرة واحدة", async () => {
