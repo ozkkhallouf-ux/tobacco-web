@@ -27,6 +27,8 @@ const migration = readFileSync(new URL("../supabase/proposed/32-accounting-provi
 const rollback = readFileSync(new URL("../supabase/proposed/32-accounting-provider-control-rollback.sql", import.meta.url), "utf8");
 const isolation = readFileSync(new URL("../supabase/proposed/33-accounting-worker-isolation.sql", import.meta.url), "utf8");
 const isolationRollback = readFileSync(new URL("../supabase/proposed/33-accounting-worker-isolation-rollback.sql", import.meta.url), "utf8");
+const registerWorker = readFileSync(new URL("../supabase/proposed/34-accounting-worker-register.sql", import.meta.url), "utf8");
+const registerWorkerRollback = readFileSync(new URL("../supabase/proposed/34-accounting-worker-register-rollback.sql", import.meta.url), "utf8");
 
 const results = [];
 let failed = 0;
@@ -886,6 +888,58 @@ async function runDbTests() {
       assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_worker_request_guard';"), "1");
       assert.match(sqlError(isolationRollback + "\n" + isolation) || "", /rollback ran in this same session/);
       assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_worker_request_guard';"), "0");
+    });
+
+    // ── الهجرة 34: تسجيل الحساب الوحيد بدور accounting_worker، بلا هوية مكتوبة في الملف ──
+    sql(`create table auth.users (id uuid primary key, email text, raw_app_meta_data jsonb, email_confirmed_at timestamptz,
+           banned_until timestamptz, deleted_at timestamptz, is_anonymous boolean not null default false, is_sso_user boolean not null default false);
+         insert into auth.users (id, email, raw_app_meta_data, email_confirmed_at) values
+           ('${OWNER_UID}', 'owner@test.invalid', '{"role":"owner"}', now()),
+           ('00000000-0000-0000-0000-00000000000b', 'staff@test.invalid', '{"role":"staff"}', now());`);
+    const addWorkerUser = () => sql(`insert into auth.users (id, email, raw_app_meta_data, email_confirmed_at)
+      values ('${WORKER_UID}', 'worker@test.invalid', '{"role":"Accounting_Worker"}', now());`);
+    test("الهجرة 34: ترفض بلا عزل 33 فعّال، وبلا عامل واحد سليم بالضبط، ولا تكتب شيئاً", () => {
+      addWorkerUser();
+      assert.match(sqlError(registerWorker) || "", /migration 33 \(worker isolation\) is not active/);
+      sql(isolation);
+      sql(`delete from auth.users where id = '${WORKER_UID}';`);
+      assert.match(sqlError(registerWorker) || "", /exactly one accounting_worker account, found 0/);
+      addWorkerUser();
+      sql(`insert into auth.users (id, email, raw_app_meta_data, email_confirmed_at) values ('00000000-0000-0000-0000-00000000000d', 'w2@test.invalid', '{"role":"accounting_worker"}', now());`);
+      assert.match(sqlError(registerWorker) || "", /found 2/);
+      sql("delete from auth.users where id = '00000000-0000-0000-0000-00000000000d';");
+      for (const [set, why] of [["email_confirmed_at = null", /not confirmed/], ["banned_until = now() + interval '1 day'", /banned/],
+        ["deleted_at = now()", /deleted/], ["is_anonymous = true", /regular password account/], ["is_sso_user = true", /regular password account/]]) {
+        sql(`update auth.users set ${set} where id = '${WORKER_UID}';`);
+        assert.match(sqlError(registerWorker) || "", why, set);
+        sql(`update auth.users set email_confirmed_at = now(), banned_until = null, deleted_at = null, is_anonymous = false, is_sso_user = false where id = '${WORKER_UID}';`);
+      }
+      sql(`insert into accounting_provider_workers (user_id, label, added_by) values ('${OWNER_UID}', 'x', 'manual');`);
+      assert.match(sqlError(registerWorker) || "", /a worker is already registered/);
+      sql("delete from accounting_provider_workers;");
+      assert.equal(sql("select count(*) from accounting_provider_workers;"), "0");
+      assert.equal(sql("select count(*) from supabase_migrations.schema_migrations where version = '20261201200000';"), "0");
+    });
+    test("الهجرة 34: تسجّل العامل وحده، فيصل إلى دوال عمله؛ والتراجع يعيده إلى not_a_worker", () => {
+      assert.match(asWorkerErr("select accounting_provider_report_status('stock','ameen','ok', now(), now());") || "", /not_a_worker/);
+      assert.equal(sql(registerWorker), `${WORKER_UID}|1`);
+      assert.equal(sql("select count(*) from supabase_migrations.schema_migrations where version = '20261201200000';"), "1");
+      assert.equal(sqlError(`\\o /dev/null\n${WORKER}\n\\o\nselect accounting_provider_report_status('stock','ameen','ok', now(), now());`), null, "العامل المسجّل يبلّغ");
+      assert.match(asOwnerErr("select accounting_provider_report_status('stock','ameen','ok', now(), now());") || "", /not_a_worker/, "المالك لا يصير عاملاً");
+      assert.equal(asOwner("select primary_provider from accounting_provider_modes where domain = 'stock';"), "ameen", "لا تغيير بالأوضاع");
+      assert.match(sqlError(registerWorker) || "", /already registered/);
+      assert.match(sqlError(registerWorker + "\n" + registerWorkerRollback) || "", /already registered/);
+      // التراجع: يرفض في جلسة التطبيق، وحده يلغي التسجيل والإصدار فقط.
+      sql("delete from accounting_provider_status;");
+      assert.equal(sql(registerWorkerRollback), "0");
+      assert.match(asWorkerErr("select accounting_provider_report_status('stock','ameen','ok', now(), now());") || "", /not_a_worker/);
+      assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_worker_request_guard';"), "1", "العزل باقٍ");
+      assert.equal(sql("select count(*) from auth.users;"), "3", "الحساب نفسه باقٍ");
+      assert.match(sqlError(registerWorkerRollback) || "", /migration 34 is not applied/);
+      assert.match(sqlError(registerWorker + "\n" + registerWorkerRollback) || "", /apply file ran in this same session/);
+      assert.equal(sql("select count(*) from accounting_provider_workers;"), "1", "التطبيق باقٍ");
+      assert.match(sqlError(registerWorkerRollback + "\n" + registerWorker) || "", /rollback ran in this same session/);
+      assert.equal(sql("select count(*) from accounting_provider_workers;"), "0");
     });
   } catch (error) {
     failed += 1;
