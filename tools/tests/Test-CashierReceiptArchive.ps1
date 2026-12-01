@@ -82,7 +82,7 @@ try {
     [void](Add-OzkReceiptArchiveEvent -Root $tempRoot -PrintId $printId -Stage "submitted" -InvoiceGuid $content.invoice.guid -InvoiceNumber 2992 -JobId 63 -NowUtc ([datetime]"2026-11-12T09:52:12Z"))
     Assert "المراحل: مرحلة مجهولة مرفوضة" (Throws { Add-OzkReceiptArchiveEvent -Root $tempRoot -PrintId $printId -Stage "printed" })
     Assert "المراحل: paper_confirmed بلا دليل مستقل مرفوضة" (Throws { Add-OzkReceiptArchiveEvent -Root $tempRoot -PrintId $printId -Stage "paper_confirmed" })
-    [void](Add-OzkReceiptArchiveEvent -Root $tempRoot -PrintId $printId -Stage "windows_completed" -InvoiceGuid $content.invoice.guid -InvoiceNumber 2992 -JobId 63 -Evidence "PrintService/Operational 307")
+    [void](Add-OzkReceiptArchiveEvent -Root $tempRoot -PrintId $printId -Stage "windows_completed" -InvoiceGuid $content.invoice.guid -InvoiceNumber 2992 -JobId 63 -Evidence "PrintService/Operational 307" -NowUtc ([datetime]"2026-11-12T09:52:13Z"))
     $summaries = @(Get-OzkReceiptPrintSummaries $tempRoot)
     Assert "الملخص: طباعة واحدة" ($summaries.Count -eq 1)
     Assert "الملخص: المراحل كما سُجّلت دون استنتاج ورقي" ((@($summaries[0].stages) -join ",") -eq "prepared,submitted,windows_completed")
@@ -93,8 +93,8 @@ try {
 
     # إيصال مُجهَّز لم يُسلَّم (فشل قبل إنشاء أي مهمة) لا يُعدّ مطبوعاً.
     $content2 = New-OzkReceiptArchiveContent -PrintId ([guid]::NewGuid().ToString()) -Source "manual" -Header (New-Header) -Lines $lines -Receipt $receipt
-    $saved2 = Save-OzkArchivedReceipt -Root $tempRoot -Content $content2
-    [void](Add-OzkReceiptArchiveEvent -Root $tempRoot -PrintId $saved2.PrintId -Stage "submit_failed_no_job" -InvoiceGuid $content2.invoice.guid -InvoiceNumber 2992)
+    $saved2 = Save-OzkArchivedReceipt -Root $tempRoot -Content $content2 -NowUtc ([datetime]"2026-11-12T09:53:00Z")
+    [void](Add-OzkReceiptArchiveEvent -Root $tempRoot -PrintId $saved2.PrintId -Stage "submit_failed_no_job" -InvoiceGuid $content2.invoice.guid -InvoiceNumber 2992 -NowUtc ([datetime]"2026-11-12T09:53:01Z"))
     $s2 = @(Get-OzkReceiptPrintSummaries $tempRoot) | Where-Object { $_.printId -eq $saved2.PrintId }
     Assert "الملخص: فشل قبل المهمة ⇒ لم يصل Windows" (-not (Test-OzkReceiptReachedSpooler $s2))
 
