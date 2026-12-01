@@ -1,5 +1,5 @@
 "use strict";
-// منفّذ دورة كتابة الأسعار المعتمدة على نظام محاسبي هدف (الأمين أو الإداري).
+// منفّذ دورة كتابة الأسعار المعتمدة على الإداري (الأمين له مساره القائم، انظر أدناه).
 //
 // الدورة الواحدة، بالترتيب، وأي فشل يوقفها قبل الكتابة أو يُعلَن بعدها:
 //   1. الهدف النشط لمجال prices_write = هذا الكاتب، وإلا لا شيء (idle).
@@ -24,6 +24,9 @@ const DEFAULT_MAX_BATCH = 200;
 // lease = { acquire(domain, holder, token) → {granted, reason}, assertValid(domain, holder, token), release(domain, token) }
 async function runPriceWrite({ modes, target, lease, rows, mapResult, token, apply = false, maxBatch = DEFAULT_MAX_BATCH, now = () => new Date().toISOString() }) {
   if (!target || !target.id) throw new ProviderError("BAD_TARGET", "target adapter required");
+  // المنفّذ للإداري وحده: الخطة تترجم item_guid إلى معرّف الإداري عبر identity_map. كتابة
+  // أسعار الأمين تبقى على مسارها القائم (sync-approved-prices-to-ameen.ps1) ولا تمرّ من هنا.
+  if (target.id !== "edari") throw new ProviderError("TARGET_NOT_SUPPORTED", `price write runner targets edari only, got ${target.id}`);
   const report = { target: target.id, apply, startedAt: now(), status: null, batchId: null, planned: 0, toWrite: 0, written: 0, skipped: [], audit: [], rollback: [], mismatches: [] };
 
   if (workerRole(modes, "prices_write", target.id) !== "produce") {

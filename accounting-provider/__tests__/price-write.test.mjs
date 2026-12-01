@@ -87,6 +87,13 @@ test("a second concurrent run is refused by the lease; oversized batch is refuse
   assert.equal(t.writes.length, 0);
 });
 
+test("runner refuses an Ameen target: its plan carries Edari ids, Ameen keeps its own PowerShell path", async () => {
+  const m = edariTarget();
+  const t = createMockPriceTarget("ameen");
+  await assert.rejects(runPriceWrite({ modes: m, target: t, lease: createMemoryLease(() => m), rows: ROWS, mapResult: MAP, token: "run-0001", apply: true }), { code: "TARGET_NOT_SUPPORTED" });
+  assert.equal(t.writes.length, 0);
+});
+
 test("import sheet round-trips and feeds read-back verification", async () => {
   const m = edariTarget();
   const t = createMockPriceTarget("edari");
