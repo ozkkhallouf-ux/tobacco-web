@@ -141,7 +141,7 @@ const reference = html();
 // ===== 1) الهوية البصرية للمرجع =====
 
 test("الشعار موجود بمساره المعتمد", () => {
-  assert.ok(reference.includes('src="public/icons/ozk-logo.png"'), "مسار الشعار مفقود");
+  assert.ok(reference.includes('src="public/icons/ozk-logo-2026-lockup.png"'), "مسار الشعار مفقود");
   assert.ok(reference.includes('class="rlogo"'), "صنف الشعار مفقود");
 });
 

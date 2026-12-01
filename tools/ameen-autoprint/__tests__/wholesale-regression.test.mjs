@@ -251,7 +251,14 @@ const PAGINATION_CSS_27311e2 = `  /* فاصل الصفحات: سطر الجدو�
   tr { break-inside:avoid; }
   .closing { break-inside:avoid; }
 `;
-const legacyTotalRow = (html) => html
+// شعار OZK 2026 والعلامة المائية (2026-12-01): قواعد CSS للشعار والعلامة، ووسما <img> بصورتين
+// مضمَّنتين. يُحذفان هنا حرفياً، فأي فرق آخر في الفاتورة يُسقط البصمة.
+const BRAND_CSS = new RegExp("  \\.logo \\{ height:46px; width:auto; display:block; \\}\n[\\s\\S]*?z-index:3; \\} \\}\n");
+const noBrand = (html) => html
+  .replace(BRAND_CSS, "")
+  .replace(/\n {8}<img class="logo" src="data:image\/png;base64,[^"]*" alt="OZK TOBACCO">/, "")
+  .replace(/<img class="wm" src="data:image\/png;base64,[^"]*" alt="">\n/, "");
+const legacyTotalRow = (html) => noBrand(html)
   .replace(PAGINATION_CSS, () => PAGINATION_CSS_27311e2)
   .replace("\n  .totrow .tot-amt { float:left; }", "")
   .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");

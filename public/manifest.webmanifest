@@ -9,7 +9,13 @@
   "theme_color": "#080705",
   "icons": [
     {
-      "src": "icons/ozk-ios-full-notification-icon.png",
+      "src": "icons/ozk-app-icon-2026-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/ozk-app-icon-2026-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
