@@ -204,6 +204,23 @@ async function runDbTests() {
       assert.equal(outs.filter((o) => o === "false").length, 7);
     });
 
+    // تزامن حقيقي على قفل الكتابة: 8 عمليات تبدأ معاً على قفل غائب (أول استحواذ).
+    sql("delete from accounting_write_leases where domain = 'prices_write';");
+    const leaseFile = path.join(work, "lease.sql");
+    const startAt = new Date(Date.now() + 1500).toISOString();
+    writeFileSync(leaseFile, `\\o /dev/null\n${OWNER}\nselect pg_sleep(greatest(0, extract(epoch from ('${startAt}'::timestamptz - clock_timestamp()))));\n\\o\nselect (accounting_provider_acquire_write_lease('prices_write','ameen', 'lease-race-' || pg_backend_pid()))->>'granted';`);
+    const leaseOuts = await Promise.all(Array.from({ length: 8 }, () => new Promise((resolve) => {
+      const p = spawn(bin("psql"), psqlArgs(leaseFile), { env });
+      let o = "";
+      p.stdout.on("data", (d) => { o += d; });
+      p.on("close", () => resolve(o.trim()));
+    })));
+    test("8 استحواذات متوازية على قفل غائب ⇒ كاتب واحد فقط، والقفل باسمه", () => {
+      assert.equal(leaseOuts.filter((o) => o === "true").length, 1, leaseOuts.join(","));
+      assert.equal(leaseOuts.filter((o) => o === "false").length, 7);
+      assert.equal(sql("select count(*) from accounting_write_leases where domain = 'prices_write';"), "1");
+    });
+
     test("حالة المزوّد تُحدَّث دون مسح القيم السابقة", () => {
       asOwner("select accounting_provider_report_status('stock','ameen','ok', now(), '2026-12-01T10:00:00Z');");
       asOwner("select accounting_provider_report_status('stock','ameen','error', null, null, 'timeout');");

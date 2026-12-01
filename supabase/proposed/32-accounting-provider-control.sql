@@ -315,15 +315,19 @@ begin
   if m.primary_provider <> p_holder then
     return jsonb_build_object('granted', false, 'reason', 'not_active_target');
   end if;
-  select * into l from public.accounting_write_leases where domain = p_domain for update;
-  if found and l.expires_at > now() and l.token <> p_token then
-    return jsonb_build_object('granted', false, 'reason', case when l.holder = p_holder then 'held_by_other_run' else 'held_by_other' end, 'until', l.expires_at);
-  end if;
-  insert into public.accounting_write_leases (domain, holder, token, acquired_at, expires_at)
+  -- استحواذ شرطي ذري: الإدراج الأول يحجز المفتاح الفريد، والمتزامن معه ينتظر ثم يرى صفاً
+  -- حياً لغيره فلا يستبدله (WHERE على DO UPDATE). لا يمرّ إلا قفل غائب أو منتهٍ أو بنفس الرمز.
+  insert into public.accounting_write_leases as w (domain, holder, token, acquired_at, expires_at)
   values (p_domain, p_holder, p_token, now(), now() + make_interval(secs => p_ttl_seconds))
   on conflict (domain) do update set holder = excluded.holder, token = excluded.token,
-    acquired_at = excluded.acquired_at, expires_at = excluded.expires_at;
-  return jsonb_build_object('granted', true, 'expires_at', now() + make_interval(secs => p_ttl_seconds));
+    acquired_at = excluded.acquired_at, expires_at = excluded.expires_at
+    where w.expires_at <= now() or w.token = excluded.token
+  returning w.* into l;
+  if l.token is distinct from p_token then
+    select * into l from public.accounting_write_leases where domain = p_domain;
+    return jsonb_build_object('granted', false, 'reason', case when l.holder = p_holder then 'held_by_other_run' else 'held_by_other' end, 'until', l.expires_at);
+  end if;
+  return jsonb_build_object('granted', true, 'expires_at', l.expires_at);
 end; $$;
 
 create function public.accounting_provider_release_write_lease(p_domain text, p_token text)

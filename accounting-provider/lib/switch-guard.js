@@ -30,7 +30,11 @@ function evaluateSwitch(modes, request, evidence) {
 
   if (request.toPrimary === "edari" && current.primary !== "edari") {
     const r = evidence.shadowReport;
-    if (!r || current.shadow !== "edari") reasons.push("no_shadow_period");
+    if (def.kind === "emitter") {
+      // المُصدِر لا ظل له أصلاً (EMITTER_SHADOW). دليل الظل هو فترة الفواتير التي
+      // يتبعها، وقد اجتازت شروطها حين انتقلت؛ فالمطلوب أن تكون الفواتير على الإداري فعلاً.
+      if (modes.domains.invoices.primary !== "edari") reasons.push("emitter_source_not_on_edari");
+    } else if (!r || current.shadow !== "edari") reasons.push("no_shadow_period");
     else {
       if ((r.cleanDays || 0) < MIN_CLEAN_SHADOW_DAYS && !r.acceptedBy) reasons.push("shadow_not_clean_enough");
       if ((r.unexplainedDiffs || 0) > 0 && !r.acceptedBy) reasons.push("unexplained_diffs");

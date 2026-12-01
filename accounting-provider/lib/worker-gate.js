@@ -10,7 +10,18 @@
 const { loadModes, roleFor, DEFAULT_PATH } = require("./local-modes");
 const { createEmitterLedger } = require("./emitter-ledger-client");
 
-function createWorkerGate({ providerId, domain, modesPath = DEFAULT_PATH, ledgerMode = "off", rpc = null, log = console.log, edariAccess = null, load = loadModes }) {
+// إثبات الوصول الرسمي للإداري مصدره الوحيد edari.constants.json (الحارس يمنع تغييره بلا
+// دليل). بدونه يُرفض أي ملف أوضاع يذكر الإداري كاملاً، فيعود عامل الأمين إلى produce
+// حتى لو كان مجاله مضبوطاً صراحة على off. تعذّر القراءة ⇒ null (غير متحقق) لا انهيار.
+function loadEdariAccess() {
+  try {
+    return require("../config/edari.constants.json").access || null;
+  } catch {
+    return null;
+  }
+}
+
+function createWorkerGate({ providerId, domain, modesPath = DEFAULT_PATH, ledgerMode = "off", rpc = null, log = console.log, edariAccess = loadEdariAccess(), load = loadModes }) {
   let effectiveLedgerMode = ledgerMode;
   if (ledgerMode !== "off" && typeof rpc !== "function") {
     log(`[accounting-provider] ${domain}: ledger mode ${ledgerMode} requested without an RPC client; running with ledger off`);
@@ -39,4 +50,4 @@ function createWorkerGate({ providerId, domain, modesPath = DEFAULT_PATH, ledger
   };
 }
 
-module.exports = { createWorkerGate };
+module.exports = { createWorkerGate, loadEdariAccess };

@@ -153,6 +153,20 @@ test("switch to edari allowed after 7 clean shadow days with verified official r
   assert.ok(blocked.reasons.includes("invalid_result:EDARI_READ_UNVERIFIED"));
 });
 
+test("emitter switch to edari rests on the invoices shadow period, not on a forbidden emitter shadow", () => {
+  const offEmitters = { print_auto: { primary: "off", shadow: null }, print_manual: { primary: "off", shadow: null }, reprint: { primary: "off", shadow: null }, archive: { primary: "off", shadow: null } };
+  const m = modesLib.validateModes(withDomains({ invoices: { primary: "edari", shadow: "ameen", ...approve }, ...offEmitters }), FAKE_READ);
+  const req = { domain: "print_auto", toPrimary: "edari", toShadow: null, ...approve };
+  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ });
+  assert.deepEqual(r.reasons, []);
+  assert.equal(r.next.domains.print_auto.primary, "edari");
+  const onAmeen = modesLib.validateModes(modesLib.defaultModes(), REAL_ACCESS);
+  const refused = sw.evaluateSwitch(onAmeen, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 30, unexplainedDiffs: 0 } });
+  assert.equal(refused.allowed, false);
+  assert.ok(refused.reasons.includes("emitter_source_not_on_edari"));
+  assert.ok(!refused.reasons.includes("no_shadow_period"));
+});
+
 test("rollback to ameen is blocked while any Edari operation is missing in Ameen", () => {
   const m = modesLib.validateModes(withDomains({ receivables: { primary: "edari", shadow: null, ...approve } }), FAKE_READ);
   const req = { domain: "receivables", toPrimary: "ameen", toShadow: null, approvedBy: "owner-test", approvedAt: NOW };
