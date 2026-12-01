@@ -9,6 +9,7 @@ function createMockPriceTarget(id, seed = [], opts = {}) {
     id,
     writes,
     async readPrices(itemIds) {
+      if (opts.failReadAfterWrite && writes.length) throw new Error("read-back timeout");
       const want = new Set(itemIds.map((x) => x.toLowerCase()));
       return [...store.values()].filter((p) => want.has(p.itemId.toLowerCase())).map((p) => ({ ...p }));
     },

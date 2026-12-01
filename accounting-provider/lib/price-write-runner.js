@@ -78,8 +78,18 @@ async function runPriceWrite({ modes, target, lease, rows, mapResult, token, app
       return report;
     }
     report.written = toWrite.length;
-    const after = await target.readPrices([...new Set(toWrite.map((e) => e.itemId))]);
-    const v = verifyReadBack(toWrite, after);
+    let v;
+    try {
+      const after = await target.readPrices([...new Set(toWrite.map((e) => e.itemId))]);
+      v = verifyReadBack(toWrite, after);
+    } catch (err) {
+      // كُتبت ولم يُتحقق منها: تُغلق الدفعة in_doubt قبل تحرير القفل، فلا تبقى started
+      // فيرفض التحرير ويحجب السبب الأصلي ويعطّل الدورات التالية.
+      report.batchResult = await lease.finishBatch(batchRef, token, "in_doubt");
+      report.status = "written_unverified";
+      report.error = String((err && err.message) || err);
+      return report;
+    }
     report.mismatches = v.mismatches;
     report.batchResult = await lease.finishBatch(batchRef, token, v.ok ? "verified" : "mismatch");
     if (String(report.batchResult).includes("lease_lost") || String(report.batchResult).startsWith("not_started")) {

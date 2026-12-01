@@ -112,7 +112,7 @@ async function runDbTests() {
   const OWNER_UID = "00000000-0000-0000-0000-00000000000a";
   const WORKER_UID = "00000000-0000-0000-0000-00000000000c";
   const OWNER = jwt(OWNER_UID, "owner@test.invalid", "owner");           // المالك من اللوحة: يطلب ويصالح، لا يحسم
-  const WORKER = jwt(WORKER_UID, "worker@test.invalid", "owner");        // عامل Windows: مالك ومسجّل عاملاً
+  const WORKER = jwt(WORKER_UID, "worker@test.invalid", "accounting_worker"); // عامل Windows: دور مستقل ليس مالكاً، ومسجّل
   const STAFF = jwt("00000000-0000-0000-0000-00000000000b", "staff@test.invalid", "staff");
   const as = (who) => (q) => sql(`\\o /dev/null\n${who}\n\\o\n${q}`);
   const asErr = (who) => (q) => sqlError(`\\o /dev/null\n${who}\n\\o\n${q}`);
@@ -172,6 +172,7 @@ async function runDbTests() {
       assert.match(asOwnerErr(claimSql("print_auto", "doc-x", "token-x-0001")) || "", /not_a_worker/);
       assert.match(asOwnerErr("select accounting_provider_acquire_write_lease('prices_write','ameen','token-own-01');") || "", /not_a_worker/);
       assert.match(asOwnerErr("select accounting_provider_report_status('stock','ameen','ok', now(), now());") || "", /not_a_worker/);
+      assert.match(asWorkerErr(claimSql("print_auto", "doc-x", "token-x-0002")) || "", /not_a_worker/, "دور العامل بلا تسجيل");
       asOwner(`select accounting_provider_cancel_switch(${id});`);
     });
 
@@ -195,13 +196,20 @@ async function runDbTests() {
         select accounting_provider_request_switch('stock','ameen');`) || "", /not_allowed/, "مالك بلا sub");
       assert.match(sqlError("set role authenticated; select accounting_provider_request_switch('stock','ameen');") || "", /not_allowed/, "بلا JWT");
     });
-    test("حسم التبديل: لا معامل «مسموح»، والطالب لا يحسم طلبه، وغير العامل مرفوض", () => {
+    test("حسم التبديل: لا معامل «مسموح»، والعامل والمالك دوران منفصلان، وغير العامل مرفوض", () => {
       const id = request("'archive','off'");
       assert.match(asWorkerErr(`select accounting_provider_resolve_switch(${id}, true);`) || "", /does not exist/);
-      assert.match(asStaffErr(`select accounting_provider_resolve_switch(${id});`) || "", /not_allowed/);
+      assert.match(asStaffErr(`select accounting_provider_resolve_switch(${id});`) || "", /not_a_worker/);
       asOwner(`select accounting_provider_cancel_switch(${id});`);
-      const own = asWorker("select accounting_provider_request_switch('archive','off');");
-      assert.match(resolve(own), /resolver_is_requester/);
+      // فصل الدورين: العامل لا يطلب ولا يكسر ولا يصالح ولا يقرأ الجداول؛ والمالك المسجّل في الجدول ليس عاملاً.
+      assert.match(asWorkerErr("select accounting_provider_request_switch('archive','off');") || "", /not_allowed/);
+      assert.match(asWorkerErr("select accounting_emitter_reconcile('print_auto','ameen','invoice','x','emitted','دليل طويل بما يكفي');") || "", /not_allowed/);
+      assert.match(asWorkerErr("select accounting_provider_break_write_lease('prices_write','tttttttt','دليل طويل بما يكفي للكسر هنا');") || "", /not_allowed/);
+      assert.equal(asWorker("select count(*) from accounting_provider_modes;"), "0");
+      sql(`insert into accounting_provider_workers (user_id, label, added_by) values ('${OWNER_UID}', 'owner misregistered', 'check');`);
+      assert.match(asOwnerErr(`select accounting_provider_resolve_switch(${request("'archive','off'")});`) || "", /not_a_worker/);
+      sql(`delete from accounting_provider_workers where user_id = '${OWNER_UID}';`);
+      asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
       assert.equal(mode("archive"), "ameen/-");
     });
     test("الإداري مرفوض في primary وshadow (وسيلة رسمية غير متحقق منها) ولا يتغير شيء", () => {

@@ -11,7 +11,8 @@
 -- القرار في القاعدة لا عند المستدعي (مراجعة المالك 2026-12-01):
 --   * قرار التبديل تحسبه accounting_provider_resolve_switch من أدلة مخزّنة في القاعدة
 --     (فترة الظل ونتائج المقارن، فحص التراجع، العمليات الجارية). لا تقبل «مسموح» من أحد.
---   * من يحسم الطلب «عامل» مسجّل في accounting_provider_workers، وليس من طلبه.
+--   * من يحسم الطلب «عامل» (دور accounting_worker، ليس مالكاً) مسجّل في accounting_provider_workers،
+--     وليس من طلبه. المالك وحده يكسر الأقفال ويصالح غير المحسوم، والعامل لا يفعل ذلك.
 --     الجدول فارغ بعد هذه الهجرة ولا دالة تضيف إليه: تسجيل عامل = هجرة جديدة بموافقة المالك.
 --     أي أن الهجرة وحدها لا تمنح أي حساب قدرة تشغيلية.
 --   * تبديل الفواتير يجرّ معه الطباعة والأرشفة في المعاملة نفسها، ولا تبديل أثناء كتابة
@@ -325,7 +326,12 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- الهوية: المالك، والعامل (مالك + مسجّل في accounting_provider_workers).
+-- الهوية: المالك، والعامل. فصل كامل بين الدورين:
+--   المالك  (app_metadata.role = owner)             : يطلب، يلغي، يكسر القفل، يصالح. لا يحسم.
+--   العامل  (app_metadata.role = accounting_worker
+--            + مسجّل في accounting_provider_workers): يحسم، يطالب، يقفل، يبلّغ. لا يكسر ولا يصالح.
+-- حساب العامل ليس مالكاً، فلا يرى أي بيانات مالك في بقية المنظومة (is_owner = false)،
+-- ولا يستطيع مصالحة ما علّقه هو. وحساب مالك لا يصير عاملاً ولو سُجّل في الجدول.
 -- ---------------------------------------------------------------------------
 create function public.accounting_provider_assert_owner()
 returns text language plpgsql stable security definer set search_path = '' as $$
@@ -339,12 +345,13 @@ end; $$;
 
 create function public.accounting_provider_assert_worker()
 returns text language plpgsql stable security definer set search_path = '' as $$
-declare v_email text := public.accounting_provider_assert_owner();
 begin
-  if not exists (select 1 from public.accounting_provider_workers w where w.user_id = auth.uid()) then
+  if auth.uid() is null
+     or lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) is distinct from 'accounting_worker'
+     or not exists (select 1 from public.accounting_provider_workers w where w.user_id = auth.uid()) then
     raise exception 'not_a_worker' using errcode = '42501';
   end if;
-  return v_email;
+  return lower(coalesce(auth.jwt() ->> 'email', ''));
 end; $$;
 
 -- ---------------------------------------------------------------------------

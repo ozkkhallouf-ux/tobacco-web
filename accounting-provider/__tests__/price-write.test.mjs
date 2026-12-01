@@ -120,6 +120,18 @@ test("a failed write is in_doubt unless the adapter proves nothing was applied",
   assert.equal(clean.status, "write_failed");
 });
 
+test("write succeeds but read-back fails: batch closed in_doubt before release, lease freed, cause kept", async () => {
+  const m = edariTarget();
+  const lease = createMemoryLease(() => m);
+  const t = createMockPriceTarget("edari", [], { failReadAfterWrite: true });
+  const r = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-rb", apply: true });
+  assert.equal(r.status, "written_unverified");
+  assert.match(r.error, /read-back timeout/);
+  assert.equal(lease.batches[0].status, "in_doubt");
+  assert.equal(lease.current(), null, "القفل حُرِّر");
+  assert.equal((await lease.acquire("prices_write", "edari", "run-next")).reason, "write_batch_in_doubt");
+});
+
 test("runner refuses an Ameen target: its plan carries Edari ids, Ameen keeps its own PowerShell path", async () => {
   const m = edariTarget();
   const t = createMockPriceTarget("ameen");
