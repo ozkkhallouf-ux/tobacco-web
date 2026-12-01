@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { priceTargetConformance, invoiceReaderConformance } = require("../conformance/index.js");
+const { priceTargetConformance, invoiceReaderConformance, itemsReaderConformance } = require("../conformance/index.js");
 const { createMockPriceTarget } = require("./helpers/mock-target.js");
 const { WRITE_DOMAINS } = require("../lib/contract.js");
 const { runPriceWrite } = require("../lib/price-write-runner.js");
@@ -99,4 +99,41 @@ test("محوّل فواتير معطوب يُكشف: مؤشر لا يتقدم، 
   assert.equal((await invoiceReaderConformance(mockInvoiceAdapter(7, 3, { stuck: true }), "edari", { expectedDocIds, maxPages: 10 })).ok, false);
   assert.equal((await invoiceReaderConformance(mockInvoiceAdapter(7, 3, { overlap: true }), "edari", { expectedDocIds })).ok, false);
   assert.equal((await invoiceReaderConformance(mockInvoiceAdapter(7, 3, { drift: true }), "edari", { expectedDocIds })).ok, false);
+});
+
+// ── المواد والأسعار (قراءة) ───────────────────────────────────────────────────────────────
+function mockItemsAdapter(opts = {}) {
+  const items = [{ itemId: E1, name: "صنف أ", unit2Factor: 10 }, { itemId: E2, name: "صنف ب", unit2Factor: 50 }];
+  let calls = 0;
+  return {
+    async getItems() {
+      calls++;
+      if (opts.dupItem) return [...items, { ...items[0], itemId: E1.toLowerCase() }];
+      if (opts.badFactor) return [{ ...items[0], unit2Factor: 0 }, items[1]];
+      if (opts.unstable && calls > 1) return items.slice(0, 1);
+      return items;
+    },
+    async getPrices(ids) {
+      const want = new Set(ids.map((x) => String(x).toLowerCase()));
+      const rows = opts.leaky ? seed() : seed().filter((p) => want.has(p.itemId.toLowerCase()));
+      if (opts.missingLevel) return rows.filter((p) => !(p.itemId === E2 && p.level === "retail"));
+      return rows;
+    },
+  };
+}
+const itemsFixture = { expectedItemIds: [E1], levels: ["wholesale", "retail"] };
+
+test("محوّل مواد وأسعار وهمي يجتاز حزمة القراءة", async () => {
+  const r = await itemsReaderConformance(mockItemsAdapter(), itemsFixture);
+  assert.equal(r.ok, true, JSON.stringify(r.results.filter((x) => !x.ok)));
+  assert.equal(r.passed, r.total);
+});
+
+test("محوّل مواد وأسعار معطوب يُكشف: تكرار، عامل صفري، مجموعة متقلبة، قراءة زائدة، مستوى ناقص", async () => {
+  for (const opts of [{ dupItem: true }, { badFactor: true }, { unstable: true }, { leaky: true }]) {
+    assert.equal((await itemsReaderConformance(mockItemsAdapter(opts), itemsFixture)).ok, false, JSON.stringify(opts));
+  }
+  const r = await itemsReaderConformance(mockItemsAdapter({ missingLevel: true }), { expectedItemIds: [E1, E2], levels: ["wholesale", "retail"] });
+  assert.equal(r.ok, false);
+  assert.equal(await itemsReaderConformance(null, itemsFixture).then((x) => x.ok), false);
 });

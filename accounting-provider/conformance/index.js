@@ -127,8 +127,68 @@ async function invoiceReaderConformance(adapter, provider, fixture) {
   return summarize("invoice-reader", provider, results);
 }
 
+// ── قراءة المواد والأسعار: عقد read.items + read.prices = getItems + getPrices ────────────
+// أول مجال يُشغَّل في الظل (قراءة فقط). fixture: { expectedItemIds: [...] (موجودة في المصدر)،
+// levels: ["wholesale", "retail"] (مستويات يجب أن يحملها كل صنف مطلوب) }
+async function itemsReaderConformance(adapter, fixture) {
+  const results = [];
+  if (!adapter || typeof adapter !== "object") {
+    results.push({ name: "shape: getItems + getPrices", ok: false, detail: "لا محوّل" });
+    return summarize("items-reader", null, results);
+  }
+  const expected = fixture.expectedItemIds.map(lower);
+  let items = [];
+  await check(results, "shape: getItems + getPrices", async () => {
+    must(typeof adapter.getItems === "function", "getItems مفقودة");
+    must(typeof adapter.getPrices === "function", "getPrices مفقودة");
+  });
+  await check(results, "items: معرّف فريد لكل صنف، واسم، وعامل تحويل موجب", async () => {
+    items = await adapter.getItems();
+    must(Array.isArray(items), "الناتج ليس مصفوفة");
+    const seen = new Set();
+    for (const it of items) {
+      const id = lower(it && it.itemId);
+      must(id, "itemId مفقود");
+      must(!seen.has(id), `itemId مكرر: ${id}`);
+      seen.add(id);
+      must(typeof it.name === "string" && it.name.trim(), `${id}: الاسم مفقود`);
+      must(Number.isFinite(Number(it.unit2Factor)) && Number(it.unit2Factor) > 0, `${id}: unit2Factor غير صالح`);
+    }
+    const missing = expected.filter((id) => !seen.has(id));
+    must(missing.length === 0, `مفقود: ${missing.join(",")}`);
+    return `${items.length} صنف`;
+  });
+  await check(results, "items: نداءان متتاليان يعيدان المجموعة نفسها", async () => {
+    const again = await adapter.getItems();
+    must(Array.isArray(again), "الناتج ليس مصفوفة");
+    const a = items.map((x) => lower(x.itemId)).sort().join(",");
+    const b = again.map((x) => lower(x && x.itemId)).sort().join(",");
+    must(a === b, "مجموعة الأصناف تغيّرت بين نداءين");
+  });
+  await check(results, "prices: بالمعرّف وحده دون حساسية للأحرف، وكل مستوى مطلوب موجود مرة واحدة", async () => {
+    const got = await adapter.getPrices(fixture.expectedItemIds.map((id) => String(id).toUpperCase()));
+    must(Array.isArray(got), "الناتج ليس مصفوفة");
+    const want = new Set(expected);
+    const keys = new Set();
+    for (const p of got) {
+      must(want.has(lower(p.itemId)), `أعاد صنفاً غير مطلوب: ${lower(p.itemId)}`);
+      must(typeof p.level === "string" && p.level, "level مفقود");
+      must(Number.isFinite(Number(p.unit1)) && Number.isFinite(Number(p.unit2)), `${key(p)}: unit1/unit2 ليست أرقاماً`);
+      must(!keys.has(key(p)), `سطر مكرر: ${key(p)}`);
+      keys.add(key(p));
+    }
+    for (const id of expected) for (const level of fixture.levels) must(keys.has(`${id}|${level}`), `${id}|${level} مفقود`);
+    return `${got.length} سطر`;
+  });
+  await check(results, "prices: صنف غير موجود ⇒ مصفوفة فارغة لا خطأ", async () => {
+    const got = await adapter.getPrices(["00000000-0000-4000-8000-00000000c0de"]);
+    must(Array.isArray(got) && got.length === 0, "لم يُعِد مصفوفة فارغة");
+  });
+  return summarize("items-reader", null, results);
+}
+
 function summarize(suite, id, results) {
   return { suite, id, ok: results.every((r) => r.ok), passed: results.filter((r) => r.ok).length, total: results.length, results };
 }
 
-module.exports = { priceTargetConformance, invoiceReaderConformance };
+module.exports = { priceTargetConformance, invoiceReaderConformance, itemsReaderConformance };
