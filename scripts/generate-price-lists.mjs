@@ -427,7 +427,7 @@ usdItems = mergeNamedGroups(consolidateGeneral(usdItems, "usd"), "usd");
 sypItems = mergeNamedGroups(consolidateGeneral(sypItems, "syp"), "syp");
 
 // ── شعار ─────────────────────────────────────────────────────────────────────
-const logoB64 = readFileSync(resolve(root, "public/icons/ozk-logo.png")).toString("base64");
+const logoB64 = readFileSync(resolve(root, "public/icons/ozk-logo-2026-lockup.png")).toString("base64");
 const logoSrc = `data:image/png;base64,${logoB64}`;
 
 const buildGroups = (list) => {

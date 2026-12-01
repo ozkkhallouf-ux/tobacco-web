@@ -404,7 +404,7 @@ for (const sc of [
     });
     const groups = [mk("ماستر", 12), mk("غلواز", 12), mk("اوسكار", 10), mk("اليغانس", 10)];
     const renderOptions = {
-      logoSrc: `${location.origin}/public/icons/ozk-logo.png`,
+      logoSrc: `${location.origin}/public/icons/ozk-logo-2026-lockup.png`,
       issueDate: T.formatArabicIssueDate(new Date()),
       badgeClass: "badge-syp", badgeLabelHtml: "ليرة — مفرق — صرف 14,050",
       unitLabel: "سعر المفرق للوحدة", theme: "dark"

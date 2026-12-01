@@ -3939,7 +3939,7 @@ function balanceLastPricePdfPage(page) {
 }
 
 function pricePdfPage(page, index, totalPages, pdfTitle = "قائمة أسعار OZK TOBACCO") {
-  const logoSrc = `${window.location.origin}/public/icons/ozk-logo.png`;
+  const logoSrc = `${window.location.origin}/public/icons/ozk-logo-2026-lockup.png`;
   return `
     <section class="price-pdf-page">
       ${index === 0 ? `
@@ -4227,7 +4227,7 @@ function bulletinRenderPlan(dataset) {
   const templateGroups = bulletinTemplateGroups(dataset);
   const syriaFlag = '<span class="new-syria-flag" role="img" aria-label="علم سوريا الجديد"><span class="green"></span><span class="white">★★★</span><span class="black"></span></span>';
   const renderOptions = {
-    logoSrc: `${window.location.origin}/public/icons/ozk-logo.png`,
+    logoSrc: `${window.location.origin}/public/icons/ozk-logo-2026-lockup.png`,
     issueDate: template.formatArabicIssueDate(new Date()),
     badgeClass: useSyria ? "badge-syp" : "badge-usd",
     // سعر الصرف في الشارة يُقرأ من الـdataset نفسه الذي حُسبت منه أسعار الأصناف،

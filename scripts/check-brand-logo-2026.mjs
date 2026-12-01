@@ -7,8 +7,9 @@
 //      ذهبية خفيفة بلا أي أسود (لا هالة سوداء ولا حبر).
 //   2) رأس فاتورة الجملة لم يرتفع، وعدد أوراق قالب Windows (طباعة تلقائية/يدوية/أرشفة
 //      Drive) مطابق حرفياً لنفس الفاتورة بلا شعار ولا علامة مائية، لكل الأحجام.
-//   3) الشعار القديم ozk-logo.png باقٍ: تستعمله نشرات الأسعار والإيصالات والإشعارات
-//      التي لم يشملها هذا التغيير.
+//   3) نشرات الأسعار (الموقع والنسخ الثابتة للزبائن) وreceipt.html (مستند A4، لا علاقة له
+//      بالكاشير الحراري) على الشعار الجديد. الملف القديم ozk-logo.png باقٍ فقط لأن روابط
+//      خارجية قديمة قد تشير إليه؛ لا تستعمله أي واجهة نشطة.
 // ============================================================================
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -74,6 +75,20 @@ await check("أيقونات PWA والمتصفح بأسماء 2026، والكا�
     assert.ok(sw.includes(`"public/icons/${name}"`), name);
   }
 });
+await check("نشرات الأسعار وreceipt.html على الشعار الجديد، ولا أثر للشعار القديم في الواجهات النشطة", () => {
+  assert.equal((appJs.match(/\/public\/icons\/ozk-logo-2026-lockup\.png`/g) || []).length, 2, "logoSrc النشرتين");
+  assert.ok(read("scripts/generate-price-lists.mjs").includes('readFileSync(resolve(root, "public/icons/ozk-logo-2026-lockup.png"))'));
+  assert.ok(read("receipt.html").includes('src="public/icons/ozk-logo-2026-lockup.png" class="logo"'));
+  const oldB64 = readFileSync(path.join(root, "public/icons/ozk-logo.png")).toString("base64").slice(0, 400);
+  for (const rel of ["src/app.js", "src/documents/invoice/ozk-invoice.js", "src/price-list-template.js", "index.html", "receipt.html",
+    "public/downloads/index.html", "public/downloads/price-list-usd.html", "public/downloads/price-list-syp-14050.html",
+    "public/downloads/price-list-wazari-usd.html", "public/downloads/price-list-wazari-syp-14050.html",
+    "scripts/generate-price-lists.mjs", "tools/ameen-autoprint/invoice-html.js"]) {
+    const text = read(rel);
+    assert.ok(!text.includes("icons/ozk-logo.png"), `${rel}: مسار الشعار القديم`);
+    assert.ok(!text.includes(oldB64), `${rel}: الشعار القديم مضمَّناً base64`);
+  }
+});
 await check("أيقونة إشعارات Push لم تُمسّ (منظومة الإشعارات خارج النطاق)", () => {
   assert.ok(sw.includes('icon:notification.icon||"public/icons/ozk-ios-full-notification-icon.png"'));
 });
@@ -130,9 +145,10 @@ try {
   const { buildInvoiceHtml } = require(path.join(root, "tools/ameen-autoprint/invoice-html.js"));
   const { PAPERS, pdfOptions, applyPaperCss } = require(path.join(root, "tools/manual-a4-print/lib/paper.js"));
   const NAMES = ["اوسكار طويل", "جيتان قصير", "كابتن بلاك كوين ذهبي جديد بعلبة كرتون مقوّى", "غلواز كوين أحمر"];
-  const invoice = (n) => ({ number: 9001, date: "2026-12-01", customer: "زبون اختبار", currencyIso: "USD", total: 5538,
+  const UNITS = ["كرتونة", "شرحة", "علبة"];
+  const invoice = (n, units = 1) => ({ number: 9001, date: "2026-12-01", customer: "زبون اختبار", currencyIso: "USD", total: 5538,
     discount: 38, extra: 0.17, firstPay: 0, customerBalanceFound: true, customerBalance: 12670,
-    items: Array.from({ length: n }, (_, i) => ({ name: NAMES[i % NAMES.length], unit: "كرتونة", qty: (i % 3) + 1 })) });
+    items: Array.from({ length: n }, (_, i) => ({ name: NAMES[i % NAMES.length], unit: UNITS[i % units], qty: (i % 3) + 1 })) });
   const strip = (html) => html.replace(/<img class="logo" [^>]*>/, "").replace(/<img class="wm" [^>]*>/, "");
   const measure = async (html, paper) => {
     await page.emulateMedia({ media: "print" });
@@ -158,6 +174,17 @@ try {
       }
     });
   }
+  // مسح 1–25 صنفاً بوحدة واحدة وبثلاث وحدات (درس #455: سطر الإجمالي بعدة وحدات قلب فاتورة 12 صنفاً لورقتين).
+  await check("قالب Windows A4: مسح 1–25 صنفاً بوحدة وبثلاث وحدات — الرأس والأوراق مطابقة", async () => {
+    for (const units of [1, 3]) {
+      for (let n = 1; n <= 25; n += 1) {
+        const html = buildInvoiceHtml(invoice(n, units));
+        const withBrand = await measure(html, PAPERS.A4);
+        const without = await measure(strip(html), PAPERS.A4);
+        assert.deepEqual(withBrand, without, `${n} صنف بـ${units} وحدة`);
+      }
+    }
+  });
 } finally {
   await browser.close();
 }
