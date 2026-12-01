@@ -31,5 +31,6 @@ drop table if exists public.accounting_provider_modes;
 drop function if exists public.accounting_provider_modes_validate();
 drop function if exists public.accounting_provider_assert_owner();
 drop table if exists public.accounting_provider_edari_access;
+delete from supabase_migrations.schema_migrations where version = '20261201180000';
 
 commit;

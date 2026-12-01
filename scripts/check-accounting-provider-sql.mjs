@@ -109,13 +109,20 @@ async function runDbTests() {
     sql(`
       create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
       grant usage on schema public to anon, authenticated, service_role;
+      -- صلاحيات Supabase الافتراضية كما قُرئت من الإنتاج (pg_default_acl): كل جدول/تسلسل/دالة
+      -- جديدة تُمنح لـanon وauthenticated تلقائياً؛ الهجرة يجب أن تسحبها بنفسها.
+      alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+      alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+      alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
+      create schema supabase_migrations;
+      create table supabase_migrations.schema_migrations (version text primary key, statements text[], name text);
       create schema auth; grant usage on schema auth to anon, authenticated, service_role;
       create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
       create function auth.uid() returns uuid language sql stable as $$ select nullif(auth.jwt() ->> 'sub', '')::uuid $$;
       grant execute on all functions in schema auth to anon, authenticated, service_role;
       create function public.is_owner() returns boolean language sql stable security invoker set search_path = public, pg_temp as
         $$ select lower(coalesce(auth.jwt() -> 'app_metadata' ->> 'role', '')) = 'owner' $$;
-      grant execute on function public.is_owner() to anon, authenticated;
+      revoke execute on function public.is_owner() from public, anon;
     `);
     sql(migration);
 
@@ -229,10 +236,53 @@ async function runDbTests() {
     test("نتائج المقارن مرفوضة لمجال بلا ظل", () => {
       assert.match(sqlError(`\\o /dev/null\n${OWNER}\n\\o\nselect accounting_shadow_record_run('stock', 0, '{}', '[]');`) || "", /domain_has_no_shadow/);
     });
+    const TABLES = ["accounting_provider_edari_access", "accounting_provider_modes", "accounting_provider_modes_audit", "accounting_provider_status",
+      "accounting_provider_switch_requests", "accounting_write_leases", "accounting_emitter_ledger", "accounting_shadow_compare_runs"];
+    test("الإصدار مسجَّل مرة واحدة داخل المعاملة نفسها", () => {
+      assert.equal(sql("select string_agg(version || ':' || name, ',') from supabase_migrations.schema_migrations;"), "20261201180000:accounting_provider_control");
+    });
+    test("رغم صلاحيات Supabase الافتراضية: anon بلا أي صلاحية على جدول أو تسلسل أو دالة", () => {
+      const leaks = sql(`select string_agg(x, ',') from (
+        select c.relname x from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname like 'accounting\\_%'
+          and c.relkind in ('r','S') and (has_table_privilege('anon', c.oid, 'select,insert,update,delete,truncate,references,trigger')
+            or case when c.relkind = 'S' then has_sequence_privilege('anon', c.oid, 'usage,select,update') else false end)
+        union all select p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'accounting\\_%'
+          and has_function_privilege('anon', p.oid, 'execute')) q;`);
+      assert.equal(leaks, "");
+    });
+    test("authenticated: قراءة فقط (والسياسة تحصرها بالمالك)، بلا تسلسلات ولا دوال داخلية", () => {
+      const write = sql(`select string_agg(relname, ',') from pg_class where relnamespace = 'public'::regnamespace and relname like 'accounting\\_%'
+        and relkind = 'r' and has_table_privilege('authenticated', oid, 'insert,update,delete,truncate,references,trigger');`);
+      assert.equal(write, "");
+      assert.equal(sql(`select string_agg(relname, ',') from pg_class where relnamespace = 'public'::regnamespace and relname like 'accounting\\_%'
+        and relkind = 'r' and has_table_privilege('service_role', oid, 'insert,update,delete,truncate');`), "", "service_role يكتب مباشرة متجاوزاً الدوال");
+      assert.equal(sql(`select count(*) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'S' and relname like 'accounting\\_%'
+        and case when relkind = 'S' then has_sequence_privilege('authenticated', oid, 'usage,select,update') else false end;`), "0");
+      assert.equal(sql("select has_function_privilege('authenticated', 'public.accounting_provider_assert_owner()', 'execute')::text || has_function_privilege('authenticated', 'public.accounting_provider_modes_validate()', 'execute')::text;"), "falsefalse");
+      for (const t of TABLES) {
+        assert.equal(sql(`\\o /dev/null\n${STAFF}\n\\o\nselect count(*) from ${t};`), "0", `${t} مقروء لغير المالك`);
+        assert.match(asStaffErr(`insert into ${t} default values;`) || "", /permission denied/, `${t} قابل للكتابة`);
+      }
+    });
+    test("حماية إعدادات الاتصال: رسالة الخطأ تُطمس، والإثبات يرفض بيانات الدخول", () => {
+      asOwner("select accounting_provider_report_status('invoices','ameen','error', null, null, 'Login failed: Server=OZK;User Id=tobacco_sync_reader;Password=S3cr3t!x;Database=AmnDb002');");
+      const err = asOwner("select last_error from accounting_provider_status where domain='invoices' and provider='ameen';");
+      assert.ok(!err.includes("S3cr3t") && !err.includes("tobacco_sync_reader"), err);
+      assert.match(err, /Password=\*\*\*/);
+      assert.match(err, /Server=OZK/, "بقية الرسالة تبقى مفيدة للتشخيص");
+      assert.match(sqlError("update accounting_provider_edari_access set read_method = 'odbc', read_evidence = 'pwd=abc';") || "", /violates check constraint/);
+      assert.equal(sql("select read_verified::text from accounting_provider_edari_access;"), "false");
+    });
     test("التراجع يحذف كل شيء، ثم إعادة التطبيق نظيفة", () => {
       sql(rollback);
       assert.equal(sql("select count(*) from pg_class where relname like 'accounting\\_%' and relnamespace = 'public'::regnamespace;"), "0");
       assert.equal(sql("select count(*) from pg_proc where proname like 'accounting\\_%';"), "0");
+      assert.equal(sql("select count(*) from supabase_migrations.schema_migrations;"), "0", "التراجع يحذف التسجيل");
+      // إصدار مسجَّل بلا جداول (تطبيق جزئي مزعوم) ⇒ الحارس يرفض ولا يُنشئ شيئاً.
+      sql("insert into supabase_migrations.schema_migrations values ('20261201180000', '{}', 'accounting_provider_control');");
+      assert.match(sqlError(migration) || "", /already registered/);
+      assert.equal(sql("select count(*) from pg_class where relname like 'accounting\\_%' and relnamespace = 'public'::regnamespace;"), "0");
+      sql("delete from supabase_migrations.schema_migrations;");
       sql(migration);
       assert.equal(sql("select count(*) from accounting_provider_modes;"), "13");
     });

@@ -1,5 +1,8 @@
 -- Migration 32: التحكم بمزوّد المحاسبة لكل مجال (Dual Provider: الأمين + الإداري).
 -- الحالة: **مقترح، غير مطبَّق**. التطبيق بأمر منفصل من المالك فقط.
+-- ملف لصق ذرّي: يُلصق كاملاً في SQL Editor. معاملة واحدة: حارس ← إنشاء ← صلاحيات ←
+-- تسجيل الإصدار 20261201180000 في supabase_migrations.schema_migrations ← commit.
+-- أي خطأ في أي خطوة يُرجع كل شيء. بعد التطبيق يُنسخ إلى supabase/migrations/ بنفس الإصدار.
 --
 -- لماذا: منظومة OZK ستقرأ من الأمين أو الإداري لكل مجال على حدة (المواد والأسعار،
 -- الفواتير، الطباعة، المخزون، الذمم...). يلزم مكان واحد موثوق يحدد مصدر كل مجال،
@@ -35,6 +38,13 @@ do $$ begin
   if to_regprocedure('public.is_owner()') is null then
     raise exception 'migration 32 guard: public.is_owner() missing';
   end if;
+  if to_regclass('supabase_migrations.schema_migrations') is null then
+    raise exception 'migration 32 guard: supabase_migrations.schema_migrations missing';
+  end if;
+  if exists (select 1 from supabase_migrations.schema_migrations
+             where version = '20261201180000' or name = 'accounting_provider_control') then
+    raise exception 'migration 32 guard: version 20261201180000 already registered';
+  end if;
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -49,7 +59,10 @@ create table public.accounting_provider_edari_access (
   write_method text,
   write_evidence text,
   check (not read_verified or (read_method is not null and read_evidence is not null)),
-  check (not write_verified or (write_method is not null and write_evidence is not null and read_verified))
+  check (not write_verified or (write_method is not null and write_evidence is not null and read_verified)),
+  -- الإثبات وصف ومرجع (وثيقة، رقم إصدار)، لا إعداد اتصال: يُرفض أي نص يشبه بيانات دخول.
+  check (concat_ws(' ', read_method, read_evidence, write_method, write_evidence)
+         !~* '\m(password|pwd|passwd|secret|token|api[_-]?key|user id|uid)\s*[=:]')
 );
 insert into public.accounting_provider_edari_access (id) values (true);
 
@@ -215,7 +228,14 @@ begin
     execute format('alter table public.%I force row level security', t);
     execute format('revoke all on table public.%I from public, anon, authenticated', t);
     execute format('grant select on table public.%I to authenticated', t);
+    -- service_role يتجاوز RLS ويرث كل شيء افتراضياً: يبقى له القراءة فقط، فالكتابة عبر الدوال وحدها.
+    execute format('revoke insert, update, delete, truncate, references, trigger on table public.%I from service_role', t);
     execute format('create policy %I on public.%I for select to authenticated using ((select public.is_owner()))', t || '_owner_select', t);
+  end loop;
+  -- أعمدة identity: صلاحيات Supabase الافتراضية تمنح anon/authenticated تسلسلاتها؛ تُسحب.
+  for t in select pg_get_serial_sequence('public.' || c, 'id') from unnest(array['accounting_provider_modes_audit',
+    'accounting_provider_switch_requests', 'accounting_emitter_ledger', 'accounting_shadow_compare_runs']) c loop
+    execute format('revoke all on sequence %s from public, anon, authenticated', t);
   end loop;
 end $$;
 
@@ -289,7 +309,9 @@ begin
   insert into public.accounting_provider_status as s
     (domain, provider, connection, last_sync_at, last_source_txn_at, last_error_at, last_error, frozen_since, diff_count, updated_at)
   values (p_domain, p_provider, p_connection, p_last_sync_at, p_last_source_txn_at,
-          case when p_last_error is not null then now() end, left(p_last_error, 500), p_frozen_since, p_diff_count, now())
+          case when p_last_error is not null then now() end,
+          -- رسالة الخطأ قد تحمل سلسلة اتصال من استثناء SQL: تُطمس القيم الحساسة قبل التخزين.
+          left(regexp_replace(p_last_error, '\m(password|pwd|passwd|secret|token|api[_-]?key|user id|uid)(\s*[=:]\s*)[^;,\s]*', '\1\2***', 'gi'), 500), p_frozen_since, p_diff_count, now())
   on conflict (domain, provider) do update set
     connection = excluded.connection,
     last_sync_at = coalesce(excluded.last_sync_at, s.last_sync_at),
@@ -430,7 +452,7 @@ begin
     'public.accounting_emitter_claim(text, text, text, text, text, text, integer)',
     'public.accounting_emitter_finish(text, text, text, text, text, boolean)',
     'public.accounting_shadow_record_run(text, integer, jsonb, jsonb)'] loop
-    execute format('revoke all on function %s from public, anon', f);
+    execute format('revoke all on function %s from public, anon, authenticated', f);
   end loop;
   foreach f in array array[
     'public.accounting_provider_request_switch(text, text, text, timestamptz, text)',
@@ -444,5 +466,10 @@ begin
     execute format('grant execute on function %s to authenticated', f);
   end loop;
 end $$;
+
+
+-- تسجيل الإصدار داخل المعاملة نفسها: يُسجَّل فقط إن نجح كل ما سبق.
+insert into supabase_migrations.schema_migrations (version, name, statements)
+values ('20261201180000', 'accounting_provider_control', array['-- applied from supabase/proposed/32-accounting-provider-control.sql (atomic paste)']);
 
 commit;
