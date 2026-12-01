@@ -41,6 +41,13 @@ assert.deepEqual(Object.keys(edari.constants).sort(), Object.keys(ameen.constant
 for (const [name, c] of Object.entries(edari.constants)) {
   assert.equal(c.value, null, `${name}: قيمة إداري بلا دليل`);
 }
+// ٢ب) وسيلة الاتصال الرسمية بالإداري غير متحقق منها في المستودع: لا مجال يعمل على الإداري
+//     (لا primary ولا shadow) قبل جواب المطوّر واختبار معزول وموافقة المالك.
+for (const op of ["read", "write"]) {
+  assert.ok(edari.access && edari.access[op], `access.${op} مفقود`);
+  assert.equal(edari.access[op].verified, false, `access.${op}: وسيلة إداري رسمية بلا دليل وموافقة`);
+  assert.equal(edari.access[op].method, null, `access.${op}.method يجب أن يبقى null`);
+}
 
 // ٣) لا افتراض لبنية الإداري ولا أدوات اتصال
 const libDir = path.join(root, toolRel, "lib");
@@ -86,7 +93,10 @@ for (const [domain, files] of Object.entries(ameenProviderDescriptor.implemented
 }
 
 // ٦) اختبارات الوحدة
-const run = spawnSync(process.execPath, ["--test", path.join(root, toolRel, "__tests__", "accounting-provider.test.mjs")], { encoding: "utf8" });
+const testDir = path.join(root, toolRel, "__tests__");
+const testFiles = fs.readdirSync(testDir).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => path.join(testDir, f));
+assert.ok(testFiles.length >= 2, "ملفات اختبار accounting-provider ناقصة");
+const run = spawnSync(process.execPath, ["--test", ...testFiles], { encoding: "utf8" });
 if (run.status !== 0) {
   process.stdout.write(run.stdout || "");
   process.stderr.write(run.stderr || "");

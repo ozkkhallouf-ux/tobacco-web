@@ -1,0 +1,221 @@
+// اختبارات Dual Provider ببيانات وهمية فقط: لا أمين، لا إداري، لا Supabase، لا شبكة.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const modesLib = require("../lib/domain-modes.js");
+const lease = require("../lib/write-lease.js");
+const fresh = require("../lib/freshness.js");
+const sw = require("../lib/switch-guard.js");
+const cmp = require("../lib/comparator.js");
+const gate = require("../lib/emitter-gate.js");
+const idmap = require("../lib/identity-map.js");
+const edariConstants = require("../config/edari.constants.json");
+
+const NOW = "2026-12-01T12:00:00Z";
+const CUT = "2026-12-05T00:00:00Z";
+const REAL_ACCESS = edariConstants.access; // كما في المستودع: غير متحقق منه
+const FAKE_READ = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: false, method: null, evidence: null } };
+const FAKE_RW = { read: FAKE_READ.read, write: { verified: true, method: "test-only", evidence: "fixture" } };
+const approve = { cutoverAt: CUT, approvedBy: "owner-test", approvedAt: "2026-12-01T10:00:00Z" };
+
+function withDomains(patch) {
+  const m = modesLib.defaultModes();
+  for (const [d, e] of Object.entries(patch)) m.domains[d] = e;
+  return m;
+}
+
+// ── الأوضاع ─────────────────────────────────────────────────────────────────
+test("13 domains; default = production today (all ameen, no shadow)", () => {
+  assert.equal(modesLib.DOMAIN_KEYS.length, 13);
+  const m = modesLib.validateModes(modesLib.defaultModes(), REAL_ACCESS);
+  for (const d of modesLib.DOMAIN_KEYS) {
+    assert.equal(m.domains[d].primary, "ameen");
+    assert.equal(m.domains[d].shadow, null);
+    assert.equal(modesLib.workerRole(m, d, "ameen"), "produce");
+    assert.equal(modesLib.workerRole(m, d, "edari"), "idle");
+  }
+});
+
+test("repository Edari access is unverified, so no edari primary or shadow is accepted", () => {
+  assert.equal(edariConstants.access.read.verified, false);
+  assert.equal(edariConstants.access.write.verified, false);
+  assert.throws(() => modesLib.validateModes(withDomains({ invoices: { primary: "ameen", shadow: "edari" } }), REAL_ACCESS), { code: "EDARI_READ_UNVERIFIED" });
+  assert.throws(() => modesLib.validateModes(withDomains({ stock: { primary: "edari", shadow: null, ...approve } }), REAL_ACCESS), { code: "EDARI_READ_UNVERIFIED" });
+});
+
+test("missing or unknown domain is an error, never a default", () => {
+  const m = modesLib.defaultModes();
+  delete m.domains.archive;
+  assert.throws(() => modesLib.validateModes(m, REAL_ACCESS), { code: "MISSING_DOMAIN" });
+  const u = modesLib.defaultModes();
+  u.domains.bogus = { primary: "ameen", shadow: null };
+  assert.throws(() => modesLib.validateModes(u, REAL_ACCESS), { code: "BAD_MODES" });
+});
+
+test("emitters never run in shadow (no duplicate print/archive/notify)", () => {
+  for (const d of ["print_auto", "print_manual", "reprint", "archive", "telegram"]) {
+    assert.throws(() => modesLib.validateModes(withDomains({ [d]: { primary: "ameen", shadow: "edari" } }), FAKE_READ), { code: "EMITTER_SHADOW" });
+  }
+});
+
+test("print/archive follow the invoices provider or are off", () => {
+  const bad = withDomains({ invoices: { primary: "edari", shadow: "ameen", ...approve } });
+  assert.throws(() => modesLib.validateModes(bad, FAKE_READ), { code: "EMITTER_MISMATCH" });
+  const good = withDomains({
+    invoices: { primary: "edari", shadow: "ameen", ...approve },
+    print_auto: { primary: "edari", shadow: null, ...approve },
+    print_manual: { primary: "edari", shadow: null, ...approve },
+    reprint: { primary: "edari", shadow: null, ...approve },
+    archive: { primary: "off", shadow: null },
+  });
+  assert.ok(modesLib.validateModes(good, FAKE_READ));
+});
+
+test("edari primary needs cutover + approval; price write needs verified official write", () => {
+  assert.throws(() => modesLib.validateModes(withDomains({ stock: { primary: "edari", shadow: null } }), FAKE_READ), { code: "NO_CUTOVER" });
+  assert.throws(() => modesLib.validateModes(withDomains({ stock: { primary: "edari", shadow: null, cutoverAt: CUT } }), FAKE_READ), { code: "NOT_APPROVED" });
+  assert.throws(() => modesLib.validateModes(withDomains({ prices_write: { primary: "edari", shadow: null, ...approve } }), FAKE_READ), { code: "EDARI_WRITE_UNVERIFIED" });
+  assert.ok(modesLib.validateModes(withDomains({ prices_write: { primary: "edari", shadow: null, ...approve } }), FAKE_RW));
+});
+
+test("shadow equal to primary is rejected; diffModes lists only changed domains", () => {
+  assert.throws(() => modesLib.validateModes(withDomains({ stock: { primary: "ameen", shadow: "ameen" } }), FAKE_READ), { code: "BAD_SHADOW" });
+  const a = modesLib.defaultModes();
+  const b = withDomains({ stock: { primary: "ameen", shadow: "edari" } });
+  const diff = modesLib.diffModes(a, b);
+  assert.equal(diff.length, 1);
+  assert.equal(diff[0].domain, "stock");
+  assert.equal(modesLib.workerRole(modesLib.validateModes(b, FAKE_READ), "stock", "edari"), "shadow");
+});
+
+// ── قفل الكتابة ─────────────────────────────────────────────────────────────
+test("write lease: only the active target, one run at a time", () => {
+  const m = modesLib.validateModes(modesLib.defaultModes(), REAL_ACCESS);
+  const r1 = lease.decideAcquire({ modes: m, domain: "prices_write", holder: "ameen", lease: null, now: NOW, token: "run-1" });
+  assert.equal(r1.granted, true);
+  assert.deepEqual(lease.decideAcquire({ modes: m, domain: "prices_write", holder: "edari", lease: r1.lease, now: NOW, token: "x" }), { granted: false, reason: "not_active_target" });
+  assert.equal(lease.decideAcquire({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, now: NOW, token: "run-2" }).reason, "held_by_other_run");
+  const later = new Date(Date.parse(NOW) + 301000).toISOString();
+  assert.equal(lease.decideAcquire({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, now: later, token: "run-2" }).granted, true);
+  assert.ok(lease.assertLeaseValid({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, token: "run-1", now: NOW }));
+  assert.throws(() => lease.assertLeaseValid({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, token: "run-1", now: later }), { code: "LEASE_EXPIRED" });
+});
+
+test("write lease: target switched mid-run stops the old writer before its next batch", () => {
+  const m1 = modesLib.validateModes(modesLib.defaultModes(), REAL_ACCESS);
+  const r = lease.decideAcquire({ modes: m1, domain: "prices_write", holder: "ameen", lease: null, now: NOW, token: "t" });
+  const m2 = modesLib.validateModes(withDomains({ prices_write: { primary: "off", shadow: null } }), REAL_ACCESS);
+  assert.throws(() => lease.assertLeaseValid({ modes: m2, domain: "prices_write", holder: "ameen", lease: r.lease, token: "t", now: NOW }), { code: "WRITER_NOT_ACTIVE" });
+});
+
+// ── الحداثة ─────────────────────────────────────────────────────────────────
+test("freshness is the last real source transaction, not the sync time", () => {
+  const frozenButSyncing = { lastSyncAt: "2026-12-01T11:59:00Z", lastSourceTxnAt: "2026-11-28T18:00:00Z" };
+  assert.equal(fresh.evaluate(frozenButSyncing, NOW).level, "warn");
+  assert.ok(fresh.evaluate(frozenButSyncing, NOW).reasons.includes("source_quiet"));
+  const frozen = { ...frozenButSyncing, frozenSince: "2026-12-05T00:00:00Z" };
+  assert.equal(fresh.evaluate(frozen, NOW).level, "stale");
+  assert.equal(fresh.evaluate({ lastSyncAt: "2026-12-01T11:58:00Z", lastSourceTxnAt: "2026-12-01T11:50:00Z" }, NOW).level, "fresh");
+  assert.equal(fresh.evaluate({ lastSyncAt: "2026-12-01T11:00:00Z", lastSourceTxnAt: "2026-12-01T10:59:00Z" }, NOW).level, "stale");
+  assert.ok(fresh.evaluate({ lastSyncAt: "2026-12-01T11:58:00Z", lastSourceTxnAt: "2026-12-01T11:50:00Z", lastErrorAt: "2026-12-01T11:59:00Z" }, NOW).reasons.includes("last_run_failed"));
+});
+
+test("no fallback: a stale primary is shown with a banner, never replaced by the other provider", () => {
+  const m = modesLib.validateModes(withDomains({ stock: { primary: "edari", shadow: "ameen", ...approve } }), FAKE_READ);
+  const statuses = {
+    edari: { lastSyncAt: "2026-12-01T09:00:00Z", lastSourceTxnAt: "2026-12-01T08:00:00Z" },
+    ameen: { lastSyncAt: "2026-12-01T11:59:00Z", lastSourceTxnAt: "2026-12-01T11:59:00Z" },
+  };
+  const d = fresh.displaySource(m, "stock", statuses, NOW);
+  assert.equal(d.provider, "edari");
+  assert.equal(d.banner, "stale_source");
+  assert.equal(fresh.reportDecision(m, "stock", statuses, NOW).action, "send_stale_notice");
+});
+
+// ── التبديل والتراجع ───────────────────────────────────────────────────────
+test("switch to edari is refused without a clean shadow period", () => {
+  const m = modesLib.validateModes(modesLib.defaultModes(), REAL_ACCESS);
+  const req = { domain: "stock", toPrimary: "edari", toShadow: "ameen", ...approve };
+  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ });
+  assert.equal(r.allowed, false);
+  assert.ok(r.reasons.includes("no_shadow_period"));
+});
+
+test("switch to edari allowed after 7 clean shadow days with verified official read", () => {
+  const m = modesLib.validateModes(withDomains({ stock: { primary: "ameen", shadow: "edari" } }), FAKE_READ);
+  const req = { domain: "stock", toPrimary: "edari", toShadow: "ameen", ...approve };
+  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 } });
+  assert.deepEqual(r.reasons, []);
+  assert.equal(r.next.domains.stock.primary, "edari");
+  const blocked = sw.evaluateSwitch(m, req, { edariAccess: REAL_ACCESS, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 } });
+  assert.ok(blocked.reasons.includes("invalid_result:EDARI_READ_UNVERIFIED"));
+});
+
+test("rollback to ameen is blocked while any Edari operation is missing in Ameen", () => {
+  const m = modesLib.validateModes(withDomains({ receivables: { primary: "edari", shadow: null, ...approve } }), FAKE_READ);
+  const req = { domain: "receivables", toPrimary: "ameen", toShadow: null, approvedBy: "owner-test", approvedAt: NOW };
+  const ops = [{ type: "invoice", id: "E-1", total: 10 }, { type: "receipt", id: "E-2", total: 5 }];
+  const partial = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, rollback: { edariOpsSince: ops, foundInAmeen: new Set(["invoice:E-1"]), ameenLastTxnAt: "2026-12-06T10:00:00Z", edariLastTxnAt: "2026-12-06T09:00:00Z" } });
+  assert.equal(partial.allowed, false);
+  assert.ok(partial.reasons.includes("edari_ops_missing_in_ameen"));
+  assert.deepEqual(partial.missing.map((o) => o.id), ["E-2"]);
+  const older = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, rollback: { edariOpsSince: ops, foundInAmeen: new Set(["invoice:E-1", "receipt:E-2"]), ameenLastTxnAt: "2026-12-06T08:00:00Z", edariLastTxnAt: "2026-12-06T09:00:00Z" } });
+  assert.ok(older.reasons.includes("ameen_older_than_edari"));
+  const full = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, rollback: { edariOpsSince: ops, foundInAmeen: new Set(["invoice:E-1", "receipt:E-2"]), ameenLastTxnAt: "2026-12-06T10:00:00Z", edariLastTxnAt: "2026-12-06T09:00:00Z" } });
+  assert.equal(full.allowed, true);
+});
+
+test("switch without owner approval is refused", () => {
+  const m = modesLib.validateModes(modesLib.defaultModes(), REAL_ACCESS);
+  const r = sw.evaluateSwitch(m, { domain: "archive", toPrimary: "off" }, { edariAccess: REAL_ACCESS });
+  assert.ok(r.reasons.includes("owner_approval_missing"));
+});
+
+// ── المقارن ─────────────────────────────────────────────────────────────────
+test("comparator finds unmapped, missing, extra and value diffs via identity map only", () => {
+  const ev = [{ kind: "code", ref: "T" }, { kind: "fingerprint", ref: "T" }];
+  const map = idmap.validateMap([
+    { entity: "item", ameenId: "a1", edariId: "E1", status: "approved", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z", evidence: ev },
+    { entity: "item", ameenId: "a2", edariId: "E2", status: "approved", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z", evidence: ev },
+  ]);
+  const primary = new Map([["a1", { unit2Factor: 10, wholesale: 28.6, retail: 2.86 }], ["a2", { unit2Factor: 10, wholesale: 20, retail: 2 }], ["a3", { unit2Factor: 1, wholesale: 1, retail: 1 }]]);
+  const shadow = new Map([["E1", { unit2Factor: 10, wholesale: 28.6, retail: 2.86 }], ["E2", { unit2Factor: 10, wholesale: 21, retail: 2 }], ["E9", { unit2Factor: 1, wholesale: 1, retail: 1 }]]);
+  const diffs = cmp.compareKeyed({ entity: "item", primary, shadow, mapResult: map, primaryIsAmeen: true, fields: cmp.FIELDS.item });
+  const s = cmp.summarize(diffs);
+  assert.equal(s.clean, false);
+  assert.equal(s.byKind["item:value"], 1);
+  assert.equal(s.byKind["item:unmapped"], 1);
+  assert.equal(s.byKind["item:extra_in_shadow"], 1);
+  assert.equal(cmp.compareDayTotals({ count: 3, total: 100 }, { count: 3, total: 100.004 }).length, 0);
+  assert.equal(cmp.compareDayTotals({ count: 3, total: 100 }, { count: 2, total: 90 }).length, 2);
+});
+
+// ── بوابة المُصدِرات ───────────────────────────────────────────────────────
+test("emitter gate: active provider only, no migrated, no duplicates, reprint allowed", () => {
+  const m = modesLib.validateModes(modesLib.defaultModes(), REAL_ACCESS);
+  const ameenDoc = { provider: "ameen", docType: "invoice", docId: "GUID-1", createdAt: NOW };
+  const first = gate.decide(m, "print_auto", ameenDoc, new Set());
+  assert.equal(first.emit, true);
+  assert.equal(gate.decide(m, "print_auto", ameenDoc, new Set([first.key])).reason, "already_emitted");
+  assert.equal(gate.decide(m, "print_auto", { ...ameenDoc, provider: "edari" }, new Set()).reason, "suppress_inactive_provider");
+  assert.equal(gate.decide(m, "reprint", ameenDoc, new Set([first.key])).emit, true);
+  // نفس المستند لمُصدِر آخر مفتاح مستقل: الطباعة لا تمنع الأرشفة
+  assert.equal(gate.decide(m, "archive", ameenDoc, new Set([first.key])).emit, true);
+});
+
+test("emitter gate after cutover: edari docs before cutover and migrated docs never emit", () => {
+  const m = modesLib.validateModes(withDomains({
+    invoices: { primary: "edari", shadow: null, ...approve },
+    print_auto: { primary: "edari", shadow: null, ...approve },
+    print_manual: { primary: "off", shadow: null },
+    reprint: { primary: "off", shadow: null },
+    archive: { primary: "edari", shadow: null, ...approve },
+  }), FAKE_READ);
+  assert.equal(gate.decide(m, "print_auto", { provider: "edari", docType: "invoice", docId: "1", createdAt: "2026-12-04T23:59:00Z" }, new Set()).reason, "suppress_before_cutover");
+  assert.equal(gate.decide(m, "print_auto", { provider: "edari", docType: "invoice", docId: "2", createdAt: "2026-12-05T08:00:00Z", migratedFromAmeen: true }, new Set()).reason, "suppress_migrated");
+  assert.equal(gate.decide(m, "print_auto", { provider: "edari", docType: "invoice", docId: "3", createdAt: "2026-12-05T08:00:00Z" }, new Set()).emit, true);
+  assert.equal(gate.decide(m, "print_auto", { provider: "ameen", docType: "invoice", docId: "4", createdAt: "2026-12-05T08:00:00Z" }, new Set()).reason, "suppress_inactive_provider");
+  assert.equal(gate.decide(m, "reprint", { provider: "edari", docType: "invoice", docId: "3", createdAt: "2026-12-05T08:00:00Z" }, new Set()).reason, "emitter_off");
+});
