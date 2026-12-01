@@ -15,6 +15,21 @@ const puppeteer = require("puppeteer");
 const config = require("./config");
 const { buildInvoiceHtml, invoiceSummary } = require("./invoice-html");
 
+// ─── مزوّد المحاسبة (Dual Provider) ───────────────────────────────────────
+// بلا ملف أوضاع وبدفتر مُطفأ (الافتراضي) لا يتغير شيء: المراقب يطبع كما اليوم.
+// يتوقف فقط إن قال ملف أوضاع صالح إن الطباعة التلقائية لم تعد من الأمين.
+// تعذّر تحميل الطبقة نفسها لا يوقف الطباعة.
+let providerGate = null;
+try {
+  providerGate = require("../../accounting-provider/lib/worker-gate").createWorkerGate({
+    providerId: "ameen",
+    domain: "print_auto",
+    ledgerMode: config.providerLedgerMode || "off",
+  });
+} catch (gateErr) {
+  console.error(`طبقة مزوّد المحاسبة غير متاحة؛ الطباعة تستمر كما هي: ${gateErr.message}`);
+}
+
 const SALES_QUERY = fs.readFileSync(
   path.join(__dirname, "ameen-sales-query.sql"), "utf8"
 );
@@ -630,6 +645,8 @@ function describeError(err) {
 
 
 async function poll(pool, state) {
+  if (providerGate && !providerGate.shouldRun()) return;
+
   // تقديم النافذة **قبل** الاستعلام لا بعده: الاستعلام يجب ألا ينظر أبعد ممّا
   // تتذكّره علامات الطباعة، وإلا أعاد فاتورة حُذفت علامتها فطُبعت من جديد.
   const moved = advanceWatchFromDate(state);
@@ -721,6 +738,15 @@ async function poll(pool, state) {
     // إن سقطت الطابعة أثناء الدورة نتوقف فوراً: الفاتورة تبقى غير مطبوعة وغير
     // مُعلَّمة في state، فتُلتقط كما هي في أول دورة بعد عودة الطابعة (dedup بلا تغيير).
     if (!printerGate.ready()) { fullyProcessed = false; break; }
+    const ledgerDoc = { docType: "invoice", docId: inv.guid };
+    const claim = providerGate ? await providerGate.claim(ledgerDoc) : { emit: true };
+    if (!claim.emit) {
+      // طُبعت من جهاز آخر ⇒ علامة محلية كي لا تُسأل كل دورة. غير ذلك (قيد الطباعة
+      // في مكان آخر) تبقى بلا علامة، واليوم غير منجَز حتى يُحسم.
+      if (claim.reason === "already_emitted") { state.printedGuids[inv.guid] = Date.now(); changed = true; }
+      else fullyProcessed = false;
+      continue;
+    }
     try {
       // رصيد الزبون الحقيقي (Ameen) — عبر AccountGUID فقط، لا اسم الزبون.
       // إن تعذّر العثور عليه، تبقى customerBalance فارغة ولا يُطبع أي رقم رصيد.
@@ -733,7 +759,9 @@ async function poll(pool, state) {
       await printInvoice(inv);
       state.printedGuids[inv.guid] = Date.now();
       changed = true;
+      if (providerGate) await providerGate.finish(ledgerDoc, claim, true);
     } catch (printErr) {
+      if (providerGate) await providerGate.finish(ledgerDoc, claim, false);
       // تسجيل الخطأ بدون إيقاف البرنامج، لإعادة المحاولة في الدورة التالية.
       // وفاتورة لم تُطبع تعني أن اليوم لم يُنجَز، فلا تتقدّم علامة الفحص فوقها.
       fullyProcessed = false;

@@ -1,0 +1,63 @@
+// اختبارات ملف الأوضاع المحلي وعميل دفتر المُصدِرات وبوابة العامل — بلا شبكة ولا قرص حقيقي.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { loadModes, roleFor } = require("../lib/local-modes.js");
+const { createEmitterLedger } = require("../lib/emitter-ledger-client.js");
+const { createWorkerGate } = require("../lib/worker-gate.js");
+const { defaultModes } = require("../lib/domain-modes.js");
+
+const reader = (text, code) => () => { if (code) { const e = new Error(code); e.code = code; throw e; } return text; };
+
+test("local modes: missing/invalid file ⇒ Ameen produces (today), Edari idles (fail closed)", () => {
+  const missing = loadModes("x", null, reader(null, "ENOENT"));
+  assert.equal(missing.state, "missing");
+  assert.equal(roleFor("print_auto", "ameen", missing).role, "produce");
+  assert.equal(roleFor("print_auto", "edari", missing).role, "idle");
+  const bad = loadModes("x", null, reader("{not json"));
+  assert.equal(bad.state, "invalid");
+  assert.equal(roleFor("archive", "ameen", bad).role, "produce");
+  assert.ok(roleFor("archive", "ameen", bad).warning);
+  assert.equal(roleFor("archive", "edari", bad).role, "idle");
+  const noEdari = defaultModes();
+  noEdari.domains.stock = { primary: "ameen", shadow: "edari" };
+  assert.equal(loadModes("x", null, reader(JSON.stringify(noEdari))).state, "invalid", "edari shadow without verified access is rejected even from the file");
+});
+
+test("local modes: a valid file can turn an Ameen emitter off explicitly (BOM tolerated)", () => {
+  const m = defaultModes();
+  m.domains.print_auto = { primary: "off", shadow: null };
+  const loaded = loadModes("x", null, reader("﻿" + JSON.stringify(m)));
+  assert.equal(loaded.state, "ok");
+  assert.equal(roleFor("print_auto", "ameen", loaded).role, "idle");
+  assert.equal(roleFor("archive", "ameen", loaded).role, "produce");
+});
+
+test("ledger off: no RPC at all, always emit", async () => {
+  const l = createEmitterLedger();
+  assert.deepEqual(await l.claim("print_auto", { provider: "ameen", docType: "invoice", docId: "g" }), { emit: true, reason: "ledger_off", token: null });
+  assert.equal(await l.finish("print_auto", {}, { token: null }, true), "skipped");
+  assert.throws(() => createEmitterLedger({ mode: "enforce" }), /rpc required/);
+  assert.throws(() => createEmitterLedger({ mode: "bogus" }), /mode/);
+});
+
+test("ledger observe never blocks; enforce blocks duplicates; unreachable never blocks", async () => {
+  const doc = { provider: "ameen", docType: "invoice", docId: "g" };
+  const dupe = async () => ({ emit: false, reason: "already_emitted" });
+  assert.equal((await createEmitterLedger({ mode: "observe", rpc: dupe }).claim("print_auto", doc)).emit, true);
+  assert.equal((await createEmitterLedger({ mode: "enforce", rpc: dupe }).claim("print_auto", doc)).emit, false);
+  const down = async () => { throw new Error("offline"); };
+  const r = await createEmitterLedger({ mode: "enforce", rpc: down }).claim("print_auto", doc);
+  assert.deepEqual([r.emit, r.reason], [true, "ledger_unreachable"]);
+});
+
+test("worker gate: ledger requested without RPC falls back to off instead of crashing", async () => {
+  const logs = [];
+  const g = createWorkerGate({ providerId: "ameen", domain: "print_auto", ledgerMode: "enforce", log: (m) => logs.push(m), load: () => ({ state: "missing", modes: null }) });
+  assert.equal(g.ledgerMode, "off");
+  assert.equal(g.shouldRun(), true);
+  assert.equal((await g.claim({ docType: "invoice", docId: "g" })).reason, "ledger_off");
+  assert.ok(logs.some((m) => /without an RPC client/.test(m)));
+});

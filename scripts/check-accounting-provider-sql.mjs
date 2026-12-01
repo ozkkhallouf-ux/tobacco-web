@@ -130,7 +130,7 @@ async function runDbTests() {
       assert.equal(sql(`\\o /dev/null\n${STAFF}\n\\o\nselect count(*) from accounting_provider_modes;`), "0");
       assert.match(asStaffErr("select accounting_provider_request_switch('stock','ameen');") || "", /not_allowed/);
       assert.match(asAnonErr("select count(*) from accounting_provider_modes;") || "", /permission denied/);
-      assert.match(asAnonErr("select accounting_emitter_claim('print_auto','ameen','invoice','x');") || "", /permission denied/);
+      assert.match(asAnonErr("select accounting_emitter_claim('print_auto','ameen','invoice','x','token-anon-1');") || "", /permission denied/);
       assert.match(sqlError(`\\o /dev/null\n${OWNER}\n\\o\nupdate accounting_provider_modes set primary_provider='off' where domain='site';`) || "", /permission denied/);
     });
     test("الإداري مرفوض في primary وshadow حتى بقرار مالك (وسيلة رسمية غير متحقق منها)", () => {
@@ -155,7 +155,7 @@ async function runDbTests() {
       assert.equal(asOwner("select primary_provider from accounting_provider_modes where domain='archive';"), "off");
       assert.equal(asOwner("select count(*) from accounting_provider_modes_audit where domain='archive';"), "1");
       assert.match(sqlError(`\\o /dev/null\n${OWNER}\n\\o\nselect accounting_provider_resolve_switch(${id}, true);`) || "", /request_not_pending/);
-      assert.match(asOwner("select accounting_emitter_claim('archive','ameen','invoice','doc-1');"), /emitter_off/);
+      assert.match(asOwner("select accounting_emitter_claim('archive','ameen','invoice','doc-1','token-off-001');"), /emitter_off/);
       const back = asOwner("select accounting_provider_request_switch('archive','ameen');");
       asOwner(`select accounting_provider_resolve_switch(${back}, true);`);
     });
@@ -168,16 +168,31 @@ async function runDbTests() {
       assert.match(asOwner("select accounting_provider_acquire_write_lease('prices_write','ameen','token-ameen-2');"), /"granted": true/);
       assert.match(sqlError(`\\o /dev/null\n${OWNER}\n\\o\nselect accounting_provider_acquire_write_lease('stock','ameen','token-ameen-3');`) || "", /not_a_write_domain/);
     });
-    test("دفتر المُصدِرات: مرة واحدة لكل مستند، ومستند المزوّد غير النشط لا يُصدَر", () => {
-      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','DOC-A');"), /"emit": true/);
-      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','doc-a');"), /already_emitted/);
-      assert.match(asOwner("select accounting_emitter_claim('archive','ameen','invoice','DOC-A');"), /"emit": true/);
-      assert.match(asOwner("select accounting_emitter_claim('print_auto','edari','invoice','E-1');"), /suppress_inactive_provider/);
+    test("دفتر المُصدِرات: مطالبة ثم تأكيد ⇒ مرة واحدة لكل مستند، ومستند المزوّد غير النشط لا يُصدَر", () => {
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','DOC-A','token-a-0001');"), /"emit": true/);
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','doc-a','token-b-0001');"), /in_progress/);
+      assert.equal(asOwner("select accounting_emitter_finish('print_auto','ameen','invoice','DOC-A','token-b-0001', true);"), "token_mismatch");
+      assert.equal(asOwner("select accounting_emitter_finish('print_auto','ameen','invoice','DOC-A','token-a-0001', true);"), "confirmed");
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','doc-a','token-c-0001');"), /already_emitted/);
+      assert.match(asOwner("select accounting_emitter_claim('archive','ameen','invoice','DOC-A','token-d-0001');"), /"emit": true/);
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','edari','invoice','E-1','token-e-0001');"), /suppress_inactive_provider/);
+    });
+    test("فشل الأثر ⇒ تحرير المطالبة، فتُعاد المحاولة ولا يضيع المستند", () => {
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','DOC-F','token-f-0001');"), /"emit": true/);
+      assert.equal(asOwner("select accounting_emitter_finish('print_auto','ameen','invoice','DOC-F','token-f-0001', false);"), "released");
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','DOC-F','token-f-0002');"), /"emit": true/);
+    });
+    test("مطالبة عامل مات قبل التأكيد تُستعاد بعد المهلة، لا قبلها", () => {
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','DOC-S','token-s-0001');"), /"emit": true/);
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','DOC-S','token-s-0002', null, 60);"), /in_progress/);
+      sql("update accounting_emitter_ledger set claimed_at = now() - interval '2 minutes' where doc_id = 'doc-s';");
+      assert.match(asOwner("select accounting_emitter_claim('print_auto','ameen','invoice','DOC-S','token-s-0002', null, 60);"), /reclaimed_stale/);
+      assert.equal(asOwner("select accounting_emitter_finish('print_auto','ameen','invoice','DOC-S','token-s-0001', true);"), "token_mismatch");
     });
 
     // تزامن حقيقي: 8 عمليات psql متوازية تطالب بنفس المستند.
     const claimFile = path.join(work, "claim.sql");
-    writeFileSync(claimFile, `\\o /dev/null\n${OWNER}\n\\o\nselect (accounting_emitter_claim('print_auto','ameen','invoice','RACE-1'))->>'emit';`);
+    writeFileSync(claimFile, `\\o /dev/null\n${OWNER}\n\\o\nselect (accounting_emitter_claim('print_auto','ameen','invoice','RACE-1', 'token-race-' || pg_backend_pid()))->>'emit';`);
     const outs = await Promise.all(Array.from({ length: 8 }, () => new Promise((resolve) => {
       const p = spawn(bin("psql"), psqlArgs(claimFile), { env });
       let o = "";

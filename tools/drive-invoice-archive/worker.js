@@ -205,7 +205,23 @@ async function health(cfg) {
 }
 
 // الحلقة: دورة كل pollSeconds حتى الإيقاف. انقضاء التجربة المحصورة أثناء العمل يُنهيها بالرمز 2.
-async function runLoop(archiver, cfg, log, { host, once }) {
+// مزوّد المحاسبة (Dual Provider): بلا ملف أوضاع لا يتغير شيء. يتوقف الأرشيف فقط إن قال
+// ملف أوضاع صالح إن الأرشفة لم تعد من الأمين. منع التكرار داخل الأرشيف يبقى في مخزنه
+// (بصمة لكل فاتورة) لأن الفاتورة المعدّلة تُؤرشف نسخةً جديدة عمداً. تعذّر التحميل لا يوقف شيئاً.
+function loadProviderGate(log) {
+  try {
+    return require("../../accounting-provider/lib/worker-gate").createWorkerGate({
+      providerId: "ameen",
+      domain: "archive",
+      log: (m) => log({ at: new Date().toISOString(), event: "accounting_provider", message: m }),
+    });
+  } catch (err) {
+    log({ at: new Date().toISOString(), event: "accounting_provider_unavailable", message: redact(err && err.message) });
+    return null;
+  }
+}
+
+async function runLoop(archiver, cfg, log, { host, once }, providerGate = loadProviderGate(log)) {
   let stopping = false;
   const stop = () => { stopping = true; };
   process.on("SIGINT", stop);
@@ -213,6 +229,11 @@ async function runLoop(archiver, cfg, log, { host, once }) {
   while (!stopping) {
     let r = null;
     try {
+      if (providerGate && !providerGate.shouldRun()) {
+        if (once) break;
+        await new Promise((res) => setTimeout(res, cfg.pollSeconds * 1000));
+        continue;
+      }
       r = await archiver.cycle({ host, version: VERSION });
       if (once) console.log(JSON.stringify(r));
     } catch (err) {

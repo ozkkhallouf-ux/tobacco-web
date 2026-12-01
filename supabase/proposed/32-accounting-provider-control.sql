@@ -181,8 +181,10 @@ create table public.accounting_emitter_ledger (
   provider text not null check (provider in ('ameen', 'edari')),
   doc_type text not null check (length(doc_type) between 1 and 40),
   doc_id text not null check (length(doc_id) between 1 and 100),
+  claim_token text not null check (length(claim_token) between 8 and 100),
+  claimed_at timestamptz not null default now(),
+  confirmed_at timestamptz,
   fingerprint text check (length(fingerprint) <= 128),
-  emitted_at timestamptz not null default now(),
   unique (emitter, provider, doc_type, doc_id)
 );
 
@@ -332,14 +334,22 @@ begin
   return found;
 end; $$;
 
--- المُصدِر: true = أول مرة وللمزوّد النشط ⇒ نفّذ الأثر. false = لا تفعل شيئاً.
-create function public.accounting_emitter_claim(p_emitter text, p_provider text, p_doc_type text, p_doc_id text, p_fingerprint text default null)
-returns jsonb language plpgsql security definer set search_path = '' as $$
+-- المُصدِر: مطالبة قبل الأثر، ثم تأكيد بعد نجاحه أو تحرير عند فشله.
+--   emit=true   ⇒ نفّذ الأثر ثم confirm (أو release إن فشل) بنفس token.
+--   emit=false  ⇒ لا تفعل شيئاً: already_emitted | in_progress | emitter_off | suppress_inactive_provider.
+-- مطالبة غير مؤكدة أقدم من p_stale_seconds تُستعاد (عامل مات بعد المطالبة وقبل التأكيد)،
+-- فلا يضيع مستند بسبب عطل، ولا يُطبع مرتين ما دامت المطالبة حيّة.
+create function public.accounting_emitter_claim(
+  p_emitter text, p_provider text, p_doc_type text, p_doc_id text, p_token text,
+  p_fingerprint text default null, p_stale_seconds integer default 900
+) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_active text;
-  v_id bigint;
+  v_doc text := lower(btrim(coalesce(p_doc_id, '')));
+  r public.accounting_emitter_ledger;
 begin
   perform public.accounting_provider_assert_owner();
+  if p_stale_seconds is null or p_stale_seconds < 60 or p_stale_seconds > 86400 then raise exception 'invalid_stale_seconds'; end if;
   select case when p_emitter = 'telegram' then e.primary_provider else
            case when e.primary_provider = 'off' then 'off' else i.primary_provider end end
     into v_active
@@ -348,12 +358,44 @@ begin
   if v_active is null then raise exception 'unknown_emitter'; end if;
   if v_active = 'off' then return jsonb_build_object('emit', false, 'reason', 'emitter_off'); end if;
   if v_active <> p_provider then return jsonb_build_object('emit', false, 'reason', 'suppress_inactive_provider'); end if;
-  insert into public.accounting_emitter_ledger (emitter, provider, doc_type, doc_id, fingerprint)
-  values (p_emitter, p_provider, p_doc_type, lower(btrim(p_doc_id)), p_fingerprint)
+
+  insert into public.accounting_emitter_ledger (emitter, provider, doc_type, doc_id, claim_token, fingerprint)
+  values (p_emitter, p_provider, p_doc_type, v_doc, p_token, p_fingerprint)
   on conflict (emitter, provider, doc_type, doc_id) do nothing
-  returning id into v_id;
-  if v_id is null then return jsonb_build_object('emit', false, 'reason', 'already_emitted'); end if;
-  return jsonb_build_object('emit', true, 'reason', 'emit', 'id', v_id);
+  returning * into r;
+  if found then return jsonb_build_object('emit', true, 'reason', 'claimed'); end if;
+
+  select * into r from public.accounting_emitter_ledger
+   where emitter = p_emitter and provider = p_provider and doc_type = p_doc_type and doc_id = v_doc
+   for update;
+  if r.confirmed_at is not null then return jsonb_build_object('emit', false, 'reason', 'already_emitted'); end if;
+  if r.claim_token = p_token then return jsonb_build_object('emit', true, 'reason', 'claimed'); end if;
+  if r.claimed_at > now() - make_interval(secs => p_stale_seconds) then
+    return jsonb_build_object('emit', false, 'reason', 'in_progress');
+  end if;
+  update public.accounting_emitter_ledger set claim_token = p_token, claimed_at = now(), fingerprint = p_fingerprint where id = r.id;
+  return jsonb_build_object('emit', true, 'reason', 'reclaimed_stale');
+end; $$;
+
+create function public.accounting_emitter_finish(
+  p_emitter text, p_provider text, p_doc_type text, p_doc_id text, p_token text, p_success boolean
+) returns text language plpgsql security definer set search_path = '' as $$
+declare v_doc text := lower(btrim(coalesce(p_doc_id, ''))); r public.accounting_emitter_ledger;
+begin
+  perform public.accounting_provider_assert_owner();
+  if p_success is null then raise exception 'invalid_success'; end if;
+  select * into r from public.accounting_emitter_ledger
+   where emitter = p_emitter and provider = p_provider and doc_type = p_doc_type and doc_id = v_doc
+   for update;
+  if not found then return 'not_claimed'; end if;
+  if r.confirmed_at is not null then return 'already_confirmed'; end if;
+  if r.claim_token <> p_token then return 'token_mismatch'; end if;
+  if p_success then
+    update public.accounting_emitter_ledger set confirmed_at = now() where id = r.id;
+    return 'confirmed';
+  end if;
+  delete from public.accounting_emitter_ledger where id = r.id;
+  return 'released';
 end; $$;
 
 create function public.accounting_shadow_record_run(p_domain text, p_total integer, p_by_kind jsonb, p_sample jsonb)
@@ -381,7 +423,8 @@ begin
     'public.accounting_provider_report_status(text, text, text, timestamptz, timestamptz, text, timestamptz, integer)',
     'public.accounting_provider_acquire_write_lease(text, text, text, integer)',
     'public.accounting_provider_release_write_lease(text, text)',
-    'public.accounting_emitter_claim(text, text, text, text, text)',
+    'public.accounting_emitter_claim(text, text, text, text, text, text, integer)',
+    'public.accounting_emitter_finish(text, text, text, text, text, boolean)',
     'public.accounting_shadow_record_run(text, integer, jsonb, jsonb)'] loop
     execute format('revoke all on function %s from public, anon', f);
   end loop;
@@ -391,7 +434,8 @@ begin
     'public.accounting_provider_report_status(text, text, text, timestamptz, timestamptz, text, timestamptz, integer)',
     'public.accounting_provider_acquire_write_lease(text, text, text, integer)',
     'public.accounting_provider_release_write_lease(text, text)',
-    'public.accounting_emitter_claim(text, text, text, text, text)',
+    'public.accounting_emitter_claim(text, text, text, text, text, text, integer)',
+    'public.accounting_emitter_finish(text, text, text, text, text, boolean)',
     'public.accounting_shadow_record_run(text, integer, jsonb, jsonb)'] loop
     execute format('grant execute on function %s to authenticated', f);
   end loop;

@@ -5,7 +5,7 @@
 //   2. ثوابت الإداري كلها null وverified=false: لا معرّف إداري مخترع.
 //   3. مزوّد الإداري لا يذكر جداول أو حقولاً أو أدوات اتصال (لا File15n، لا .nx1،
 //      لا NxEm، لا ODBC، لا mssql): أي وصول يأتي من محوّل يُحقن بعد إثبات مساره.
-//   4. لا ملف إنتاجي يستورد الوحدة بعد: المرحلة 1 لا تغيّر سلوك الإنتاج.
+//   4. المستهلكون الإنتاجيون محصورون بقائمة صريحة، يستوردون worker-gate وحده داخل try.
 //   5. كل ملف يذكره وصف مزوّد الأمين موجود.
 //   6. اختبارات الوحدة ببيانات وهمية.
 // ============================================================================
@@ -84,7 +84,16 @@ for (const r of prodRoots) {
     }
   })(path.join(root, r));
 }
-assert.deepEqual(offenders, [], "المرحلة 1: لا ملف إنتاجي يعتمد على accounting-provider بعد");
+// المرحلة 2: مستهلكان إنتاجيان فقط، وكلاهما يستورد worker-gate وحده داخل try، فتعذّر
+// التحميل لا يوقف عامل الأمين. أي مستهلك جديد يُضاف هنا صراحة وبمراجعة.
+const ALLOWED_CONSUMERS = ["tools/ameen-autoprint/watcher.js", "tools/drive-invoice-archive/worker.js"].map((p) => p.split("/").join(path.sep));
+assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
+for (const rel of ALLOWED_CONSUMERS) {
+  const text = read(rel.split(path.sep).join("/"));
+  const uses = [...text.matchAll(/require\(["']([^"']*accounting-provider[^"']*)["']\)/g)].map((m) => m[1]);
+  assert.deepEqual(uses, ["../../accounting-provider/lib/worker-gate"], `${rel}: يستورد غير worker-gate`);
+  assert.match(text, /try \{[\s\S]{0,200}require\("\.\.\/\.\.\/accounting-provider\/lib\/worker-gate"\)/, `${rel}: الاستيراد ليس داخل try`);
+}
 
 // ٥) وصف مزوّد الأمين يشير إلى ملفات حقيقية
 const { ameenProviderDescriptor } = require(path.join(root, toolRel, "lib/providers/ameen.js"));
@@ -103,4 +112,4 @@ if (run.status !== 0) {
 }
 assert.equal(run.status, 0, "اختبارات accounting-provider فشلت");
 const passed = /# pass (\d+)/.exec(run.stdout || "");
-console.log(`✓ accounting-provider: ${Object.keys(ameen.constants).length} ثابتاً مطابقاً للكود، ثوابت الإداري فارغة، لا مستهلك إنتاجي، ${passed ? passed[1] : "?"} اختباراً ناجحاً`);
+console.log(`✓ accounting-provider: ${Object.keys(ameen.constants).length} ثابتاً مطابقاً للكود، ثوابت الإداري فارغة، مستهلكان مصرّح بهما فقط، ${passed ? passed[1] : "?"} اختباراً ناجحاً`);

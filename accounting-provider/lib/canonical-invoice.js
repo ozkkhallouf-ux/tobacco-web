@@ -110,4 +110,23 @@ function printDecision(seen, inv) {
   return { decision: "changed", fingerprint: fp };
 }
 
-module.exports = { KINDS, CHANNELS, toCanonical, fingerprint, emissionDecision, printDecision };
+// فحص اتساق حسابي للفاتورة الموحّدة قبل الطباعة — مأخوذ من validatePrintableInvoice في
+// PR #459 بعد تكييفه: لا يرمي ولا يصحّح، يُبلغ فقط. درس الطباعة (docs/ai/topics/printing.md):
+// قيمة السطر قد تكون مبنية على وحدة غير وحدة الإدخال، فلا حكم على سطر بعينه، بل على
+// مطابقة مجموع الأسطر لإجمالي الفاتورة وحدها.
+const CONSISTENCY_TOLERANCE = 0.01;
+function consistencyIssues(inv) {
+  const issues = [];
+  inv.lines.forEach((l) => {
+    if (!(l.qty > 0)) issues.push({ line: l.lineNo, code: "NON_POSITIVE_QTY" });
+    if (l.price < 0) issues.push({ line: l.lineNo, code: "NEGATIVE_PRICE" });
+  });
+  const linesNet = inv.lines.reduce((sum, l) => sum + l.qty * l.price - l.discount + l.extra, 0);
+  const expected = linesNet - inv.discount + inv.extra;
+  if (Math.abs(expected - inv.total) > CONSISTENCY_TOLERANCE) {
+    issues.push({ code: "TOTAL_MISMATCH", expected: Math.round(expected * 100) / 100, total: inv.total });
+  }
+  return issues;
+}
+
+module.exports = { KINDS, CHANNELS, CONSISTENCY_TOLERANCE, toCanonical, fingerprint, emissionDecision, printDecision, consistencyIssues };

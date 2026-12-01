@@ -14,7 +14,8 @@ do $$ begin
 end $$;
 
 drop function if exists public.accounting_shadow_record_run(text, integer, jsonb, jsonb);
-drop function if exists public.accounting_emitter_claim(text, text, text, text, text);
+drop function if exists public.accounting_emitter_finish(text, text, text, text, text, boolean);
+drop function if exists public.accounting_emitter_claim(text, text, text, text, text, text, integer);
 drop function if exists public.accounting_provider_release_write_lease(text, text);
 drop function if exists public.accounting_provider_acquire_write_lease(text, text, text, integer);
 drop function if exists public.accounting_provider_report_status(text, text, text, timestamptz, timestamptz, text, timestamptz, integer);

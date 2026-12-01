@@ -1,0 +1,110 @@
+// اختبارات منفّذ كتابة الأسعار وورقة الاستيراد وفحص اتساق الفاتورة — بيانات مصطنعة فقط.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const modesLib = require("../lib/domain-modes.js");
+const { runPriceWrite } = require("../lib/price-write-runner.js");
+const sheet = require("../lib/price-import-sheet.js");
+const idmap = require("../lib/identity-map.js");
+const inv = require("../lib/canonical-invoice.js");
+const { createMockPriceTarget, createMemoryLease } = require("./helpers/mock-target.js");
+
+const G1 = "aaaaaaaa-0000-0000-0000-000000000001";
+const G2 = "aaaaaaaa-0000-0000-0000-000000000002";
+const G3 = "aaaaaaaa-0000-0000-0000-000000000003";
+const ev = [{ kind: "code", ref: "T" }, { kind: "fingerprint", ref: "T" }];
+const ok = (a, e) => ({ entity: "item", ameenId: a, edariId: e, status: "approved", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z", evidence: ev });
+const MAP = idmap.validateMap([ok(G1, "E-1"), ok(G2, "E-2")]);
+const FAKE_RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture" } };
+const edariTarget = () => modesLib.validateModes((() => {
+  const m = modesLib.defaultModes();
+  m.domains.prices_write = { primary: "edari", shadow: null, cutoverAt: "2026-12-05T00:00:00Z", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z" };
+  return m;
+})(), FAKE_RW);
+
+const ROWS = [
+  { item_guid: G1, item_name: "صنف أ", unit2_price: 286, sale_price: 28.6, retail_carton_usd: 300, retail_unit1_usd: 30 },
+  { item_guid: G2, item_name: "صنف ب", unit2_price: 100, sale_price: 10, retail_carton_usd: 0, retail_unit1_usd: 0 },
+  { item_guid: G3, item_name: "صنف غير مربوط", unit2_price: 50, sale_price: 5 },
+];
+
+test("repository default: the Edari price writer is idle (Ameen is the active target)", async () => {
+  let m = modesLib.validateModes(modesLib.defaultModes(), null);
+  const t = createMockPriceTarget("edari");
+  const r = await runPriceWrite({ modes: m, target: t, lease: createMemoryLease(() => m), rows: ROWS, mapResult: MAP, token: "run-0001", apply: true });
+  assert.equal(r.status, "idle_not_active_target");
+  assert.equal(t.writes.length, 0);
+});
+
+test("dry run: by id only, unmapped skipped, old/new audit and rollback plan, nothing written", async () => {
+  const m = edariTarget();
+  const t = createMockPriceTarget("edari", [{ itemId: "E-1", level: "wholesale", unit1: 28.6, unit2: 286 }, { itemId: "E-2", level: "wholesale", unit1: 9, unit2: 90 }]);
+  const r = await runPriceWrite({ modes: m, target: t, lease: createMemoryLease(() => m), rows: ROWS, mapResult: MAP, token: "run-0001" });
+  assert.equal(r.status, "dry_run");
+  assert.equal(t.writes.length, 0);
+  assert.equal(r.planned, 3);
+  assert.equal(r.toWrite, 2); // E-1 wholesale unchanged ⇒ not written
+  assert.ok(r.skipped.some((s) => s.reason === "UNMAPPED"));
+  const e2 = r.audit.find((a) => a.itemId === "E-2");
+  assert.deepEqual(e2.old, { unit1: 9, unit2: 90 });
+  assert.deepEqual(e2.new, { unit1: 10, unit2: 100 });
+  assert.deepEqual(r.rollback, [{ itemId: "E-2", level: "wholesale", unit1: 9, unit2: 90 }]);
+});
+
+test("apply: writes only the diff, verifies by value, second run writes nothing", async () => {
+  const m = edariTarget();
+  const t = createMockPriceTarget("edari", [{ itemId: "E-1", level: "wholesale", unit1: 28.6, unit2: 286 }]);
+  const lease = createMemoryLease(() => m);
+  const r1 = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-0001", apply: true });
+  assert.equal(r1.status, "written_verified");
+  assert.equal(r1.written, 2);
+  const r2 = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-0002", apply: true });
+  assert.equal(r2.status, "nothing_to_write");
+  assert.equal(t.writes.length, 1);
+});
+
+test("read-back mismatch is reported, never silently accepted", async () => {
+  const m = edariTarget();
+  const t = createMockPriceTarget("edari", [], { corrupt: (e) => e.itemId === "E-2" });
+  const r = await runPriceWrite({ modes: m, target: t, lease: createMemoryLease(() => m), rows: ROWS, mapResult: MAP, token: "run-0001", apply: true });
+  assert.equal(r.status, "written_mismatch");
+  assert.equal(r.mismatches.length, 1);
+  assert.equal(r.mismatches[0].itemId, "E-2");
+});
+
+test("a second concurrent run is refused by the lease; oversized batch is refused whole", async () => {
+  const m = edariTarget();
+  const lease = createMemoryLease(() => m);
+  await lease.acquire("prices_write", "edari", "run-other");
+  const t = createMockPriceTarget("edari");
+  const r = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-0001", apply: true });
+  assert.equal(r.status, "lease_refused:held_by_other_run");
+  await lease.release("prices_write", "run-other");
+  const big = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-0003", apply: true, maxBatch: 1 });
+  assert.equal(big.status, "refused_batch_too_large");
+  assert.equal(t.writes.length, 0);
+});
+
+test("import sheet round-trips and feeds read-back verification", async () => {
+  const m = edariTarget();
+  const t = createMockPriceTarget("edari");
+  const r = await runPriceWrite({ modes: m, target: t, lease: createMemoryLease(() => m), rows: ROWS, mapResult: MAP, token: "run-0001" });
+  const text = sheet.buildImportSheet(r.batchId, r.audit);
+  assert.ok(text.startsWith("﻿"));
+  const back = sheet.parseSheet(text);
+  assert.equal(back.length, r.audit.length);
+  assert.deepEqual(back.find((x) => x.itemId === "E-1" && x.level === "retail"), { itemId: "E-1", level: "retail", unit1: 30, unit2: 300 });
+  assert.throws(() => sheet.buildImportSheet("nope", r.audit), { code: "BAD_BATCH" });
+  assert.throws(() => sheet.parseSheet("item_id,level\nE-1,retail"), { code: "BAD_SHEET" });
+});
+
+test("invoice consistency: total vs lines checked as a whole, reported not thrown", () => {
+  const base = { docId: "d1", kind: "sale", channel: "wholesale", date: "2026-12-01", currency: "USD", total: 30, discount: 5, lines: [
+    { itemId: "a", unit: "كرتونة", qty: 2, price: 10 }, { itemId: "b", unit: "علبة", qty: 5, price: 3 }] };
+  assert.deepEqual(inv.consistencyIssues(inv.toCanonical("ameen", base)), []);
+  const bad = inv.consistencyIssues(inv.toCanonical("ameen", { ...base, total: 1430 }));
+  assert.equal(bad[0].code, "TOTAL_MISMATCH");
+  assert.equal(bad[0].expected, 30);
+});

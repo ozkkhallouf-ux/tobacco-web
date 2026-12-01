@@ -650,8 +650,9 @@ console.log("\n== wholesale-regression: poll() — فشل استعلام رصي�
 const pollSrc = extractFunctionSource(watcherSrc, "async function poll(pool, state)");
 const groupIntoInvoicesSrc = extractFunctionSource(watcherSrc, "function groupIntoInvoices(rows)");
 
-function makePoll({ getCustomerBalance: gcb, printInvoice: pi }) {
+function makePoll({ getCustomerBalance: gcb, printInvoice: pi, providerGate = null }) {
   const factory = new Function(
+    "providerGate",
     "sql",
     "config",
     "SALES_QUERY",
@@ -678,6 +679,7 @@ function makePoll({ getCustomerBalance: gcb, printInvoice: pi }) {
   const localDateStr = (ms) => new Date(ms).toISOString().slice(0, 10);
   const migrationAdoptCutoff = () => "9999-12-31";
   return factory(
+    providerGate,
     sql, "test-config" && config, "-- test double --", printerGate,
     gcb, pi, pruneOldGuids, saveState, persistState, advanceWatchFromDate,
     localDateStr, migrationAdoptCutoff
@@ -725,6 +727,85 @@ await test("poll(): استعلام رصيد ناجح مع رصيد موجود �
   assert.equal(printed[0].customerBalanceFound, true);
   assert.equal(printed[0].customerBalance, 500);
   assert.ok(state.printedGuids["inv-guid-1"], "لم تُعلَّم الفاتورة بعد الطباعة");
+});
+
+// ── Dual Provider: بوابة مزوّد المحاسبة (accounting-provider/lib/worker-gate.js) ──
+const { createRequire: createRequireForGate } = await import("node:module");
+const requireGate = createRequireForGate(import.meta.url);
+const { createWorkerGate } = requireGate("../../../accounting-provider/lib/worker-gate.js");
+const gateFor = (loaded, extra = {}) => createWorkerGate({ providerId: "ameen", domain: "print_auto", log: () => {}, load: () => loaded, ...extra });
+const modesWith = (patch) => {
+  const { defaultModes } = requireGate("../../../accounting-provider/lib/domain-modes.js");
+  const m = defaultModes();
+  Object.assign(m.domains, patch);
+  return m;
+};
+
+await test("بوابة المزوّد: لا ملف أوضاع + دفتر مُطفأ ⇒ طباعة كما اليوم تماماً", async () => {
+  const printed = [];
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }) });
+  const state = { printedGuids: {}, watchFromDate: "2026-01-01" };
+  await poll(fakePollPool([fakeSalesRow()]), state);
+  assert.equal(printed.length, 1);
+  assert.ok(state.printedGuids["inv-guid-1"]);
+});
+
+await test("بوابة المزوّد: ملف أوضاع تالف ⇒ الأمين يستمر بالطباعة (لا تعطيل بسبب ملف)", async () => {
+  const printed = [];
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "invalid", modes: null, error: "BAD_MODES" }) });
+  await poll(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  assert.equal(printed.length, 1);
+});
+
+await test("بوابة المزوّد: ملف صالح يجعل الطباعة التلقائية off ⇒ لا ورقة ولا علامة ولا استعلام", async () => {
+  const printed = [];
+  let queried = 0;
+  const pool = { request() { queried += 1; return fakePollPool([fakeSalesRow()]).request(); } };
+  const m = modesWith({ print_auto: { primary: "off", shadow: null } });
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "ok", modes: m }) });
+  const state = { printedGuids: {}, watchFromDate: "2026-01-01" };
+  await poll(pool, state);
+  assert.equal(printed.length, 0);
+  assert.equal(queried, 0);
+  assert.deepEqual(state.printedGuids, {});
+});
+
+await test("بوابة المزوّد: الدفتر يقول طُبعت في جهاز آخر ⇒ لا ورقة، علامة محلية؛ قيد الطباعة ⇒ لا علامة", async () => {
+  const printed = [];
+  const rpcReason = { value: "already_emitted" };
+  const rpc = async (name) => (name === "accounting_emitter_claim" ? { emit: false, reason: rpcReason.value } : "confirmed");
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  const s1 = { printedGuids: {}, watchFromDate: "2026-01-01" };
+  await poll(fakePollPool([fakeSalesRow()]), s1);
+  assert.equal(printed.length, 0);
+  assert.ok(s1.printedGuids["inv-guid-1"]);
+  rpcReason.value = "in_progress";
+  const s2 = { printedGuids: {}, watchFromDate: "2026-01-01" };
+  await poll(fakePollPool([fakeSalesRow()]), s2);
+  assert.equal(printed.length, 0);
+  assert.deepEqual(s2.printedGuids, {});
+});
+
+await test("بوابة المزوّد: مطالبة ثم تأكيد بعد الطباعة، وتحرير عند فشلها؛ تعذّر الدفتر لا يوقف الطباعة", async () => {
+  const calls = [];
+  const rpc = async (name, args) => { calls.push([name, args.p_success]); return name === "accounting_emitter_claim" ? { emit: true, reason: "claimed" } : "ok"; };
+  const ok = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async () => {}, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  await ok(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  assert.deepEqual(calls, [["accounting_emitter_claim", undefined], ["accounting_emitter_finish", true]]);
+  calls.length = 0;
+  const fail = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async () => { throw new Error("paper jam"); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  await fail(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  assert.deepEqual(calls, [["accounting_emitter_claim", undefined], ["accounting_emitter_finish", false]]);
+  const printed = [];
+  const down = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc: async () => { throw new Error("offline"); } }) });
+  await down(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  assert.equal(printed.length, 1);
+});
+
+await test("watcher.js: البوابة اختيارية — تعذّر تحميل الطبقة لا يوقف المراقب، والافتراضي دفتر مُطفأ", () => {
+  assert.ok(/try \{\s*providerGate = require\("..\/..\/accounting-provider\/lib\/worker-gate"\)/.test(watcherSrc));
+  assert.ok(/ledgerMode: config\.providerLedgerMode \|\| "off"/.test(watcherSrc));
+  assert.ok(/if \(providerGate && !providerGate\.shouldRun\(\)\) return;/.test(watcherSrc));
 });
 
 await test("poll(): استعلام ناجح بلا نتيجة ⇒ يُطبع بـ'غير متاح' حسب العقد الحالي (لا رمي)", async () => {
@@ -841,10 +922,12 @@ function makeWindowHarness(gate, extras = {}) {
     "return { poll, advanceWatchFromDate, localDateStr };",
   ].join("\n");
   const api = new Function(
+    "providerGate",
     "sql", "config", "SALES_QUERY", "printerGate",
     "getCustomerBalance", "printInvoice", "persistState", "Date", "console",
     body
   )(
+    extras.providerGate || null,
     { UniqueIdentifier: "u", NVarChar: "n" },
     { wholesaleTypeGuid: "wt-guid", stateFilePath: extras.stateFilePath || "X" },
     "-- test double --",
