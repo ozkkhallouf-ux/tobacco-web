@@ -1,0 +1,50 @@
+// الطباعة من الفاتورة الموحّدة: نفس HTML الذي يطبعه مراقب الأمين اليوم حرفياً.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { toCanonical } = require("../lib/canonical-invoice.js");
+const { toPrintModel } = require("../lib/print-model.js");
+const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html.js");
+
+const NAMES = { "item-a": "مالبورو أحمر", "item-b": "<b>ونستون</b> & سلفر" };
+const itemName = (id) => NAMES[id];
+
+// فاتورة جملة بالليرة مع تدوير (extra) ودفعة أولى ووحدتين مختلفتين، كما يبنيها groupIntoInvoices.
+const ameenObject = {
+  guid: "g-1", number: 1400, date: "2026-11-30", customer: "زبون تجريبي",
+  total: 3000.98, discount: 0, firstPay: 1000, extra: 0.02, currencyVal: 0.00007547, currencyIso: "SYP",
+  items: [{ name: "مالبورو أحمر", unit: "كرتونة", qty: 2 }, { name: "<b>ونستون</b> & سلفر", unit: "كروز", qty: 0.3 }],
+  customerBalanceFound: true, customerBalance: 12500.5,
+};
+const canonical = toCanonical("edari", {
+  docId: "E-77", number: "1400", kind: "sale", channel: "wholesale", date: "2026-11-30",
+  partyId: "p-1", partyName: "زبون تجريبي", currency: "syp", total: 3000.98, discount: 0, extra: 0.02, paid: 1000,
+  lines: [
+    { itemId: "item-a", unit: "كرتونة", unitFactor: 50, qty: 2, price: 1200 },
+    { itemId: "item-b", unit: "كروز", unitFactor: 1, qty: 0.30000000000000004, price: 2002.2 },
+  ],
+});
+
+test("print model: canonical (any provider) renders byte-identical HTML to today's Ameen auto-print", () => {
+  const model = toPrintModel(canonical, { itemName, balance: { found: true, value: 12500.5 } });
+  assert.equal(buildInvoiceHtml(model), buildInvoiceHtml(ameenObject));
+  assert.equal(model.firstPay, 1000);
+  assert.equal(model.items[1].qty, 0.3);
+});
+
+test("print model: missing balance prints «غير متاح», exactly like the watcher", () => {
+  const model = toPrintModel(canonical, { itemName });
+  const html = buildInvoiceHtml(model);
+  assert.equal(html, buildInvoiceHtml({ ...ameenObject, customerBalanceFound: false, customerBalance: null }));
+  assert.ok(html.includes("غير متاح"));
+});
+
+test("print model: refuses instead of guessing (no item name, no number, non-sale, not canonical)", () => {
+  assert.throws(() => toPrintModel(canonical, { itemName: () => "" }), /no name for item item-a/);
+  assert.throws(() => toPrintModel(canonical, {}), /itemName resolver required/);
+  assert.throws(() => toPrintModel({ ...canonical, number: null }, { itemName }), /invoice number required/);
+  assert.throws(() => toPrintModel({ ...canonical, kind: "purchase" }, { itemName }), /not printed/);
+  assert.throws(() => toPrintModel({ ...canonical, schema: "x" }, { itemName }), /canonical invoice v1/);
+});
