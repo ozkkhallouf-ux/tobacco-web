@@ -101,6 +101,9 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const { extra, net, remaining } = invoiceSummary(inv);
   const priced = linePrices === true && pricedItems(items);
+  // بلا أعمدة أسعار (الطباعة اليدوية والتلقائية): مبلغ الفاتورة في آخر خانة كما كان قبل #455،
+  // ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» (طلب المالك 2026-11-30، فاتورة 1400).
+  const qtyTotal = quantityTotalHtml(items);
 
   const rows = items.length
     ? items.map((it, i) =>
@@ -175,11 +178,14 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   .seal .s-info { font-size:10.5px; font-weight:700; }
   .seal .s-addr { font-size:11px; font-weight:700; border-top:1px solid #16357a;
                   margin-top:4px; padding-top:3px; }
-  /* فاصل الصفحات: سطر الجدول لا يُشطر، ورأس الجدول يتكرر في كل صفحة، والختم مع
-     التذييل كتلة واحدة مع ملخص الدفع وصفة البيع — فلا تبدأ صفحة بالختم أو
-     بالتذييل وحدهما. */
+  /* فاصل الصفحات ديناميكي حسب المساحة الفعلية: سطر الجدول لا يُشطر، ورأس الجدول يتكرر
+     في كل صفحة، وكل عنصر من الخاتمة كتلة مستقلة لا تُشطر: كل سطر من ملخص الدفع، ثم صفة
+     البيع، ثم الختم ملتصقاً بالتذييل. ما يتسع يبقى بعد الجدول مباشرة، وما لا يتسع ينتقل
+     وحده دون قص. كانت الخاتمة كلها كتلة واحدة، فإن لم تتسع كاملة انتقلت كلها إلى ورقة
+     ثانية وتركت فراغاً كبيراً تحت الجدول (فاتورة 1400، 2026-11-30). */
   tr { break-inside:avoid; }
-  .closing { break-inside:avoid; }
+  .row, .sale-desc, .stamp-wrap, .foot { break-inside:avoid; }
+  .stamp-wrap { break-after:avoid; }
   @page { size:A4 portrait; margin:12mm; }
   /* إطار المستند مخفي في الطباعة، فحشوته الرأسية فراغ أبيض يدفع آخر المحتوى إلى
      صفحة ثانية (فاتورة 11 سطراً). الحشوة الأفقية تبقى كي لا يتغيّر عرض الجدول. */
@@ -223,12 +229,12 @@ ${priced ? PRICE_CSS : ""}</head>
       <tr class="totrow">${priced
         ? `
         <td colspan="2">إجمالي الفاتورة</td>
-        <td>${quantityTotalHtml(items)}</td>
+        <td>${qtyTotal}</td>
         <td class="num"></td>
         <td class="num">${amt(inv, inv.total)}</td>`
         : `
-        <td colspan="2">إجمالي الفاتورة<span class="tot-amt">${amt(inv, inv.total)}</span></td>
-        <td>${quantityTotalHtml(items)}</td>`}
+        <td colspan="2">إجمالي الفاتورة${qtyTotal ? `<span class="tot-amt">${qtyTotal}</span>` : ""}</td>
+        <td>${amt(inv, inv.total)}</td>`}
       </tr>
       </tbody>
     </table>

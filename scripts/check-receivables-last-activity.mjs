@@ -276,10 +276,11 @@ test("استخراج دوال آخر فاتورة/آخر دفعة ومستند �
     threshold: /const RECEIVABLES_NATIVE_SETTLED_BELOW = [^;]+;/,
     receivablesNativeBalance: /function receivablesNativeBalance\(item\) \{[\s\S]*?\n\}\n/,
     receivablesReportGroups: /function receivablesReportGroups\(items\) \{[\s\S]*?\n\}\n/,
-    receivablesPdfMarkup: /function receivablesPdfMarkup\(\) \{[\s\S]*?\n\}\n/
+    receivablesReport: /const RECEIVABLES_PAGE_SAFETY_PX = [\s\S]*?\nfunction receivablesPdfMarkup\(mode = "print"\) \{[\s\S]*?\n\}\n/
   });
   box = {
     REPORT_STYLE: "",
+    inventoryPageGeometry: () => ({ contentWidthPx: 713, pageHeightPx: 1049 }),
     escapeHtml: (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
     formatMoney: (v) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 }).format(Number(v || 0)),
     todayIsoDate: () => "2026-10-22",
@@ -399,23 +400,56 @@ function withNow(iso, fn) {
   box.Date = class extends realDate { constructor(...a) { super(...(a.length ? a : [fixed])); } static now() { return fixed.getTime(); } };
   try { return fn(); } finally { box.Date = realDate; }
 }
-test("مستند الذمم PDF: العمودان بعلامة التقرير، والأرصدة والإجماليات مطابقة حرفياً لما قبلها", () => {
+// تقرير الذمم A4 (2026-11-30): جدول لكل فئة، و«آخر دفعة» عمود واحد = المدة ثم التاريخ ثم القيمة.
+const cellsOf = (html, name) => {
+  const m = html.match(new RegExp(`<tr><td class="n">\\d+</td><td class="nm">${name}(?:<span class="nature">[^<]*</span>)?</td>([\\s\\S]*?)</tr>`));
+  return m ? [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => c[1]) : null;
+};
+const plain = (h) => h.split(/<[^>]+>/).map((t) => t.trim()).filter(Boolean).join("|");
+test("مستند الذمم PDF: جدول الزبائن وجدول الموردين بأعمدتهما الستة", () => {
+  box.__items = pdfItems();
+  box.state.customerBalanceReports = [{ summary: { lastActivity: "v1" } }];
+  const html = withNow("2026-10-22T09:00:00Z", () => vm.runInContext("receivablesPdfMarkup()", box));
+  assert.match(html, /<th>#<\/th><th>اسم الزبون<\/th><th>مدين \(عليه\)<\/th><th>آخر فاتورة<\/th><th>آخر دفعة<\/th><th>ملاحظات<\/th>/);
+  assert.match(html, /<th>#<\/th><th>اسم المورد<\/th><th>دائن \(له\)<\/th><th>آخر فاتورة<\/th><th>آخر دفعة<\/th><th>ملاحظات<\/th>/);
+  assert.ok(!/<th>تاريخ آخر دفعة|<th>قيمة آخر دفعة|<th>دائن \(له\)<\/th><th>آخر فاتورة<\/th>[\s\S]*?<th>مدين/.test(html.split("أرصدة الموردين")[0]), "عمود مستقل للتاريخ/القيمة أو عمود دائن في جدول الزبائن");
+  const c = cellsOf(html, "زبون اشترى اليوم");
+  assert.equal(c.length, 4, "عدد خلايا صف الزبون بعد الرقم والاسم");
+  assert.equal(plain(c[0]), "$120");
+  assert.equal(plain(c[1]), "اليوم|2026-10-22");
+  assert.equal(plain(c[2]), "أمس|2026-10-21|$50", "آخر دفعة: المدة ثم التاريخ ثم القيمة");
+  assert.equal(c[3], "", "خانة الملاحظات ليست فارغة");
+  const s = cellsOf(html, "مورد");
+  assert.equal(plain(s[0]), "$300", "رصيد المورد الدائن موجب في عمود «دائن (له)»");
+  assert.equal(plain(s[1]), "منذ يومين|2026-10-20");
+  assert.equal(plain(s[2]), "منذ 3 أيام|2026-10-19", "قيمة بلا lastPaymentAmount لا تُخترع");
+});
+test("مستند الذمم PDF: القيمة لا تُربط بدفعة تاريخها مختلف، ولا بسطر الدور الآخر", () => {
+  box.__items = [
+    { name: "تاريخ مختلف", balance: 10, accountClass: "customer", lastReceiptDate: "2026-10-21T00:00:00", lastPaymentAmount: 70, lastPaymentDate: "2026-10-01T00:00:00" },
+    { name: "بدورين", balance: 10, accountClass: "customer", lastSaleInvoiceDate: "2026-10-10T00:00:00", lastPurchaseInvoiceDate: "2026-10-12T00:00:00",
+      lastReceiptDate: "2026-10-20T00:00:00", lastDisbursementDate: "2026-10-21T00:00:00", lastPaymentAmount: 40, lastPaymentDate: "2026-10-20T00:00:00" }
+  ];
+  box.state.customerBalanceReports = [{ summary: { lastActivity: "v1" } }];
+  const html = withNow("2026-10-22T09:00:00Z", () => vm.runInContext("receivablesPdfMarkup()", box));
+  assert.equal(plain(cellsOf(html, "تاريخ مختلف")[2]), "أمس|2026-10-21");
+  assert.equal(plain(cellsOf(html, "بدورين")[2]), "قبض|منذ يومين|2026-10-20|$40|دفع|أمس|2026-10-21");
+  assert.equal(plain(cellsOf(html, "بدورين")[1]), "بيع|منذ 12 يوماً|2026-10-10|شراء|منذ 10 أيام|2026-10-12");
+});
+test("مستند الذمم PDF: الأرقام والإجماليات لا تتغيّر بوجود عمودَي النشاط أو غيابهما", () => {
   box.__items = pdfItems();
   box.state.customerBalanceReports = [{ summary: {} }];
   const before = api().receivablesPdfMarkup();
   box.state.customerBalanceReports = [{ summary: { lastActivity: "v1" } }];
   const after = withNow("2026-10-22T09:00:00Z", () => vm.runInContext("receivablesPdfMarkup()", box));
-  assert.ok(!before.includes("آخر فاتورة"), "العمود ظهر بلا العلامة");
-  assert.match(after, /<th>آخر فاتورة<\/th><th>آخر دفعة \(منذ\)<\/th><th>تاريخ آخر دفعة<\/th>/);
-  assert.match(after, /زبون اشترى اليوم<\/td><td class="deb">120<\/td><td class="cred">—<\/td><td>اليوم<br><small class="muted">2026-10-22<\/small><\/td><td>أمس<br>/);
-  assert.match(after, /مورد<\/td><td class="deb">—<\/td><td class="cred">300<\/td><td>منذ يومين<br>[^]*?<\/td><td>منذ 3 أيام<br>/);
-  const numbers = (h) => [...h.matchAll(/<td class="(?:deb|cred)">([^<]*)<\/td>/g)].map((m) => m[1]).join("|");
-  assert.equal(numbers(after), numbers(before), "أرقام المدين/الدائن تغيّرت");
-  const cards = (h) => [...h.matchAll(/<div class="v [a-z]+">([^<]*)<\/div>/g)].map((m) => m[1]).join("|");
+  assert.match(before, /بانتظار المزامنة/);
+  const numbers = (h) => [...h.matchAll(/<td class="(?:deb|cred)">([\s\S]*?)<\/td>/g)].map((m) => plain(m[1])).join("|");
+  assert.equal(numbers(after), numbers(before), "أرقام الأرصدة تغيّرت");
+  const cards = (h) => [...h.matchAll(/<div class="v [a-z]+"[^>]*>([\s\S]*?)<\/div><div class="l">/g)].map((m) => plain(m[1])).join("|");
   assert.equal(cards(after), cards(before), "بطاقات الإجماليات تغيّرت");
-  // كل صف بعدد الخلايا نفسه بعد إضافة العمودين.
-  for (const tr of after.match(/<tr[^>]*>[\s\S]*?<\/tr>/g).slice(1)) {
-    assert.equal((tr.match(/<td/g) || []).length, 8, `صف بعدد خلايا خاطئ: ${tr.slice(0, 80)}`);
+  for (const tr of after.match(/<tr>[\s\S]*?<\/tr>/g).slice(0)) {
+    if (!tr.includes('class="n"')) continue;
+    assert.equal((tr.match(/<td/g) || []).length, 6, `صف بعدد خلايا خاطئ: ${tr.slice(0, 80)}`);
   }
 });
 test("العناصر لا تُعدَّل (balance وlastPaymentDate كما هي)", () => {

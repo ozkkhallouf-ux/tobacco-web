@@ -1122,9 +1122,10 @@ for (const contract of [
   }
 }
 
-// تقرير الذمم يجب أن يعرض تاريخ آخر دفعة وقيمتها في عمودين صريحين.
-if (!appJs.includes("قيمة آخر دفعة") || !/receivablesPdfMarkup[\s\S]*customerLastPaymentAmount\(it\)/.test(appJs)) {
-  console.error("Receivables PDF must include the last payment amount beside its date.");
+// تقرير الذمم يعرض آخر دفعة في عمود واحد: المدة، ثم التاريخ، ثم القيمة (2026-11-30).
+if (!/<th>آخر دفعة<\/th>/.test(appJs)
+  || !/function receivablesPaymentCellHtml\(item, withActivity\) \{[\s\S]*?customerLastPaymentAmount\(item\)[\s\S]*?customerLastPaymentDate\(item\)/.test(appJs)) {
+  console.error("Receivables PDF must show the last payment date and amount inside the «آخر دفعة» column.");
   failed = true;
 }
 
@@ -1133,7 +1134,7 @@ const balanceQuery = readFileSync("tools/ameen-customer-balances-query.sql", "ut
 if (!/coalesce\(ac\.Debit, 0\) - coalesce\(ac\.Credit, 0\)/i.test(balanceQuery)
   || /as balance[\s\S]{0,120}cu\.Debit/i.test(balanceQuery)
   || !/function customerBalanceSortValue\(item\)\s*\{\s*return customerBalance\(item\);\s*\}/.test(appJs)
-  || !/receivablesPdfMarkup[\s\S]*customerBalanceSortValue\(b\) - customerBalanceSortValue\(a\)/.test(appJs)) {
+  || !/function receivablesReportModel\(items, mode = "print"\) \{[\s\S]*?groups\.base\.map\(\(item\) => \(\{ item, amount: customerBalance\(item\), currency: "\$" \}\)\)/.test(appJs)) {
   console.error("Receivables must use and sort the USD base balance from ac000 without a second conversion.");
   failed = true;
 }
