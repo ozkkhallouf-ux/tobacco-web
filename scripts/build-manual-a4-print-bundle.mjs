@@ -6,6 +6,7 @@
 //
 //   <out>/src/ozk-font.js
 //   <out>/public/fonts/cairo/*
+//   <out>/public/icons/ozk-logo-2026-lockup.png + ozk-watermark-2026.png
 //   <out>/tools/ameen-autoprint/invoice-html.js + ameen-customer-balance-query.sql
 //   <out>/tools/manual-a4-print/...         (+ node_modules بعد npm ci)
 //   <out>/runtime/node.exe                  (اختياري: --node-exe)
@@ -37,6 +38,8 @@ function copy(rel, dest) {
 
 copy("src/ozk-font.js");
 for (const f of fs.readdirSync(path.join(root, "public/fonts/cairo"))) copy(`public/fonts/cairo/${f}`);
+// شعار 2026 والعلامة المائية: invoice-html.js يضمّنهما من public/icons (غيابهما ⇒ فاتورة بلا شعار).
+for (const f of ["ozk-logo-2026-lockup.png", "ozk-watermark-2026.png"]) copy(`public/icons/${f}`);
 copy("tools/ameen-autoprint/invoice-html.js");
 copy("tools/ameen-autoprint/ameen-customer-balance-query.sql");
 const app = "tools/manual-a4-print";

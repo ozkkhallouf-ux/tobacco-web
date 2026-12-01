@@ -251,7 +251,24 @@ const PAGINATION_CSS_27311e2 = `  /* فاصل الصفحات: سطر الجدو�
   tr { break-inside:avoid; }
   .closing { break-inside:avoid; }
 `;
-const legacyTotalRow = (html) => html
+// شعار OZK 2026 والعلامة المائية (2026-12-01): نص CSS محدد حرفياً، ووسما <img> بصورتين مضمَّنتين.
+// كل واحد منها يجب أن يوجد مرة واحدة بالضبط ويُحذف بنصه الحرفي (لا تعبير واسع)، فأي فرق آخر في
+// الفاتورة — رقم أو صف أو نمط — يبقى ويُسقط البصمة. وإن غاب الشعار أو تكرّر يفشل الاختبار صراحةً.
+const BRAND_CSS_TEXT = `  .logo { height:46px; width:auto; display:block; }
+  /* العلامة المائية: ذهبية بشفافية مدمجة في الملف، في وسط كل ورقة مطبوعة (fixed يتكرر). */
+  .wm { display:none; }
+  @media print { .wm { display:block; position:fixed; left:50%; top:50%; width:58%; height:auto;
+                       transform:translate(-50%,-50%); pointer-events:none; z-index:3; } }
+`;
+const BRAND_LOGO_TAG = /\n {8}<img class="logo" src="data:image\/png;base64,[A-Za-z0-9+/=]+" alt="OZK TOBACCO">/g;
+const BRAND_WM_TAG = /<img class="wm" src="data:image\/png;base64,[A-Za-z0-9+/=]+" alt="">\n/g;
+const noBrand = (html) => {
+  assert.equal(html.split(BRAND_CSS_TEXT).length - 1, 1, "نص CSS الشعار ليس مرة واحدة بالضبط");
+  assert.equal((html.match(BRAND_LOGO_TAG) || []).length, 1, "وسم الشعار ليس مرة واحدة بالضبط");
+  assert.equal((html.match(BRAND_WM_TAG) || []).length, 1, "وسم العلامة المائية ليس مرة واحدة بالضبط");
+  return html.replace(BRAND_CSS_TEXT, "").replace(BRAND_LOGO_TAG, "").replace(BRAND_WM_TAG, "");
+};
+const legacyTotalRow = (html) => noBrand(html)
   .replace(PAGINATION_CSS, () => PAGINATION_CSS_27311e2)
   .replace("\n  .totrow .tot-amt { float:left; }", "")
   .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");

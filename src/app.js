@@ -3939,7 +3939,7 @@ function balanceLastPricePdfPage(page) {
 }
 
 function pricePdfPage(page, index, totalPages, pdfTitle = "قائمة أسعار OZK TOBACCO") {
-  const logoSrc = `${window.location.origin}/public/icons/ozk-logo.png`;
+  const logoSrc = `${window.location.origin}/public/icons/ozk-logo-2026-lockup.png`;
   return `
     <section class="price-pdf-page">
       ${index === 0 ? `
@@ -4227,7 +4227,7 @@ function bulletinRenderPlan(dataset) {
   const templateGroups = bulletinTemplateGroups(dataset);
   const syriaFlag = '<span class="new-syria-flag" role="img" aria-label="علم سوريا الجديد"><span class="green"></span><span class="white">★★★</span><span class="black"></span></span>';
   const renderOptions = {
-    logoSrc: `${window.location.origin}/public/icons/ozk-logo.png`,
+    logoSrc: `${window.location.origin}/public/icons/ozk-logo-2026-lockup.png`,
     issueDate: template.formatArabicIssueDate(new Date()),
     badgeClass: useSyria ? "badge-syp" : "badge-usd",
     // سعر الصرف في الشارة يُقرأ من الـdataset نفسه الذي حُسبت منه أسعار الأصناف،
@@ -5241,7 +5241,7 @@ function shell(content) {
     return `
       <div class="app-shell route-smartInventory counter-shell">
         <aside class="sidebar" aria-label="التنقل">
-          <div class="brand"><img src="public/icons/ozk-logo.png" alt=""><span>${escapeHtml(appConfig.name)}</span></div>
+          <div class="brand"><img src="public/icons/ozk-logo-2026-lockup.png" alt=""><span>${escapeHtml(appConfig.name)}</span></div>
           <nav>${navButton("smartInventory", "📋 الجرد الذكي")}</nav>
         </aside>
         <main class="main"><header class="topbar"><div><h1>الجرد الذكي</h1></div><div class="topbar-actions">
@@ -5254,7 +5254,7 @@ function shell(content) {
     <div class="app-shell route-${escapeHtml(state.route)}">
       <aside class="sidebar" aria-label="التنقل">
         <a class="brand" href="#" data-route="overview" aria-label="الرئيسية">
-          <img src="public/icons/ozk-logo.png" alt="">
+          <img src="public/icons/ozk-logo-2026-lockup.png" alt="">
           <span>${escapeHtml(appConfig.name)}</span>
         </a>
         <nav>
@@ -5429,7 +5429,7 @@ function overview() {
   return shell(`
     <section class="hero-panel business-hero">
       <div class="hero-copy">
-        <img class="hero-logo" src="public/icons/ozk-logo.png" alt="OZK TOBACCO" />
+        <img class="hero-logo" src="public/icons/ozk-logo-2026.png" alt="OZK TOBACCO" width="512" height="723" />
         <h1 style="font-weight: bold; font-size: 1.8em; margin: 20px 0 10px 0;">مركز أبو زياد OZK TOBACCO</h1>
         <p style="font-size: 1.1em; margin: 10px 0 20px 0;">لتجارة الدخان الوطني والأجنبي والمستورد</p>
         ${contactInfo.length > 0 ? `<p style="margin: 15px 0 0 0; color: #666;">${contactInfo.join(" | ")}</p>` : ""}
@@ -7185,6 +7185,7 @@ async function createPortablePdfBlob(bodyHtml, filename, options = {}) {
     }
     await worker.toPdf();
     const pdf = worker.prop && worker.prop.pdf;
+    if (pdf && options.watermark) await stampPortablePdfWatermark(pdf, options.watermark);
     const blob = pdf ? pdf.output("blob") : await worker.outputPdf("blob");
     if (!blob || blob.type !== "application/pdf" || blob.size < 4 * 1024) {
       throw new Error(`خرج ملف PDF غير صالح (${Math.round((blob?.size || 0) / 1024)} ك.ب).`);
@@ -7192,6 +7193,28 @@ async function createPortablePdfBlob(bodyHtml, filename, options = {}) {
     return blob;
   } finally {
     container.remove();
+  }
+}
+
+// العلامة المائية الذهبية لفاتورة الجملة على PDF الهاتف: html2pdf يصوّر الفاتورة صورةً واحدة
+// ثم يقطّعها أوراقاً، فلا عنصر في الصفحة يتكرر على كل ورقة. نرسم الشعار المائي (شفافيته مدمجة
+// في ملف PNG) في وسط كل ورقة بعد التقطيع: لا يمسّ التخطيط ولا عدد الأوراق. تعذّر تحميله لا
+// يُفشل التصدير — الفاتورة بلا علامة أفضل من لا فاتورة.
+async function stampPortablePdfWatermark(pdf, src) {
+  try {
+    const img = new Image();
+    img.src = src;
+    if (img.decode) await img.decode(); else await new Promise((ok, fail) => { img.onload = ok; img.onerror = fail; });
+    if (!(img.naturalWidth > 0 && img.naturalHeight > 0)) return;
+    const pageW = 210, pageH = 297, width = 118;
+    const height = width * img.naturalHeight / img.naturalWidth;
+    const pages = pdf.internal.getNumberOfPages();
+    for (let page = 1; page <= pages; page += 1) {
+      pdf.setPage(page);
+      pdf.addImage(img, "PNG", (pageW - width) / 2, (pageH - height) / 2, width, height, "ozk-watermark", "FAST");
+    }
+  } catch (error) {
+    console.warn("تعذّرت العلامة المائية على PDF الهاتف", error);
   }
 }
 
@@ -7583,7 +7606,8 @@ async function exportReportPdf(bodyHtml, archive) {
   if (docType) archiveToICloud(docType, typeof OZK_FONT !== "undefined" ? OZK_FONT.withFaces(bodyHtml) : bodyHtml, archive.meta);
   if (isHandheldDevice()) {
     try {
-      const blob = await createPortablePdfBlob(bodyHtml, filename, { width: BULLETIN_PAGE_WIDTH_PX });
+      const watermark = String(bodyHtml).includes('class="ozk-inv"') && typeof OZK_INVOICE !== "undefined" ? OZK_INVOICE.WATERMARK_SRC : "";
+      const blob = await createPortablePdfBlob(bodyHtml, filename, { width: BULLETIN_PAGE_WIDTH_PX, watermark });
       presentPortablePdf(blob, filename, title);
       return true;
     } catch (error) {
@@ -7815,7 +7839,7 @@ function customerStatementPdfMarkup(item) {
   const header = `
     <div class="rhead">
       <div style="display:flex;align-items:center;gap:10px">
-        <img src="public/icons/ozk-logo.png" class="rlogo" alt="OZK" onerror="this.style.display='none'">
+        <img src="public/icons/ozk-logo-2026-lockup.png" class="rlogo" alt="OZK" onerror="this.style.display='none'">
         <div class="brand">OZK TOBACCO<small>مركز أبو زياد — لتجارة الدخان</small></div>
       </div>
       <div class="rtitle"><h2>كشف حساب</h2><span>رقم: ${escapeHtml(stmtNo)} · ${escapeHtml(todayIsoDate())}</span></div>
@@ -8134,7 +8158,7 @@ function voucherPdfMarkup(v) {
   return `${REPORT_STYLE}<div class="ozk-rpt">
     <div class="rhead">
       <div style="display:flex;align-items:center;gap:10px">
-        <img src="public/icons/ozk-logo.png" class="rlogo" alt="OZK" onerror="this.style.display='none'">
+        <img src="public/icons/ozk-logo-2026-lockup.png" class="rlogo" alt="OZK" onerror="this.style.display='none'">
         <div class="brand">OZK TOBACCO<small>مركز أبو زياد — لتجارة الدخان</small></div>
       </div>
       <div class="rtitle"><h2>${title}</h2><span>رقم: ${escapeHtml(v.no || docNumber(isInv ? "INV" : (isRet ? "RET" : (isPay ? "PV" : "R"))))} · ${escapeHtml(dstr)}</span></div>
@@ -8477,7 +8501,7 @@ function receivablesTableHead(table, continued) {
 }
 
 function receivablesPageHead(pageIndex, pageCount) {
-  return `<div class="rhead"><div style="display:flex;align-items:center;gap:8px"><img src="public/icons/ozk-logo.png" class="rlogo" alt="OZK" onerror="this.style.display='none'"><div class="brand">OZK TOBACCO<small>تقرير الذمم الإجمالي</small></div></div>
+  return `<div class="rhead"><div style="display:flex;align-items:center;gap:8px"><img src="public/icons/ozk-logo-2026-lockup.png" class="rlogo" alt="OZK" onerror="this.style.display='none'"><div class="brand">OZK TOBACCO<small>تقرير الذمم الإجمالي</small></div></div>
       <div class="rtitle"><h2>الذمم</h2><span>بتاريخ ${escapeHtml(todayIsoDate())} · صفحة ${escapeHtml(pageIndex + 1)} من ${escapeHtml(pageCount)}</span></div></div>`;
 }
 
@@ -13155,7 +13179,7 @@ function reconSessionPdfMarkup(session) {
   const header = `
     <div class="rhead">
       <div style="display:flex;align-items:center;gap:10px">
-        <img src="public/icons/ozk-logo.png" class="rlogo" alt="OZK" onerror="this.style.display='none'">
+        <img src="public/icons/ozk-logo-2026-lockup.png" class="rlogo" alt="OZK" onerror="this.style.display='none'">
         <div class="brand">OZK TOBACCO<small>مركز أبو زياد — لتجارة الدخان</small></div>
       </div>
       <div class="rtitle"><h2>تقرير الجرد الشهري</h2><span>رقم: ${escapeHtml(stmtNo)} · ${escapeHtml(todayIsoDate())}</span></div>

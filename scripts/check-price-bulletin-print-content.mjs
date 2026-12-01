@@ -354,7 +354,7 @@ for (const sc of [
       ...SPECIAL.map((n) => mk(n, 5))
     ];
     const renderOptions = {
-      logoSrc: `${location.origin}/public/icons/ozk-logo.png`,
+      logoSrc: `${location.origin}/public/icons/ozk-logo-2026-lockup.png`,
       issueDate: T.formatArabicIssueDate(new Date()),
       badgeClass: "badge-syp", badgeLabelHtml: "ليرة — مفرق — صرف 14,050",
       unitLabel: "سعر المفرق للوحدة", theme: "dark"
@@ -667,7 +667,7 @@ for (const sc of [
   const probe = await page.evaluate(([LONG, wrapProbe]) => {
     const T = window.OZKPriceListTemplate;
     const options = {
-      logoSrc: `${location.origin}/public/icons/ozk-logo.png`, issueDate: T.formatArabicIssueDate(new Date()),
+      logoSrc: `${location.origin}/public/icons/ozk-logo-2026-lockup.png`, issueDate: T.formatArabicIssueDate(new Date()),
       badgeClass: "badge-syp", badgeLabelHtml: "ليرة", unitLabel: "سعر", theme: "dark"
     };
     const row = (name) => ({ name, unit: "كرتونة", price: "1,000 ل.س" });

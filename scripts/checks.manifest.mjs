@@ -35,6 +35,7 @@ export const CHECKS = [
   'check-assistant-read-only.mjs',
   'check-assistant-routing.mjs',
   'check-auto-confirm-removal.mjs',
+  'check-brand-logo-2026.mjs',
   'check-bulletin-classification-ui.mjs',
   'check-bulletin-classification.mjs',
   'check-bulletin-visibility-ui.mjs',

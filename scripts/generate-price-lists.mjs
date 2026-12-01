@@ -427,7 +427,7 @@ usdItems = mergeNamedGroups(consolidateGeneral(usdItems, "usd"), "usd");
 sypItems = mergeNamedGroups(consolidateGeneral(sypItems, "syp"), "syp");
 
 // ── شعار ─────────────────────────────────────────────────────────────────────
-const logoB64 = readFileSync(resolve(root, "public/icons/ozk-logo.png")).toString("base64");
+const logoB64 = readFileSync(resolve(root, "public/icons/ozk-logo-2026-lockup.png")).toString("base64");
 const logoSrc = `data:image/png;base64,${logoB64}`;
 
 const buildGroups = (list) => {
@@ -886,7 +886,7 @@ const indexHtml = `<!DOCTYPE html>
   * { margin:0; padding:0; box-sizing:border-box; }
   body { font-family:${OZK_FONT_STACK}; background:#0c0a07; color:#e8d9b0;
          min-height:100vh; display:flex; flex-direction:column; align-items:center; padding:40px 20px; }
-  .logo-img { height:80px; margin-bottom:6px; }
+  .logo-img { height:150px; width:auto; margin-bottom:10px; }
   .sub  { color:#a08850; font-size:.88rem; margin-bottom:2px; font-weight:600; }
   .date { color:#6b5535; display:flex; direction:ltr; justify-content:center; gap:4px; font-size:.78rem; margin-bottom:44px; unicode-bidi:isolate; }
   h1 { font-size:1.2rem; color:#d7a83f; margin-bottom:24px; font-weight:700; }
@@ -906,7 +906,7 @@ const indexHtml = `<!DOCTYPE html>
 </style>
 </head>
 <body>
-<img src="../icons/ozk-logo.png" alt="OZK TOBACCO" class="logo-img">
+<img src="../icons/ozk-logo-2026.png" alt="OZK TOBACCO" class="logo-img">
 <div class="sub">نشرات الأسعار الرسمية</div>
 <div class="date" dir="ltr">${issueDateMarkup}</div>
 <h1>اختر نشرة الأسعار</h1>
