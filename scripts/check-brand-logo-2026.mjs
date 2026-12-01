@@ -69,6 +69,8 @@ await check("قالب Windows: الشعار 46px ومضمَّن data URI بغي�
 await check("أيقونات PWA والمتصفح بأسماء 2026، والكاش المسبق يشملها", () => {
   const srcs = manifest.icons.map((icon) => icon.src);
   assert.deepEqual(srcs, ["icons/ozk-app-icon-2026-192.png", "icons/ozk-app-icon-2026-512.png"]);
+  // الأيقونات بلا منطقة maskable آمنة (هامش 7%)، فإعلانها maskable يقصّ الدخان والحلقة.
+  assert.ok(manifest.icons.every((icon) => icon.purpose === "any"), "purpose any فقط");
   assert.ok(indexHtml.includes('href="public/icons/ozk-apple-touch-icon-2026.png?v=tobacco-'));
   assert.ok(indexHtml.includes('href="public/icons/ozk-favicon-2026.png?v=tobacco-'));
   for (const name of ["ozk-logo-2026.png", "ozk-logo-2026-lockup.png", "ozk-watermark-2026.png", "ozk-app-icon-2026-512.png"]) {

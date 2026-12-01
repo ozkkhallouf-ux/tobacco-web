@@ -179,7 +179,8 @@ def watermark(logo, alpha=0.085):
 
 
 def icon(emblem, size, pad=0.07):
-    """الرمز على خلفية داكنة متدرّجة كالأصل، بهامش آمن لأيقونات maskable."""
+    """الرمز على خلفية داكنة متدرّجة كالأصل. هامش 7% لا يكفي لمنطقة maskable الآمنة،
+    فتُعلَن في manifest بغرض "any" فقط."""
     yy, xx = np.mgrid[0:size, 0:size]
     r = np.hypot(yy - size * 0.47, xx - size * 0.5) / (size * 0.72)
     c0 = np.array([46, 41, 37.0])
