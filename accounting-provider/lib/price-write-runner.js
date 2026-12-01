@@ -18,11 +18,12 @@
 //      بأن شيئاً لم يُكتب (err.notApplied === true) ⇒ failed.
 //  10. سجل تدقيق: القيمة القديمة والجديدة لكل سطر + خطة تراجع (القيم القديمة).
 //
-// المحوّل target يُحقن: { id, readPrices(itemIds), writePrices(entries, {batchId}) }.
+// المحوّل target يُحقن: { id, readPrices(itemIds), writePrices(entries, {batchId, fence}) } — عقد write.prices.
+// يجب أن يجتاز accounting-provider/conformance (priceTargetConformance) قبل أي تشغيل.
 // لا محوّل للإداري في المستودع بعد: يُضاف فقط بعد إثبات الوسيلة الرسمية.
 
 const crypto = require("crypto");
-const { ProviderError } = require("./contract");
+const { ProviderError, WRITE_DOMAINS } = require("./contract");
 const { workerRole } = require("./domain-modes");
 const { planPriceBatch, diffAgainstCurrent, verifyReadBack } = require("./price-write-plan");
 
@@ -37,6 +38,10 @@ const DEFAULT_MAX_BATCH = 200;
 // }  — في الإنتاج: دوال accounting_provider_*_write_lease وaccounting_write_batch_* في الهجرة 32.
 async function runPriceWrite({ modes, target, lease, rows, mapResult, token, apply = false, maxBatch = DEFAULT_MAX_BATCH, now = () => new Date().toISOString() }) {
   if (!target || !target.id) throw new ProviderError("BAD_TARGET", "target adapter required");
+  // عقد write.prices في contract.js: الدوال نفسها التي ينادي بها المنفّذ، فلا ينجرف الاسم بينهما.
+  for (const m of WRITE_DOMAINS["write.prices"]) {
+    if (typeof target[m] !== "function") throw new ProviderError("BAD_TARGET", `target lacks ${m}()`);
+  }
   // المنفّذ للإداري وحده: الخطة تترجم item_guid إلى معرّف الإداري عبر identity_map. كتابة
   // أسعار الأمين تبقى على مسارها القائم (sync-approved-prices-to-ameen.ps1) ولا تمرّ من هنا.
   if (target.id !== "edari") throw new ProviderError("TARGET_NOT_SUPPORTED", `price write runner targets edari only, got ${target.id}`);

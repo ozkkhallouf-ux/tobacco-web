@@ -21,7 +21,7 @@ const READ_DOMAINS = Object.freeze({
 
 // الكتابة مجال منفصل بدوال منفصلة، ولا يُحمَّل مع القراءة.
 const WRITE_DOMAINS = Object.freeze({
-  "write.prices": ["writePrices", "readBackPrices"],
+  "write.prices": ["writePrices", "readPrices"],
 });
 
 const ALL_DOMAINS = Object.freeze({ ...READ_DOMAINS, ...WRITE_DOMAINS });
