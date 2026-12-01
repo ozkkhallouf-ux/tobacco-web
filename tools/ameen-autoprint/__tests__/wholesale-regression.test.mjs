@@ -806,14 +806,14 @@ await test("بوابة المزوّد: الدفتر يقول طُبعت في ج�
 
 await test("بوابة المزوّد: مطالبة ثم تأكيد بعد الطباعة، وتحرير عند فشلها؛ تعذّر الدفتر لا يوقف الطباعة", async () => {
   const calls = [];
-  const rpc = async (name, args) => { calls.push([name, args.p_success]); return name === "accounting_emitter_claim" ? { emit: true, reason: "claimed" } : "ok"; };
+  const rpc = async (name, args) => { calls.push([name, args.p_success]); return name === "accounting_emitter_claim" ? { emit: true, reason: "claimed" } : name === "accounting_emitter_begin_effect" ? { go: true, reason: "effect_started" } : "ok"; };
   const ok = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async () => {}, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
   await ok(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
-  assert.deepEqual(calls, [["accounting_emitter_claim", undefined], ["accounting_emitter_finish", true]]);
+  assert.deepEqual(calls, [["accounting_emitter_claim", undefined], ["accounting_emitter_begin_effect", undefined], ["accounting_emitter_finish", true]]);
   calls.length = 0;
   const fail = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async () => { throw new Error("paper jam"); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
   await fail(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
-  assert.deepEqual(calls, [["accounting_emitter_claim", undefined], ["accounting_emitter_finish", false]]);
+  assert.deepEqual(calls, [["accounting_emitter_claim", undefined], ["accounting_emitter_begin_effect", undefined], ["accounting_emitter_finish", false]]);
   const printed = [];
   const down = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc: async () => { throw new Error("offline"); } }) });
   await down(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
@@ -824,7 +824,7 @@ await test("بوابة المزوّد: المطالبة تحمل الهوية ا
   const { accountingDocKey } = createRequire(import.meta.url)(path.join(AUTOPRINT_DIR, "..", "..", "accounting-provider", "lib", "canonical-invoice.js"));
   const calls = [];
   const reason = { value: null };
-  const rpc = async (name, args) => { calls.push([name, args]); return name === "accounting_emitter_claim" ? (reason.value ? { emit: false, reason: reason.value } : { emit: true, reason: "claimed" }) : "confirmed"; };
+  const rpc = async (name, args) => { calls.push([name, args]); return name === "accounting_emitter_claim" ? (reason.value ? { emit: false, reason: reason.value } : { emit: true, reason: "claimed" }) : name === "accounting_emitter_begin_effect" ? { go: true } : "confirmed"; };
   const printed = [];
   const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
   await poll(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
@@ -841,6 +841,22 @@ await test("بوابة المزوّد: المطالبة تحمل الهوية ا
     assert.equal(printed.length, 1, `${r} طبع ورقة`);
     assert.deepEqual(st.printedGuids, {}, `${r} علّم الفاتورة`);
   }
+});
+
+await test("بوابة المزوّد: الدفتر يمنح المطالبة لكن بدء الأثر يُرفض (إيقاف طارئ، مطالبة متقادمة) ⇒ لا ورقة ولا علامة", async () => {
+  const begin = { value: { go: false, reason: "emitter_off" } };
+  const calls = [];
+  const rpc = async (name) => { calls.push(name); return name === "accounting_emitter_claim" ? { emit: true, reason: "claimed" } : name === "accounting_emitter_begin_effect" ? begin.value : "confirmed"; };
+  const printed = [];
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  for (const reason of ["emitter_off", "claim_stale", "suppress_inactive_provider"]) {
+    begin.value = { go: false, reason };
+    const st = { printedGuids: {}, watchFromDate: "2026-01-01" };
+    await poll(fakePollPool([fakeSalesRow()]), st);
+    assert.equal(printed.length, 0, `${reason} طبع ورقة`);
+    assert.deepEqual(st.printedGuids, {}, `${reason} علّم الفاتورة`);
+  }
+  assert.ok(!calls.includes("accounting_emitter_finish"), "لا تأكيد لأثر لم يبدأ");
 });
 
 await test("watcher.js: البوابة اختيارية — تعذّر تحميل الطبقة لا يوقف المراقب، والافتراضي دفتر مُطفأ", () => {

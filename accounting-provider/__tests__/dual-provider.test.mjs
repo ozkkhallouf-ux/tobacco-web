@@ -283,3 +283,19 @@ test("emitter gate after cutover: edari docs before cutover and migrated docs ne
   assert.equal(gate.decide(m, "print_auto", { provider: "ameen", docType: "invoice", docId: "4", createdAt: "2026-12-05T08:00:00Z" }, new Set()).reason, "suppress_inactive_provider");
   assert.equal(gate.decide(m, "reprint", { provider: "edari", docType: "invoice", docId: "3", createdAt: "2026-12-05T08:00:00Z" }, new Set()).reason, "emitter_off");
 });
+
+test("rollback sync evidence (mirror of SQL): bad connection, error after check, stale, unknown or regressed txn are refused", () => {
+  const { syncEvidenceReasons } = sw;
+  const now = "2026-12-06T10:00:00Z";
+  const ok = { connection: "ok", lastSyncAt: "2026-12-06T09:59:00Z", lastErrorAt: null, lastSourceTxnAt: "2026-12-06T09:00:00Z" };
+  const rb = { edariLastTxnAt: "2026-12-06T09:00:00Z", ameenLastTxnAt: "2026-12-06T09:00:00Z" };
+  const base = { checkedAt: "2026-12-06T09:58:00Z", now, edari: ok, ameen: ok };
+  assert.deepEqual(syncEvidenceReasons(base, rb), []);
+  assert.deepEqual(syncEvidenceReasons({ ...base, edari: { ...ok, connection: "error" } }, rb), ["edari_connection_not_ok"]);
+  assert.deepEqual(syncEvidenceReasons({ ...base, edari: { ...ok, lastErrorAt: "2026-12-06T09:58:30Z" } }, rb), ["edari_error_after_check"]);
+  assert.deepEqual(syncEvidenceReasons({ ...base, edari: { ...ok, lastSourceTxnAt: null } }, rb), ["edari_last_txn_unknown"]);
+  assert.deepEqual(syncEvidenceReasons({ ...base, edari: { ...ok, lastSourceTxnAt: "2026-12-06T08:00:00Z" } }, rb), ["edari_txn_regressed"]);
+  assert.deepEqual(syncEvidenceReasons({ ...base, edari: { ...ok, lastSourceTxnAt: "2026-12-06T09:30:00Z" } }, rb), ["edari_moved_after_check"]);
+  assert.deepEqual(syncEvidenceReasons({ ...base, ameen: { ...ok, lastSyncAt: "2026-12-06T09:00:00Z" } }, rb), ["ameen_not_synced_after_check"]);
+  assert.deepEqual(syncEvidenceReasons({ ...base, checkedAt: "2026-12-06T09:30:00Z", edari: { ...ok, lastSyncAt: "2026-12-06T09:40:00Z" } }, rb), ["edari_sync_stale"]);
+});

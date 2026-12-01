@@ -53,6 +53,20 @@ test("ledger observe never blocks; enforce blocks duplicates; unreachable never 
   assert.deepEqual([r.emit, r.reason], [true, "ledger_unreachable"]);
 });
 
+test("ledger: claim then begin_effect before the effect; a refused begin blocks in enforce and never in observe", async () => {
+  const doc = { provider: "ameen", docType: "invoice", docId: "g" };
+  const calls = [];
+  const rpcWith = (begin) => async (name, args) => { calls.push([name, args.p_token]); return name === "accounting_emitter_claim" ? { emit: true, reason: "claimed" } : begin; };
+  const ok = await createEmitterLedger({ mode: "enforce", rpc: rpcWith({ go: true, reason: "effect_started" }) }).claim("print_auto", doc);
+  assert.equal(ok.emit, true);
+  assert.deepEqual(calls.map((c) => c[0]), ["accounting_emitter_claim", "accounting_emitter_begin_effect"]);
+  assert.equal(calls[0][1], calls[1][1], "same token");
+  const off = await createEmitterLedger({ mode: "enforce", rpc: rpcWith({ go: false, reason: "emitter_off" }) }).claim("print_auto", doc);
+  assert.deepEqual([off.emit, off.reason, off.token], [false, "emitter_off", null]);
+  const obs = await createEmitterLedger({ mode: "observe", rpc: rpcWith({ go: false, reason: "claim_stale" }) }).claim("print_auto", doc);
+  assert.deepEqual([obs.emit, obs.reason, obs.token], [true, "observe:claim_stale", null]);
+});
+
 test("worker gate: ledger requested without RPC falls back to off instead of crashing", async () => {
   const logs = [];
   const g = createWorkerGate({ providerId: "ameen", domain: "print_auto", ledgerMode: "enforce", log: (m) => logs.push(m), load: () => ({ state: "missing", modes: null }) });

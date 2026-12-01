@@ -25,6 +25,8 @@ import assert from "node:assert/strict";
 
 const migration = readFileSync(new URL("../supabase/proposed/32-accounting-provider-control.sql", import.meta.url), "utf8");
 const rollback = readFileSync(new URL("../supabase/proposed/32-accounting-provider-control-rollback.sql", import.meta.url), "utf8");
+const isolation = readFileSync(new URL("../supabase/proposed/33-accounting-worker-isolation.sql", import.meta.url), "utf8");
+const isolationRollback = readFileSync(new URL("../supabase/proposed/33-accounting-worker-isolation-rollback.sql", import.meta.url), "utf8");
 
 const results = [];
 let failed = 0;
@@ -55,7 +57,32 @@ test("الصلاحيات تُسحب بقائمة صريحة لكائنات ال�
   assert.doesNotMatch(code, /like\s+'accounting/i, "سحب بالبادئة قد يمسّ كائنات قائمة");
   const created = [...code.matchAll(/^create function (public\.[a-z_]+)\(/gm)].map((m) => m[1]);
   for (const f of created) assert.ok(code.includes(`'${f}(`), `دالة بلا سحب صريح: ${f}`);
-  assert.equal(created.length, 19);
+  assert.equal(created.length, 21);
+});
+test("ملفا التطبيق والتراجع منفصلان: كلٌّ يرفض العمل إن نُفّذ الآخر في الجلسة نفسها", () => {
+  const code = migration.replace(/^\s*--.*$/gm, "");
+  const rb = rollback.replace(/^\s*--.*$/gm, "");
+  assert.doesNotMatch(code, /^\s*drop\s/im, "ملف التطبيق لا يحذف شيئاً");
+  assert.doesNotMatch(rb, /create\s+(function|table\s+public\.)/i, "ملف التراجع لا ينشئ كائنات الهجرة");
+  assert.match(code, /current_setting\('ozk\.migration32_rollback_ran', true\) = 'yes'/);
+  assert.match(code, /set_config\('ozk\.migration32_apply_ran', 'yes', false\)/);
+  assert.match(rb, /current_setting\('ozk\.migration32_apply_ran', true\) = 'yes'/);
+  assert.match(rb, /set_config\('ozk\.migration32_rollback_ran', 'yes', false\)/);
+  // علامة كل ملف تأتي بعد كل عمله وقبل commit، وحارسه قبل أي عمل.
+  assert.ok(code.indexOf("migration32_apply_ran") > code.indexOf("accounting_reprint_authorize(text"), "علامة التطبيق في آخره");
+  assert.ok(rb.indexOf("migration32_apply_ran") < rb.indexOf("lock table"), "حارس التراجع قبل أي قفل أو حذف");
+});
+test("ترتيب الأقفال ثابت: الحسم يقفل الأوضاع قبل الطلب، والإغلاق يقفل سطر القفل قبل الدفعة", () => {
+  const fn = (name) => { const i = migration.indexOf(`create function public.${name}(`); return migration.slice(i, migration.indexOf("end; $$;", i)); };
+  const res = fn("accounting_provider_resolve_switch");
+  assert.ok(res.indexOf("from public.accounting_provider_modes order by domain for update") < res.indexOf("from public.accounting_provider_switch_requests where id = p_request_id for update"));
+  const em = fn("accounting_provider_emergency_off");
+  assert.ok(em.indexOf("order by domain for update") < em.indexOf("update public.accounting_provider_switch_requests"));
+  const fin = fn("accounting_write_batch_finish");
+  assert.ok(fin.indexOf("from public.accounting_write_leases where domain = v_domain for update") < fin.indexOf("from public.accounting_write_batches where id = p_batch for update"));
+  const rel = fn("accounting_provider_release_write_lease");
+  assert.match(rel, /p_fence bigint/);
+  assert.ok(rel.indexOf("accounting_write_leases where domain = p_domain for update") < rel.indexOf("accounting_write_batches b"));
 });
 test("حسم التبديل لا يقبل قرار «مسموح» من المستدعي", () => {
   assert.doesNotMatch(migration, /p_allowed/);
@@ -65,10 +92,25 @@ test("ملف التراجع يحفظ السجلات قبل الحذف ويشتر
   const snap = rollback.indexOf("accounting_provider_archive.snapshots (table_name");
   const firstDrop = rollback.search(/^drop /m);
   assert.ok(snap > 0 && firstDrop > snap, "الحفظ يجب أن يسبق أول حذف");
-  assert.ok(rollback.indexOf("in access exclusive mode") > 0 && rollback.indexOf("in access exclusive mode") < rollback.indexOf("refusing rollback"), "القفل الحصري قبل أول فحص");
+  assert.ok(rollback.indexOf("in access exclusive mode") > 0 && rollback.indexOf("in access exclusive mode") < rollback.indexOf("refusing rollback: some domain"), "القفل الحصري قبل أول فحص للجداول");
+  assert.match(rollback, /accounting_write_lease_grants,\s+public\.accounting_reprint_requests in access exclusive mode/);
   for (const guard of ["workers still registered", "write lease is held", "unresolved write batch", "unconfirmed emitter claims", "pending switch request", "activity within the last 15 minutes", "stopped from edari"]) {
     assert.ok(rollback.includes(guard), `شرط ناقص: ${guard}`);
   }
+});
+
+test("الهجرة 33: قائمة دوال العامل المسموحة = كل دالة في 32 تتحقق من العامل، لا أقل ولا أكثر", () => {
+  const workerFns = [];
+  for (const m of migration.matchAll(/^create function public\.([a-z_]+)\(/gm)) {
+    const body = migration.slice(m.index, migration.indexOf("end; $$;", m.index));
+    if (body.includes("accounting_provider_assert_worker()") && m[1] !== "accounting_provider_assert_worker") workerFns.push(m[1]);
+  }
+  const allowed = [...isolation.matchAll(/'\/rpc\/([a-z_]+)'/g)].map((m) => m[1]);
+  assert.deepEqual([...allowed].sort(), [...workerFns].sort());
+  assert.equal(allowed.length, 12);
+  assert.doesNotMatch(isolation.replace(/^\s*--.*$/gm, ""), /\b(revoke|grant)\b[^;]*\bon\s+(table|all\s+tables)/i, "لا تغيير لصلاحيات الجداول القائمة");
+  assert.match(isolation, /^notify pgrst, 'reload config';/m);
+  assert.ok(isolation.indexOf("notify pgrst") > isolation.indexOf("commit;"), "إعادة القراءة بعد commit");
 });
 
 function candidateDirs() {
@@ -133,7 +175,27 @@ async function runDbTests() {
     return `select accounting_emitter_claim('${emitter}', '${o.provider || "ameen"}', 'invoice', '${docId}', '${o.key || `sale:wholesale:${docId}`}', ${v(o.date === undefined ? "2026-12-01" : o.date)}, ${v(o.created === undefined ? null : o.created)}, ${o.migrated === undefined ? "false" : o.migrated}, '${token}', null, ${o.stale || 900});`;
   };
   const claim = (...a) => asWorker(claimSql(...a));
-  const finish = (emitter, docId, token, ok, provider = "ameen") => asWorker(`select accounting_emitter_finish('${emitter}', '${provider}', 'invoice', '${docId}', '${token}', ${ok});`);
+  // finishRaw: إغلاق المطالبة وحده. finish(…, true): إعلان بدء الأثر ثم تأكيده (المسار الطبيعي للعامل).
+  const finishRaw = (emitter, docId, token, ok, provider = "ameen") => asWorker(`select accounting_emitter_finish('${emitter}', '${provider}', 'invoice', '${docId}', '${token}', ${ok});`);
+  const beginEffect = (emitter, docId, token, provider = "ameen") => asWorker(`select accounting_emitter_begin_effect('${emitter}', '${provider}', 'invoice', '${docId}', '${token}');`);
+  const finish = (emitter, docId, token, ok, provider = "ameen") => ok
+    ? asWorker(`\\o /dev/null\nselect accounting_emitter_begin_effect('${emitter}', '${provider}', 'invoice', '${docId}', '${token}');\n\\o\nselect accounting_emitter_finish('${emitter}', '${provider}', 'invoice', '${docId}', '${token}', true);`)
+    : finishRaw(emitter, docId, token, false, provider);
+  // يجعل مطالبة متقادمة (عاملها لم يعد يستطيع البدء)، ومعلنة البدء منذ زمن إن وُجد البدء.
+  const ageClaim = (docId) => sql(`update accounting_emitter_ledger set claimed_at = now() - interval '2 hours', stale_after = now() - interval '1 hour',
+      effect_started_at = case when effect_started_at is null then null else now() - interval '2 hours' end where doc_id = '${docId}';`);
+  // تحرير القفل بالرمز والسياج: السياج من سجل المنح (العامل يعرفه من نتيجة الاستحواذ).
+  const fenceOf = (tok) => sql(`select coalesce(max(fence), 0) from accounting_write_lease_grants where token = '${tok}';`);
+  const rel = (tok) => asWorker(`select accounting_provider_release_write_lease('prices_write','${tok}', ${fenceOf(tok)});`);
+  const relErr = (tok) => asWorkerErr(`select accounting_provider_release_write_lease('prices_write','${tok}', ${fenceOf(tok)});`);
+  const bg = (file) => new Promise((resolveOut) => {
+    const p = spawn(bin("psql"), psqlArgs(file), { env });
+    let o = "", e = "";
+    p.stdout.on("data", (d) => { o += d; });
+    p.stderr.on("data", (d) => { e += d; });
+    p.on("close", (code) => resolveOut({ out: o.trim(), err: e.trim(), code }));
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const request = (args) => asOwner(`select accounting_provider_request_switch(${args});`);
   const resolve = (id) => asWorker(`select accounting_provider_resolve_switch(${id});`);
   // يجعل موعد التحويل لطلب معلّق قد حلّ (بدل الانتظار): يسبق الطلبُ الموعدَ كما في الواقع.
@@ -252,7 +314,7 @@ async function runDbTests() {
       assert.equal(finish("print_auto", "DOC-INFLIGHT", "token-if-0001", true), "confirmed");
       assert.match(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-sw-0001');"), /"granted": true/);
       assert.match(resolve(request("'prices_write','off'")), /write_lease_active/);
-      assert.equal(asWorker("select accounting_provider_release_write_lease('prices_write','token-sw-0001');"), "t");
+      assert.equal(rel("token-sw-0001"), "t");
     });
 
     test("دفتر المُصدِرات: مرة واحدة لكل مستند، والمزوّد غير النشط لا يُصدَر", () => {
@@ -280,25 +342,30 @@ async function runDbTests() {
     test("لا emit=true ثانٍ لنفس المطالبة ولا لصاحب الرمز نفسه، والمنتهية تبقى in_doubt", () => {
       assert.match(claim("print_auto", "DOC-RT", "token-rt-0001"), /"emit": true/);
       assert.match(claim("print_auto", "DOC-RT", "token-rt-0001"), /"emit": false, "reason": "already_claimed"/);
-      sql("update accounting_emitter_ledger set claimed_at = now() - interval '2 hours' where doc_id = 'doc-rt';");
-      assert.match(claim("print_auto", "DOC-RT", "token-rt-0001", { stale: 60 }), /"emit": false, "reason": "in_doubt"/);
+      assert.match(beginEffect("print_auto", "DOC-RT", "token-rt-0001"), /"go": true/);
+      assert.match(beginEffect("print_auto", "DOC-RT", "token-rt-0001"), /effect_already_started/, "لا بدء ثانٍ لأثر قد يكون حصل");
+      ageClaim("doc-rt");
+      assert.match(claim("print_auto", "DOC-RT", "token-rt-0001", { stale: 86400 }), /"emit": false, "reason": "in_doubt"/, "المستدعي لا يمدّد مهلة التقادم");
       assert.match(asWorkerErr("select accounting_emitter_claim('print_auto','ameen','invoice','DOC-RT','k','2026-12-01',null,false,null);") || "", /token_required/);
       assert.match(asWorkerErr("select accounting_emitter_finish('print_auto','ameen','invoice','DOC-RT',null,true);") || "", /token_required/);
       assert.match(asWorkerErr("select accounting_emitter_claim('print_auto',null,'invoice','DOC-RT','k','2026-12-01',null,false,'token-rt-0002');") || "", /invalid_provider/);
-      assert.equal(finish("print_auto", "DOC-RT", "token-rt-0001", true), "confirmed", "العامل الذي أتمّ الأثر يؤكده");
+      assert.equal(finishRaw("print_auto", "DOC-RT", "token-rt-0001", true), "confirmed", "العامل الذي بدأ الأثر وأتمّه يؤكده");
     });
     test("طُبع ثم مات العامل قبل التأكيد ⇒ in_doubt بلا إعادة تلقائية، والمصالحة بدليل تحسم", () => {
       assert.match(claim("print_auto", "DOC-S", "token-s-0001"), /"emit": true/);
-      sql("update accounting_emitter_ledger set claimed_at = now() - interval '2 hours' where doc_id = 'doc-s';");
+      ageClaim("doc-s");
       assert.match(claim("print_auto", "DOC-S", "token-s-0002", { stale: 60 }), /in_doubt/);
-      assert.match(claim("print_auto", "DOC-S", "token-s-0003", { stale: 86400 }), /in_progress/);
+      assert.match(claim("print_auto", "DOC-S", "token-s-0003", { stale: 86400 }), /in_doubt/);
       assert.equal(asOwner("select count(*) from accounting_emitter_ledger where doc_id = 'doc-s' and claim_token = 'token-s-0001';"), "1", "لا استعادة صامتة");
       assert.match(asStaffErr("select accounting_emitter_reconcile('print_auto','ameen','invoice','DOC-S','emitted','سجل الطابعة يثبت الطباعة');") || "", /not_allowed/);
       assert.match(asOwnerErr("select accounting_emitter_reconcile('print_auto','ameen','invoice','DOC-S','emitted','قصير');") || "", /check constraint/);
       assert.equal(asOwner("select accounting_emitter_reconcile('print_auto','ameen','invoice','DOC-S','emitted','سجل الطابعة 14:02 يثبت الطباعة');"), "emitted");
       assert.match(claim("print_auto", "DOC-S", "token-s-0004"), /already_emitted/);
       assert.match(claim("print_auto", "DOC-T", "token-t-0001"), /"emit": true/);
-      assert.equal(asOwner("select accounting_emitter_reconcile('print_auto','ameen','invoice','DOC-T','not_emitted','طابور الطابعة فارغ ولا ورقة');"), "not_emitted");
+      const recT = "select accounting_emitter_reconcile('print_auto','ameen','invoice','DOC-T','not_emitted','طابور الطابعة فارغ ولا ورقة');";
+      assert.equal(asOwner(recT), "claim_still_active", "مطالبة حديثة: عاملها قد يبدأ الآن");
+      ageClaim("doc-t");
+      assert.equal(asOwner(recT), "not_emitted");
       assert.match(claim("print_auto", "DOC-T", "token-t-0002"), /"emit": true/);
       assert.match(claim("print_auto", "DOC-T", "token-t-0003"), /in_progress/);
       finish("print_auto", "DOC-T", "token-t-0002", true);
@@ -311,6 +378,50 @@ async function runDbTests() {
       assert.equal(asOwner("select accounting_emitter_reconcile('print_auto','ameen','invoice','GUID-1','distinct_document','رقم أُعيد استعماله بعد حذف الفاتورة');"), "distinct_document");
       assert.match(claim("print_auto", "GUID-2", "token-k-0003", { key: "sale:wholesale:500:2026-12-01" }), /"emit": true/);
       finish("print_auto", "GUID-2", "token-k-0003", true);
+    });
+
+    test("بدء الأثر: إعلان قبل التنفيذ، ولا تأكيد بلا إعلان، والمتقادمة لا تبدأ", () => {
+      assert.match(claim("print_auto", "DOC-E1", "token-e1-0001"), /"emit": true/);
+      assert.equal(finishRaw("print_auto", "DOC-E1", "token-e1-0001", true), "effect_not_begun");
+      assert.match(beginEffect("print_auto", "DOC-E1", "token-e1-9999"), /token_mismatch/);
+      assert.match(asWorkerErr("select accounting_emitter_begin_effect('print_auto','ameen','invoice','DOC-E1',null);") || "", /token_required/);
+      ageClaim("doc-e1");
+      assert.match(beginEffect("print_auto", "DOC-E1", "token-e1-0001"), /"go": false, "reason": "claim_stale"/, "العامل المتأخر لا يبدأ بعد التقادم");
+      assert.equal(asOwner("select accounting_emitter_reconcile('print_auto','ameen','invoice','DOC-E1','not_emitted','لم يبدأ الأثر وسجل الطابعة فارغ');"), "not_emitted");
+      assert.match(beginEffect("print_auto", "DOC-E1", "token-e1-0001"), /not_claimed/, "بعد المصالحة لا يبدأ الرمز القديم");
+      assert.match(claim("print_auto", "DOC-E1", "token-e1-0002"), /"emit": true/);
+      assert.equal(finish("print_auto", "DOC-E1", "token-e1-0002", true), "confirmed");
+    });
+    test("لا مصالحة لمطالبة طباعة ما زال عاملها ينفّذها، فلا تُعاد الفاتورة مرتين", () => {
+      assert.match(claim("print_auto", "DOC-P1", "token-p1-0001"), /"emit": true/);
+      assert.match(beginEffect("print_auto", "DOC-P1", "token-p1-0001"), /"go": true/);
+      const rec = "select accounting_emitter_reconcile('print_auto','ameen','invoice','DOC-P1','not_emitted','الطابعة لا تظهر شيئاً في الطابور');";
+      assert.equal(asOwner(rec), "claim_still_active");
+      // تقادمت المطالبة لكن البدء أُعلن قبل قليل: العامل قد يكون يطبع الآن.
+      sql("update accounting_emitter_ledger set claimed_at = now() - interval '20 minutes', stale_after = now() - interval '5 minutes', effect_started_at = now() - interval '6 minutes' where doc_id = 'doc-p1';");
+      assert.equal(asOwner(rec), "claim_still_active", "بدء معلن حديث يُمهل مدة المطالبة كاملة");
+      assert.equal(asOwner("select accounting_emitter_reconcile('print_auto','ameen','invoice','DOC-P1','emitted','الطابعة لا تظهر شيئاً في الطابور');"), "claim_still_active");
+      assert.match(claim("print_auto", "DOC-P1", "token-p1-0002"), /in_doubt/, "ولا يُمنح لغيره");
+      assert.equal(finishRaw("print_auto", "DOC-P1", "token-p1-0001", true), "confirmed", "العامل يكمل ويؤكد");
+      assert.match(claim("print_auto", "DOC-P1", "token-p1-0003"), /already_emitted/);
+    });
+    test("إعادة الطباعة اليدوية المقصودة مسموحة لكل طلب جديد، وتكرار الطلب نفسه لا يطبع مرتين", () => {
+      const rp = (req, doc = "DOC-A", prov = "ameen") => asWorker(`select accounting_reprint_authorize('${prov}', 'invoice', '${doc}', '${req}', '2026-12-01', null, false);`);
+      assert.match(rp("reprint-req-0001"), /"go": true/, "مستند طُبع وأُرشف سابقاً");
+      assert.match(rp("reprint-req-0001"), /request_already_authorized/, "نقرتان أو إعادة محاولة = طلب واحد");
+      assert.match(rp("reprint-req-0002"), /"go": true/, "طلب جديد للمستند نفسه");
+      assert.match(rp("reprint-req-0003", "E-1", "edari"), /suppress_inactive_provider/);
+      assert.match(asWorkerErr("select accounting_reprint_authorize('ameen','invoice','DOC-A',null,'2026-12-01',null,false);") || "", /request_id_required/);
+      assert.match(asOwnerErr("select accounting_reprint_authorize('ameen','invoice','DOC-A','reprint-req-0004','2026-12-01',null,false);") || "", /not_a_worker/);
+      // الطباعة اليدوية الأولى عبر الدفتر: النسخة الثانية العرضية مرفوضة، والمقصودة تمرّ بإعادة الطباعة.
+      assert.match(claim("print_manual", "DOC-A", "token-pm-0001"), /"emit": true/);
+      assert.equal(finish("print_manual", "DOC-A", "token-pm-0001", true), "confirmed");
+      assert.match(claim("print_manual", "DOC-A", "token-pm-0002"), /already_emitted/);
+      assert.match(rp("reprint-req-0005"), /"go": true/);
+      assert.match(resolve(request("'reprint','off'")), /applied/);
+      assert.match(rp("reprint-req-0006"), /emitter_off/);
+      assert.match(resolve(request("'reprint','ameen'")), /applied/);
+      assert.equal(asOwner("select count(*) from accounting_reprint_requests;"), "3");
     });
 
     // تزامن حقيقي: 8 عمليات psql متوازية تطالب بنفس المستند.
@@ -337,16 +448,16 @@ async function runDbTests() {
       assert.equal(renew.renewed, true);
       assert.equal(renew.fence, first.fence);
       assert.match(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-ameen-2');"), /held_by_other_run/);
-      assert.equal(asWorker("select accounting_provider_release_write_lease('prices_write','token-ameen-1');"), "t");
+      assert.equal(rel("token-ameen-1"), "t");
       assert.match(asWorkerErr("select accounting_provider_acquire_write_lease('stock','ameen','token-ameen-3');") || "", /not_a_write_domain/);
     });
     test("دفعة كتابة: تُفتح بالسياج الحي فقط، ولا يُحرَّر القفل قبل إغلاقها", () => {
       const l = JSON.parse(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-b1-0001');"));
       assert.match(asWorkerErr(`select accounting_write_batch_begin('prices_write','token-b1-0001', ${l.fence + 1}, 'batch-x', 3);`) || "", /lease_lost/);
       const b = asWorker(`select accounting_write_batch_begin('prices_write','token-b1-0001', ${l.fence}, 'batch-1', 3);`);
-      assert.match(asWorkerErr("select accounting_provider_release_write_lease('prices_write','token-b1-0001');") || "", /batch_unfinished/);
+      assert.match(relErr("token-b1-0001") || "", /batch_unfinished/);
       assert.equal(asWorker(`select accounting_write_batch_finish(${b}, 'token-b1-0001', 'verified');`), "verified");
-      assert.equal(asWorker("select accounting_provider_release_write_lease('prices_write','token-b1-0001');"), "t");
+      assert.equal(rel("token-b1-0001"), "t");
     });
     test("انتهاء المهلة لا يمنح القفل لغيره، والعامل القديم لا يجدّد ولا يبدأ دفعة", () => {
       const l = JSON.parse(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-old-0001');"));
@@ -366,14 +477,14 @@ async function runDbTests() {
       const n2 = JSON.parse(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-new-0001');"));
       assert.ok(n2.granted && n2.fence > l.fence, "سياج جديد أكبر");
       assert.match(asWorkerErr(`select accounting_write_batch_begin('prices_write','token-old-0001', ${l.fence}, 'batch-old-3', 5);`) || "", /lease_lost/);
-      assert.equal(asWorker("select accounting_provider_release_write_lease('prices_write','token-old-0001');"), "f");
+      assert.equal(rel("token-old-0001"), "f");
       // انتهت المهلة أثناء الكتابة (بلا كسر): التحقق لا يُعدّ موثوقاً ⇒ in_doubt.
       const b2 = asWorker(`select accounting_write_batch_begin('prices_write','token-new-0001', ${n2.fence}, 'batch-new', 2);`);
       sql("update accounting_write_leases set expires_at = now() - interval '1 second' where domain = 'prices_write';");
       assert.equal(asWorker(`select accounting_write_batch_finish(${b2}, 'token-new-0001', 'verified');`), "verified:lease_lost");
       assert.equal(asOwner(`select status from accounting_write_batches where id = ${b2};`), "in_doubt");
       asOwner(`select accounting_write_batch_reconcile(${b2}, 'applied', 'قراءة لاحقة مطابقة للدفعة');`);
-      assert.equal(asWorker("select accounting_provider_release_write_lease('prices_write','token-new-0001');"), "t");
+      assert.equal(rel("token-new-0001"), "t");
     });
 
     test("NULL في الرمز أو السياج مرفوض صراحةً في كل دوال القفل والدفعات", () => {
@@ -384,7 +495,8 @@ async function runDbTests() {
       assert.match(asWorkerErr("select accounting_write_batch_begin('prices_write','token-nl-0001', null, 'b', 1);") || "", /fence_required/);
       const b = asWorker(`select accounting_write_batch_begin('prices_write','token-nl-0001', ${l.fence}, 'b-nl', 1);`);
       assert.match(asWorkerErr(`select accounting_write_batch_finish(${b}, null, 'verified');`) || "", /token_required/);
-      assert.match(asWorkerErr("select accounting_provider_release_write_lease('prices_write', null);") || "", /token_required/);
+      assert.match(asWorkerErr(`select accounting_provider_release_write_lease('prices_write', null, ${l.fence});`) || "", /token_required/);
+      assert.match(asWorkerErr("select accounting_provider_release_write_lease('prices_write', 'token-nl-0001', null);") || "", /fence_required/);
       sql("update accounting_write_leases set expires_at = now() - interval '1 second' where domain = 'prices_write';");
       assert.match(asOwnerErr("select accounting_provider_break_write_lease('prices_write', null, 'العامل متوقف فعلاً منذ ساعة كاملة');") || "", /token_required/);
       assert.equal(asWorker(`select accounting_write_batch_finish(${b}, 'token-nl-0001', 'failed');`), "failed:lease_lost");
@@ -399,12 +511,39 @@ async function runDbTests() {
       const b = asWorker(`select accounting_write_batch_begin('prices_write','token-mm-0001', ${l.fence}, 'b-mm', 2);`);
       assert.equal(asWorker(`select accounting_write_batch_finish(${b}, 'token-mm-0001', 'mismatch');`), "mismatch");
       assert.match(asWorkerErr(`select accounting_write_batch_begin('prices_write','token-mm-0001', ${l.fence}, 'b-mm-2', 2);`) || "", /write_batch_unreconciled/, "ولو بالقفل الحي نفسه");
-      assert.equal(asWorker("select accounting_provider_release_write_lease('prices_write','token-mm-0001');"), "t");
+      assert.equal(rel("token-mm-0001"), "t");
       assert.match(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-mm-0002');"), /write_batch_unreconciled/);
       assert.match(resolve(request("'prices_write','off'")), /write_batch_unresolved/);
       assert.equal(asOwner(`select accounting_write_batch_reconcile(${b}, 'applied', 'صُحّحت الأسعار يدوياً وطابقت');`), "reconciled_applied");
       assert.match(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-mm-0002');"), /"granted": true/);
-      assert.equal(asWorker("select accounting_provider_release_write_lease('prices_write','token-mm-0002');"), "t");
+      assert.equal(rel("token-mm-0002"), "t");
+    });
+
+    test("رمز القفل لمرة واحدة، والتحرير يحتاج الرمز والسياج: العامل القديم لا يحرر قفل غيره", () => {
+      const a = JSON.parse(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-tr-0001');"));
+      assert.equal(asWorker(`select accounting_provider_release_write_lease('prices_write','token-tr-0001', ${a.fence + 100});`), "f", "سياج خاطئ");
+      assert.equal(rel("token-tr-0001"), "t");
+      assert.match(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-tr-0001');"), /token_reused/, "رمز محرَّر لا يُعاد");
+      // العامل القديم (A) يتوقف، يُكسر قفله، يأخذ (B) القفل، ثم يستيقظ A ويحاول التحرير.
+      const old = JSON.parse(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-tr-000A');"));
+      sql("update accounting_write_leases set expires_at = now() - interval '1 second' where domain = 'prices_write';");
+      asOwner("select accounting_provider_break_write_lease('prices_write','token-tr-000A','العامل متوقف فعلاً منذ ربع ساعة');");
+      const b = JSON.parse(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-tr-000B');"));
+      assert.ok(b.granted && b.fence > old.fence);
+      assert.equal(asWorker(`select accounting_provider_release_write_lease('prices_write','token-tr-000A', ${old.fence});`), "f");
+      assert.match(asWorker("select accounting_provider_acquire_write_lease('prices_write','ameen','token-tr-000A');"), /token_reused/, "ولا يحصل على قفل جديد برمزه القديم");
+      assert.equal(sql("select token from accounting_write_leases where domain = 'prices_write';"), "token-tr-000B", "قفل B سليم");
+      assert.equal(sql("select string_agg(end_reason, ',' order by fence) from accounting_write_lease_grants where token in ('token-tr-0001','token-tr-000A');"), "released,broken");
+      // مفتاح الدفعة: إعادة نداء الفتح نفسه تعيد الدفعة نفسها، والمفتاح لا يُفتح ثانية في الدورة.
+      const b1 = asWorker(`select accounting_write_batch_begin('prices_write','token-tr-000B', ${b.fence}, 'batch-dup', 2);`);
+      assert.equal(asWorker(`select accounting_write_batch_begin('prices_write','token-tr-000B', ${b.fence}, 'batch-dup', 2);`), b1, "إعادة محاولة الفتح");
+      assert.equal(sql("select count(*) from accounting_write_batches where batch_id = 'batch-dup';"), "1");
+      assert.equal(asWorker(`select accounting_write_batch_finish(${b1}, 'token-tr-000B', 'verified');`), "verified");
+      assert.match(asWorkerErr(`select accounting_write_batch_begin('prices_write','token-tr-000B', ${b.fence}, 'batch-dup', 2);`) || "", /batch_id_reused_in_run/);
+      assert.match(asWorkerErr(`select accounting_write_batch_begin('prices_write','token-tr-000B', ${b.fence}, null, 2);`) || "", /batch_id_required/);
+      const b2 = asWorker(`select accounting_write_batch_begin('prices_write','token-tr-000B', ${b.fence}, 'batch-next', 1);`);
+      asWorker(`select accounting_write_batch_finish(${b2}, 'token-tr-000B', 'verified');`);
+      assert.equal(rel("token-tr-000B"), "t");
     });
 
     // تزامن حقيقي على قفل الكتابة: 8 عمليات تبدأ معاً على قفل غائب.
@@ -426,9 +565,15 @@ async function runDbTests() {
       const cut = "now() + interval '1 minute'";
       assert.match(resolve(request(`'invoices','edari',null, ${cut}`)), /no_shadow_period/);
       sql("update accounting_provider_modes set shadow_since = now() - interval '8 days' where domain = 'invoices';");
-      sql("insert into accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, total_diffs, run_at) select 'invoices','ameen','edari', 0, now() - k * interval '1 day' from generate_series(0, 5) k;");
+      const ss = "(select shadow_since from accounting_provider_modes where domain = 'invoices')";
+      sql(`insert into accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, shadow_since, total_diffs, run_at) select 'invoices','ameen','edari', ${ss}, 0, now() - k * interval '1 day' from generate_series(0, 5) k;`);
       assert.match(resolve(request(`'invoices','edari',null, ${cut}`)), /shadow_not_clean_enough/);
-      sql("insert into accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, total_diffs, run_at) values ('invoices','ameen','edari', 2, now() - interval '6 days');");
+      // اليوم السابع من فترة ظل سابقة لا يُحتسب، ولو وقع داخل الأيام السبعة.
+      sql("insert into accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, shadow_since, total_diffs, run_at) values ('invoices','ameen','edari', now() - interval '20 days', 0, now() - interval '6 days');");
+      assert.match(resolve(request(`'invoices','edari',null, ${cut}`)), /shadow_not_clean_enough/, "نتيجة فترة ظل سابقة");
+      assert.match(asWorker("select accounting_shadow_record_run('invoices', 0, '{}', '[]');"), /^\d+$/);
+      assert.equal(asOwner("select (s.shadow_since = m.shadow_since)::text from accounting_shadow_compare_runs s join accounting_provider_modes m on m.domain = s.domain where s.domain = 'invoices' order by s.id desc limit 1;"), "true", "العامل يسجّل الفترة الحالية");
+      sql(`insert into accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, shadow_since, total_diffs, run_at) values ('invoices','ameen','edari', ${ss}, 2, now() - interval '6 days');`);
       assert.match(resolve(request(`'invoices','edari',null, ${cut}`)), /unexplained_diffs/);
       sql("update accounting_shadow_compare_runs set total_diffs = 0 where total_diffs > 0;");
       // مستند أمين صدر قبل التبديل بالمفتاح المحاسبي نفسه الذي سيحمله في الإداري.
@@ -473,7 +618,7 @@ async function runDbTests() {
       assert.match(resolve(request("'invoices','edari'")), /applied/);
       assert.equal(asOwner("select cutover_at || '|' || approved_at from accounting_provider_modes where domain='invoices';"), before);
     });
-    test("إيقاف الإداري طارئاً: بحسم عادي بلا دليل عودة ولا انتظار الجاري، أو بقرار المالك وحده", () => {
+    test("إيقاف الإداري طارئاً بحسم عادي: بلا دليل عودة ولا انتظار الجاري، ولا أثر جديد بعده", () => {
       // تيليغرام ينتقل إلى الإداري (يتبع فترة الفواتير)، ثم يُوقف بحسم عادي ومطالبة جارية قائمة.
       const t = request("'telegram','edari',null, now() + interval '1 minute'");
       assert.match(resolve(t), /cutover_not_reached/);
@@ -483,20 +628,54 @@ async function runDbTests() {
       const after = asOwner("select to_char((cutover_at + interval '1 hour') at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from accounting_provider_modes where domain='telegram';");
       const day = asOwner("select ((cutover_at + interval '1 hour') at time zone 'Asia/Damascus')::date from accounting_provider_modes where domain='telegram';");
       assert.match(claim("telegram", "E-T1", "token-tg-0001", { provider: "edari", created: after, date: day }), /"emit": true/);
+      assert.match(beginEffect("telegram", "E-T1", "token-tg-0001", "edari"), /"go": true/, "أثر بدأ قبل الإطفاء");
+      assert.match(claim("telegram", "E-T3", "token-tg-0003", { provider: "edari", created: after, date: day }), /"emit": true/);
       assert.match(resolve(request("'telegram','off'")), /"status": "applied"/);
       assert.equal(asOwner("select primary_provider || '/' || off_from_provider || '/' || (cutover_at = '" + tCut + "')::text from accounting_provider_modes where domain='telegram';"), "off/edari/true");
-      assert.equal(finish("telegram", "E-T1", "token-tg-0001", true, "edari"), "confirmed", "الجاري يُغلق بعد الإطفاء");
+      assert.equal(finishRaw("telegram", "E-T1", "token-tg-0001", true, "edari"), "confirmed", "ما بدأ قبل الإطفاء يُغلق بتأكيده");
+      assert.match(beginEffect("telegram", "E-T3", "token-tg-0003", "edari"), /"go": false, "reason": "emitter_off"/, "ما لم يبدأ لا يبدأ بعد الإطفاء");
+      assert.equal(asOwner("select count(*) from accounting_emitter_ledger where doc_id = 'e-t3';"), "0", "ويُحرَّر بلا أثر");
       assert.match(claim("telegram", "E-T2", "token-tg-0002", { provider: "edari", created: after, date: day }), /emitter_off/);
-      // المالك وحده يطفئ الفواتير ومُصدِراتها من الإداري، ويُلغي الطلب المعلّق عليها.
-      const pend = request("'invoices','edari','ameen'");
+    });
+    test("الإيقاف الطارئ بقرار المالك: صلاحيات وسبب إلزامي", () => {
       assert.match(asWorkerErr("select accounting_provider_emergency_off('invoices','الإداري يعطي أرقاماً خاطئة الآن');") || "", /not_allowed/);
       assert.match(asOwnerErr("select accounting_provider_emergency_off('invoices','قصير');") || "", /reason_required/);
       assert.match(asOwner("select accounting_provider_emergency_off('site','الإداري يعطي أرقاماً خاطئة الآن');"), /not_on_edari/);
-      assert.match(asOwner("select accounting_provider_emergency_off('invoices','الإداري يعطي أرقاماً خاطئة الآن');"), /"status": "off"/);
+    });
+
+    // تزامن حقيقي: الإيقاف الطارئ وحسم طلب على المجال نفسه معاً، مع أثر بدأ وآخر لم يبدأ.
+    // جلسة ثالثة تمسك الأوضاع، فيصطف الإيقاف أولاً ثم الحسم. بالترتيب القديم (الطلب قبل الأوضاع)
+    // يمسك الحسم الطلب وينتظر الأوضاع، ويمسك الإيقاف الأوضاع وينتظر الطلب ⇒ deadlock.
+    const eAfter = asOwner("select to_char((cutover_at + interval '1 hour') at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from accounting_provider_modes where domain='invoices';");
+    const eDay = asOwner("select ((cutover_at + interval '1 hour') at time zone 'Asia/Damascus')::date from accounting_provider_modes where domain='invoices';");
+    claim("print_auto", "E-20", "token-em-0020", { provider: "edari", created: eAfter, date: eDay });
+    beginEffect("print_auto", "E-20", "token-em-0020", "edari");
+    claim("archive", "E-21", "token-em-0021", { provider: "edari", created: eAfter, date: eDay });
+    const pend = request("'invoices','edari','ameen'");
+    const modesHold = path.join(work, "modes-hold.sql");
+    writeFileSync(modesHold, "begin; select 1 from accounting_provider_modes order by domain for update; select pg_sleep(1.5); commit;");
+    const emFile = path.join(work, "emergency.sql");
+    writeFileSync(emFile, `\\o /dev/null\n${OWNER}\n\\o\nselect accounting_provider_emergency_off('invoices','الإداري يعطي أرقاماً خاطئة الآن');`);
+    const rsFile = path.join(work, "resolve-concurrent.sql");
+    writeFileSync(rsFile, `\\o /dev/null\n${WORKER}\n\\o\nselect accounting_provider_resolve_switch(${pend});`);
+    const holdP = bg(modesHold);
+    await sleep(400);
+    const emP = bg(emFile);
+    await sleep(400);
+    const rsP = bg(rsFile);
+    const [, emOut, rsOut] = await Promise.all([holdP, emP, rsP]);
+    test("الإيقاف الطارئ مع حسم متزامن: لا deadlock، الإيقاف يسبق ويلغي الطلب، ولا أثر جديد", () => {
+      assert.match(emOut.out, /"status": "off"/, emOut.err);
+      assert.doesNotMatch(emOut.err + rsOut.err, /deadlock/i);
+      assert.match(rsOut.err, /request_not_pending/, "الحسم يرى الطلب ملغى بعد انتظار الأقفال");
       assert.equal(asOwner("select string_agg(domain || '=' || primary_provider || '/' || coalesce(off_from_provider, '-'), ',' order by domain) from accounting_provider_modes where domain in ('invoices','print_auto','print_manual','reprint','archive');"),
         "archive=off/edari,invoices=off/edari,print_auto=off/edari,print_manual=off/edari,reprint=off/edari");
       assert.equal(asOwner(`select status from accounting_provider_switch_requests where id = ${pend};`), "cancelled");
       assert.equal(asOwner("select count(*) from accounting_provider_modes_audit where note like 'emergency_off:%';"), "5");
+      assert.equal(finishRaw("print_auto", "E-20", "token-em-0020", true, "edari"), "confirmed", "طباعة بدأت قبل الإيقاف تُغلق");
+      assert.match(beginEffect("archive", "E-21", "token-em-0021", "edari"), /emitter_off/, "أرشفة لم تبدأ لا تبدأ");
+      assert.match(claim("print_auto", "E-22", "token-em-0022", { provider: "edari", created: eAfter, date: eDay }), /emitter_off/);
+      assert.match(asWorker("select accounting_reprint_authorize('edari','invoice','E-20','reprint-em-0001','" + eDay + "','" + eAfter + "',false);"), /emitter_off/);
     });
     test("العودة إلى الأمين بعد الإداري (أو بعد إطفائه): دليل لفترة التحويل الحالية وآخر حركة، ومزامنة بعده", () => {
       assert.match(resolve(request("'invoices','ameen'")), /rollback_evidence_missing/, "الإطفاء الطارئ ليس عودة محاسبية");
@@ -516,9 +695,38 @@ async function runDbTests() {
       assert.match(resolve(request("'invoices','ameen'")), /edari_not_synced_after_check/);
       asWorker("select accounting_provider_report_status('invoices','edari','ok', now(), now());");
       assert.match(resolve(request("'invoices','ameen'")), /edari_moved_after_check/, "حركة في الإداري بعد الفحص");
-      asWorker("select accounting_provider_record_rollback_check('invoices', 11, 0, now() + interval '1 second', now());");
-      asWorker("select accounting_provider_report_status('invoices','edari','ok', now(), null);");
-      assert.match(resolve(request("'invoices','ameen'")), /"status": "applied"/);
+      // دليل مزامنة صارم: T آخر حركة فعلية في الإداري، ويُبلَّغ بها بعد الفحص.
+      const T = "'" + sql("select to_char((now() - interval '1 minute') at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"');") + "'";
+      assert.match(asWorkerErr(`select accounting_provider_record_rollback_check('invoices', 11, 0, null, ${T});`) || "", /ameen_last_txn_required/);
+      assert.match(asWorkerErr(`select accounting_provider_record_rollback_check('invoices', 11, 0, now(), now() + interval '1 hour');`) || "", /txn_time_in_future/);
+      assert.match(asWorkerErr("select accounting_provider_report_status('invoices','edari','ok', now() + interval '1 hour', now());") || "", /status_time_in_future/);
+      const check = () => asWorker(`select accounting_provider_record_rollback_check('invoices', 11, 0, now(), ${T});`);
+      const st = (prov, conn, txn, err = "null") => asWorker(`select accounting_provider_report_status('invoices','${prov}','${conn}', now(), ${txn}, ${err});`);
+      const back = () => resolve(request("'invoices','ameen'"));
+      check();
+      st("edari", "error", T);
+      assert.match(back(), /edari_connection_not_ok/);
+      st("edari", "ok", `${T}::timestamptz - interval '1 hour'`);
+      assert.match(back(), /edari_txn_regressed/, "آخر حركة أقدم من الفحص");
+      sql("update accounting_provider_status set last_source_txn_at = null where domain = 'invoices' and provider = 'edari';");
+      assert.match(back(), /edari_last_txn_unknown/);
+      st("edari", "ok", T, "'timeout after check'");
+      assert.match(back(), /edari_error_after_check/);
+      check();
+      st("edari", "ok", T);
+      sql("update accounting_provider_status set last_sync_at = now() - interval '20 minutes', last_error_at = null where domain = 'invoices' and provider = 'edari'; update accounting_rollback_checks set checked_at = now() - interval '30 minutes' where domain = 'invoices';");
+      assert.match(back(), /edari_sync_stale/);
+      check();
+      st("edari", "ok", T);
+      sql("delete from accounting_provider_status where domain = 'invoices' and provider = 'ameen';");
+      assert.match(back(), /ameen_not_synced_after_check/);
+      st("ameen", "error", "now()");
+      assert.match(back(), /ameen_connection_not_ok/);
+      st("ameen", "ok", `${T}::timestamptz - interval '1 day'`);
+      assert.match(back(), /ameen_txn_regressed/);
+      st("ameen", "ok", "now()");
+      const ok = back();
+      assert.match(ok, /"status": "applied"/, ok);
       assert.equal(asOwner("select coalesce(cutover_at::text, '-') || '/' || coalesce(off_from_provider, '-') from accounting_provider_modes where domain='invoices';"), "-/-", "العودة تغلق فترة التحويل");
       // المُصدِرات المطفأة تعود بطلباتها، وتيليغرام مستقل.
       for (const d of ["print_auto", "print_manual", "reprint", "archive", "telegram"]) assert.match(resolve(request(`'${d}','ameen'`)), /applied/, d);
@@ -562,7 +770,7 @@ async function runDbTests() {
       assert.equal(sql(`select string_agg(p.proname, ',' order by p.proname) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'accounting\\_%'
         and not has_function_privilege('authenticated', p.oid, 'execute');`), "accounting_provider_assert_owner,accounting_provider_assert_worker,accounting_provider_modes_validate");
       const tables = sql("select string_agg(relname, ' ') from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname like 'accounting\\_%';").split(" ");
-      assert.equal(tables.length, 13);
+      assert.equal(tables.length, 15);
       for (const t of tables) {
         assert.equal(sql(`\\o /dev/null\n${STAFF}\n\\o\nselect count(*) from ${t};`), "0", `${t} مقروء لغير المالك`);
         assert.match(asStaffErr(`insert into ${t} default values;`) || "", /permission denied/, `${t} قابل للكتابة`);
@@ -575,15 +783,17 @@ async function runDbTests() {
       sql("insert into accounting_write_leases values ('prices_write','ameen','token-rb-0001', 999, now(), now(), now() + interval '5 minutes');");
       assert.match(sqlError(rollback) || "", /write lease is held/);
       sql("delete from accounting_write_leases;");
-      sql("insert into accounting_emitter_ledger (emitter, provider, doc_type, doc_id, doc_key, doc_date, claim_token) values ('archive','ameen','invoice','rb-1','rb-1','2026-12-01','token-rb-0002');");
+      sql("insert into accounting_emitter_ledger (emitter, provider, doc_type, doc_id, doc_key, doc_date, claim_token, stale_after) values ('archive','ameen','invoice','rb-1','rb-1','2026-12-01','token-rb-0002', now());");
       assert.match(sqlError(rollback) || "", /unconfirmed emitter claims/);
       sql("update accounting_emitter_ledger set confirmed_at = now() where doc_id = 'rb-1';");
       assert.match(sqlError(rollback) || "", /activity within the last 15 minutes/);
-      assert.equal(sql("select count(*) from pg_class where relname like 'accounting\\_%' and relnamespace = 'public'::regnamespace and relkind = 'r';"), "13");
+      assert.equal(sql("select count(*) from pg_class where relname like 'accounting\\_%' and relnamespace = 'public'::regnamespace and relkind = 'r';"), "15");
     });
     // كل السجلات «قديمة» (المستهلكون متوقفون منذ ساعة).
     const ageAll = () => sql(`update accounting_provider_status set updated_at = now() - interval '1 hour';
-           update accounting_emitter_ledger set claimed_at = now() - interval '1 hour', confirmed_at = now() - interval '1 hour';
+           update accounting_emitter_ledger set claimed_at = now() - interval '1 hour', confirmed_at = now() - interval '1 hour', effect_started_at = least(effect_started_at, now() - interval '1 hour');
+           update accounting_write_lease_grants set granted_at = now() - interval '1 hour', ended_at = least(ended_at, now() - interval '1 hour');
+           update accounting_reprint_requests set authorized_at = now() - interval '1 hour';
            update accounting_write_batches set started_at = now() - interval '1 hour', finished_at = now() - interval '1 hour', reconciled_at = now() - interval '1 hour';
            update accounting_shadow_compare_runs set run_at = now() - interval '1 hour';
            update accounting_rollback_checks set checked_at = now() - interval '1 hour';
@@ -603,7 +813,7 @@ async function runDbTests() {
     await holder;
     test("التراجع يقفل الجداول قبل الفحص: كتابة متزامنة تُنتظر ثم تُرى، فلا أرشفة ناقصة ولا حذف", () => {
       assert.match(concurrentErr || "", /activity within the last 15 minutes/);
-      assert.equal(sql("select count(*) from pg_class where relname like 'accounting\\_%' and relnamespace = 'public'::regnamespace and relkind = 'r';"), "13");
+      assert.equal(sql("select count(*) from pg_class where relname like 'accounting\\_%' and relnamespace = 'public'::regnamespace and relkind = 'r';"), "15");
       assert.equal(sql("select count(*) from pg_namespace where nspname = 'accounting_provider_archive';"), "0", "لا أرشيف من محاولة فاشلة");
     });
     test("التراجع بعد التوقف: يحفظ كل السجلات في مخطط مغلق ثم يحذف، وإعادة التطبيق نظيفة", () => {
@@ -614,7 +824,7 @@ async function runDbTests() {
       assert.equal(sql("select count(*) from pg_class where relname like 'accounting\\_%' and relnamespace = 'public'::regnamespace;"), "0");
       assert.equal(sql("select count(*) from pg_proc where proname like 'accounting\\_%';"), "0");
       assert.equal(sql("select count(*) from supabase_migrations.schema_migrations;"), "0", "التراجع يحذف التسجيل");
-      assert.equal(sql("select count(*) from accounting_provider_archive.snapshots;"), "13");
+      assert.equal(sql("select count(*) from accounting_provider_archive.snapshots;"), "15");
       assert.equal(sql("select row_count from accounting_provider_archive.snapshots where table_name = 'accounting_emitter_ledger';"), ledgerRows);
       assert.equal(sql("select row_count from accounting_provider_archive.snapshots where table_name = 'accounting_provider_modes_audit';"), auditRows);
       for (const role of ["anon", "authenticated", "service_role"]) {
@@ -627,7 +837,55 @@ async function runDbTests() {
       sql("delete from supabase_migrations.schema_migrations;");
       sql(migration);
       assert.equal(sql("select count(*) from accounting_provider_modes;"), "13");
-      assert.equal(sql("select count(*) from accounting_provider_archive.snapshots;"), "13", "السجلات المحفوظة تبقى بعد إعادة التطبيق");
+      assert.equal(sql("select count(*) from accounting_provider_archive.snapshots;"), "15", "السجلات المحفوظة تبقى بعد إعادة التطبيق");
+    });
+    test("لصق ملفي التطبيق والتراجع معاً في تشغيل واحد يفشل بأي ترتيب، ولا يُنفَّذ الثاني", () => {
+      // التطبيق ثم التراجع في الجلسة نفسها: التطبيق تمّ، والتراجع يرفض قبل أي قفل أو حذف.
+      sql(rollback);
+      assert.match(sqlError(migration + "\n" + rollback) || "", /apply file ran in this same session/);
+      assert.equal(sql("select count(*) from accounting_provider_modes;"), "13", "التطبيق باقٍ");
+      assert.equal(sql("select count(*) from supabase_migrations.schema_migrations;"), "1");
+      // التراجع ثم التطبيق في الجلسة نفسها: التراجع تمّ، والتطبيق يرفض في حارسه.
+      assert.match(sqlError(rollback + "\n" + migration) || "", /rollback ran in this same session/);
+      assert.equal(sql("select count(*) from pg_class where relname like 'accounting\\_%' and relnamespace = 'public'::regnamespace;"), "0");
+      assert.equal(sql("select count(*) from supabase_migrations.schema_migrations;"), "0");
+      // كلٌّ وحده في تشغيل جديد يعمل.
+      sql(migration);
+      assert.equal(sql("select count(*) from accounting_provider_modes;"), "13");
+    });
+
+    // ── الهجرة 33: عزل العامل بفحص ما قبل الطلب (PostgREST يستدعيه بدور الطلب وGUCs الطلب) ──
+    sql("create role authenticator noinherit; grant anon, authenticated, service_role to authenticator;");
+    sql(isolation);
+    const req = (who, method, pathName) => sqlError(`\\o /dev/null\n${who}\nselect set_config('request.method', '${method}', false), set_config('request.path', '${pathName}', false);\n\\o\nselect public.accounting_worker_request_guard();`);
+    test("الهجرة 33: العامل لا يصل إلا إلى دوال عمله، وكل حساب آخر يمرّ كما هو", () => {
+      assert.equal(req(WORKER, "POST", "/rpc/accounting_emitter_claim"), null);
+      assert.equal(req(WORKER, "POST", "/rpc/accounting_reprint_authorize"), null);
+      for (const [m, p] of [["GET", "/v_profit_loss"], ["GET", "/approved_price_items"], ["PATCH", "/customer_requests"], ["POST", "/rpc/is_owner"],
+        ["POST", "/rpc/accounting_provider_request_switch"], ["POST", "/rpc/accounting_emitter_reconcile"], ["GET", "/rpc/accounting_emitter_claim"], ["POST", "/rpc/accounting_emitter_claim/x"]]) {
+        assert.match(req(WORKER, m, p) || "", /accounting_worker_not_allowed/, `${m} ${p}`);
+      }
+      for (const who of [OWNER, STAFF, "set role anon;", "set role service_role;"]) {
+        assert.equal(req(who, "GET", "/v_profit_loss"), null, "الحسابات القائمة لا تتأثر");
+      }
+      assert.equal(sqlError("set role authenticated; select set_config('request.jwt.claims', 'not json', false); select public.accounting_worker_request_guard();"), null, "مطالبات تالفة لا تكسر أي طلب");
+      assert.match(sql("select array_to_string(setconfig, ',') from pg_db_role_setting where setrole = 'authenticator'::regrole;"), /pgrst\.db_pre_request=public\.accounting_worker_request_guard/);
+      assert.match(sqlError(isolation) || "", /already applied/);
+      assert.match(sqlError(isolation + "\n" + isolationRollback) || "", /already applied/);
+    });
+    test("تراجع الهجرة 33: يرفض في جلسة التطبيق ومع عامل مسجّل، ثم يزيل الإعداد والدالة وحدهما", () => {
+      sql(`insert into accounting_provider_workers (user_id, label, added_by) values ('${WORKER_UID}', 'w', 'check');`);
+      assert.match(sqlError(isolationRollback) || "", /workers still registered/);
+      sql("delete from accounting_provider_workers;");
+      sql(isolationRollback);
+      assert.equal(sql("select count(*) from pg_db_role_setting where setrole = 'authenticator'::regrole;"), "0");
+      assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_worker_request_guard';"), "0");
+      assert.equal(sql("select count(*) from accounting_provider_modes;"), "13", "الهجرة 32 باقية");
+      // لصق الملفين معاً بأي ترتيب: الأول ينجح والثاني يرفض في حارسه.
+      assert.match(sqlError(isolation + "\n" + isolationRollback) || "", /apply file ran in this same session/);
+      assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_worker_request_guard';"), "1");
+      assert.match(sqlError(isolationRollback + "\n" + isolation) || "", /rollback ran in this same session/);
+      assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_worker_request_guard';"), "0");
     });
   } catch (error) {
     failed += 1;

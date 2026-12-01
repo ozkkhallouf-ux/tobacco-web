@@ -1,5 +1,5 @@
 "use strict";
-// عميل دفتر المُصدِرات (accounting_emitter_claim / accounting_emitter_finish) للعمّال.
+// عميل دفتر المُصدِرات (accounting_emitter_claim ← begin_effect ← finish) للعمّال.
 //
 // الأوضاع (من إعداد العامل، الافتراضي off):
 //   off      : لا اتصال إطلاقاً، والسلوك مطابق لليوم حرفياً (emit دائماً).
@@ -40,10 +40,19 @@ function createEmitterLedger({ mode = "off", rpc, log = () => {} } = {}) {
       const reason = r && r.reason;
       const ledgerSaysEmit = !!(r && r.emit);
       log({ event: "claim", mode, emitter, docId: doc.docId, reason, ledgerSaysEmit });
-      if (mode === "observe") return { emit: true, reason: `observe:${reason}`, token: ledgerSaysEmit ? token : null };
-      if (ledgerSaysEmit) return { emit: true, reason, token };
-      // «لا» صريحة من الدفتر تمنع دائماً، مهما كان السبب (لا قائمة سماح ضمنية لأسباب جديدة).
-      return { emit: false, reason: reason || "ledger_refused", token: null };
+      if (!ledgerSaysEmit) {
+        if (mode === "observe") return { emit: true, reason: `observe:${reason}`, token: null };
+        // «لا» صريحة من الدفتر تمنع دائماً، مهما كان السبب (لا قائمة سماح ضمنية لأسباب جديدة).
+        return { emit: false, reason: reason || "ledger_refused", token: null };
+      }
+      // إعلان بدء الأثر مباشرة قبل تنفيذه (accounting_emitter_begin_effect): يعيد فحص الوضع،
+      // فمجال أُطفئ (إيقاف طارئ) أو مزوّد تغيّر أو مطالبة تقادمت ⇒ لا أثر. والتأكيد بعده فقط.
+      const b = await rpc("accounting_emitter_begin_effect", { p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: String(doc.docId), p_token: token });
+      const go = !!(b && b.go);
+      log({ event: "begin_effect", mode, emitter, docId: doc.docId, reason: b && b.reason, go });
+      if (mode === "observe") return { emit: true, reason: `observe:${go ? reason : b && b.reason}`, token: go ? token : null };
+      if (go) return { emit: true, reason, token };
+      return { emit: false, reason: (b && b.reason) || "begin_refused", token: null };
     } catch (err) {
       log({ event: "claim_error", mode, emitter, docId: doc.docId, error: String(err && err.message) });
       return { emit: true, reason: "ledger_unreachable", token: null };

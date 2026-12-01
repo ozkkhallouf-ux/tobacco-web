@@ -35,6 +35,23 @@
 --   * إيقاف الإداري (off) متاح طارئاً بلا دليل عودة للأمين: بحسم عادي، أو بقرار المالك وحده
 --     (accounting_provider_emergency_off). العودة اللاحقة إلى الأمين تحتاج دليل التراجع.
 --
+-- المراجعة التصحيحية النهائية للمالك (2026-12-01 18:19Z، على 51c239c):
+--   * ملف التطبيق وملف التراجع منفصلان، وكلٌّ منهما يرفض العمل إن نُفّذ الآخر في جلسة SQL Editor
+--     نفسها (لصق الملفين معاً بأي ترتيب يفشل دون أي أثر للثاني).
+--   * عزل حساب العامل عن بقية جداول الإنتاج: هجرة منفصلة مقترحة (33)، لا هنا.
+--   * رمز القفل لا يُستعمل إلا مرة واحدة (accounting_write_lease_grants)، والتحرير يحتاج السياج.
+--     ترتيب الأقفال ثابت في كل الدوال: الأوضاع ← القفل ← الدفعة ← الدفتر ← الطلب بعد الأوضاع.
+--   * batch_id لا يُفتح مرتين داخل دورة القفل نفسها، وإعادة نداء الفتح نفسه بنفس الرمز والسياج تعيد
+--     الدفعة نفسها (لا دفعة ثانية).
+--   * المُصدِر يعلن بدء الأثر (accounting_emitter_begin_effect) قبل تنفيذه: يُرفض إن أُطفئ المجال أو
+--     تغيّر المزوّد أو تقادمت المطالبة. المصالحة لا تُقبل إلا لمطالبة متقادمة (عاملها لم يعد قادراً
+--     على البدء)، فلا تُحذف مطالبة ما زال عاملها ينفّذها.
+--   * نتائج الظل مربوطة بفترة الظل الحالية (shadow_since) والمصدر الحالي.
+--   * دليل التراجع يُرفض مع اتصال غير سليم، أو خطأ بعد الفحص، أو مزامنة قديمة أو من المستقبل، أو آخر
+--     حركة مجهولة أو متراجعة زمنياً، للإداري والأمين معاً.
+--   * إعادة الطباعة اليدوية المقصودة مسموحة دائماً لكل طلب جديد (request_id)، ونداء الطلب نفسه
+--     مرتين لا يطبع مرتين (accounting_reprint_authorize).
+--
 -- قواعد ثابتة:
 --   * لا يمسّ أي جدول قائم ولا أي سكريبت أمين ولا أي سلوك إنتاجي.
 --   * القراءة: المالك وحده (is_owner). الكتابة: عبر دوال security definer فقط.
@@ -56,6 +73,10 @@ do $$ begin
   if exists (select 1 from supabase_migrations.schema_migrations
              where version = '20261201180000' or name = 'accounting_provider_control') then
     raise exception 'migration 32 guard: version 20261201180000 already registered';
+  end if;
+  -- فصل التطبيق عن التراجع: ملف التراجع يضع هذه العلامة في الجلسة. لصق الملفين معاً يفشل هنا.
+  if current_setting('ozk.migration32_rollback_ran', true) = 'yes' then
+    raise exception 'migration 32 guard: the rollback ran in this same session; run the apply file alone in a new SQL Editor run';
   end if;
 end $$;
 
@@ -215,6 +236,8 @@ create table public.accounting_shadow_compare_runs (
   domain text not null references public.accounting_provider_modes(domain),
   primary_provider text not null check (primary_provider in ('ameen', 'edari')),
   shadow_provider text not null check (shadow_provider in ('ameen', 'edari')),
+  -- فترة الظل التي أُخذت فيها النتيجة: نتيجة فترة سابقة لا تُحتسب لفترة لاحقة.
+  shadow_since timestamptz not null,
   total_diffs integer not null check (total_diffs >= 0),
   by_kind jsonb not null default '{}'::jsonb,
   sample jsonb not null default '[]'::jsonb check (jsonb_array_length(sample) <= 50),
@@ -254,6 +277,17 @@ create table public.accounting_write_leases (
   expires_at timestamptz not null
 );
 
+-- كل منح جديد للقفل: الرمز لا يُستعمل مرة ثانية أبداً (ولا بعد تحرير أو كسر).
+create table public.accounting_write_lease_grants (
+  fence bigint primary key,
+  domain text not null references public.accounting_provider_modes(domain),
+  holder text not null check (holder in ('ameen', 'edari')),
+  token text not null unique check (length(token) between 8 and 100),
+  granted_at timestamptz not null default now(),
+  ended_at timestamptz,
+  end_reason text check (end_reason in ('released', 'broken'))
+);
+
 create table public.accounting_write_batches (
   id bigint generated always as identity primary key,
   domain text not null references public.accounting_provider_modes(domain),
@@ -274,6 +308,9 @@ create table public.accounting_write_batches (
 );
 create unique index accounting_write_batches_one_started
   on public.accounting_write_batches (domain) where status = 'started';
+-- مفتاح الدفعة لا يتكرر داخل دورة القفل نفسها (السياج نفسه).
+create unique index accounting_write_batches_once_per_fence
+  on public.accounting_write_batches (domain, fence, batch_id);
 
 create table public.accounting_write_lease_breaks (
   id bigint generated always as identity primary key,
@@ -305,10 +342,27 @@ create table public.accounting_emitter_ledger (
   doc_date date not null,
   claim_token text not null check (length(claim_token) between 8 and 100),
   claimed_at timestamptz not null default now(),
+  -- بعده تصير المطالبة متقادمة: لا يبدأ أثرها، ولا تُعطى لغيرها، وتصلح للمصالحة.
+  stale_after timestamptz not null,
+  -- العامل أعلن بدء الأثر (طباعة، رفع، رسالة) بعد إعادة فحص الوضع.
+  effect_started_at timestamptz,
   confirmed_at timestamptz,
   fingerprint text check (length(fingerprint) <= 128),
   unique (emitter, provider, doc_type, doc_id),
   unique (emitter, doc_type, doc_key)
+);
+
+-- إعادة الطباعة اليدوية المقصودة: لا تمرّ بدفتر الإصدار (الطباعة الأولى)، بل بطلب صريح لكل مرة.
+-- request_id معرّف طلب إعادة الطباعة من المالك؛ تكراره (نقرتان، إعادة محاولة شبكة) لا يطبع مرتين،
+-- وطلب جديد للمستند نفسه يُطبع دائماً.
+create table public.accounting_reprint_requests (
+  id bigint generated always as identity primary key,
+  request_id text not null unique check (length(request_id) between 8 and 100),
+  provider text not null check (provider in ('ameen', 'edari')),
+  doc_type text not null check (length(doc_type) between 1 and 40),
+  doc_id text not null check (length(doc_id) between 1 and 100),
+  authorized_by_email text not null,
+  authorized_at timestamptz not null default now()
 );
 
 create table public.accounting_emitter_reconciliations (
@@ -331,7 +385,8 @@ begin
   foreach t in array array['accounting_provider_edari_access', 'accounting_provider_workers', 'accounting_provider_modes',
     'accounting_provider_modes_audit', 'accounting_provider_status', 'accounting_provider_switch_requests',
     'accounting_shadow_compare_runs', 'accounting_rollback_checks', 'accounting_write_leases', 'accounting_write_batches',
-    'accounting_write_lease_breaks', 'accounting_emitter_ledger', 'accounting_emitter_reconciliations'] loop
+    'accounting_write_lease_breaks', 'accounting_emitter_ledger', 'accounting_emitter_reconciliations',
+    'accounting_write_lease_grants', 'accounting_reprint_requests'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('alter table public.%I force row level security', t);
     execute format('revoke all on table public.%I from public, anon, authenticated, service_role', t);
@@ -350,7 +405,8 @@ begin
     pg_get_serial_sequence('public.accounting_write_batches', 'id'),
     pg_get_serial_sequence('public.accounting_write_lease_breaks', 'id'),
     pg_get_serial_sequence('public.accounting_emitter_ledger', 'id'),
-    pg_get_serial_sequence('public.accounting_emitter_reconciliations', 'id')] loop
+    pg_get_serial_sequence('public.accounting_emitter_reconciliations', 'id'),
+    pg_get_serial_sequence('public.accounting_reprint_requests', 'id')] loop
     if t is null then raise exception 'migration 32: identity sequence not found'; end if;
     execute format('revoke all on sequence %s from public, anon, authenticated, service_role', t);
   end loop;
@@ -480,6 +536,7 @@ declare
   v_access public.accounting_provider_edari_access;
   v_rb public.accounting_rollback_checks;
   v_st public.accounting_provider_status;
+  v_sa public.accounting_provider_status;
   v_emergency boolean;
   v_reasons text[] := '{}';
   v_targets text[];
@@ -488,13 +545,16 @@ declare
   v_before jsonb;
   v_after jsonb;
 begin
+  -- ترتيب الأقفال ثابت في كل الدوال: الأوضاع أولاً (بترتيب المجال) ثم الطلب. الإيقاف الطارئ يأخذها
+  -- بالترتيب نفسه، فلا يمسك أحدهما الطلب وينتظر الأوضاع بينما يمسك الآخر الأوضاع وينتظر الطلب.
+  -- المطالبات والأقفال تأخذ قفل مشاركة على الأوضاع، فلا تبدأ عملية جديدة أثناء الحسم، وكل
+  -- عملية بدأت قبله تظهر في فحوص «الجاري» أدناه.
+  perform 1 from public.accounting_provider_modes order by domain for update;
   select * into r from public.accounting_provider_switch_requests where id = p_request_id for update;
   if not found then raise exception 'request_not_found'; end if;
+  -- طلب ألغاه الإيقاف الطارئ أو المالك أثناء انتظار الأقفال يُرى هنا بحالته الجديدة.
   if r.status <> 'pending' then raise exception 'request_not_pending'; end if;
 
-  -- قفل كل الأوضاع بترتيب ثابت: المطالبات والأقفال تأخذ قفل مشاركة على الأسطر نفسها،
-  -- فلا تبدأ عملية جديدة أثناء الحسم، وكل عملية بدأت قبله تظهر في فحوص «الجاري» أدناه.
-  perform 1 from public.accounting_provider_modes order by domain for update;
   select * into cur from public.accounting_provider_modes where domain = r.domain;
   select * into inv from public.accounting_provider_modes where domain = 'invoices';
   select * into v_access from public.accounting_provider_edari_access where id;
@@ -535,12 +595,16 @@ begin
     elsif cur.shadow_provider is distinct from 'edari' or cur.shadow_since > now() - interval '7 days' then
       v_reasons := array_append(v_reasons, 'no_shadow_period');
     else
+      -- نتائج فترة الظل الحالية وحدها (نفس shadow_since ونفس المصدر)، لا نتائج فترة سابقة.
       select count(distinct (s.run_at at time zone 'Asia/Damascus')::date) into v_days
         from public.accounting_shadow_compare_runs s
-       where s.domain = r.domain and s.shadow_provider = 'edari' and s.run_at >= now() - interval '7 days';
+       where s.domain = r.domain and s.shadow_provider = 'edari' and s.shadow_since = cur.shadow_since
+         and s.primary_provider = cur.primary_provider
+         and s.run_at >= greatest(cur.shadow_since, now() - interval '7 days');
       if v_days < 7 then v_reasons := array_append(v_reasons, 'shadow_not_clean_enough'); end if;
       if exists (select 1 from public.accounting_shadow_compare_runs s
-                  where s.domain = r.domain and s.run_at >= now() - interval '7 days' and s.total_diffs > 0) then
+                  where s.domain = r.domain and s.shadow_since = cur.shadow_since
+                    and s.run_at >= now() - interval '7 days' and s.total_diffs > 0) then
         v_reasons := array_append(v_reasons, 'unexplained_diffs');
       end if;
     end if;
@@ -560,11 +624,35 @@ begin
       if v_rb.edari_last_txn_at is not null and (v_rb.ameen_last_txn_at is null or v_rb.ameen_last_txn_at < v_rb.edari_last_txn_at) then
         v_reasons := array_append(v_reasons, 'ameen_older_than_edari');
       end if;
+      -- دليل المزامنة: اتصال سليم بلا خطأ بعد الفحص، مزامنة لاحقة للفحص وحديثة وليست من المستقبل،
+      -- وآخر حركة معروفة لا تتراجع زمنياً. للإداري (لم يتحرك بعد الفحص) وللأمين (وصله كل شيء).
       select * into v_st from public.accounting_provider_status s where s.domain = r.domain and s.provider = 'edari';
-      if not found or v_st.last_sync_at is null or v_st.last_sync_at < v_rb.checked_at then
+      select * into v_sa from public.accounting_provider_status s where s.domain = r.domain and s.provider = 'ameen';
+      if v_st.domain is null or v_st.last_sync_at is null or v_st.last_sync_at < v_rb.checked_at then
         v_reasons := array_append(v_reasons, 'edari_not_synced_after_check');
+      elsif v_st.connection <> 'ok' then v_reasons := array_append(v_reasons, 'edari_connection_not_ok');
+      elsif v_st.last_error_at is not null and v_st.last_error_at >= v_rb.checked_at then
+        v_reasons := array_append(v_reasons, 'edari_error_after_check');
+      elsif v_st.last_sync_at > now() + interval '1 minute' then v_reasons := array_append(v_reasons, 'edari_sync_in_future');
+      elsif v_st.last_sync_at < now() - interval '15 minutes' then v_reasons := array_append(v_reasons, 'edari_sync_stale');
+      elsif v_st.last_source_txn_at is null then v_reasons := array_append(v_reasons, 'edari_last_txn_unknown');
+      elsif v_st.last_source_txn_at > now() + interval '1 minute' then v_reasons := array_append(v_reasons, 'edari_txn_in_future');
+      elsif v_rb.edari_last_txn_at is not null and v_st.last_source_txn_at < v_rb.edari_last_txn_at then
+        v_reasons := array_append(v_reasons, 'edari_txn_regressed');
       elsif v_st.last_source_txn_at > coalesce(v_rb.edari_last_txn_at, v_rb.period_cutover_at) then
         v_reasons := array_append(v_reasons, 'edari_moved_after_check');
+      end if;
+      if v_sa.domain is null or v_sa.last_sync_at is null or v_sa.last_sync_at < v_rb.checked_at then
+        v_reasons := array_append(v_reasons, 'ameen_not_synced_after_check');
+      elsif v_sa.connection <> 'ok' then v_reasons := array_append(v_reasons, 'ameen_connection_not_ok');
+      elsif v_sa.last_error_at is not null and v_sa.last_error_at >= v_rb.checked_at then
+        v_reasons := array_append(v_reasons, 'ameen_error_after_check');
+      elsif v_sa.last_sync_at > now() + interval '1 minute' or v_sa.last_sync_at < now() - interval '15 minutes' then
+        v_reasons := array_append(v_reasons, 'ameen_sync_not_fresh');
+      elsif v_sa.last_source_txn_at is null or v_sa.last_source_txn_at > now() + interval '1 minute' then
+        v_reasons := array_append(v_reasons, 'ameen_last_txn_invalid');
+      elsif v_rb.ameen_last_txn_at is not null and v_sa.last_source_txn_at < v_rb.ameen_last_txn_at then
+        v_reasons := array_append(v_reasons, 'ameen_txn_regressed');
       end if;
     end if;
   end if;
@@ -581,6 +669,8 @@ begin
       v_reasons := array_append(v_reasons, 'emissions_in_flight');
     end if;
   end if;
+  -- الإيقاف الطارئ لا ينتظر الجاري، لكنه لا يسمح بأثر جديد: الأوضاع مقفلة الآن، وبعد الإطفاء ترفض
+  -- المطالبة وبدء الأثر وفتح الدفعة وتجديد القفل. ما بدأ أثره قبله يُغلق بتأكيده، وما لم يبدأ يُحرَّر.
 
   if cardinality(v_reasons) > 0 then
     update public.accounting_provider_switch_requests
@@ -635,6 +725,9 @@ create function public.accounting_provider_report_status(
 ) returns void language plpgsql security definer set search_path = '' as $$
 begin
   perform public.accounting_provider_assert_worker();
+  if p_last_sync_at > now() + interval '1 minute' or p_last_source_txn_at > now() + interval '1 minute' then
+    raise exception 'status_time_in_future' using errcode = '22023';
+  end if;
   insert into public.accounting_provider_status as s
     (domain, provider, connection, last_sync_at, last_source_txn_at, last_error_at, last_error, frozen_since, diff_count, updated_at)
   values (p_domain, p_provider, p_connection, p_last_sync_at, p_last_source_txn_at,
@@ -659,8 +752,8 @@ begin
   select * into m from public.accounting_provider_modes where domain = p_domain;
   if not found then raise exception 'unknown_domain'; end if;
   if m.shadow_provider is null or m.primary_provider = 'off' then raise exception 'domain_has_no_shadow'; end if;
-  insert into public.accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, total_diffs, by_kind, sample, recorded_by_email)
-  values (p_domain, m.primary_provider, m.shadow_provider, p_total, coalesce(p_by_kind, '{}'::jsonb), coalesce(p_sample, '[]'::jsonb), v_email)
+  insert into public.accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, shadow_since, total_diffs, by_kind, sample, recorded_by_email)
+  values (p_domain, m.primary_provider, m.shadow_provider, m.shadow_since, p_total, coalesce(p_by_kind, '{}'::jsonb), coalesce(p_sample, '[]'::jsonb), v_email)
   returning id into v_id;
   return v_id;
 end; $$;
@@ -678,6 +771,12 @@ begin
   -- ويقع داخل الفترة.
   if coalesce(p_edari_ops, 0) > 0 and (p_edari_last_txn_at is null or p_edari_last_txn_at < m.cutover_at) then
     raise exception 'edari_last_txn_required_within_period' using errcode = '22023';
+  end if;
+  if coalesce(p_edari_ops, 0) > 0 and p_ameen_last_txn_at is null then
+    raise exception 'ameen_last_txn_required' using errcode = '22023';
+  end if;
+  if p_edari_last_txn_at > now() + interval '1 minute' or p_ameen_last_txn_at > now() + interval '1 minute' then
+    raise exception 'txn_time_in_future' using errcode = '22023';
   end if;
   insert into public.accounting_rollback_checks (domain, edari_ops_count, missing_in_ameen, ameen_last_txn_at, edari_last_txn_at, period_cutover_at, sample, checked_by_email)
   values (p_domain, p_edari_ops, p_missing, p_ameen_last_txn_at, p_edari_last_txn_at, m.cutover_at, coalesce(p_sample, '[]'::jsonb), v_email)
@@ -708,12 +807,19 @@ begin
   if exists (select 1 from public.accounting_write_batches b where b.domain = p_domain and b.status in ('in_doubt', 'mismatch')) then
     return jsonb_build_object('granted', false, 'reason', 'write_batch_unreconciled');
   end if;
+  -- رمز سبق منحه ولم يعد صاحب القفل الحالي (حُرّر، كُسر، أو لمجال آخر) لا يُمنح مرة ثانية:
+  -- عامل قديم يعيد استعمال رمزه لا يحصل على قفل جديد يختلط بدورته القديمة.
+  if exists (select 1 from public.accounting_write_lease_grants g where g.token = p_token)
+     and not exists (select 1 from public.accounting_write_leases w where w.domain = p_domain and w.token = p_token) then
+    return jsonb_build_object('granted', false, 'reason', 'token_reused');
+  end if;
   -- أول إدراج يحجز المفتاح الفريد؛ المتزامن معه لا يُدرج شيئاً ثم يرى الصف بقفل تحديث.
   insert into public.accounting_write_leases (domain, holder, token, fence, acquired_at, renewed_at, expires_at)
   values (p_domain, p_holder, p_token, nextval('public.accounting_write_fence_seq'), now(), now(), now() + make_interval(secs => p_ttl_seconds))
   on conflict (domain) do nothing
   returning * into l;
   if found then
+    insert into public.accounting_write_lease_grants (fence, domain, holder, token) values (l.fence, l.domain, l.holder, l.token);
     return jsonb_build_object('granted', true, 'fence', l.fence, 'expires_at', l.expires_at);
   end if;
   select * into l from public.accounting_write_leases where domain = p_domain for update;
@@ -732,16 +838,22 @@ begin
   return jsonb_build_object('granted', false, 'reason', case when l.holder = p_holder then 'held_by_other_run' else 'held_by_other' end, 'until', l.expires_at);
 end; $$;
 
-create function public.accounting_provider_release_write_lease(p_domain text, p_token text)
+-- التحرير بالرمز والسياج معاً، وبقفل السطر أولاً (الترتيب: القفل ← الدفعة): عامل قديم لا يحرر قفل غيره.
+create function public.accounting_provider_release_write_lease(p_domain text, p_token text, p_fence bigint)
 returns boolean language plpgsql security definer set search_path = '' as $$
+declare l public.accounting_write_leases;
 begin
   perform public.accounting_provider_assert_worker();
   if p_token is null or length(p_token) not between 8 and 100 then raise exception 'token_required' using errcode = '22023'; end if;
-  if exists (select 1 from public.accounting_write_batches b where b.domain = p_domain and b.token = p_token and b.status = 'started') then
+  if p_fence is null then raise exception 'fence_required' using errcode = '22023'; end if;
+  select * into l from public.accounting_write_leases where domain = p_domain for update;
+  if not found or l.token is distinct from p_token or l.fence is distinct from p_fence then return false; end if;
+  if exists (select 1 from public.accounting_write_batches b where b.domain = p_domain and b.fence = p_fence and b.status = 'started') then
     raise exception 'batch_unfinished: finish the write batch before releasing the lease';
   end if;
-  delete from public.accounting_write_leases where domain = p_domain and token = p_token;
-  return found;
+  delete from public.accounting_write_leases where domain = p_domain and token = p_token and fence = p_fence;
+  update public.accounting_write_lease_grants set ended_at = now(), end_reason = 'released' where fence = p_fence and ended_at is null;
+  return true;
 end; $$;
 
 -- كسر قفل منتهٍ: قرار المالك بدليل مكتوب أن العامل القديم متوقف فعلاً. الدفعة التي بدأها
@@ -759,6 +871,7 @@ begin
   values (l.domain, l.holder, l.token, l.fence, l.expires_at, btrim(coalesce(p_evidence, '')), v_email);
   update public.accounting_write_batches set status = 'in_doubt' where domain = p_domain and token = l.token and status = 'started';
   delete from public.accounting_write_leases where domain = p_domain;
+  update public.accounting_write_lease_grants set ended_at = now(), end_reason = 'broken' where fence = l.fence and ended_at is null;
   return 'broken';
 end; $$;
 
@@ -779,6 +892,15 @@ begin
   if exists (select 1 from public.accounting_write_batches b where b.domain = p_domain and b.status in ('in_doubt', 'mismatch')) then
     raise exception 'write_batch_unreconciled';
   end if;
+  if p_batch_id is null or length(p_batch_id) not between 1 and 100 then raise exception 'batch_id_required' using errcode = '22023'; end if;
+  -- مفتاح الدفعة داخل دورة القفل: إعادة نداء الفتح نفسه (انقطاع شبكة) تعيد الدفعة الجارية نفسها،
+  -- وأي استعمال آخر للمفتاح في الدورة نفسها (بعد إغلاقها) مرفوض: لا تُكتب الدفعة مرتين.
+  select id into v_id from public.accounting_write_batches b
+   where b.domain = p_domain and b.fence = p_fence and b.batch_id = p_batch_id and b.status = 'started' and b.token = p_token;
+  if found then return v_id; end if;
+  if exists (select 1 from public.accounting_write_batches b where b.domain = p_domain and b.fence = p_fence and b.batch_id = p_batch_id) then
+    raise exception 'batch_id_reused_in_run' using errcode = '23505';
+  end if;
   insert into public.accounting_write_batches (domain, holder, token, fence, batch_id, entries)
   values (p_domain, l.holder, p_token, p_fence, p_batch_id, p_entries)
   returning id into v_id;
@@ -787,13 +909,16 @@ end; $$;
 
 create function public.accounting_write_batch_finish(p_batch bigint, p_token text, p_status text)
 returns text language plpgsql security definer set search_path = '' as $$
-declare b public.accounting_write_batches; v_lost boolean;
+declare b public.accounting_write_batches; v_lost boolean; v_domain text;
 begin
   perform public.accounting_provider_assert_worker();
   if p_token is null or length(p_token) not between 8 and 100 then raise exception 'token_required' using errcode = '22023'; end if;
   if p_status is null or p_status not in ('verified', 'mismatch', 'failed', 'in_doubt') then raise exception 'invalid_status'; end if;
-  select * into b from public.accounting_write_batches where id = p_batch for update;
+  -- ترتيب الأقفال كالكسر: سطر القفل أولاً ثم الدفعة، فلا يتقاطعان (deadlock).
+  select domain into v_domain from public.accounting_write_batches where id = p_batch;
   if not found then raise exception 'batch_not_found'; end if;
+  perform 1 from public.accounting_write_leases where domain = v_domain for update;
+  select * into b from public.accounting_write_batches where id = p_batch for update;
   if b.token is distinct from p_token then return 'token_mismatch'; end if;
   if b.status <> 'started' then return 'not_started:' || b.status; end if;
   v_lost := not exists (select 1 from public.accounting_write_leases l
@@ -869,8 +994,8 @@ begin
     end if;
   end if;
 
-  insert into public.accounting_emitter_ledger (emitter, provider, doc_type, doc_id, doc_key, doc_date, claim_token, fingerprint)
-  values (p_emitter, p_provider, p_doc_type, v_doc, v_key, p_doc_date, p_token, p_fingerprint)
+  insert into public.accounting_emitter_ledger (emitter, provider, doc_type, doc_id, doc_key, doc_date, claim_token, stale_after, fingerprint)
+  values (p_emitter, p_provider, p_doc_type, v_doc, v_key, p_doc_date, p_token, now() + make_interval(secs => p_stale_seconds), p_fingerprint)
   on conflict do nothing
   returning * into r;
   if found then return jsonb_build_object('emit', true, 'reason', 'claimed'); end if;
@@ -882,7 +1007,7 @@ begin
     if r.confirmed_at is not null then return jsonb_build_object('emit', false, 'reason', 'already_emitted'); end if;
     -- لا يُمنح emit=true مرتين أبداً، ولا لصاحب المطالبة نفسه: تكرار النداء بنفس الرمز قد يكون
     -- إعادة محاولة بعد أثر حصل. المطالبة القديمة غير المحسومة تبقى in_doubt حتى المصالحة.
-    if r.claimed_at <= now() - make_interval(secs => p_stale_seconds) then
+    if r.stale_after <= now() then
       return jsonb_build_object('emit', false, 'reason', 'in_doubt');
     end if;
     if r.claim_token = p_token then return jsonb_build_object('emit', false, 'reason', 'already_claimed'); end if;
@@ -902,6 +1027,45 @@ begin
   return jsonb_build_object('emit', false, 'reason', 'doc_key_conflict');
 end; $$;
 
+-- إعلان بدء الأثر، مباشرة قبل الطباعة أو الرفع أو الإرسال: يعيد فحص الوضع تحت قفل المشاركة.
+--   go=true  ⇒ نفّذ الأثر الآن.
+--   go=false ⇒ لا تنفّذ. مجال مطفأ أو مزوّد تغيّر ⇒ تُحرَّر المطالبة (لم يحصل أثر). مطالبة متقادمة ⇒
+--              تبقى in_doubt للمصالحة. بدء معلن سابقاً ⇒ لا بدء ثانٍ (قد يكون الأثر حصل).
+create function public.accounting_emitter_begin_effect(
+  p_emitter text, p_provider text, p_doc_type text, p_doc_id text, p_token text
+) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  e public.accounting_provider_modes;
+  i public.accounting_provider_modes;
+  v_active text;
+  v_doc text := lower(btrim(coalesce(p_doc_id, '')));
+  r public.accounting_emitter_ledger;
+begin
+  perform public.accounting_provider_assert_worker();
+  if p_token is null or length(p_token) not between 8 and 100 then raise exception 'token_required' using errcode = '22023'; end if;
+  -- ترتيب الأقفال: الأوضاع (مشاركة) ← سطر الدفتر.
+  perform 1 from public.accounting_provider_modes where domain in (p_emitter, 'invoices') order by domain for share;
+  select * into e from public.accounting_provider_modes where domain = p_emitter;
+  if not found or e.kind <> 'emitter' then raise exception 'unknown_emitter'; end if;
+  select * into i from public.accounting_provider_modes where domain = 'invoices';
+  select * into r from public.accounting_emitter_ledger
+   where emitter = p_emitter and provider = p_provider and doc_type = p_doc_type and doc_id = v_doc
+   for update;
+  if not found then return jsonb_build_object('go', false, 'reason', 'not_claimed'); end if;
+  if r.claim_token is distinct from p_token then return jsonb_build_object('go', false, 'reason', 'token_mismatch'); end if;
+  if r.confirmed_at is not null then return jsonb_build_object('go', false, 'reason', 'already_emitted'); end if;
+  if r.effect_started_at is not null then return jsonb_build_object('go', false, 'reason', 'effect_already_started'); end if;
+  if r.stale_after <= now() then return jsonb_build_object('go', false, 'reason', 'claim_stale'); end if;
+  v_active := case when p_emitter = 'telegram' then e.primary_provider
+                   when e.primary_provider = 'off' then 'off' else i.primary_provider end;
+  if v_active is distinct from r.provider then
+    delete from public.accounting_emitter_ledger where id = r.id;
+    return jsonb_build_object('go', false, 'reason', case when v_active = 'off' then 'emitter_off' else 'suppress_inactive_provider' end);
+  end if;
+  update public.accounting_emitter_ledger set effect_started_at = now() where id = r.id;
+  return jsonb_build_object('go', true, 'reason', 'effect_started');
+end; $$;
+
 create function public.accounting_emitter_finish(
   p_emitter text, p_provider text, p_doc_type text, p_doc_id text, p_token text, p_success boolean
 ) returns text language plpgsql security definer set search_path = '' as $$
@@ -917,6 +1081,8 @@ begin
   if r.confirmed_at is not null then return 'already_confirmed'; end if;
   if r.claim_token is distinct from p_token then return 'token_mismatch'; end if;
   if p_success then
+    -- لا تأكيد لأثر لم يُعلن بدؤه: البدء هو نقطة الفحص الأخيرة للوضع.
+    if r.effect_started_at is null then return 'effect_not_begun'; end if;
     update public.accounting_emitter_ledger set confirmed_at = now() where id = r.id;
     return 'confirmed';
   end if;
@@ -942,6 +1108,12 @@ begin
    for update;
   if not found then return 'not_claimed'; end if;
   if p_outcome <> 'distinct_document' and r.confirmed_at is not null then return 'already_confirmed'; end if;
+  -- لا مصالحة لمطالبة ما زال عاملها قادراً على التنفيذ: قبل تقادمها يستطيع البدء، وبعد إعلان البدء
+  -- يُمهل مثل مدتها كاملة. فلا تُحذف مطالبة يطبعها عاملها الآن ثم تُعاد طباعتها.
+  if r.confirmed_at is null and (r.stale_after > now()
+       or (r.effect_started_at is not null and r.effect_started_at + (r.stale_after - r.claimed_at) > now())) then
+    return 'claim_still_active';
+  end if;
   insert into public.accounting_emitter_reconciliations (ledger_id, outcome, before, evidence, decided_by_email)
   values (r.id, p_outcome, to_jsonb(r), btrim(coalesce(p_evidence, '')), v_email);
   if p_outcome = 'emitted' then
@@ -952,6 +1124,41 @@ begin
     update public.accounting_emitter_ledger set doc_key = left(r.doc_key || '~' || r.doc_id, 200) where id = r.id;
   end if;
   return p_outcome;
+end; $$;
+
+-- إعادة طباعة يدوية مقصودة: نفس شروط المزوّد النشط والمنقول وما قبل التحويل، بلا منع «طُبع سابقاً».
+-- كل طلب (request_id) يُسمح مرة واحدة؛ تكراره ليس إعادة طباعة جديدة.
+create function public.accounting_reprint_authorize(
+  p_provider text, p_doc_type text, p_doc_id text, p_request_id text, p_doc_date date, p_created_at timestamptz, p_migrated boolean
+) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_email text := public.accounting_provider_assert_worker();
+  e public.accounting_provider_modes;
+  i public.accounting_provider_modes;
+  v_active text;
+  v_doc text := lower(btrim(coalesce(p_doc_id, '')));
+begin
+  if p_request_id is null or length(p_request_id) not between 8 and 100 then raise exception 'request_id_required' using errcode = '22023'; end if;
+  if p_provider is null or p_provider not in ('ameen', 'edari') then raise exception 'invalid_provider' using errcode = '22023'; end if;
+  if p_doc_type is null or length(p_doc_type) not between 1 and 40 or v_doc = '' then raise exception 'doc_identity_required' using errcode = '22023'; end if;
+  perform 1 from public.accounting_provider_modes where domain in ('invoices', 'reprint') order by domain for share;
+  select * into i from public.accounting_provider_modes where domain = 'invoices';
+  select * into e from public.accounting_provider_modes where domain = 'reprint';
+  v_active := case when e.primary_provider = 'off' then 'off' else i.primary_provider end;
+  if v_active = 'off' then return jsonb_build_object('go', false, 'reason', 'emitter_off'); end if;
+  if v_active <> p_provider then return jsonb_build_object('go', false, 'reason', 'suppress_inactive_provider'); end if;
+  if p_provider = 'edari' then
+    if p_migrated is not false then return jsonb_build_object('go', false, 'reason', 'suppress_migrated'); end if;
+    if i.cutover_at is null or p_created_at is null or p_created_at < i.cutover_at
+       or p_doc_date is null or p_doc_date < (i.cutover_at at time zone 'Asia/Damascus')::date then
+      return jsonb_build_object('go', false, 'reason', 'suppress_before_cutover');
+    end if;
+  end if;
+  insert into public.accounting_reprint_requests (request_id, provider, doc_type, doc_id, authorized_by_email)
+  values (p_request_id, p_provider, p_doc_type, v_doc, v_email)
+  on conflict (request_id) do nothing;
+  if not found then return jsonb_build_object('go', false, 'reason', 'request_already_authorized'); end if;
+  return jsonb_build_object('go', true, 'reason', 'reprint_authorized');
 end; $$;
 
 -- ---------------------------------------------------------------------------
@@ -974,14 +1181,16 @@ begin
     'public.accounting_shadow_record_run(text, integer, jsonb, jsonb)',
     'public.accounting_provider_record_rollback_check(text, integer, integer, timestamptz, timestamptz, jsonb)',
     'public.accounting_provider_acquire_write_lease(text, text, text, integer)',
-    'public.accounting_provider_release_write_lease(text, text)',
+    'public.accounting_provider_release_write_lease(text, text, bigint)',
     'public.accounting_provider_break_write_lease(text, text, text)',
     'public.accounting_write_batch_begin(text, text, bigint, text, integer)',
     'public.accounting_write_batch_finish(bigint, text, text)',
     'public.accounting_write_batch_reconcile(bigint, text, text)',
     'public.accounting_emitter_claim(text, text, text, text, text, date, timestamptz, boolean, text, text, integer)',
+    'public.accounting_emitter_begin_effect(text, text, text, text, text)',
     'public.accounting_emitter_finish(text, text, text, text, text, boolean)',
-    'public.accounting_emitter_reconcile(text, text, text, text, text, text)'] loop
+    'public.accounting_emitter_reconcile(text, text, text, text, text, text)',
+    'public.accounting_reprint_authorize(text, text, text, text, date, timestamptz, boolean)'] loop
     execute format('revoke all on function %s from public, anon, authenticated, service_role', f::regprocedure);
   end loop;
   -- الواجهات وحدها لـauthenticated (الداخلية الثلاث لا تُمنح).
@@ -994,18 +1203,24 @@ begin
     'public.accounting_shadow_record_run(text, integer, jsonb, jsonb)',
     'public.accounting_provider_record_rollback_check(text, integer, integer, timestamptz, timestamptz, jsonb)',
     'public.accounting_provider_acquire_write_lease(text, text, text, integer)',
-    'public.accounting_provider_release_write_lease(text, text)',
+    'public.accounting_provider_release_write_lease(text, text, bigint)',
     'public.accounting_provider_break_write_lease(text, text, text)',
     'public.accounting_write_batch_begin(text, text, bigint, text, integer)',
     'public.accounting_write_batch_finish(bigint, text, text)',
     'public.accounting_write_batch_reconcile(bigint, text, text)',
     'public.accounting_emitter_claim(text, text, text, text, text, date, timestamptz, boolean, text, text, integer)',
+    'public.accounting_emitter_begin_effect(text, text, text, text, text)',
     'public.accounting_emitter_finish(text, text, text, text, text, boolean)',
-    'public.accounting_emitter_reconcile(text, text, text, text, text, text)'] loop
+    'public.accounting_emitter_reconcile(text, text, text, text, text, text)',
+    'public.accounting_reprint_authorize(text, text, text, text, date, timestamptz, boolean)'] loop
     execute format('grant execute on function %s to authenticated', f);
   end loop;
 end $$;
 
+
+-- علامة الجلسة: ملف التراجع يرفض العمل في جلسة SQL Editor نفسها (لصق الملفين معاً).
+-- set_config غير المحلي داخل معاملة يثبت بعد commit ويُلغى إن فشلت.
+select set_config('ozk.migration32_apply_ran', 'yes', false);
 
 -- تسجيل الإصدار داخل المعاملة نفسها: يُسجَّل فقط إن نجح كل ما سبق.
 insert into supabase_migrations.schema_migrations (version, name, statements)

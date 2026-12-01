@@ -31,6 +31,7 @@ function createMemoryLease(modesRef) {
   const UNRECONCILED = new Set(["in_doubt", "mismatch"]);
   let current = null;
   let fence = 0;
+  const usedTokens = new Set();
   const batches = [];
   let clock = Date.parse("2026-12-01T12:00:00Z");
   const now = () => new Date(clock).toISOString();
@@ -41,8 +42,10 @@ function createMemoryLease(modesRef) {
     async acquire(domain, holder, token) {
       // كالدالة SQL: دفعة in_doubt أو mismatch تحجب أي كتابة جديدة حتى المصالحة.
       if (batches.some((b) => UNRECONCILED.has(b.status))) return { granted: false, reason: "write_batch_unreconciled" };
+      // كالدالة SQL: رمز منح سابقاً ولم يعد صاحب القفل لا يُمنح ثانية.
+      if (usedTokens.has(token) && !(current && current.token === token)) return { granted: false, reason: "token_reused" };
       const r = decideAcquire({ modes: modesRef(), domain, holder, lease: current, now: now(), token, nextFence: fence + 1 });
-      if (r.granted) { if (!r.renewed) fence += 1; current = r.lease; return { granted: true, fence: current.fence }; }
+      if (r.granted) { if (!r.renewed) { fence += 1; usedTokens.add(token); } current = r.lease; return { granted: true, fence: current.fence }; }
       return r;
     },
     async assertValid(domain, holder, token, f) {
@@ -53,6 +56,9 @@ function createMemoryLease(modesRef) {
       if (!current || current.token !== token || current.fence !== f) throw Object.assign(new Error("lease_lost"), { code: "LEASE_LOST" });
       assertLeaseValid({ modes: modesRef(), domain, holder: current && current.holder, lease: current, token, fence: f, now: now() });
       if (batches.some((b) => UNRECONCILED.has(b.status))) throw Object.assign(new Error("write_batch_unreconciled"), { code: "WRITE_BATCH_UNRECONCILED" });
+      const same = batches.find((b) => b.fence === f && b.batchId === batchId);
+      if (same && same.status === "started" && same.token === token) return same.id;
+      if (same) throw Object.assign(new Error("batch_id_reused_in_run"), { code: "BATCH_ID_REUSED_IN_RUN" });
       batches.push({ id: batches.length + 1, token, fence: f, batchId, entries, status: "started" });
       return batches.length;
     },
@@ -76,9 +82,12 @@ function createMemoryLease(modesRef) {
       b.status = `reconciled_${outcome}`;
       return b.status;
     },
-    async release(domain, token) {
-      if (batches.some((b) => b.token === token && b.status === "started")) throw new Error("batch_unfinished");
-      if (current && current.token === token) current = null;
+    async release(domain, token, f) {
+      if (f === undefined || f === null) throw Object.assign(new Error("fence_required"), { code: "FENCE_REQUIRED" });
+      if (!(current && current.token === token && current.fence === f)) return false;
+      if (batches.some((b) => b.fence === f && b.status === "started")) throw new Error("batch_unfinished");
+      current = null;
+      return true;
     },
   };
 }

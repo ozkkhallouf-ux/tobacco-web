@@ -75,6 +75,9 @@ function evaluateSwitch(modes, request, evidence) {
       const a = Date.parse(rb.ameenLastTxnAt || "");
       const e = Date.parse(rb.edariLastTxnAt || "");
       if (Number.isFinite(e) && !(Number.isFinite(a) && a >= e)) reasons.push("ameen_older_than_edari");
+      // دليل المزامنة بعد الفحص (كما في القاعدة): اتصال سليم بلا خطأ بعده، مزامنة لاحقة وحديثة،
+      // وآخر حركة معروفة لا تتراجع زمنياً. rb.sync = { checkedAt, now, edari: status, ameen: status }.
+      if (rb.sync) reasons.push(...syncEvidenceReasons(rb.sync, rb));
     }
   }
 
@@ -101,4 +104,26 @@ function evaluateSwitch(modes, request, evidence) {
   return { allowed: reasons.length === 0, reasons, missing, targets, next: reasons.length === 0 ? next : null };
 }
 
-module.exports = { MIN_CLEAN_SHADOW_DAYS, evaluateSwitch };
+// status = { connection, lastSyncAt, lastErrorAt, lastSourceTxnAt } (accounting_provider_status).
+function syncEvidenceReasons(sync, rb) {
+  const out = [];
+  const t = (x) => Date.parse(x || "");
+  const checked = t(sync.checkedAt);
+  const now = t(sync.now || new Date().toISOString());
+  const one = (who, st, lastAtCheck, movedIsBad) => {
+    if (!st || !(t(st.lastSyncAt) >= checked)) return out.push(`${who}_not_synced_after_check`);
+    if (st.connection !== "ok") return out.push(`${who}_connection_not_ok`);
+    if (Number.isFinite(t(st.lastErrorAt)) && t(st.lastErrorAt) >= checked) return out.push(`${who}_error_after_check`);
+    if (t(st.lastSyncAt) > now + 60000 || t(st.lastSyncAt) < now - 15 * 60000) return out.push(who === "edari" ? "edari_sync_stale" : "ameen_sync_not_fresh");
+    const last = t(st.lastSourceTxnAt);
+    if (!Number.isFinite(last) || last > now + 60000) return out.push(`${who}_last_txn_${Number.isFinite(last) ? "in_future" : "unknown"}`);
+    if (Number.isFinite(t(lastAtCheck)) && last < t(lastAtCheck)) return out.push(`${who}_txn_regressed`);
+    if (movedIsBad && Number.isFinite(t(lastAtCheck)) && last > t(lastAtCheck)) out.push("edari_moved_after_check");
+    return null;
+  };
+  one("edari", sync.edari, rb.edariLastTxnAt, true);
+  one("ameen", sync.ameen, rb.ameenLastTxnAt, false);
+  return out;
+}
+
+module.exports = { MIN_CLEAN_SHADOW_DAYS, evaluateSwitch, syncEvidenceReasons };

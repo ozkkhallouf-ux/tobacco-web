@@ -77,11 +77,13 @@ test("read-back mismatch is reported, never silently accepted", async () => {
 test("a second concurrent run is refused by the lease; oversized batch is refused whole", async () => {
   const m = edariTarget();
   const lease = createMemoryLease(() => m);
-  await lease.acquire("prices_write", "edari", "run-other");
+  const other = await lease.acquire("prices_write", "edari", "run-other");
   const t = createMockPriceTarget("edari");
   const r = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-0001", apply: true });
   assert.equal(r.status, "lease_refused:held_by_other_run");
-  await lease.release("prices_write", "run-other");
+  assert.equal(await lease.release("prices_write", "run-other", other.fence + 1), false, "wrong fence frees nothing");
+  assert.equal(await lease.release("prices_write", "run-other", other.fence), true);
+  assert.equal((await lease.acquire("prices_write", "edari", "run-other")).reason, "token_reused", "a released token is never granted again");
   const big = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-0003", apply: true, maxBatch: 1 });
   assert.equal(big.status, "refused_batch_too_large");
   assert.equal(t.writes.length, 0);
