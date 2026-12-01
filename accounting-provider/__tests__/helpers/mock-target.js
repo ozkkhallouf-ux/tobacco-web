@@ -12,8 +12,10 @@ function createMockPriceTarget(id, seed = [], opts = {}) {
       const want = new Set(itemIds.map((x) => x.toLowerCase()));
       return [...store.values()].filter((p) => want.has(p.itemId.toLowerCase())).map((p) => ({ ...p }));
     },
-    async writePrices(entries, { batchId }) {
-      writes.push({ batchId, count: entries.length });
+    async writePrices(entries, { batchId, fence }) {
+      if (opts.onWrite) await opts.onWrite();
+      if (opts.fail) throw opts.fail;
+      writes.push({ batchId, fence, count: entries.length });
       for (const e of entries) {
         const v = opts.corrupt && opts.corrupt(e) ? { ...e, unit2: e.unit2 + 1 } : e;
         store.set(`${e.itemId.toLowerCase()}|${e.level}`, { itemId: e.itemId, level: e.level, unit1: v.unit1, unit2: v.unit2 });
@@ -22,23 +24,49 @@ function createMockPriceTarget(id, seed = [], opts = {}) {
   };
 }
 
-// قفل في الذاكرة بنفس سلوك الدالة SQL.
+// قفل ودفعات في الذاكرة بنفس سلوك دوال SQL (الهجرة 32).
 function createMemoryLease(modesRef) {
   const { decideAcquire, assertLeaseValid } = require("../../lib/write-lease");
   let current = null;
+  let fence = 0;
+  const batches = [];
   let clock = Date.parse("2026-12-01T12:00:00Z");
   const now = () => new Date(clock).toISOString();
   return {
+    batches,
     tick(ms) { clock += ms; },
+    current: () => current,
     async acquire(domain, holder, token) {
-      const r = decideAcquire({ modes: modesRef(), domain, holder, lease: current, now: now(), token });
-      if (r.granted) current = r.lease;
+      if (batches.some((b) => b.status === "in_doubt")) return { granted: false, reason: "write_batch_in_doubt" };
+      const r = decideAcquire({ modes: modesRef(), domain, holder, lease: current, now: now(), token, nextFence: fence + 1 });
+      if (r.granted) { if (!r.renewed) fence += 1; current = r.lease; return { granted: true, fence: current.fence }; }
       return r;
     },
-    async assertValid(domain, holder, token) {
-      return assertLeaseValid({ modes: modesRef(), domain, holder, lease: current, token, now: now() });
+    async assertValid(domain, holder, token, f) {
+      return assertLeaseValid({ modes: modesRef(), domain, holder, lease: current, token, fence: f, now: now() });
+    },
+    async beginBatch(domain, token, f, batchId, entries) {
+      // كالدالة SQL: القفل والسياج أولاً (lease_lost)، ثم الصلاحية والمهلة.
+      if (!current || current.token !== token || current.fence !== f) throw Object.assign(new Error("lease_lost"), { code: "LEASE_LOST" });
+      assertLeaseValid({ modes: modesRef(), domain, holder: current && current.holder, lease: current, token, fence: f, now: now() });
+      batches.push({ id: batches.length + 1, token, fence: f, batchId, entries, status: "started" });
+      return batches.length;
+    },
+    async finishBatch(id, token, status) {
+      const b = batches[id - 1];
+      if (b.token !== token) return "token_mismatch";
+      if (b.status !== "started") return `not_started:${b.status}`;
+      const lost = !(current && current.token === token && current.fence === b.fence && Date.parse(current.expiresAt) > clock);
+      b.status = lost && status === "verified" ? "in_doubt" : status;
+      return lost ? `${status}:lease_lost` : status;
+    },
+    // كسر قفل منتهٍ (قرار المالك): الدفعة الجارية تصير in_doubt.
+    breakLease() {
+      for (const b of batches) if (current && b.token === current.token && b.status === "started") b.status = "in_doubt";
+      current = null;
     },
     async release(domain, token) {
+      if (batches.some((b) => b.token === token && b.status === "started")) throw new Error("batch_unfinished");
       if (current && current.token === token) current = null;
     },
   };

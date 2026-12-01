@@ -87,6 +87,39 @@ test("a second concurrent run is refused by the lease; oversized batch is refuse
   assert.equal(t.writes.length, 0);
 });
 
+test("lease lost mid-write (expired, then broken): result is not trusted, batch in_doubt, no new writer until reconciled", async () => {
+  const m = edariTarget();
+  const lease = createMemoryLease(() => m);
+  const t = createMockPriceTarget("edari", [], { onWrite: async () => { lease.tick(301000); } });
+  const r = await runPriceWrite({ modes: m, target: t, lease, rows: ROWS, mapResult: MAP, token: "run-slow", apply: true });
+  assert.equal(r.status, "written_lease_lost");
+  assert.equal(r.batchResult, "verified:lease_lost");
+  assert.equal(lease.batches[0].status, "in_doubt");
+  const next = await runPriceWrite({ modes: m, target: createMockPriceTarget("edari"), lease, rows: ROWS, mapResult: MAP, token: "run-next", apply: true });
+  assert.equal(next.status, "lease_refused:write_batch_in_doubt");
+});
+
+test("an old writer woken after its lease was broken cannot start or close a batch", async () => {
+  const m = edariTarget();
+  const lease = createMemoryLease(() => m);
+  const got = await lease.acquire("prices_write", "edari", "run-old");
+  const ref = await lease.beginBatch("prices_write", "run-old", got.fence, "b-old", 1);
+  lease.tick(301000);
+  assert.equal((await lease.acquire("prices_write", "edari", "run-new")).reason, "stale_lease_needs_break", "المهلة وحدها لا تنقل القفل");
+  lease.breakLease();
+  assert.equal(await lease.finishBatch(ref, "run-old", "verified"), "not_started:in_doubt");
+  await assert.rejects(lease.beginBatch("prices_write", "run-old", got.fence, "b-old-2", 1), { code: "LEASE_LOST" });
+});
+
+test("a failed write is in_doubt unless the adapter proves nothing was applied", async () => {
+  const m = edariTarget();
+  const unsure = await runPriceWrite({ modes: m, target: createMockPriceTarget("edari", [], { fail: new Error("timeout") }), lease: createMemoryLease(() => m), rows: ROWS, mapResult: MAP, token: "run-0001", apply: true });
+  assert.equal(unsure.status, "write_in_doubt");
+  const sure = Object.assign(new Error("rejected before apply"), { notApplied: true });
+  const clean = await runPriceWrite({ modes: m, target: createMockPriceTarget("edari", [], { fail: sure }), lease: createMemoryLease(() => m), rows: ROWS, mapResult: MAP, token: "run-0001", apply: true });
+  assert.equal(clean.status, "write_failed");
+});
+
 test("runner refuses an Ameen target: its plan carries Edari ids, Ameen keeps its own PowerShell path", async () => {
   const m = edariTarget();
   const t = createMockPriceTarget("ameen");

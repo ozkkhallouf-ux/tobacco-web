@@ -649,6 +649,7 @@ console.log("\n== wholesale-regression: poll() — فشل استعلام رصي�
 // saveState وهمية. لا SQL حقيقي ولا Puppeteer ولا طباعة فعلية.
 const pollSrc = extractFunctionSource(watcherSrc, "async function poll(pool, state)");
 const groupIntoInvoicesSrc = extractFunctionSource(watcherSrc, "function groupIntoInvoices(rows)");
+const ledgerDocForSrc = extractFunctionSource(watcherSrc, "function ledgerDocFor(inv)");
 
 function makePoll({ getCustomerBalance: gcb, printInvoice: pi, providerGate = null }) {
   const factory = new Function(
@@ -665,7 +666,7 @@ function makePoll({ getCustomerBalance: gcb, printInvoice: pi, providerGate = nu
     "advanceWatchFromDate",
     "localDateStr",
     "migrationAdoptCutoff",
-    `${groupIntoInvoicesSrc}\n${pollSrc}\nreturn poll;`
+    `${groupIntoInvoicesSrc}\n${ledgerDocForSrc}\n${pollSrc}\nreturn poll;`
   );
   const sql = { UniqueIdentifier: "uniqueidentifier", NVarChar: "nvarchar" };
   const config = { wholesaleTypeGuid: "wt-guid" };
@@ -802,6 +803,29 @@ await test("بوابة المزوّد: مطالبة ثم تأكيد بعد ال�
   assert.equal(printed.length, 1);
 });
 
+await test("بوابة المزوّد: المطالبة تحمل الهوية المحاسبية المشتركة وتصرّح بأن الفاتورة غير منقولة؛ in_doubt لا يطبع ولا يعلّم", async () => {
+  const { accountingDocKey } = createRequire(import.meta.url)(path.join(AUTOPRINT_DIR, "..", "..", "accounting-provider", "lib", "canonical-invoice.js"));
+  const calls = [];
+  const reason = { value: null };
+  const rpc = async (name, args) => { calls.push([name, args]); return name === "accounting_emitter_claim" ? (reason.value ? { emit: false, reason: reason.value } : { emit: true, reason: "claimed" }) : "confirmed"; };
+  const printed = [];
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  await poll(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  const args = calls[0][1];
+  assert.equal(args.p_doc_key, accountingDocKey({ kind: "sale", channel: "wholesale", number: "1001", date: "2026-09-01" }));
+  assert.equal(args.p_doc_date, "2026-09-01");
+  assert.equal(args.p_migrated, false);
+  assert.equal(args.p_doc_id, "inv-guid-1");
+  assert.equal(printed.length, 1);
+  for (const r of ["in_doubt", "doc_key_conflict", "already_emitted_other_provider", "a_future_reason"]) {
+    reason.value = r;
+    const st = { printedGuids: {}, watchFromDate: "2026-01-01" };
+    await poll(fakePollPool([fakeSalesRow()]), st);
+    assert.equal(printed.length, 1, `${r} طبع ورقة`);
+    assert.deepEqual(st.printedGuids, {}, `${r} علّم الفاتورة`);
+  }
+});
+
 await test("watcher.js: البوابة اختيارية — تعذّر تحميل الطبقة لا يوقف المراقب، والافتراضي دفتر مُطفأ", () => {
   assert.ok(/try \{\s*providerGate = require\("..\/..\/accounting-provider\/lib\/worker-gate"\)/.test(watcherSrc));
   assert.ok(/ledgerMode: config\.providerLedgerMode \|\| "off"/.test(watcherSrc));
@@ -918,6 +942,7 @@ function makeWindowHarness(gate, extras = {}) {
     advanceSrc,
     pruneSrc,
     groupIntoInvoicesSrc,
+    ledgerDocForSrc,
     pollSrc,
     "return { poll, advanceWatchFromDate, localDateStr };",
   ].join("\n");

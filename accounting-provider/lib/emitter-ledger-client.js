@@ -4,7 +4,9 @@
 // الأوضاع (من إعداد العامل، الافتراضي off):
 //   off      : لا اتصال إطلاقاً، والسلوك مطابق لليوم حرفياً (emit دائماً).
 //   observe  : يطالب ويؤكد ويسجّل القرار، لكنه لا يمنع أي أثر أبداً. لقياس الأثر قبل الإنفاذ.
-//   enforce  : يمنع الأثر إن قال الدفتر already_emitted / in_progress / مزوّد غير نشط.
+//   enforce  : يمنع الأثر عند أي «لا» صريحة من الدفتر (already_emitted، in_progress،
+//              in_doubt، منقول، قبل cutover، مفتاح محاسبي متعارض...). in_doubt تحديداً =
+//              مطالبة قديمة بلا تأكيد: لا إعادة تلقائية، المصالحة بدليل (accounting_emitter_reconcile).
 // في enforce، تعذّر الوصول إلى الدفتر لا يوقف الطباعة: يبقى منع التكرار المحلي القائم
 // (printedGuids) هو الحارس، ويُسجَّل التعذّر. إيقاف الطباعة بسبب الشبكة أسوأ من تكرار
 // نادر يمنعه الحارس المحلي أصلاً على الجهاز نفسه.
@@ -14,7 +16,17 @@
 const crypto = require("crypto");
 
 const MODES = Object.freeze(["off", "observe", "enforce"]);
-const BLOCKING = new Set(["already_emitted", "in_progress", "suppress_inactive_provider", "emitter_off"]);
+
+// doc = { provider, docType, docId, docKey, docDate (YYYY-MM-DD), createdAt (ISO أو null), migrated, fingerprint }
+// docKey: الهوية المحاسبية المشتركة بين الأمين والإداري (accountingDocKey في canonical-invoice.js).
+function claimArgs(emitter, doc, token) {
+  return {
+    p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: String(doc.docId),
+    p_doc_key: doc.docKey == null ? null : String(doc.docKey), p_doc_date: doc.docDate || null,
+    p_created_at: doc.createdAt || null, p_migrated: doc.migrated === false ? false : null,
+    p_token: token, p_fingerprint: doc.fingerprint || null,
+  };
+}
 
 function createEmitterLedger({ mode = "off", rpc, log = () => {} } = {}) {
   if (!MODES.includes(mode)) throw new Error(`emitter ledger mode must be one of ${MODES}`);
@@ -24,13 +36,14 @@ function createEmitterLedger({ mode = "off", rpc, log = () => {} } = {}) {
     if (mode === "off") return { emit: true, reason: "ledger_off", token: null };
     const token = `${emitter}-${crypto.randomUUID()}`;
     try {
-      const r = await rpc("accounting_emitter_claim", { p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: String(doc.docId), p_token: token, p_fingerprint: doc.fingerprint || null });
+      const r = await rpc("accounting_emitter_claim", claimArgs(emitter, doc, token));
       const reason = r && r.reason;
       const ledgerSaysEmit = !!(r && r.emit);
       log({ event: "claim", mode, emitter, docId: doc.docId, reason, ledgerSaysEmit });
       if (mode === "observe") return { emit: true, reason: `observe:${reason}`, token: ledgerSaysEmit ? token : null };
       if (ledgerSaysEmit) return { emit: true, reason, token };
-      return { emit: !BLOCKING.has(reason), reason, token: null };
+      // «لا» صريحة من الدفتر تمنع دائماً، مهما كان السبب (لا قائمة سماح ضمنية لأسباب جديدة).
+      return { emit: false, reason: reason || "ledger_refused", token: null };
     } catch (err) {
       log({ event: "claim_error", mode, emitter, docId: doc.docId, error: String(err && err.message) });
       return { emit: true, reason: "ledger_unreachable", token: null };
@@ -52,4 +65,4 @@ function createEmitterLedger({ mode = "off", rpc, log = () => {} } = {}) {
   return { mode, claim, finish };
 }
 
-module.exports = { MODES, createEmitterLedger };
+module.exports = { MODES, claimArgs, createEmitterLedger };

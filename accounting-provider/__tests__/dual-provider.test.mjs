@@ -98,7 +98,13 @@ test("write lease: only the active target, one run at a time", () => {
   assert.deepEqual(lease.decideAcquire({ modes: m, domain: "prices_write", holder: "edari", lease: r1.lease, now: NOW, token: "x" }), { granted: false, reason: "not_active_target" });
   assert.equal(lease.decideAcquire({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, now: NOW, token: "run-2" }).reason, "held_by_other_run");
   const later = new Date(Date.parse(NOW) + 301000).toISOString();
-  assert.equal(lease.decideAcquire({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, now: later, token: "run-2" }).granted, true);
+  // انتهاء المهلة لا يمنح القفل لغيره، وصاحبه لا يجدّد بعده.
+  assert.equal(lease.decideAcquire({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, now: later, token: "run-2" }).reason, "stale_lease_needs_break");
+  assert.equal(lease.decideAcquire({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, now: later, token: "run-1" }).reason, "lease_expired_stop");
+  const renewed = lease.decideAcquire({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, now: NOW, token: "run-1", nextFence: 99 });
+  assert.equal(renewed.renewed, true);
+  assert.equal(renewed.lease.fence, r1.lease.fence, "التجديد يحفظ السياج");
+  assert.throws(() => lease.assertLeaseValid({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, token: "run-1", fence: r1.lease.fence + 1, now: NOW }), { code: "LEASE_LOST" });
   assert.ok(lease.assertLeaseValid({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, token: "run-1", now: NOW }));
   assert.throws(() => lease.assertLeaseValid({ modes: m, domain: "prices_write", holder: "ameen", lease: r1.lease, token: "run-1", now: later }), { code: "LEASE_EXPIRED" });
 });
@@ -179,6 +185,26 @@ test("rollback to ameen is blocked while any Edari operation is missing in Ameen
   assert.ok(older.reasons.includes("ameen_older_than_edari"));
   const full = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, rollback: { edariOpsSince: ops, foundInAmeen: new Set(["invoice:E-1", "receipt:E-2"]), ameenLastTxnAt: "2026-12-06T10:00:00Z", edariLastTxnAt: "2026-12-06T09:00:00Z" } });
   assert.equal(full.allowed, true);
+});
+
+test("unexplained shadow diffs cannot be waved through; in-flight work blocks the switch", () => {
+  const m = modesLib.validateModes(withDomains({ stock: { primary: "ameen", shadow: "edari" } }), FAKE_READ);
+  const req = { domain: "stock", toPrimary: "edari", toShadow: "ameen", ...approve };
+  const waved = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 2, unexplainedDiffs: 3, acceptedBy: "owner" } });
+  assert.ok(waved.reasons.includes("shadow_not_clean_enough") && waved.reasons.includes("unexplained_diffs"));
+  const busy = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 }, inFlight: { unconfirmedEmissions: ["stock"] } });
+  assert.deepEqual(busy.reasons, ["emissions_in_flight"]);
+});
+
+test("switching invoices carries its emitters in the same step", () => {
+  const m = modesLib.validateModes(withDomains({ print_manual: { primary: "off", shadow: null } }), REAL_ACCESS);
+  const r = sw.evaluateSwitch(m, { domain: "invoices", toPrimary: "off", ...approve }, { edariAccess: REAL_ACCESS });
+  assert.deepEqual(r.reasons, []);
+  assert.deepEqual(r.targets, ["invoices", "print_auto", "reprint", "archive"]);
+  assert.equal(r.next.domains.print_manual.primary, "off");
+  assert.equal(r.next.domains.telegram.primary, "ameen");
+  const busy = sw.evaluateSwitch(m, { domain: "invoices", toPrimary: "off", ...approve }, { edariAccess: REAL_ACCESS, inFlight: { unconfirmedEmissions: ["archive"], leases: ["prices_write"] } });
+  assert.deepEqual(busy.reasons, ["emissions_in_flight"]);
 });
 
 test("switch without owner approval is refused", () => {

@@ -30,6 +30,13 @@ try {
   console.error(`طبقة مزوّد المحاسبة غير متاحة؛ الطباعة تستمر كما هي: ${gateErr.message}`);
 }
 
+// مستند الدفتر لفاتورة جملة «مبيعات». docKey = الهوية المحاسبية المشتركة بين الأمين والإداري
+// (accountingDocKey في accounting-provider/lib/canonical-invoice.js): نوع + دفتر + رقم + تاريخ،
+// فلا تُطبع الفاتورة مرة ثانية إن ظهرت منقولة برقمها في الإداري. لا أثر والدفتر مُطفأ (الافتراضي).
+function ledgerDocFor(inv) {
+  return { docType: "invoice", docId: inv.guid, docKey: `sale:wholesale:${inv.number}:${inv.date}`.toLowerCase(), docDate: inv.date, migrated: false };
+}
+
 const SALES_QUERY = fs.readFileSync(
   path.join(__dirname, "ameen-sales-query.sql"), "utf8"
 );
@@ -738,7 +745,7 @@ async function poll(pool, state) {
     // إن سقطت الطابعة أثناء الدورة نتوقف فوراً: الفاتورة تبقى غير مطبوعة وغير
     // مُعلَّمة في state، فتُلتقط كما هي في أول دورة بعد عودة الطابعة (dedup بلا تغيير).
     if (!printerGate.ready()) { fullyProcessed = false; break; }
-    const ledgerDoc = { docType: "invoice", docId: inv.guid };
+    const ledgerDoc = ledgerDocFor(inv);
     const claim = providerGate ? await providerGate.claim(ledgerDoc) : { emit: true };
     if (!claim.emit) {
       // طُبعت من جهاز آخر ⇒ علامة محلية كي لا تُسأل كل دورة. غير ذلك (قيد الطباعة

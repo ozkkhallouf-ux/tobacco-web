@@ -8,9 +8,12 @@
 //   4. قراءة القيم الحالية من الهدف قبل الكتابة (لقطة «قبل»).
 //   5. الفرق فقط: ما يطابق الهدف لا يُكتب. تشغيل ثانٍ = صفر كتابة.
 //   6. حد أقصى للدفعة: دفعة أكبر من الحد تُرفض كلها (حماية من خطأ جماعي).
-//   7. التحقق من القفل مرة أخرى قبل الكتابة مباشرة.
+//   7. التحقق من القفل بالسياج (fence) مرة أخرى، ثم فتح «دفعة» في القاعدة تُرفض إن فُقد القفل.
 //   8. الكتابة بمفتاح الدفعة الحتمي، ثم إعادة القراءة والمقارنة بالقيمة.
-//   9. سجل تدقيق: القيمة القديمة والجديدة لكل سطر + خطة تراجع (القيم القديمة).
+//   9. إغلاق الدفعة: إن فُقد القفل أثناء الكتابة تُعلَّق in_doubt للمصالحة، ولا تُعدّ ناجحة.
+//      فشل الكتابة نفسها غير محسوم (قد تكون كُتبت جزئياً) ⇒ in_doubt، إلا إن صرّح المحوّل
+//      بأن شيئاً لم يُكتب (err.notApplied === true) ⇒ failed.
+//  10. سجل تدقيق: القيمة القديمة والجديدة لكل سطر + خطة تراجع (القيم القديمة).
 //
 // المحوّل target يُحقن: { id, readPrices(itemIds), writePrices(entries, {batchId}) }.
 // لا محوّل للإداري في المستودع بعد: يُضاف فقط بعد إثبات الوسيلة الرسمية.
@@ -21,7 +24,13 @@ const { planPriceBatch, diffAgainstCurrent, verifyReadBack } = require("./price-
 
 const DEFAULT_MAX_BATCH = 200;
 
-// lease = { acquire(domain, holder, token) → {granted, reason}, assertValid(domain, holder, token), release(domain, token) }
+// lease = {
+//   acquire(domain, holder, token) → {granted, reason, fence},
+//   assertValid(domain, holder, token, fence),
+//   beginBatch(domain, token, fence, batchId, entries) → batchRef   (يرمي lease_lost / lease_expired),
+//   finishBatch(batchRef, token, status) → "verified" | "verified:lease_lost" | "not_started:in_doubt" ...,
+//   release(domain, token),
+// }  — في الإنتاج: دوال accounting_provider_*_write_lease وaccounting_write_batch_* في الهجرة 32.
 async function runPriceWrite({ modes, target, lease, rows, mapResult, token, apply = false, maxBatch = DEFAULT_MAX_BATCH, now = () => new Date().toISOString() }) {
   if (!target || !target.id) throw new ProviderError("BAD_TARGET", "target adapter required");
   // المنفّذ للإداري وحده: الخطة تترجم item_guid إلى معرّف الإداري عبر identity_map. كتابة
@@ -57,12 +66,27 @@ async function runPriceWrite({ modes, target, lease, rows, mapResult, token, app
     if (toWrite.length > maxBatch) { report.status = "refused_batch_too_large"; return report; }
     if (!apply) { report.status = "dry_run"; return report; }
 
-    await lease.assertValid("prices_write", target.id, token);
-    await target.writePrices(toWrite, { batchId: plan.batchId });
+    await lease.assertValid("prices_write", target.id, token, got.fence);
+    const batchRef = await lease.beginBatch("prices_write", token, got.fence, plan.batchId, toWrite.length);
+    try {
+      await target.writePrices(toWrite, { batchId: plan.batchId, fence: got.fence });
+    } catch (err) {
+      const status = err && err.notApplied === true ? "failed" : "in_doubt";
+      report.batchResult = await lease.finishBatch(batchRef, token, status);
+      report.status = status === "failed" ? "write_failed" : "write_in_doubt";
+      report.error = String((err && err.message) || err);
+      return report;
+    }
     report.written = toWrite.length;
     const after = await target.readPrices([...new Set(toWrite.map((e) => e.itemId))]);
     const v = verifyReadBack(toWrite, after);
     report.mismatches = v.mismatches;
+    report.batchResult = await lease.finishBatch(batchRef, token, v.ok ? "verified" : "mismatch");
+    if (String(report.batchResult).includes("lease_lost") || String(report.batchResult).startsWith("not_started")) {
+      // فقد القفل أثناء الكتابة: قد يكون كاتب آخر بدأ بعد كسر القفل. لا تُعدّ النتيجة ناجحة.
+      report.status = "written_lease_lost";
+      return report;
+    }
     report.status = v.ok ? "written_verified" : "written_mismatch";
     return report;
   } finally {

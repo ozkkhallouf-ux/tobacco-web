@@ -87,6 +87,18 @@ function fingerprint(inv) {
   return crypto.createHash("sha256").update(JSON.stringify(body)).digest("hex");
 }
 
+// الهوية المحاسبية المشتركة بين الأمين والإداري: نوع + قناة (دفتر) + رقم + تاريخ.
+// لا تحمل معرّف أي مزوّد، فالفاتورة المنقولة برقمها وتاريخها تحمل المفتاح نفسه في البرنامجين،
+// والدفتر (unique emitter, doc_type, doc_key) يمنع إصدارها مرة ثانية من المزوّد الآخر.
+function accountingDocKey({ kind, channel, number, date }) {
+  const k = s(kind), c = s(channel), no = s(number), d = s(date);
+  if (!KINDS.includes(k)) throw invalid(`accountingDocKey: kind must be one of ${KINDS}`);
+  if (!CHANNELS.includes(c)) throw invalid(`accountingDocKey: channel must be one of ${CHANNELS}`);
+  if (!no) throw invalid("accountingDocKey: number required");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw invalid("accountingDocKey: date must be YYYY-MM-DD");
+  return `${k}:${c}:${no}:${d}`.toLowerCase();
+}
+
 // هل يُصدر هذا المستند حدثاً/طباعة/أرشفة/إشعاراً؟
 // ctx: { activeProvider, cutoverAt (ISO أو null) }
 function emissionDecision(inv, ctx) {
@@ -129,4 +141,4 @@ function consistencyIssues(inv) {
   return issues;
 }
 
-module.exports = { KINDS, CHANNELS, CONSISTENCY_TOLERANCE, toCanonical, fingerprint, emissionDecision, printDecision, consistencyIssues };
+module.exports = { KINDS, CHANNELS, CONSISTENCY_TOLERANCE, accountingDocKey, toCanonical, fingerprint, emissionDecision, printDecision, consistencyIssues };
