@@ -192,6 +192,32 @@ try {
     assert.equal(rpcs[0].name, "accounting_provider_request_switch");
     assert.deepEqual(rpcs[0].args, { p_domain: "stock", p_to_primary: "ameen", p_to_shadow: "edari", p_cutover_at: null, p_note: "تجربة ظل" });
   });
+  await test("المتصفح: الإداري بلا موعد قطع أو بموعد ماضٍ ⇒ رفض محلي بلا نداء", async () => {
+    const r = await load({ panelUi: true }, owner, async (page) => {
+      await page.click("[data-ozk-accounting-provider]");
+      await page.selectOption("[data-switch] select[name=to]", "edari");
+      await page.click("[data-switch] button");
+      await page.waitForTimeout(200);
+      await page.fill("[data-switch] input[name=cutover]", "2020-01-01T10:00");
+      await page.click("[data-switch] button");
+      await page.waitForTimeout(200);
+    });
+    assert.equal(r.calls.filter((c) => c.kind === "rpc").length, 0);
+  });
+  await test("المتصفح: الإداري بموعد قطع مستقبلي ⇒ يُرسل p_cutover_at بتوقيت UTC", async () => {
+    const r = await load({ panelUi: true }, owner, async (page) => {
+      await page.click("[data-ozk-accounting-provider]");
+      await page.selectOption("[data-switch] select[name=domain]", "stock");
+      await page.selectOption("[data-switch] select[name=to]", "edari");
+      await page.fill("[data-switch] input[name=cutover]", "2099-01-01T10:00");
+      await page.click("[data-switch] button");
+      await page.waitForTimeout(300);
+    });
+    const rpcs = r.calls.filter((c) => c.kind === "rpc");
+    assert.equal(rpcs.length, 1);
+    assert.equal(rpcs[0].args.p_to_primary, "edari");
+    assert.match(String(rpcs[0].args.p_cutover_at), /^2099-01-01T\d{2}:00:00\.000Z$/);
+  });
   await test("المتصفح: الظل = المصدر ⇒ رفض محلي بلا أي نداء", async () => {
     const r = await load({ panelUi: true }, owner, async (page) => {
       await page.click("[data-ozk-accounting-provider]");

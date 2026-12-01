@@ -129,6 +129,7 @@
       + `<h4>طلب تبديل</h4><form data-switch><select name="domain" aria-label="المجال">${options}</select>`
       + `<select name="to" aria-label="المصدر الجديد"><option value="ameen">الأمين</option><option value="edari">الإداري</option><option value="off">متوقف</option></select>`
       + `<select name="shadow" aria-label="الظل"><option value="">بلا ظل</option><option value="ameen">الأمين</option><option value="edari">الإداري</option></select>`
+      + `<input name="cutover" type="datetime-local" aria-label="موعد القطع (إلزامي للإداري)" title="موعد القطع: إلزامي ومستقبلي عند اختيار الإداري">`
       + `<input name="note" maxlength="300" placeholder="سبب الطلب" aria-label="سبب الطلب"><button>إرسال الطلب</button></form>`
       + `<p><small>الطلب لا يبدّل شيئاً بنفسه: يُطبَّق فقط بعد تحقق الشروط، والإداري مرفوض حتى إثبات وسيلة الاتصال الرسمية.</small></p>`
       + `<p data-msg role="status"></p>`;
@@ -234,11 +235,20 @@
     const shadow = String(f.get("shadow") || "") || null;
     if (!DOMAINS.some(([k]) => k === domain) || !PROVIDER_LABEL[to]) return;
     if (shadow && shadow === to) { message("الظل لا يكون نفس المصدر."); return; }
+    // موعد القطع: القاعدة ترفض الإداري بلا موعد مستقبلي (cutover_required)، فيُجمع هنا
+    // ويُرسل بتوقيت UTC. لا يُرسل لغير الإداري كي لا يُوهم بقطع لا معنى له.
+    let cutoverAt = null;
+    if (to === "edari") {
+      const raw = String(f.get("cutover") || "");
+      const at = raw ? new Date(raw) : null;
+      if (!at || Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) { message("الإداري يتطلب موعد قطع مستقبلياً."); return; }
+      cutoverAt = at.toISOString();
+    }
     const button = event.target.querySelector("button");
     button.disabled = true;
     try {
       const { error } = await client().rpc("accounting_provider_request_switch", {
-        p_domain: domain, p_to_primary: to, p_to_shadow: shadow, p_cutover_at: null, p_note: String(f.get("note") || "").slice(0, 300),
+        p_domain: domain, p_to_primary: to, p_to_shadow: shadow, p_cutover_at: cutoverAt, p_note: String(f.get("note") || "").slice(0, 300),
       });
       message(error ? "تعذّر تسجيل الطلب (ربما يوجد طلب معلّق لنفس المجال)." : "سُجّل الطلب؛ لا يتغير شيء حتى يتحقق العامل من الشروط.");
       if (!error) refresh();
