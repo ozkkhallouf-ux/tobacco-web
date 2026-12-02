@@ -38,7 +38,7 @@ param(
   [string]$LiveTestNum,
   [ValidateSet('rollback-probe', 'same-price', 'change')][string]$LiveTestMode,
   [string]$LivePlanFile,
-  [int[]]$LiveLevels = @(1),
+  [string[]]$LiveLevels = @("1"),
   [double]$LiveNewPrice = -1,
   [double]$LiveExpectedOld = -1,
   [double]$ProbeDelta = 0.01,
@@ -59,11 +59,22 @@ $ErrorActionPreference = 'Stop'
 
 # ---- target guard: sandbox copies only ---------------------------------------------------------
 $livePlan = [bool]$LivePlanFile
+$liveLevelInts = @()
 if ($livePlan) {
   if (-not $LiveAlias) { throw "edari live plan: -LiveAlias required" }
   if ($LiveTestNum -or $LiveTestMode -or $SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $ReadNums -or $ReadNumsFile) { throw "edari live plan: -LivePlanFile cannot be combined with probe/sandbox/plan/read options" }
   if ($LiveAlias -notmatch '^[A-Za-z0-9_]{1,60}$') { throw "edari live plan: bad alias '$LiveAlias'" }
-  foreach ($lv in $LiveLevels) { if ($lv -ne 1 -and $lv -ne 2) { throw "edari live plan: level $lv not allowed (1 wholesale, 2 half-wholesale = site retail; 3-5 never written)" } }
+  # powershell.exe -File passes "1,2" as one literal string (Node worker): split and parse explicitly.
+  $parsedLevels = @()
+  foreach ($part in @($LiveLevels | ForEach-Object { ([string]$_) -split ',' })) {
+    $t = $part.Trim()
+    if ($t -eq '') { continue }
+    if ($t -notmatch '^\d+$') { throw "edari live plan: bad level '$t'" }
+    $parsedLevels += [int]$t
+  }
+  if ($parsedLevels.Count -eq 0) { throw "edari live plan: no -LiveLevels" }
+  $liveLevelInts = $parsedLevels
+  foreach ($lv in $liveLevelInts) { if ($lv -ne 1 -and $lv -ne 2) { throw "edari live plan: level $lv not allowed (1 wholesale, 2 half-wholesale = site retail; 3-5 never written)" } }
   if ($MaxBatch -gt 200) { throw "edari live plan: -MaxBatch above 200 refused" }
   $PlanFile = $LivePlanFile
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live plan)"
@@ -165,7 +176,7 @@ foreach ($p in $plan) {
   if ($AllowZero -and $null -eq $p.expectedOld) { throw "edari write: -AllowZero requires expectedOld on every line ($num)" }
   if ($livePlan) {
     if ($null -eq $p.expectedOld) { throw "edari live plan: expectedOld required on every line ($num)" }
-    if (@($LiveLevels) -notcontains $lvl) { throw "edari live plan: level $lvl not in -LiveLevels ($num)" }
+    if (@($liveLevelInts) -notcontains [int]$lvl) { throw "edari live plan: level $lvl not in -LiveLevels ($num)" }
   }
   $k = "$num|$lvl"
   if ($seen.ContainsKey($k)) { throw "edari write: duplicate $k" }

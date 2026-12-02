@@ -156,3 +156,15 @@ test("prepareRows: each level is screened on its own (retail-only item still syn
   const missing = prepareRows([feedRow("0010", 1, 50, 50, 0)], []);
   assert.equal(missing.screened[0].reason, "ITEM_NOT_FOUND");
 });
+
+test("Node → powershell.exe -File boundary: -LiveLevels is a literal string, the writer parses it", async () => {
+  const fs = await import("node:fs");
+  const ps = fs.readFileSync(new URL("../../tools/edari-write/edari-price-write.ps1", import.meta.url), "utf8");
+  // -File يمرّر "1,2" سلسلة واحدة؛ [int[]] كان يفشل قبل تشغيل الكاتب (مراجعة Codex P1).
+  assert.match(ps, /\[string\[\]\]\$LiveLevels/);
+  assert.doesNotMatch(ps, /\[int\[\]\]\$LiveLevels/);
+  assert.match(ps, /-split ','/);
+  assert.match(ps, /\$liveLevelInts -notcontains|@\(\$liveLevelInts\) -notcontains \[int\]\$lvl/);
+  const js = fs.readFileSync(new URL("../workers/edari-price-live.js", import.meta.url), "utf8");
+  assert.match(js, /"-LiveLevels", levels\.join\(","\)/);
+});
