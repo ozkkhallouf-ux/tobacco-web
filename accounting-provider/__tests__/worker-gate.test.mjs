@@ -78,8 +78,9 @@ test("worker gate: ledger requested without RPC falls back to off instead of cra
 
 test("worker gate: Edari access comes from edari.constants.json, so an explicit off is honoured once access is verified", () => {
   const { loadEdariAccess } = require("../lib/worker-gate.js");
-  const repoAccess = loadEdariAccess();
-  assert.equal(repoAccess.read.verified, false, "today the repository access stays unverified");
+  // المستودع قد يحمل إثباتاً متحققاً بعد موافقة المالك؛ هذا الاختبار يثبت السلوكين بتجهيزتين صريحتين.
+  assert.equal(typeof loadEdariAccess().read.verified, "boolean");
+  const repoAccess = { read: { verified: false, method: null, evidence: null }, write: { verified: false, method: null, evidence: null } };
   const m = defaultModes();
   m.domains.stock = { primary: "ameen", shadow: "edari" };
   m.domains.print_auto = { primary: "off", shadow: null };
@@ -89,10 +90,10 @@ test("worker gate: Edari access comes from edari.constants.json, so an explicit 
   const gateWith = (edariAccess) => createWorkerGate({ providerId: "ameen", domain: "print_auto", log: (x) => logs.push(x), edariAccess, load: (p, a) => loadModes(p, a, reader(file)) });
   // بإثبات متحقق: ملف صالح يطفئ الطباعة صراحة ⇒ الأمين لا يطبع.
   assert.equal(gateWith(verified).shouldRun(), false);
-  // بالإثبات الحالي (غير متحقق) يبقى الملف مرفوضاً والأمين على سلوك اليوم مع تحذير.
+  // بإثبات غير متحقق يبقى الملف مرفوضاً والأمين على سلوك اليوم مع تحذير.
   assert.equal(gateWith(repoAccess).shouldRun(), true);
   assert.ok(logs.some((x) => /invalid/.test(x)));
   // الافتراضي بلا تمرير = ما في edari.constants.json.
-  const dflt = createWorkerGate({ providerId: "ameen", domain: "print_auto", log: () => {}, load: (p, a) => { assert.deepEqual(a, repoAccess); return loadModes(p, a, reader(file)); } });
+  const dflt = createWorkerGate({ providerId: "ameen", domain: "print_auto", log: () => {}, load: (p, a) => { assert.deepEqual(a, loadEdariAccess()); return loadModes(p, a, reader(file)); } });
   dflt.shouldRun();
 });

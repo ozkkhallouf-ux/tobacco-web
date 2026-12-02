@@ -192,8 +192,8 @@ test("shadow worker refuses stale or unfinished snapshots", async () => {
 test("shadow edari cannot be enabled without verified read access", () => {
   const modes = modesLib.defaultModes();
   modes.domains.stock = { primary: "ameen", shadow: "edari" };
-  const edariConstants = require("../config/edari.constants.json");
-  assert.throws(() => modesLib.validateModes(modes, edariConstants.access));
+  const unverified = { read: { verified: false, method: null, evidence: null }, write: { verified: false, method: null, evidence: null } };
+  assert.throws(() => modesLib.validateModes(modes, unverified), { code: "EDARI_READ_UNVERIFIED" });
 });
 
 const norm = require("../adapters/edari-odbc/normalize.js");

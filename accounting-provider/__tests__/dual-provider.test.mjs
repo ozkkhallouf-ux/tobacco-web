@@ -17,6 +17,7 @@ const NOW = "2026-12-01T12:00:00Z";
 const CUT = "2026-12-05T00:00:00Z";
 const AFTER_CUT = "2026-12-06T00:00:00Z";
 const REAL_ACCESS = edariConstants.access; // كما في المستودع: غير متحقق منه
+const UNVERIFIED = { read: { verified: false, method: null, evidence: null }, write: { verified: false, method: null, evidence: null } };
 const FAKE_READ = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: false, method: null, evidence: null } };
 const FAKE_RW = { read: FAKE_READ.read, write: { verified: true, method: "test-only", evidence: "fixture" } };
 const approve = { cutoverAt: CUT, approvedBy: "owner-test", approvedAt: "2026-12-01T10:00:00Z" };
@@ -39,11 +40,13 @@ test("13 domains; default = production today (all ameen, no shadow)", () => {
   }
 });
 
-test("repository Edari access is unverified, so no edari primary or shadow is accepted", () => {
-  assert.equal(edariConstants.access.read.verified, false);
-  assert.equal(edariConstants.access.write.verified, false);
-  assert.throws(() => modesLib.validateModes(withDomains({ invoices: { primary: "ameen", shadow: "edari" } }), REAL_ACCESS), { code: "EDARI_READ_UNVERIFIED" });
-  assert.throws(() => modesLib.validateModes(withDomains({ stock: { primary: "edari", shadow: null, ...approve } }), REAL_ACCESS), { code: "EDARI_READ_UNVERIFIED" });
+test("unverified Edari access accepts no edari primary or shadow; repository access is verified only with owner approval", () => {
+  for (const op of ["read", "write"]) {
+    const a = edariConstants.access[op];
+    if (a.verified) assert.ok(a.evidence && a.evidence.approvedBy && !/REQUIRED/.test(a.evidence.approvedBy) && a.evidence.approvedAt, `${op}: verified without owner approval`);
+  }
+  assert.throws(() => modesLib.validateModes(withDomains({ invoices: { primary: "ameen", shadow: "edari" } }), UNVERIFIED), { code: "EDARI_READ_UNVERIFIED" });
+  assert.throws(() => modesLib.validateModes(withDomains({ stock: { primary: "edari", shadow: null, ...approve } }), UNVERIFIED), { code: "EDARI_READ_UNVERIFIED" });
 });
 
 test("missing or unknown domain is an error, never a default", () => {
@@ -156,7 +159,7 @@ test("switch to edari allowed after 7 clean shadow days with verified official r
   const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 }, now: AFTER_CUT });
   assert.deepEqual(r.reasons, []);
   assert.equal(r.next.domains.stock.primary, "edari");
-  const blocked = sw.evaluateSwitch(m, req, { edariAccess: REAL_ACCESS, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 } });
+  const blocked = sw.evaluateSwitch(m, req, { edariAccess: UNVERIFIED, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 } });
   assert.ok(blocked.reasons.includes("invalid_result:EDARI_READ_UNVERIFIED"));
 });
 

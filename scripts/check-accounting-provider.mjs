@@ -45,8 +45,17 @@ for (const [name, c] of Object.entries(edari.constants)) {
 //     (لا primary ولا shadow) قبل جواب المطوّر واختبار معزول وموافقة المالك.
 for (const op of ["read", "write"]) {
   assert.ok(edari.access && edari.access[op], `access.${op} مفقود`);
-  assert.equal(edari.access[op].verified, false, `access.${op}: وسيلة إداري رسمية بلا دليل وموافقة`);
-  assert.equal(edari.access[op].method, null, `access.${op}.method يجب أن يبقى null`);
+  const a = edari.access[op];
+  if (a.verified === false) {
+    assert.equal(a.method, null, `access.${op}.method يجب أن يبقى null ما دام غير متحقق`);
+    continue;
+  }
+  // متحقق: وسيلة الخادم الحي وحدها، بدليل وموافقة مالك مؤرّخة (لا قيم نائبة).
+  assert.equal(a.verified, true, `access.${op}.verified`);
+  assert.ok(/^devart-odbc-nexusdb:server=127\.0\.0\.1:16000;alias=edari2026(;|$)/.test(a.method || ""), `access.${op}.method: الخادم الحي فقط، لا embedded`);
+  assert.ok(a.evidence && a.evidence.summary && a.evidence.files, `access.${op}: دليل ناقص`);
+  assert.ok(a.evidence.approvedBy && !/REQUIRED/.test(a.evidence.approvedBy), `access.${op}: موافقة المالك مفقودة`);
+  assert.ok(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(a.evidence.approvedAt || ""), `access.${op}: approvedAt ليس توقيتاً UTC`);
 }
 
 // ٣) لا افتراض لبنية الإداري ولا أدوات اتصال
