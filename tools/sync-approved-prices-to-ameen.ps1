@@ -69,6 +69,16 @@ if (-not $Apply) {
     exit 0
 }
 
+# الخطوة 1.5: كاتب واحد للأسعار (2026-12-02). لا نكتب على الأمين إلا إن كان هو هدف prices_write.
+# الدالة غير مطبَّقة بعد (legacy) ⇒ السلوك القديم. الإداري هدفاً، أو off، أو تعذّر التحديد ⇒ لا كتابة.
+$targetLine = [string](@(& "$PSScriptRoot\get-prices-write-target.ps1" -EnvFile $EnvFile) | Where-Object { $_ -match '^PRICES_WRITE_TARGET=' } | Select-Object -Last 1)
+$writeTarget = if ($targetLine -match '^PRICES_WRITE_TARGET=(\w+)') { $Matches[1] } else { 'error' }
+if ($writeTarget -notin @('ameen', 'legacy')) {
+    Write-Host "تخطّي الكتابة على الأمين: هدف كتابة الأسعار = $writeTarget ($targetLine)" -ForegroundColor Yellow
+    Send-PriceSyncHeartbeat @{ Outcome = "preview_only"; StageFailed = "apply"; Message = "skipped: prices_write target=$writeTarget" }
+    exit 0
+}
+
 # الخطوة 2: تطبيق الأسعار على الأمين
 Write-Host "الخطوة 2: تطبيق الأسعار على الأمين..." -ForegroundColor Cyan
 $applyOutput = @(& "$PSScriptRoot\apply-approved-prices-to-ameen.ps1" -CsvFile $CsvFile -EnvFile $EnvFile -LogFile $LogFile)
