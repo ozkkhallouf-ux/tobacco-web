@@ -280,6 +280,7 @@ function Build-InventoryReport($Rows, $LowThreshold) {
       key = $key
       name = $name
       itemGuid = if ($row.PSObject.Properties.Name -contains "item_guid" -and $row.item_guid) { ([string]$row.item_guid).Trim().ToLowerInvariant() } else { $null }
+      itemCode = if ($row.PSObject.Properties.Name -contains "item_code" -and $row.item_code) { ([string]$row.item_code).Trim() } else { "" }
       groupName = $groupName
       stockQty = [math]::Round($qty, 3)
       stockQtyNet = [math]::Round($qtyNet, 3)
