@@ -13,7 +13,7 @@
 //     على وقت الإنشاء وحده: المعدّل يذهب لإعادة الطباعة اليدوية، لا للطابعة تلقائياً.
 //   * --latest N: يرسم آخر N فاتورة بيع مهما كان القرار، للمقارنة البصرية مع ورقة الإداري.
 // الناتج: a4/<docId>.html (قالب invoice-html.js الحالي)، receipt/<docId>.json (حقول إيصال 80mm
-// لـSave-OzkReceiptPreview)، decisions.json. لا شيء يُرسل للطابعة: هذا الملف لا يستدعي أي أداة طباعة.
+// لـSave-OzkReceiptPreview عبر render-receipt-previews.ps1، أي الرسّام الحي)، decisions.json. لا شيء يُرسل للطابعة: هذا الملف لا يستدعي أي أداة طباعة.
 
 const fs = require("fs");
 const path = require("path");

@@ -1,6 +1,8 @@
 "use strict";
 // من الفاتورة الموحّدة إلى إيصال الكاشير 80mm بالشكل الذي يرسمه
-// ozk-print-bridge/OzkReceiptRenderer.psm1 (Invoke-OzkReceiptDrawing) — نفس حقول
+// ozk-print-bridge/live-renderer/OzkReceiptRenderer.psm1 (التصميم المطبوع على الكاشير اليوم؛ المعاينة:
+// workers/render-receipt-previews.ps1). الرسّام الأقدم في جذر ozk-print-bridge يلفّ إجماليات الليرة
+// ذات 7 أرقام على سطرين (معاينة 6994)، فلا يُستعمل لإيصالات الإداري. نفس حقول
 // Convert-SnapshotToReceipt في ozk-print-bridge.ps1، فالإيصال يخرج بالتصميم الحالي نفسه.
 // نقي وبلا وصول: لا يقرأ برنامجاً ولا يطبع. الجسر القائم لا يتغيّر.
 
