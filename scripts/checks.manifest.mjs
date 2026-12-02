@@ -31,6 +31,7 @@ export const CHECKS = [
   'check-ameen-read-connection-preference.mjs',
   'check-ameen-read-gateway.mjs',
   'check-ameen-read-worker-registration.mjs',
+  'check-ameen-stock-item-code.mjs',
   'check-assistant-authorization.mjs',
   'check-assistant-read-only.mjs',
   'check-assistant-routing.mjs',
