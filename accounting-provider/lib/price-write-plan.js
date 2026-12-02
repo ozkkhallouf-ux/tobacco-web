@@ -3,7 +3,8 @@
 //
 // يحافظ على قواعد الكاتب الحالي (tools/apply-approved-prices-to-ameen.ps1):
 //   - الجملة تُكتب فقط إذا كان سعر الكرتونة unit2_price > 0، ومعها sale_price للوحدة الأولى.
-//   - المفرق يُكتب فقط إذا كان retail_carton_usd > 0، ومعه retail_unit1_usd.
+//   - المفرق يُكتب فقط إذا كان retail_carton_usd > 0، ومعه سعر الوحدة = الكرتونة ÷ unit2_factor (3 خانات)،
+//     أو retail_unit1_usd إن لم يُعرف العامل.
 //   - تعارض الهوية: حقل مُدار واحد بأكثر من قيمة موجبة مميّزة داخل صفوف نفس البطاقة
 //     ⇒ صفر كتابة لتلك البطاقة في المستويين. 0 = غير مسعّر ولا يعارض قيمة موجبة.
 // ويضيف ما ينقص الكاتب الحالي:
@@ -70,7 +71,11 @@ function planPriceBatch(rows, mapResult) {
       entries.set(`${edariId.toLowerCase()}|wholesale`, { itemId: edariId, sourceItemGuid: g, level: "wholesale", unit1: round4(num(r.sale_price)), unit2: round4(jumlaCarton) });
     }
     if (retailCarton > 0) {
-      entries.set(`${edariId.toLowerCase()}|retail`, { itemId: edariId, sourceItemGuid: g, level: "retail", unit1: round4(num(r.retail_unit1_usd)), unit2: round4(retailCarton) });
+      // retail_unit1_usd في الموقع مقرّب لخانتين (125 ÷ 12 = 10.42)، فيُرفض عند فحص الكرتونة (10.42 × 12 =
+      // 125.04). سعر الوحدة يُشتق من كرتونة المفرق بثلاث خانات كما سعر الجملة (12.083) إن عُرف العامل.
+      const siteFactor = num(r.unit2_factor);
+      const retailUnit1 = siteFactor > 0 ? Math.round((retailCarton / siteFactor) * 1000) / 1000 : num(r.retail_unit1_usd);
+      entries.set(`${edariId.toLowerCase()}|retail`, { itemId: edariId, sourceItemGuid: g, level: "retail", unit1: round4(retailUnit1), unit2: round4(retailCarton) });
     }
   }
   const sorted = [...entries.values()].sort((a, b) => (a.itemId + a.level).localeCompare(b.itemId + b.level));

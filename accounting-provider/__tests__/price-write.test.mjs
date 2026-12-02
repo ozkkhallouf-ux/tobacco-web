@@ -186,3 +186,16 @@ test("invoice consistency: total vs lines checked as a whole, reported not throw
   assert.equal(bad[0].code, "TOTAL_MISMATCH");
   assert.equal(bad[0].expected, 30);
 });
+
+test("plan: retail unit price derives from the retail carton ÷ site factor (3 decimals), not the 2-decimal site value", () => {
+  const { planPriceBatch } = require("../lib/price-write-plan.js");
+  const rows = [
+    { item_guid: G1, unit2_price: 145, sale_price: 12.083, unit2_factor: 12, retail_carton_usd: 125, retail_unit1_usd: 10.42 },
+    { item_guid: G2, unit2_price: 100, sale_price: 10, unit2_factor: 0, retail_carton_usd: 60, retail_unit1_usd: 6 },
+  ];
+  const p = planPriceBatch(rows, MAP);
+  const r1 = p.entries.find((e) => e.itemId === "E-1" && e.level === "retail");
+  assert.equal(r1.unit1, 10.417);
+  assert.ok(Math.abs(r1.unit1 * 12 - 125) <= 0.01, "passes the carton screen");
+  assert.equal(p.entries.find((e) => e.itemId === "E-2" && e.level === "retail").unit1, 6);
+});

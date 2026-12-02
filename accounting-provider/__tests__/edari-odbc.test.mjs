@@ -64,7 +64,9 @@ test("committed mapping: every book has evidence; wholesale = SellPr1 from the i
   }
   assert.equal(mappingFile.books["4:1"].channel, "wholesale");
   assert.equal(mappingFile.books["4:0"].channel, "retail");
-  assert.deepEqual(mappingFile.priceLevels, { wholesale: 1, retail: null });
+  // قرار المالك 2026-12-02: مفرق الموقع يُكتب في «نصف الجملة» = SellPr2، و«المفرق» SellPr3 لا يُلمس.
+  assert.deepEqual(mappingFile.priceLevels, { wholesale: 1, retail: 2 });
+  assert.match(mappingFile.priceLevelsEvidence, /نصف الجملة» = SellPr2/);
   assert.match(mappingFile.priceLevelsEvidence, /0005/);
   assert.equal(mappingFile.itemIdentity.edariId, "File13n.Num");
   for (const k of ["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]) assert.equal(mappingFile.print[k], null, k);

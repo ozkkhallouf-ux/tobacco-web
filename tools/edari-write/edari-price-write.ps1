@@ -62,7 +62,7 @@ if ($livePlan) {
   if (-not $LiveAlias) { throw "edari live plan: -LiveAlias required" }
   if ($LiveTestNum -or $LiveTestMode -or $SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $ReadNums -or $ReadNumsFile) { throw "edari live plan: -LivePlanFile cannot be combined with probe/sandbox/plan/read options" }
   if ($LiveAlias -notmatch '^[A-Za-z0-9_]{1,60}$') { throw "edari live plan: bad alias '$LiveAlias'" }
-  foreach ($lv in $LiveLevels) { if ($lv -ne 1 -and $lv -ne 3) { throw "edari live plan: level $lv not allowed (1 wholesale, 3 retail)" } }
+  foreach ($lv in $LiveLevels) { if ($lv -ne 1 -and $lv -ne 2) { throw "edari live plan: level $lv not allowed (1 wholesale, 2 half-wholesale = site retail; 3-5 never written)" } }
   if ($MaxBatch -gt 200) { throw "edari live plan: -MaxBatch above 200 refused" }
   $PlanFile = $LivePlanFile
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live plan)"

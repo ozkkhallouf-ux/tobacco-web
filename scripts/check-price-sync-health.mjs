@@ -296,7 +296,9 @@ test("المنسِّق ينشر نبضاً في كل مسار خروج دون ت
   for (const outcome of ["pull_failed", "preview_only", "ameen_unreachable", "apply_failed", "verify_failed", "verify_mismatch", "applied_with_conflicts", "applied"]) {
     assert.ok(code.includes(`"${outcome}"`), `مسار ${outcome} بلا نبض`);
   }
-  assert.deepEqual([...code.matchAll(/\bexit\s+(\d+)/g)].map((m) => m[1]), ["1", "0", "1", "2", "3"], "رموز الخروج القديمة تغيّرت");
+  assert.deepEqual([...code.matchAll(/\bexit\s+(\d+)/g)].map((m) => m[1]), ["1", "0", "0", "1", "2", "3"], "رموز الخروج القديمة تغيّرت (الصفر الثاني: تخطّي الكتابة حين لا يكون الأمين هدف prices_write)");
+  assert.match(code, /get-prices-write-target\.ps1/, "بوابة الكاتب الواحد قبل التطبيق");
+  assert.ok(code.indexOf("get-prices-write-target") < code.indexOf("apply-approved-prices-to-ameen"), "البوابة قبل التطبيق");
   assert.match(code, /publish-price-sync-status\.ps1" -Status \$status/, "ameen_price_sync_status القديم باقٍ");
   assert.match(code, /EventType "sync_failure" -DedupeKey "winfail:apply-to-ameen"/, "تنبيه فشل التطبيق باقٍ");
   assert.equal(ps.charCodeAt(0), 0xfeff, "سكربت PowerShell 5.1 يحتاج BOM");
