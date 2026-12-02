@@ -112,7 +112,7 @@ function buildCanonicalInvoices(snap, ref, mapping) {
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);
-      printable.push({ canonical, partyAccount: { key: str(rh.Two), name: str(party.Name1), balanceBase: balance } });
+      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), balanceBase: balance } });
     } catch (err) {
       refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message });
     }

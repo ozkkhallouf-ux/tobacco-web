@@ -63,6 +63,8 @@
     "3": "دوما الأساسي",
     "4": "مستودع الامانة"
   },
+  "stockExcludedStores": ["4"],
+  "stockExcludedStoresEvidence": "Owner decision 2026-09-30 (Ameen): goods in «مستودع الامانة» are not available stock; tools/ameen-stock-query.sql zeroes them. Edari store 4 = «مستودع الامانة» (stores map above, phase L).",
   "priceLevels": {
     "wholesale": 1,
     "retail": 2

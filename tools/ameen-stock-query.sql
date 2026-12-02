@@ -8,7 +8,7 @@
 -- المناقلات والمرتجعات تلقائياً. تحقق 2026-07-05: ماستر طويل ورق = 21 ✓.
 --
 -- Expected output for the sync agent (unchanged):
---   item_name, item_number, item_guid, group_name,
+--   item_name, item_number, item_guid, item_code, group_name,
 --   stock_qty, stock_qty_net, stock_qty_positive,
 --   unit1_name, unit2_name, unit2_factor
 --
@@ -63,6 +63,7 @@ stock_by_material as (
 select
   cast(mt.Number as nvarchar(32)) as item_number,
   cast(mt.GUID as nvarchar(36)) as item_guid,
+  nullif(ltrim(rtrim(cast(mt.Code as nvarchar(64)))), '') as item_code,
   mt.Name as item_name,
   nullif(ltrim(rtrim(gr.Name)), '') as group_name,
   cast(coalesce(stock.stock_qty_net, mt.Qty, 0) as decimal(18, 3)) as stock_qty,
