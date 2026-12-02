@@ -43,6 +43,9 @@ $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $outDir = Join-Path $OutRoot $stamp
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+Add-Type -AssemblyName System.Web.Extensions
+$serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$serializer.MaxJsonLength = [int]::MaxValue
 $sinceSafe = if ($Since -le [datetime]'1900-01-02') { $Since } else { $Since.AddMinutes(-2) }
 $manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; alias = $Alias; since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
 
@@ -53,12 +56,15 @@ try {
     $marks = ([regex]::Matches((Remove-EdariSqlLiterals -Sql $sqlByName[$name]), '\?')).Count
     $params = @(for ($i = 0; $i -lt $marks; $i++) { $sinceSafe })
     $rows = Invoke-EdariSelect -Connection $conn -Sql $sqlByName[$name] -Parameters $params
-    $plain = foreach ($r in $rows) {
-      $o = [ordered]@{}
-      foreach ($k in $r.Keys) { $o[$k] = ConvertTo-EdariJsonValue $r[$k] }
-      [pscustomobject]$o
+    # ConvertTo-Json in PowerShell 5.1 is very slow on large tables (133 s for File15n on OZK2026);
+    # JavaScriptSerializer over plain dictionaries does the same in seconds.
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($r in $rows) {
+      $d = New-Object 'System.Collections.Generic.Dictionary[string,object]'
+      foreach ($k in $r.Keys) { $d[$k] = ConvertTo-EdariJsonValue $r[$k] }
+      $list.Add($d)
     }
-    $json = if ($rows.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($plain) -Depth 4 -Compress }
+    $json = $serializer.Serialize($list)
     $path = Join-Path $outDir ($name + '.json')
     [IO.File]::WriteAllText($path, $json, $utf8)
     $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
