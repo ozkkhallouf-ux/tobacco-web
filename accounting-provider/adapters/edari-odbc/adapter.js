@@ -293,7 +293,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       const incoming = sum((e) => e.debit), outgoing = sum((e) => !e.debit);
       const rated = today.find((e) => e.amount !== 0);
       return {
-        code: str(b.code), name: str(b.name), currency: str(b.currency) || null,
+        accountId: id, code: str(b.code), name: str(b.name), currency: str(b.currency) || null,
         rateToUsd: rated ? round(rated.amountUsd / rated.amount, 10) : null,
         opening, incoming, outgoing, closing: round(opening + incoming - outgoing),
         externalIncoming: sum((e) => e.debit && !transfer(e)), externalOutgoing: sum((e) => !e.debit && !transfer(e)),

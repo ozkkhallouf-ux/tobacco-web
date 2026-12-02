@@ -65,6 +65,10 @@
   },
   "stockExcludedStores": ["4"],
   "stockExcludedStoresEvidence": "Owner decision 2026-09-30 (Ameen): goods in «مستودع الامانة» are not available stock; tools/ameen-stock-query.sql zeroes them. Edari store 4 = «مستودع الامانة» (stores map above, phase L).",
+  "dailyMovement": {
+    "cashboxCodes": null,
+    "note": "Edari cash box codes shown in the daily movement report, in display order. Null until the owner decides how Ameen boxes map to Edari boxes (e.g. 132+133 -> 136 merged); the builder refuses while null."
+  },
   "priceLevels": {
     "wholesale": 1,
     "retail": 2
