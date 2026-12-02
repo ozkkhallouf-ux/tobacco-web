@@ -6,6 +6,9 @@
 
 const fs = require("fs");
 const { pdfOptions, applyPaperCss } = require("../../manual-a4-print/lib/paper");
+// ملاءمة فاتورة A4 لورقة واحدة: السكربت المضمَّن في القالب لا يعمل هنا لأن سكربتات الصفحة معطّلة، فيُستدعى
+// عبر evaluate كي تطابق النسخة المؤرشفة الورقة المطبوعة. لا أثر له على مستند بلا خاتمة فاتورة (الإيصالات).
+const { FIT_TO_PAGE_JS } = require("../../ameen-autoprint/invoice-html");
 
 function findBrowser(browserPath) {
   const candidates = [
@@ -56,6 +59,7 @@ function createRenderer({ browserPath } = {}) {
       const fontOk = await page.evaluate(
         "document.fonts.check('700 16px Cairo') && document.fonts.check('400 13px Cairo') && [...document.fonts].some(f => f.family.replace(/\"/g,'') === 'Cairo' && f.status === 'loaded')"
       ).catch(() => false);
+      await page.evaluate(FIT_TO_PAGE_JS).catch(() => {});
       const pdf = await page.pdf({ ...pdfOptions(paper), path: outPath });
       return { fontOk: Boolean(fontOk), pages: countPdfPages(pdf), bytes: pdf.length };
     } finally {

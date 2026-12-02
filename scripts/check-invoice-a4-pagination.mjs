@@ -108,14 +108,21 @@ try {
     assert.deepEqual(one[0], { row: true, sums: true, seal: true, foot: true }, "الجدول والملخص والختم والتذييل في الصفحة نفسها");
   }
 
-  // ١أ) شكل فاتورة 1400 (2026-11-30): 11 سطراً مع حسم. الخاتمة كلها لا تتسع للورقة الأولى،
-  // فكانت تنتقل كتلةً واحدة وتترك نحو 10 سم فارغة تحت الجدول. الآن يبقى ملخص الدفع كاملاً
-  // تحت الجدول في الصفحة الأولى، ولا ينتقل إلا الختم مع التذييل.
-  for (const opts of [{ discount: true }, { discount: true, prices: true }]) {
-    const f1400 = await layout(11, opts);
-    assert.equal(f1400.length, 2, `شكل 1400 ${JSON.stringify(opts)}: صفحتان`);
-    assert.deepEqual(f1400[0], { row: true, sums: true, seal: false, foot: false }, "الجدول وملخص الدفع في الصفحة الأولى");
-    assert.deepEqual(f1400[1], { row: false, sums: false, seal: true, foot: true }, "الختم والتذييل معاً في الثانية");
+  // ١أ) شكل فاتورة 1400 (2026-11-30) وفاتورة 2926 (13 سطراً بالأسعار، 2026-12-02): الخاتمة لا تتسع للورقة الأولى
+  // إلا بقليل، فكان الختم والتذييل ينتقلان وحدهما إلى ورقة ثانية. قرار عمر (2026-12-02): ملاءمة ورقة واحدة
+  // بتصغير لا يتجاوز 10% في الطباعة وحدها.
+  for (const [n, opts] of [[11, { discount: true }], [11, { discount: true, prices: true }], [13, { prices: true }], [13, {}]]) {
+    const one = await layout(n, opts);
+    assert.equal(one.length, 1, `${n} سطراً ${JSON.stringify(opts)}: ورقة واحدة بالملاءمة`);
+    assert.deepEqual(one[0], { row: true, sums: true, seal: true, foot: true }, "الجدول والملخص والختم والتذييل في الورقة نفسها");
+  }
+  // الملاءمة لا تمسّ فاتورة تتسع أصلاً (لا تصغير)، ولا تصغّر أكثر من 10%.
+  for (const [n, opts, expectFit] of [[1, {}, true], [8, {}, true], [11, {}, true], [13, { prices: true }, false], [60, {}, true]]) {
+    await page.setContent(htmlFor(n, opts), { waitUntil: "load" });
+    await page.evaluate(() => document.fonts.ready);
+    const z = Number(await page.evaluate(() => document.querySelector(".wrap").getAttribute("data-ozk-fit")));
+    if (expectFit) assert.equal(z, 1, `${n} سطراً: بلا تصغير (z=${z})`);
+    else assert.ok(z < 1 && z >= 0.895, `${n} سطراً بالأسعار: تصغير بين 0.9 و1 (z=${z})`);
   }
   // ملخص يبدأ أسفل صفحة ولا يتسع كله: أسطره تنتقل سطراً سطراً لا كتلةً، فلا يبقى فراغ تحت الجدول.
   const f20 = await layout(20, {});
@@ -179,6 +186,7 @@ try {
       // وحده، فقد ينتهي الجدول وملخص الدفع في صفحة والختم مع التذييل في التالية — لكن الختم
       // لا يُفصل عن التذييل، ولا ورقة فارغة، ولا ورقة بالتذييل وحده.
       assert.ok(last.seal && last.foot, `${label}: الختم والتذييل معاً في الصفحة الأخيرة`);
+      assert.ok(last.sums || last.row, `${label}: الختم والتذييل لا ينتقلان وحدهما إلى ورقة (${JSON.stringify(pages)})`);
       assert.ok(pages.some((p) => p.sums), `${label}: ملخص الدفع مطبوع`);
       const firstSums = pages.findIndex((p) => p.sums);
       pages.forEach((p, i) => {

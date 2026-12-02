@@ -9,7 +9,8 @@ const PAPERS = Object.freeze({
   A5: {
     label: "A5",
     pdf: { format: "A5", margin: "8mm" },
-    css: "@page{size:A5 portrait;margin:8mm}html{zoom:0.7}",
+    // --ozk-page-*: مساحة الطباعة بوحدات القالب قبل التصغير (194mm و132mm ÷ 0.7) لملاءمة الورقة الواحدة.
+    css: "@page{size:A5 portrait;margin:8mm}html{zoom:0.7}:root{--ozk-page-h:277.1mm;--ozk-page-w:188.5mm}",
     sumatraPaper: "A5",
   },
 });

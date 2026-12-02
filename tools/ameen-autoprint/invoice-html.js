@@ -119,6 +119,31 @@ function quantityTotalHtml(items) {
   return quantityTotals(items).map((t) => `${money(t.qty)} ${esc(t.unit)}`.trim()).join(" + ");
 }
 
+// ملاءمة الورقة الواحدة (قرار عمر 2026-12-02): فاتورة تزيد على ورقة بقليل كانت تنقل الختم والتذييل وحدهما
+// إلى ورقة ثانية. نقيس ارتفاع المستند بقواعد الطباعة نفسها (عرض الصفحة وبلا حشوة الإطار الرأسية)، فإن زاد
+// على الورقة بما لا يتجاوز 10% صغّرناه بـzoom في الطباعة وحدها ليتسع ورقة واحدة. أكثر من ذلك يبقى بلا تصغير
+// وتتوزع الخاتمة على الصفحات (انظر قواعد break أدناه). الحد الأدنى 0.9 كفاتورة الموقع (#388).
+// يُضمَّن في الصفحة، ويستدعيه عامل الأرشفة بـpage.evaluate لأنه يعطّل سكربتات الصفحة. تشغيله مرتين لا يغيّر شيئاً.
+const FIT_TO_PAGE_JS = `(function () {
+  try {
+    var wrap = document.querySelector(".wrap");
+    if (!wrap || !document.querySelector(".closing") || wrap.getAttribute("data-ozk-fit")) return;
+    var root = document.documentElement;
+    var probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;left:0;top:0;width:1px;height:var(--ozk-page-h);visibility:hidden";
+    document.body.appendChild(probe);
+    var pageH = probe.getBoundingClientRect().height;
+    probe.remove();
+    root.classList.add("ozk-measure-print");
+    var h = wrap.getBoundingClientRect().height;
+    root.classList.remove("ozk-measure-print");
+    var z = 1;
+    if (pageH > 0 && h > pageH && pageH / h >= ${0.9}) z = Math.floor((pageH / h) * 1000) / 1000 - 0.005;
+    wrap.setAttribute("data-ozk-fit", String(z));
+    if (z < 1) root.style.setProperty("--ozk-fit", String(z));
+  } catch (e) { /* القياس اختياري: بلا قياس تُطبع الفاتورة كما كانت */ }
+})();`;
+
 function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const { extra, net, remaining } = invoiceSummary(inv);
@@ -214,6 +239,16 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   tr { break-inside:avoid; }
   .row, .sale-desc, .stamp-wrap, .foot { break-inside:avoid; }
   .stamp-wrap { break-after:avoid; }
+  /* الختم والتذييل لا ينتقلان وحدهما إلى ورقة: آخر سطر من ملخص الدفع وصفة البيع يرافقانهما. */
+  .rows .row:last-child { break-after:avoid; }
+  .sale-desc { break-before:avoid; break-after:avoid; }
+  .stamp-wrap { break-before:avoid; }
+  /* أبعاد مساحة الطباعة لملاءمة الورقة الواحدة (A4 بهامش 12mm). ورق A5 يعيد تعريفها. */
+  :root { --ozk-page-h:273mm; --ozk-page-w:186mm; }
+  .ozk-measure-print .wrap { width:min(720px, var(--ozk-page-w)); max-width:none; margin:0;
+                             padding-top:0; padding-bottom:0; }
+  .ozk-measure-print .doc { border:none; padding-top:0; padding-bottom:0; }
+  @media print { .wrap { zoom:var(--ozk-fit, 1); } }
   @page { size:A4 portrait; margin:12mm; }
   /* إطار المستند مخفي في الطباعة، فحشوته الرأسية فراغ أبيض يدفع آخر المحتوى إلى
      صفحة ثانية (فاتورة 11 سطراً). الحشوة الأفقية تبقى كي لا يتغيّر عرض الجدول. */
@@ -300,8 +335,9 @@ ${priced ? PRICE_CSS : ""}</head>
   </div>
 </div>
 ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
+<script>${FIT_TO_PAGE_JS}</script>
 </body>
 </html>`;
 }
 
-module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals };
+module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals, FIT_TO_PAGE_JS };

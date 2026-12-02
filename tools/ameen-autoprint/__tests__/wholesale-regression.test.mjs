@@ -268,7 +268,11 @@ const noBrand = (html) => {
   assert.equal((html.match(BRAND_WM_TAG) || []).length, 1, "وسم العلامة المائية ليس مرة واحدة بالضبط");
   return html.replace(BRAND_CSS_TEXT, "").replace(BRAND_LOGO_TAG, "").replace(BRAND_WM_TAG, "");
 };
-const legacyTotalRow = (html) => noBrand(html)
+// ملاءمة الورقة الواحدة وعدم انتقال الختم والتذييل وحدهما (قرار عمر 2026-12-02، فاتورة 2926): قواعد CSS طباعة
+// وقياس فقط، وسكربت القياس في آخر الصفحة. تُحذف هنا حرفياً، فأي فرق آخر في الناتج يُسقط البصمة.
+const FIT_CSS = new RegExp("  /\\* الختم والتذييل لا ينتقلان وحدهما[\\s\\S]*?@media print \\{ \\.wrap \\{ zoom:var\\(--ozk-fit, 1\\); \\} \\}\n");
+const FIT_SCRIPT = /<script>\(function \(\) \{[\s\S]*?\}\)\(\);<\/script>\n/;
+const legacyTotalRow = (html) => noBrand(html.replace(FIT_CSS, "").replace(FIT_SCRIPT, ""))
   .replace(PAGINATION_CSS, () => PAGINATION_CSS_27311e2)
   .replace("\n  .totrow .tot-amt { float:left; }", "")
   .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");
