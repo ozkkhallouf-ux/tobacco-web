@@ -2,9 +2,14 @@
 # (File13n.Num), never by name. One transaction for the whole batch; any conflict or error rolls
 # everything back.
 #
-# STAGE 1 (this file): ISOLATED COPIES ONLY. The script refuses any target that is not a sandbox
-# folder under C:\OZK-MIG, and it has no server/TCP mode at all. Writing to live Edari needs a
-# separate, owner-approved change (and the Devart licence), not a flag.
+# STAGE 1: ISOLATED COPIES (embedded sandbox folder under C:\OZK-MIG, or a separate test server).
+# STAGE 2 (owner-approved 2026-12-02 12:01Z, ONE item only): -LiveAlias/-LiveTestNum/-LiveTestMode run
+# a single-card probe through the live NexusDB server (127.0.0.1:16000), wholesale level only:
+#   rollback-probe : UPDATE to price+delta inside a transaction, read back, ALWAYS roll back, verify
+#                    on a new connection that the card is unchanged. Never commits, even with -Apply.
+#   same-price     : UPDATE the card to its CURRENT price (value unchanged), read back, commit only
+#                    with -Apply, verify on a new connection. No other mode exists for live; a real
+#                    price change needs a further owner approval and a code change.
 #
 #   .\edari-price-write.ps1 -SandboxDataPath C:\OZK-MIG\edari-connect-study\sandbox-write-X\edari2026 -PlanFile plan.json          # dry run: writes, verifies, ROLLS BACK
 #   .\edari-price-write.ps1 -SandboxDataPath ... -PlanFile plan.json -Apply                                                          # commits, then re-reads on a new connection
@@ -20,6 +25,11 @@ param(
   # ... or a SEPARATE test NexusDB server (never the live one on 16000) serving a sandbox alias.
   [int]$SandboxServerPort,
   [string]$SandboxAlias,
+  # Live single-item probe (see header). All three are required together.
+  [string]$LiveAlias,
+  [string]$LiveTestNum,
+  [ValidateSet('rollback-probe', 'same-price')][string]$LiveTestMode,
+  [double]$ProbeDelta = 0.01,
   [string]$PlanFile,
   # Read mode: print the current price cards of these item numbers and exit (SELECT only).
   [string[]]$ReadNums,
@@ -36,7 +46,17 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 # ---- target guard: sandbox copies only ---------------------------------------------------------
-if ($SandboxServerPort) {
+$live = [bool]($LiveAlias -or $LiveTestNum -or $LiveTestMode)
+if ($live) {
+  if (-not ($LiveAlias -and $LiveTestNum -and $LiveTestMode)) { throw "edari live probe: -LiveAlias, -LiveTestNum and -LiveTestMode are required together" }
+  if ($SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $AllowZero) { throw "edari live probe: sandbox/plan/AllowZero options are not allowed with a live probe" }
+  if ($LiveAlias -notmatch '^[A-Za-z0-9_]{1,60}$') { throw "edari live probe: bad alias '$LiveAlias'" }
+  if ($LiveTestNum -notmatch '^[0-9A-Za-z_-]{1,20}$') { throw "edari live probe: bad item number '$LiveTestNum'" }
+  if (-not ($ProbeDelta -gt 0 -and $ProbeDelta -le 1)) { throw "edari live probe: -ProbeDelta must be in (0, 1]" }
+  if ($ReadNums -or $ReadNumsFile) { if (@($ReadNums).Count -ne 1 -or [string]$ReadNums[0] -ne $LiveTestNum -or $ReadNumsFile) { throw "edari live probe: read is limited to -ReadNums $LiveTestNum" } }
+  $full = "tcp://127.0.0.1:16000/$LiveAlias (live probe $LiveTestMode, item $LiveTestNum)"
+  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=16000;Database=$LiveAlias"
+} elseif ($SandboxServerPort) {
   if ($SandboxDataPath) { throw "edari write: use either -SandboxDataPath or -SandboxServerPort, not both" }
   if ($SandboxServerPort -eq 16000 -or $SandboxServerPort -lt 1024 -or $SandboxServerPort -gt 65535) { throw "edari write: port $SandboxServerPort refused (16000 is the live Edari server)" }
   if ($SandboxAlias -notmatch '^ozk_sandbox_[a-z0-9_]{1,40}$') { throw "edari write: alias must match ozk_sandbox_* (got '$SandboxAlias')" }
@@ -84,11 +104,15 @@ if ($ReadNums) {
   Write-Output (ConvertTo-Json -InputObject @($cards) -Depth 3 -Compress)
   return
 }
-if (-not $PlanFile) { throw "edari write: -PlanFile or -ReadNums required" }
+if ($live) {
+  # Live probe: the plan is built here, never read from a file. Level 1 (wholesale) only.
+  $plan = @([pscustomobject]@{ num = $LiveTestNum; level = 1; expectedOld = $null; new = $null })
+} elseif (-not $PlanFile) { throw "edari write: -PlanFile or -ReadNums required" }
 
 # ---- plan validation ---------------------------------------------------------------------------
 # Windows PowerShell 5.1 emits a JSON array as ONE pipeline object; @() around the pipeline would wrap it
 # into a 1-element array (phase N: every plan was refused as "bad item number '0004 0005 0002'"). Assign, then unroll.
+if (-not $live) {
 $parsed = Get-Content -LiteralPath $PlanFile -Raw -Encoding UTF8 | ConvertFrom-Json
 $plan = @($parsed)
 if ($plan.Count -eq 0) { throw "edari write: empty plan" }
@@ -105,6 +129,7 @@ foreach ($p in $plan) {
   $k = "$num|$lvl"
   if ($seen.ContainsKey($k)) { throw "edari write: duplicate $k" }
   $seen[$k] = $true
+}
 }
 
 # Only these statement shapes are ever sent. The column comes from a fixed map, never from input.
@@ -133,8 +158,26 @@ $tx = $null
 try {
   $tx = $conn.BeginTransaction()
   foreach ($p in $plan) {
-    $num = [string]$p.num; $lvl = [int]$p.level; $new = [double]$p.new
+    $num = [string]$p.num; $lvl = [int]$p.level
     $before = Read-Price $conn $tx $num $lvl
+    if ($live) {
+      # The probe value comes from the card itself, inside the same transaction.
+      $new = $(if ($LiveTestMode -eq 'rollback-probe') { [math]::Round($before.pr + $ProbeDelta, 4) } else { [double]$before.pr })
+      $line = [ordered]@{ num = $num; level = $lvl; seq = $before.seq; old = $before.pr; new = $new; written = $false; mode = $LiveTestMode }
+      $cmd = $conn.CreateCommand(); $cmd.Transaction = $tx
+      $cmd.CommandText = Get-UpdateSql $lvl
+      [void]$cmd.Parameters.AddWithValue('?', $new)
+      [void]$cmd.Parameters.AddWithValue('?', $num)
+      $n = $cmd.ExecuteNonQuery(); $cmd.Dispose()
+      if ($n -ne 1) { throw "edari live probe: update of $num affected $n rows" }
+      $after = Read-Price $conn $tx $num $lvl
+      if (-not (Same $after.pr $new)) { throw "edari live probe: in-transaction read-back mismatch ($($after.pr) != $new)" }
+      $line.inTxReadBack = $after.pr
+      $line.written = ($LiveTestMode -eq 'same-price')
+      $report.lines += , $line
+      continue
+    }
+    $new = [double]$p.new
     if ($null -ne $p.expectedOld -and -not (Same $before.pr ([double]$p.expectedOld))) {
       throw "edari write: CONFLICT on $num level $lvl (card $($before.pr), site expected $($p.expectedOld))"
     }
@@ -153,7 +196,8 @@ try {
     }
     $report.lines += , $line
   }
-  if ($Apply) { $tx.Commit(); $report.status = 'committed' } else { $tx.Rollback(); $report.status = 'dry_run_rolled_back' }
+  if ($live -and $LiveTestMode -eq 'rollback-probe') { $tx.Rollback(); $report.status = 'probe_rolled_back' }
+  elseif ($Apply) { $tx.Commit(); $report.status = 'committed' } else { $tx.Rollback(); $report.status = 'dry_run_rolled_back' }
   $tx = $null
 } catch {
   if ($tx) { try { $tx.Rollback() } catch {} }
@@ -168,6 +212,7 @@ $verify = Open-Sandbox
 try {
   foreach ($l in $report.lines) {
     $now = (Read-Price $verify $null $l.num $l.level).pr
+    # same-price commits the value the card already had, so in every live case the card must equal its old value.
     $expect = if ($report.status -eq 'committed' -and $l.written) { $l.new } else { $l.old }
     $l.verifiedValue = $now
     $l.verified = (Same $now $expect)

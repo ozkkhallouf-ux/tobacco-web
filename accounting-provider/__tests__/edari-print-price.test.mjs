@@ -250,3 +250,13 @@ test("receipt: a line shown in cartons carries the unit name next to the item na
   const part = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ OUnt: 0, Quant: 30, Price: 6.2 })], invoice_heads_changed: [head({ Total: 186 })] }, REF, DC).printable[0].canonical;
   assert.equal(toReceiptModel(part, { itemName }).Lines[0].Name, "ماستر سليم أزرق");
 });
+
+test("live probe guard: one item, level 1, two modes only, rollback-probe never commits", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../../tools/edari-write/edari-price-write.ps1", import.meta.url), "utf8");
+  assert.match(src, /\[ValidateSet\('rollback-probe', 'same-price'\)\]/);
+  assert.match(src, /level = 1; expectedOld = \$null/);
+  assert.match(src, /if \(\$live -and \$LiveTestMode -eq 'rollback-probe'\) \{ \$tx\.Rollback\(\)/);
+  assert.match(src, /sandbox\/plan\/AllowZero options are not allowed with a live probe/);
+  assert.equal((src.match(/Port=16000/g) || []).length, 1, "only the live-probe branch may name the live port");
+});
