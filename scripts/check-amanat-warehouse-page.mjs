@@ -251,7 +251,7 @@ function runDbTests() {
       create schema dbo;
       create table dbo.st000 (GUID text, Name text);
       create table dbo.gr000 (GUID text, Name text);
-      create table dbo.mt000 (GUID text, Number int, Name text, Unity text, Unit2 text, Unit2Fact numeric, GroupGUID text, Qty numeric);
+      create table dbo.mt000 (GUID text, Number int, Name text, Unity text, Unit2 text, Unit2Fact numeric, GroupGUID text, Qty numeric, Code text);
       create table dbo.bt000 (GUID text, bIsInput int, bIsOutput int);
       create table dbo.bu000 (GUID text, TypeGUID text, StoreGUID text);
       create table dbo.bi000 (MatGUID text, StoreGUID text, ParentGUID text, Qty numeric);
