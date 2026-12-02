@@ -69,18 +69,30 @@ function buildCandidate({ itemProposal, partyProposal, itemsEvidence, partiesEvi
   const partyRow = new Map(partyProposal.rows.map((r) => [`${s((partyProposal.report.details.find((d) => s(d.customerGuid).toLowerCase() === s(r.ameenId).toLowerCase()) || {}).accountCode)}|${s(r.edariId)}`, r]));
   const partyRows = partyProposal.rows.map((r) => ({ ...r, evidence: (r.evidence || []).filter((x) => x.kind !== "balance_match") }));
   for (const e of partiesEvidence) {
-    if (e.verdict !== "confirmed_by_evidence" || !["exact", "within_0.01"].includes(s(e.cutoffClass))) continue;
-    if (!(Math.abs(Number(e.ameenBalance)) > 0.01)) continue;
+    // مطابقة الرصيد: لقطتا الطرفين في الوقت نفسه (evBalSnapshot = equal | rounding) أو القطع (exact | within_0.01).
+    if (e.verdict !== "confirmed_by_evidence") continue;
+    const snap = ["equal", "rounding"].includes(s(e.evBalSnapshot)), cut = ["exact", "within_0.01"].includes(s(e.cutoffClass));
+    if (!(snap || cut) || !(Math.abs(Number(e.ameenBalance)) > 0.01)) continue;
     const r = partyRow.get(`${s(e.accountCode)}|${s(e.edariAccountId)}`);
-    if (r) extra.push({ entity: "party", ameenId: r.ameenId, edariId: r.edariId, kind: "balance_match", ref: `re-verified at cut-off (${s(e.cutoffClass)}, diff ${s(e.cutoffDiff)}): ameen ${s(e.ameenBalance)}` });
+    if (r) extra.push({ entity: "party", ameenId: r.ameenId, edariId: r.edariId, kind: "balance_match", ref: `re-verified: snapshot ${s(e.evBalSnapshot) || "-"}, cut-off ${s(e.cutoffClass) || "-"}; ameen ${s(e.ameenBalance)} / edari ${s(e.edariBalance)}` });
   }
-  return signIdentityRows({
-    rows: [...itemProposal.rows, ...partyRows],
+  // نطاق الموافقة المبدئية: المادة لا تُوقَّع إلا إن أُعيد التحقق منها (confirmed_by_evidence)، ولو حمل صف الاقتراح دليلين.
+  const reverified = new Set(itemsEvidence.filter((e) => e.verdict === "confirmed_by_evidence").map((e) => `${s(e.itemCode)}|${s(e.edariItemId)}`));
+  const notReverified = [];
+  const itemRows = itemProposal.rows.filter((r) => {
+    if (r.status !== "proposed" && r.status !== "verified") return true;
+    if (reverified.has(`${itemCodeByGuid.get(s(r.ameenId).toLowerCase())}|${s(r.edariId)}`)) return true;
+    notReverified.push({ entity: "item", ameenId: r.ameenId, edariId: r.edariId, reason: "NOT_REVERIFIED", kinds: [] });
+    return false;
+  });
+  const res = signIdentityRows({
+    rows: [...itemRows, ...partyRows],
     extraEvidence: extra,
     excluded: excludeItemCodes.map((c) => ({ entity: "item", ameenCode: c })),
     codeOf: (r) => (r.entity === "item" ? itemCodeByGuid.get(s(r.ameenId).toLowerCase()) || "" : ""),
     approvedBy, approvedAt,
   });
+  return { ...res, held: [...notReverified, ...res.held] };
 }
 
 function main(argv) {
