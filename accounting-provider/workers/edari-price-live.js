@@ -77,11 +77,26 @@ function prepareRows(feed, cards, { exclusions = [], currency = null } = {}) {
     const card = byNum.get(code);
     const edariFactor = card ? Number(card.UFactor2) || 0 : 0;
     if (edariFactor > 0 && factor > 0 && Math.abs(edariFactor - factor) > 1e-9) { screened.push({ code, reason: "FACTOR_MISMATCH" }); continue; }
-    const reason = screenEntry(card, { unit1: Number(r.sale_price), unit2: Number(r.unit2_price) || null }, { currency });
-    if (reason) { screened.push({ code, reason }); continue; }
+    if (!card) { screened.push({ code, reason: "ITEM_NOT_FOUND" }); continue; }
+    // كل مستوى يُفحص وحده (مراجعة Codex P2): غياب سعر الجملة لا يمنع نصف الجملة، والعكس.
     // كرتونة المفرق بلا عامل معروف في الموقع: لا يُشتق سعر وحدة، فلا يُكتب نصف الجملة لهذه المادة.
-    const retailCarton = factor > 0 ? Number(r.retail_carton_usd) || 0 : 0;
-    rows.push({ item_guid: r.item_guid, item_name: r.item_name, sale_price: Number(r.sale_price) || 0, unit2_price: Number(r.unit2_price) || 0, unit2_factor: factor, retail_carton_usd: retailCarton });
+    let salePrice = Number(r.sale_price) || 0, jumlaCarton = Number(r.unit2_price) || 0;
+    let retailCarton = factor > 0 ? Number(r.retail_carton_usd) || 0 : 0;
+    const levelReasons = [];
+    if (jumlaCarton > 0) {
+      const why = screenEntry(card, { unit1: salePrice, unit2: jumlaCarton }, { currency });
+      if (why) { levelReasons.push(`wholesale:${why}`); salePrice = 0; jumlaCarton = 0; }
+    }
+    if (retailCarton > 0) {
+      const why = screenEntry(card, { unit1: Math.round((retailCarton / factor) * 1000) / 1000, unit2: retailCarton }, { currency });
+      if (why) { levelReasons.push(`retail:${why}`); retailCarton = 0; }
+    }
+    if (jumlaCarton <= 0 && retailCarton <= 0) {
+      screened.push({ code, reason: levelReasons.length ? levelReasons.join(",") : "UNPRICED" });
+      continue;
+    }
+    if (levelReasons.length) screened.push({ code, reason: levelReasons.join(","), partial: true });
+    rows.push({ item_guid: r.item_guid, item_name: r.item_name, sale_price: salePrice, unit2_price: jumlaCarton, unit2_factor: factor, retail_carton_usd: retailCarton });
     mapRows.push({ entity: "item", ameenId: r.item_guid, edariId: code, status: "approved", evidence: IDENTITY_EVIDENCE, approvedBy: "owner", approvedAt: "2026-12-02T13:17:43Z" });
   }
   return { rows, mapResult: validateMap(mapRows), screened };

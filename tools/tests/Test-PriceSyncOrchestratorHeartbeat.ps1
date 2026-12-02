@@ -70,14 +70,22 @@ Write-Output "PRICE-SYNC-HEARTBEAT DRYRUN (attempt outcome=$Outcome)"
 exit 0
 '@
 
-# بوابة الكاتب الواحد (الهجرة 35): legacy = الدالة غير مطبّقة بعد ⇒ السلوك القديم.
+# بوابة الكاتب الواحد (الهجرة 35): FAKE_TARGET يحاكي حالة prices_write.
+# ameen ⇒ القفل يُمنح، legacy ⇒ الدوال غير مطبّقة، edari/off ⇒ رفض، error ⇒ تعذّر.
 Write-Fake "get-prices-write-target.ps1" @'
-param([string]$EnvFile)
+param([string]$EnvFile, [string]$Action = 'target', [string]$Token = '')
 $t = if ($env:FAKE_TARGET) { $env:FAKE_TARGET } else { "legacy" }
-Write-Output "PRICES_WRITE_TARGET=$t"
+if ($Action -eq 'target') { Write-Output "PRICES_WRITE_TARGET=$t"; exit 0 }
+Add-Content -LiteralPath $env:FAKE_CALLS -Value "lease:$Action"
+if ($Action -eq 'release') { Write-Output "PRICES_LEASE=released"; exit 0 }
+switch ($t) {
+  'ameen'  { Write-Output "PRICES_LEASE=granted fence=7" }
+  'legacy' { Write-Output "PRICES_LEASE=legacy rpc_not_deployed" }
+  'error'  { Write-Output "PRICES_LEASE=error rpc_http_500" }
+  default  { Write-Output "PRICES_LEASE=denied not_active_target target=$t" }
+}
 exit 0
 '@
-
 $env:FAKE_CALLS = $calls
 # على CI هو powershell.exe (5.1)؛ محلياً على macOS لا يوجد إلا pwsh.
 $shellExe = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { "powershell.exe" } else { "pwsh" }
@@ -130,12 +138,17 @@ try {
   # كاتب واحد للأسعار: الأمين يكتب فقط إن كان هو الهدف (أو الدالة غير مطبّقة بعد).
   $r = Invoke-Scenario "ok" "ok" "ok" -Target "ameen"
   Assert 'الهدف ameen: يكتب على الأمين كما اليوم' ($r.Code -eq 0 -and ($r.Lines -contains 'apply') -and $r.Heartbeats[0] -like 'heartbeat:applied|*')
+  $seq = @($r.Lines | Where-Object { $_ -in @('lease:acquire', 'apply', 'lease:release') })
+  Assert 'الهدف ameen: حجز القفل ثم التطبيق ثم التحرير' (($seq -join ',') -eq 'lease:acquire,apply,lease:release')
+  $r = Invoke-Scenario "ok" "generic" "ok" -Target "ameen"
+  Assert 'فشل التطبيق والقفل محجوز: يُحرَّر القفل ويبقى الخروج 1' ($r.Code -eq 1 -and ($r.Lines -contains 'lease:release'))
   $r = Invoke-Scenario "ok" "ok" "ok"
   Assert 'الدالة غير مطبّقة (legacy): السلوك القديم' ($r.Code -eq 0 -and ($r.Lines -contains 'apply'))
+  Assert 'legacy: لا تحرير لقفل لم يُحجز' (-not ($r.Lines -contains 'lease:release'))
   foreach ($t in @("edari", "off", "error")) {
     $r = Invoke-Scenario "ok" "ok" "ok" -Target $t
     Assert "الهدف $($t): لا كتابة على الأمين، خروج 0 ونبض preview_only" ($r.Code -eq 0 -and -not ($r.Lines -contains 'apply') -and $r.Heartbeats.Count -eq 1 -and $r.Heartbeats[0] -like 'heartbeat:preview_only|stage=apply*')
-    Assert "الهدف $($t): بلا تيليغرام ولا status" (-not ($r.Lines -like 'telegram:*') -and -not ($r.Lines -like 'status:*'))
+    Assert "الهدف $($t): بلا تيليغرام ولا status ولا تحرير" (-not ($r.Lines -like 'telegram:*') -and -not ($r.Lines -like 'status:*') -and -not ($r.Lines -contains 'lease:release'))
   }
 } finally {
   Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue

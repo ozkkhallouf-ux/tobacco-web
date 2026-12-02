@@ -298,7 +298,10 @@ test("المنسِّق ينشر نبضاً في كل مسار خروج دون ت
   }
   assert.deepEqual([...code.matchAll(/\bexit\s+(\d+)/g)].map((m) => m[1]), ["1", "0", "0", "1", "2", "3"], "رموز الخروج القديمة تغيّرت (الصفر الثاني: تخطّي الكتابة حين لا يكون الأمين هدف prices_write)");
   assert.match(code, /get-prices-write-target\.ps1/, "بوابة الكاتب الواحد قبل التطبيق");
-  assert.ok(code.indexOf("get-prices-write-target") < code.indexOf("apply-approved-prices-to-ameen"), "البوابة قبل التطبيق");
+  assert.ok(code.indexOf("-Action acquire") > 0 && code.indexOf("-Action acquire") < code.indexOf("apply-approved-prices-to-ameen"), "حجز قفل الأسعار قبل التطبيق");
+  const applyAt = code.indexOf("apply-approved-prices-to-ameen");
+  const releaseAt = code.indexOf("-Action release");
+  assert.ok(releaseAt > applyAt && releaseAt < code.indexOf("if ($applyExitCode -ne 0)"), "تحرير القفل بعد التطبيق مباشرة وقبل أي خروج");
   assert.match(code, /publish-price-sync-status\.ps1" -Status \$status/, "ameen_price_sync_status القديم باقٍ");
   assert.match(code, /EventType "sync_failure" -DedupeKey "winfail:apply-to-ameen"/, "تنبيه فشل التطبيق باقٍ");
   assert.equal(ps.charCodeAt(0), 0xfeff, "سكربت PowerShell 5.1 يحتاج BOM");

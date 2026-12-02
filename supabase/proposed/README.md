@@ -390,11 +390,17 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 
 ## 35: هدف كتابة الأسعار لكاتب الأمين (2026-12-02) — غير مطبَّقة
 
-`35-prices-write-target.sql` يضيف دالة قراءة واحدة `accounting_prices_write_target()` تعيد
-`ameen | edari | off` لمجال `prices_write`، للمالك وحساب المزامنة فقط. ينادِيها
-`tools/get-prices-write-target.ps1` من `sync-approved-prices-to-ameen.ps1` قبل `-Apply`:
-الهدف ليس الأمين ⇒ لا كتابة على الأمين (نبض `preview_only` برسالة السبب). قبل تطبيقها
-(الدالة غائبة) يبقى السلوك القديم كما هو. التراجع: `35-prices-write-target-rollback.sql`.
+`35-prices-write-target.sql` يضيف ثلاث دوال للمالك وحساب المزامنة فقط:
+- `accounting_prices_write_target()` تعيد `ameen | edari | off` لمجال `prices_write`.
+- `accounting_prices_ameen_lease_acquire(token, ttl)` و`accounting_prices_ameen_lease_release(token)`:
+  كاتب الأمين يحجز قفل `prices_write` نفسه (جدول 32، `holder='ameen'`) قبل `-Apply` ويحرّره بعده
+  مباشرة. الحجز يُرفض إن لم يكن الأمين الهدف، و`accounting_provider_resolve_switch` يرفض التبديل ما
+  دام القفل قائماً (`write_lease_active`)، فلا تستمر دورة أمين بعد القطع (مراجعة Codex P1). قفل أمين
+  منتهٍ يحلّ محله الحجز التالي للأمين؛ قفل الإداري لا يُمسّ.
+
+`tools/get-prices-write-target.ps1 -Action acquire|release` من `sync-approved-prices-to-ameen.ps1`:
+رفض أو تعذّر ⇒ لا كتابة (نبض `preview_only`). قبل التطبيق (الدوال غائبة) يبقى السلوك القديم.
+التراجع: `35-prices-write-target-rollback.sql` (يرفض العمل أثناء دورة أمين حيّة، ويغلق قفل أمين منتهٍ).
 
 ## 36: مصدر أسعار عامل الإداري الآلي (2026-12-02) — غير مطبَّقة
 

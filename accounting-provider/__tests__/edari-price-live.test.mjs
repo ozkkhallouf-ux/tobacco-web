@@ -135,3 +135,24 @@ test("prepareRows: identity is item_code = Edari number with owner evidence; no 
   assert.equal(p.rows.length, 1);
   assert.equal(p.screened[0].reason, "NO_IDENTITY");
 });
+
+test("prepareRows: each level is screened on its own (retail-only item still syncs SellPr2)", () => {
+  // مفرق فقط: لا جملة، وكرتونة مفرق 365 بعامل 50.
+  const retailOnly = prepareRows([feedRow("0007", 0, 0, 50, 365)], [card("0007", 50, 0)]);
+  assert.deepEqual(retailOnly.screened, []);
+  assert.equal(retailOnly.rows.length, 1);
+  assert.equal(retailOnly.rows[0].retail_carton_usd, 365);
+  assert.equal(retailOnly.rows[0].unit2_price, 0);
+  // جملة متناقضة (6.2 × 50 ≠ 400): تُسقط الجملة وحدها ويبقى المفرق، مع تسجيل السبب.
+  const badWholesale = prepareRows([feedRow("0008", 6.2, 400, 50, 365)], [card("0008", 50, 5)]);
+  assert.equal(badWholesale.rows.length, 1);
+  assert.equal(badWholesale.rows[0].unit2_price, 0);
+  assert.equal(badWholesale.rows[0].retail_carton_usd, 365);
+  assert.deepEqual(badWholesale.screened, [{ code: "0008", reason: "wholesale:FACTOR_MISMATCH", partial: true }]);
+  // لا مستوى صالح ⇒ لا صف.
+  const none = prepareRows([feedRow("0009", 0, 0, 50, 0)], [card("0009", 50, 1)]);
+  assert.equal(none.rows.length, 0);
+  assert.equal(none.screened[0].reason, "UNPRICED");
+  const missing = prepareRows([feedRow("0010", 1, 50, 50, 0)], []);
+  assert.equal(missing.screened[0].reason, "ITEM_NOT_FOUND");
+});
