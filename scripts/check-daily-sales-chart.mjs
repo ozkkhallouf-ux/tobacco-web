@@ -190,12 +190,16 @@ assert.doesNotMatch(selectArg, /cost|profit|expenses|\*/);
 assert.match(fetchBody, /\.gte\("report_date"/);
 assert.match(fetchBody, /\.lte\("report_date"/);
 
-// 7) الربط في الصفحة: فوق «ملخص الحركة اليومية»، المالك وحده، والملخص لم يُمسّ
+// 7) الربط في الصفحة: داخل «ملخص المبيعات اليومية» في الملخص اليومي (للمالك وحده)،
+// قبل تفاصيل الحركة، ولم يعد في صفحة التقارير. والملخص لم يُمسّ.
 const app = read("src/app.js");
-const reports = app.slice(app.indexOf("function reportsPage()"));
-const chartAt = reports.indexOf("${dailySalesChartSection()}");
-const summaryAt = reports.indexOf("📊 ملخص الحركة اليومية");
-assert.ok(chartAt > 0 && chartAt < summaryAt, "الرسم يجب أن يسبق ملخص الحركة اليومية مباشرة");
+const summaryPage = app.slice(app.indexOf("function dailySummaryPage()"), app.indexOf("function reportsPage()"));
+const chartAt = summaryPage.indexOf("${dailySalesChartSection()}");
+const salesAt = summaryPage.indexOf("📊 ملخص المبيعات اليومية");
+const detailsAt = summaryPage.indexOf("${dailyMovementDetailsSection()}");
+assert.ok(salesAt > 0 && chartAt > salesAt && chartAt < detailsAt, "الرسم داخل قسم المبيعات وقبل التفاصيل");
+const reports = app.slice(app.indexOf("function reportsPage()"), app.indexOf("function exportMonthlyReport()"));
+assert.doesNotMatch(reports, /dailySalesChartSection\(\)/, "الرسم نُقل من صفحة التقارير");
 const loader = app.slice(app.indexOf("async function loadSalesChartMonth("), app.indexOf("function dailySalesChartSection("));
 assert.match(loader, /!isOwner\(\)/, "لا طلب لحساب غير المالك");
 const kpis = app.slice(app.indexOf("function salesChartKpisMarkup("), app.indexOf("function salesChartPendingMarkup("));
@@ -203,7 +207,8 @@ assert.match(kpis, /"أدنى مبيع فعلي"/);
 assert.match(kpis, /stats\.minPositive/);
 assert.match(kpis, /"لا توجد مبيعات"/);
 assert.doesNotMatch(kpis, /"أدنى يوم"|stats\.min\./, "المؤشر لم يعد يقرأ أدنى قيمة مطلقة");
-const dm = app.slice(app.indexOf("function dailyMovementSection()"), app.indexOf("function reportsPage()"));
+const dm = app.slice(app.indexOf("function dailyMovementTotals("), app.indexOf("function dailyMovementFmt("))
+  + app.slice(app.indexOf("function dailyMovementDetailsSection("), app.indexOf("// ── السيولة الحالية"));
 assert.doesNotMatch(dm, /salesChart|ozkDailySalesChart/, "ملخص الحركة اليومية لا يُعدَّل");
 
 // 8) الأصل الجديد محمّل بمعامل النسخة ومُدرج في كاش Service Worker
