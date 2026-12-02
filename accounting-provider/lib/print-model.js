@@ -18,6 +18,10 @@ function printError(msg) {
 }
 
 const round3 = (x) => Math.round(x * 1000) / 1000;
+// قرار المالك (2026-12-02): إجماليات الفاتورة تُعرض بمنزلتين كما يطبعها الأمين (9,120.01 لا 9,120.006).
+// عرض فقط: القيمة المحاسبية في الفاتورة الموحّدة وفي الإداري لا تتغيّر، وأسعار الأسطر وإجمالياتها
+// تبقى كما هي (أرشيف الأمين يطبع 12.083 و144.996).
+const round2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 
 // canonical: ناتج toCanonical. opts: { itemName(itemId) → string, partyName?, balance? {found, value} }
 function toPrintModel(canonical, { itemName, partyName = null, balance = null } = {}) {
@@ -37,17 +41,17 @@ function toPrintModel(canonical, { itemName, partyName = null, balance = null } 
     number: canonical.number,
     date: canonical.date,
     customer: String(partyName ?? canonical.partyName ?? "").trim(),
-    total: canonical.total,
-    discount: canonical.discount,
-    firstPay: canonical.paid,
-    extra: canonical.extra,
+    total: round2(canonical.total),
+    discount: round2(canonical.discount),
+    firstPay: round2(canonical.paid),
+    extra: round2(canonical.extra),
     currencyIso: String(canonical.currency || "").trim().toUpperCase(),
     items,
   };
   // نفس سلوك المراقب: رصيد غير موجود ⇒ «غير متاح» بدل رقم.
   const found = !!(balance && balance.found === true && Number.isFinite(balance.value));
   model.customerBalanceFound = found;
-  model.customerBalance = found ? balance.value : null;
+  model.customerBalance = found ? round2(balance.value) : null;
   return model;
 }
 

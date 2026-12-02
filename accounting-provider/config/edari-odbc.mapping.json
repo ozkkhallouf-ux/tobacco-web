@@ -85,6 +85,8 @@
     "paidField": null,
     "extraField": null,
     "retailSypRate": null,
+    "displayCarton": true,
     "evidence": null
-  }
+  },
+  "printDecisions": "Owner 2026-12-02 05:43Z: keep the original entry unit when known, else whole cartons as cartons (per-item factor) and the rest in unit 1; invoice totals displayed with 2 decimals without changing the accounting value; wholesale price only (retail box untouched)."
 }

@@ -15,7 +15,11 @@
 
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][string]$SandboxDataPath,
+  # Embedded mode on a sandbox copy folder ...
+  [string]$SandboxDataPath,
+  # ... or a SEPARATE test NexusDB server (never the live one on 16000) serving a sandbox alias.
+  [int]$SandboxServerPort,
+  [string]$SandboxAlias,
   [string]$PlanFile,
   # Read mode: print the current price cards of these item numbers and exit (SELECT only).
   [string[]]$ReadNums,
@@ -32,13 +36,23 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 # ---- target guard: sandbox copies only ---------------------------------------------------------
-$full = [IO.Path]::GetFullPath($SandboxDataPath).TrimEnd('\')
-if ($full -notmatch '^C:\\OZK-MIG\\' -or $full -notmatch '\\sandbox') { throw "edari write: target must be a sandbox copy under C:\OZK-MIG (got $full)" }
-if ($full -match '(?i)\\Edari429(\\|$)|\\idari') { throw "edari write: live Edari folders are refused" }
-if (-not (Test-Path -LiteralPath (Join-Path $full 'File13n.nx1'))) { throw "edari write: File13n.nx1 not found in $full" }
+if ($SandboxServerPort) {
+  if ($SandboxDataPath) { throw "edari write: use either -SandboxDataPath or -SandboxServerPort, not both" }
+  if ($SandboxServerPort -eq 16000 -or $SandboxServerPort -lt 1024 -or $SandboxServerPort -gt 65535) { throw "edari write: port $SandboxServerPort refused (16000 is the live Edari server)" }
+  if ($SandboxAlias -notmatch '^ozk_sandbox_[a-z0-9_]{1,40}$') { throw "edari write: alias must match ozk_sandbox_* (got '$SandboxAlias')" }
+  $full = "tcp://127.0.0.1:$SandboxServerPort/$SandboxAlias"
+  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=$SandboxServerPort;Database=$SandboxAlias"
+} else {
+  if (-not $SandboxDataPath) { throw "edari write: -SandboxDataPath or -SandboxServerPort required" }
+  $full = [IO.Path]::GetFullPath($SandboxDataPath).TrimEnd('\')
+  if ($full -notmatch '^C:\\OZK-MIG\\' -or $full -notmatch '\\sandbox') { throw "edari write: target must be a sandbox copy under C:\OZK-MIG (got $full)" }
+  if ($full -match '(?i)\\Edari429(\\|$)|\\idari') { throw "edari write: live Edari folders are refused" }
+  if (-not (Test-Path -LiteralPath (Join-Path $full 'File13n.nx1'))) { throw "edari write: File13n.nx1 not found in $full" }
+  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Database=$full"
+}
 
 function Open-Sandbox {
-  $c = New-Object System.Data.Odbc.OdbcConnection("DRIVER={Devart ODBC Driver for NexusDB};Database=$full")
+  $c = New-Object System.Data.Odbc.OdbcConnection($connString)
   $c.ConnectionTimeout = 15
   $c.Open()
   return $c

@@ -91,6 +91,14 @@ function buildCanonicalInvoices(snap, ref, mapping) {
         if (l.bonus) throw new Error(`line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
         const qtyEntry = p.qtyIn === "base" ? l.qty / factor : l.qty;
         const priceEntry = p.qtyIn === "base" ? l.price * factor : l.price;
+        // قرار المالك (2026-12-02): وحدة الإدخال الأصلية إن عُرفت؛ والإداري يحفظ كل أسطر البيع بالوحدة الأولى
+        // (OUnt=0 في 65,575 سطراً، phase N)، فتُعرض بالكرتونة حين تكون الكمية عدداً صحيحاً من الكراتين
+        // حسب عامل المادة نفسها، وإلا بالوحدة الأولى. إجمالي السطر لا يتغيّر (كمية/عامل × سعر×عامل).
+        const cartonF = num(item.UFactor2);
+        const cartons = qtyEntry / cartonF;
+        if (p.displayCarton === true && which === "unit1" && cartonF > 1 && str(item.Unt2) && qtyEntry > 0 && Math.abs(cartons - Math.round(cartons)) < 1e-9) {
+          return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(r6(priceEntry * cartonF)), storeId: l.store_id, unitCost: l.unit_cost };
+        }
         return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost };
       });
       const canonical = toCanonical("edari", {

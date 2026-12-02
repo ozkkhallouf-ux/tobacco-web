@@ -213,3 +213,21 @@ test("print model: line unit price and line total are carried for the archive la
   assert.deepEqual(m.items, [{ name: "ماستر سليم أزرق", unit: "كرتونة", qty: 2, unitPrice: 310, lineTotal: 620 }]);
   assert.ok(buildInvoiceHtml(m, { linePrices: true }).includes("620"));
 });
+
+test("print source: whole cartons display as cartons with the carton price; partial quantities stay in unit1; line total unchanged", () => {
+  const DC = { ...PMAP, print: { ...PRINT, qtyIn: "base", displayCarton: true } };
+  const whole = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ OUnt: 0, Quant: 250, Price: 8.06 })], invoice_heads_changed: [head({ Total: 2015 })] }, REF, DC).printable[0].canonical;
+  assert.deepEqual(whole.lines.map((l) => [l.unit, l.qty, l.price]), [["كرتونة", 5, 403]]);
+  const part = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ OUnt: 0, Quant: 30, Price: 6.2 })], invoice_heads_changed: [head({ Total: 186 })] }, REF, DC).printable[0].canonical;
+  assert.deepEqual(part.lines.map((l) => [l.unit, l.qty, l.price]), [["كروز", 30, 6.2]]);
+  const off = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ OUnt: 0, Quant: 250, Price: 8.06 })] }, REF, { ...PMAP, print: { ...PRINT, qtyIn: "base" } }).printable[0].canonical;
+  assert.equal(off.lines[0].unit, "كروز");
+});
+
+test("print model: invoice totals display with two decimals; the canonical (accounting) value is untouched", () => {
+  const c = buildCanonicalInvoices({ ...SNAP, invoice_heads_changed: [head({ Total: 9120.006 })] }, REF, PMAP).printable[0].canonical;
+  assert.equal(c.total, 9120.006);
+  const m = toPrintModel(c, { itemName, balance: { found: true, value: 60668.1584 } });
+  assert.equal(m.total, 9120.01);
+  assert.equal(m.customerBalance, 60668.16);
+});
