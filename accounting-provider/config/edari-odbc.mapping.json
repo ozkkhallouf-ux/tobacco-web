@@ -73,9 +73,16 @@
   },
   "journalAdjustmentsEvidence": "Read-only reconciliation on OZK2026 2026-12-02: Edari invoice heads carry no Ameen discount or rounding (DisCnt = Discnt2 = 0, Total = gross); discounts were corrected by manual journal vouchers on account 34 (discount granted), rounding belongs to account 333 (invoice extras). Daily profit counts only manual voucher lines (BillKind 0) on these accounts; invoice-generated lines are the head discount already counted. Owner approved the method 2026-12-02 on condition it matches the official reports without double counting.",
   "dailyMovement": {
-    "cashboxCodes": null,
-    "note": "Edari cash box codes shown in the daily movement report, in display order. Null until the owner decides how Ameen boxes map to Edari boxes (e.g. 132+133 -> 136 merged); the builder refuses while null."
+    "cashboxGroups": [
+      { "key": "usd", "label": "صناديق الدولار", "codes": ["132", "136"] },
+      { "key": "syp", "label": "صناديق السوري", "codes": ["135", "134"] },
+      { "key": "shamcash", "label": "صناديق الشام كاش", "codes": ["137", "138"] }
+    ],
+    "liquidityExcludedCodes": ["4113"],
+    "ignoredCashCodes": ["131", "1331"],
+    "evidence": "Owner decision 2026-12-02 20:31Z: show every real cash box including Omar's two, split into USD, SYP and Sham Cash; cash-difference accounts stay out of total liquidity. Codes from the read-only cut-off table (cash-boxes-ameen-edari-2026-12-02.md): 132 Omar $, 136 centre sales $, 135 Omar SYP, 134 centre sales SYP, 137 Sham Cash $, 138 Sham Cash SYP; 4113 cash differences. 131 and 1331 hold zero with no movement; the builder refuses if either ever moves."
   },
+
   "priceLevels": {
     "wholesale": 1,
     "retail": 2

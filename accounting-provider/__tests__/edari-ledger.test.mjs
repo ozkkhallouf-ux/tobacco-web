@@ -126,9 +126,11 @@ test("cash movement: opening, in/out, transfers split, totals per currency, paym
   );
   assert.equal(usd.rateToUsd, 1);
   const syp = m.cashboxes.find((b) => b.code === "702");
-  assert.equal(syp.transferIn, 700000);
+  // مكافئ الدولار، لا Am الخام: 700000 ل.س × 0.0000714286.
+  assert.equal(syp.transferIn, 50.00002);
   assert.equal(syp.currency, "SYP");
-  assert.deepEqual(m.cashTotals.SYP, { opening: 0, incoming: 700000, outgoing: 0, closing: 700000 });
+  assert.equal(syp.amountCurrency, "USD");
+  assert.deepEqual(m.cashTotals.SYP, { opening: 0, incoming: 50.00002, outgoing: 0, closing: 50.00002 });
   assert.deepEqual(m.payments.map((p) => p.docId), ["11:3"]);
   assert.deepEqual(m.paymentSummary, { count: 1, totalUsd: 100, byCurrency: { 1: { count: 1, amount: 100 } } });
   assert.deepEqual(m.usdPayments, [{ customer: "زبون أ", paid: 100 }]);

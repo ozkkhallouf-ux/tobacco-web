@@ -298,7 +298,10 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
   }
 
   // ---- الصناديق والملخص اليومي (شكل تقرير الحركة اليومية في الأمين) ----
-  // المبالغ بعملة الصندوق (Am). المناقلة = قيد مقابله صندوق آخر.
+  // المبالغ بمكافئ الدولار (Am × Equal): الإداري يسجّل أغلب حركات الصناديق السورية بالدولار ويخلط العملات
+  // داخل الصندوق الواحد (مطابقة 2026-12-02)، فجمع Am الخام يخلط عملتين. بمكافئ الدولار طابقت الأرصدة
+  // ميزان المراجعة الرسمي. currency = عملة بطاقة الحساب، وamountCurrency = عملة المبالغ (USD دائماً).
+  // المناقلة = قيد مقابله صندوق آخر.
   async function getCashMovement(date) {
     const day = isoDate(date, "date");
     const { acc, entries } = await allEntries();
@@ -309,16 +312,15 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     const cashboxes = boxes.map((b) => {
       const id = b.account_id;
       const mine = posted.filter((e) => e.accountId === id);
-      const signed = (e) => (e.debit ? e.amount : -e.amount);
+      const signed = (e) => (e.debit ? e.amountUsd : -e.amountUsd);
       const opening = round(mine.filter((e) => e.date < day).reduce((s, e) => s + signed(e), 0));
       const today = mine.filter((e) => e.date === day).sort(byDateThenId);
-      const sum = (f) => round(today.filter(f).reduce((s, e) => s + e.amount, 0));
+      const sum = (f) => round(today.filter(f).reduce((s, e) => s + e.amountUsd, 0));
       const transfer = (e) => e.contraId != null && e.contraId !== id && isCash(e.contraId);
       const incoming = sum((e) => e.debit), outgoing = sum((e) => !e.debit);
-      const rated = today.find((e) => e.amount !== 0);
       return {
-        accountId: id, code: str(b.code), name: str(b.name), currency: str(b.currency) || null,
-        rateToUsd: rated ? round(rated.amountUsd / rated.amount, 10) : null,
+        accountId: id, code: str(b.code), name: str(b.name), currency: str(b.currency) || null, amountCurrency: "USD",
+        rateToUsd: 1,
         opening, incoming, outgoing, closing: round(opening + incoming - outgoing),
         externalIncoming: sum((e) => e.debit && !transfer(e)), externalOutgoing: sum((e) => !e.debit && !transfer(e)),
         transferIn: sum((e) => e.debit && transfer(e)), transferOut: sum((e) => !e.debit && transfer(e)),
