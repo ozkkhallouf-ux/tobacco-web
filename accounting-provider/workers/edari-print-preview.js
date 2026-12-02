@@ -3,10 +3,14 @@
 //
 //   node accounting-provider/workers/edari-print-preview.js --ref <full snapshot dir> --snap <snapshot dir>
 //        --out <folder> [--mapping <json>] [--cutover <ISO>] [--latest N] [--state <print-log.json>]
+//        [--baseline <edari sync-state.json>]
 //
 // لكل فاتورة بيع في --snap:
 //   * قرار الإصدار كما سيتخذه العامل الحقيقي: emissionDecision (المزوّد النشط = الإداري افتراضاً،
 //     cutoverAt) ثم printDecision مقابل سجل الطباعة (new | changed | duplicate).
+//   * --baseline: الطباعة التلقائية للفاتورة الجديدة فقط. فاتورة موجودة في خط الأساس ثم عُدّلت يُعاد إنشاء
+//     أسطرها في الإداري (DtCreated جديد، phase N: الفاتورة 1960 القديمة ظهرت «أحدث» فاتورة)، فلا يُعتمد
+//     على وقت الإنشاء وحده: المعدّل يذهب لإعادة الطباعة اليدوية، لا للطابعة تلقائياً.
 //   * --latest N: يرسم آخر N فاتورة بيع مهما كان القرار، للمقارنة البصرية مع ورقة الإداري.
 // الناتج: a4/<docId>.html (قالب invoice-html.js الحالي)، receipt/<docId>.json (حقول إيصال 80mm
 // لـSave-OzkReceiptPreview)، decisions.json. لا شيء يُرسل للطابعة: هذا الملف لا يستدعي أي أداة طباعة.
@@ -50,6 +54,8 @@ function main(argv) {
   const cutoverAt = arg("cutover");
   const latest = Number(arg("latest", 0));
   const logFile = arg("state");
+  const baselineFile = arg("baseline");
+  const baseline = baselineFile ? new Set(Object.keys(JSON.parse(fs.readFileSync(baselineFile, "utf8")).fingerprints || {})) : null;
   const seen = new Map(logFile && fs.existsSync(logFile) ? Object.entries(JSON.parse(fs.readFileSync(logFile, "utf8"))) : []);
 
   const { printable, refused } = buildCanonicalInvoices(snap, ref, mapping);
@@ -64,8 +70,9 @@ function main(argv) {
     const c = item.canonical;
     const emission = emissionDecision(c, { activeProvider: "edari", cutoverAt });
     const pd = printDecision(seen, c);
-    const wouldPrint = emission === "emit" && pd.decision !== "duplicate";
-    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, emission, print: pd.decision, wouldPrint, issues: consistencyIssues(c) };
+    const existed = baseline ? baseline.has(c.docId) : null;
+    const wouldPrint = emission === "emit" && pd.decision !== "duplicate" && existed !== true;
+    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, currency: c.currency, emission, print: pd.decision, existedAtBaseline: existed, wouldPrint, issues: consistencyIssues(c) };
     if (wouldPrint) seen.set(c.key, pd.fingerprint);
     if (wouldPrint || sample.has(c.key)) {
       const bal = balanceFor(item);
@@ -80,6 +87,7 @@ function main(argv) {
   const summary = {
     sales: printable.length, refused: refused.length,
     wouldPrint: decisions.filter((d) => d.wouldPrint).length,
+    suppressedExisting: decisions.filter((d) => d.existedAtBaseline === true && d.emission === "emit").length,
     byEmission: decisions.reduce((m, d) => ((m[d.emission] = (m[d.emission] || 0) + 1), m), {}),
     rendered: decisions.filter((d) => d.rendered).length,
   };

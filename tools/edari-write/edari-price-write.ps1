@@ -19,6 +19,8 @@ param(
   [string]$PlanFile,
   # Read mode: print the current price cards of these item numbers and exit (SELECT only).
   [string[]]$ReadNums,
+  # Same as -ReadNums, from a JSON array file (item numbers like 0004 keep their leading zeros).
+  [string]$ReadNumsFile,
   [switch]$Apply,
   [int]$MaxBatch = 200,
   [string]$ReportPath
@@ -40,6 +42,7 @@ function Open-Sandbox {
   return $c
 }
 
+if ($ReadNumsFile) { $parsedNums = Get-Content -LiteralPath $ReadNumsFile -Raw -Encoding UTF8 | ConvertFrom-Json; $ReadNums = @($parsedNums | ForEach-Object { [string]$_ }) }
 if ($ReadNums) {
   $conn = Open-Sandbox
   try {
@@ -47,7 +50,8 @@ if ($ReadNums) {
     foreach ($n in $ReadNums) {
       if ($n -notmatch '^[0-9A-Za-z_-]{1,20}$') { throw "edari read: bad item number '$n'" }
       $cmd = $conn.CreateCommand()
-      $cmd.CommandText = 'SELECT * FROM File13n WHERE Num = ?'
+      # Explicit numeric columns: SELECT * fails on the Arabic unit names ("Source string data is too wide ... [Field: Unt1]").
+      $cmd.CommandText = 'SELECT Seq, Num, UFactor2, DefUnit, SellCurr, SellPr1, SellPr2, SellPr3, SellPr4, SellPr5 FROM File13n WHERE Num = ?'
       [void]$cmd.Parameters.AddWithValue('?', $n)
       $r = $cmd.ExecuteReader()
       try {
@@ -67,7 +71,10 @@ if ($ReadNums) {
 if (-not $PlanFile) { throw "edari write: -PlanFile or -ReadNums required" }
 
 # ---- plan validation ---------------------------------------------------------------------------
-$plan = @(Get-Content -LiteralPath $PlanFile -Raw -Encoding UTF8 | ConvertFrom-Json)
+# Windows PowerShell 5.1 emits a JSON array as ONE pipeline object; @() around the pipeline would wrap it
+# into a 1-element array (phase N: every plan was refused as "bad item number '0004 0005 0002'"). Assign, then unroll.
+$parsed = Get-Content -LiteralPath $PlanFile -Raw -Encoding UTF8 | ConvertFrom-Json
+$plan = @($parsed)
 if ($plan.Count -eq 0) { throw "edari write: empty plan" }
 if ($plan.Count -gt $MaxBatch) { throw "edari write: batch of $($plan.Count) exceeds $MaxBatch (refused as a whole)" }
 $seen = @{}

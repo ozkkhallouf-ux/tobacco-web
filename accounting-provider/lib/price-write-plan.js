@@ -81,12 +81,16 @@ function planPriceBatch(rows, mapResult) {
 
 const same = (a, b) => Math.abs(num(a) - num(b)) <= TOLERANCE;
 
+// unit2 = null في القراءة يعني أن الهدف لا يحفظ سعر كرتونة لهذه البطاقة (مادة الإداري بلا وحدة ثانية):
+// المقارنة حينها بسعر الوحدة الأولى وحده، وإلا لكُتبت البطاقة في كل دورة.
+const sameUnits = (c, e) => same(c.unit1, e.unit1) && (c.unit2 === null || same(c.unit2, e.unit2));
+
 // current: [{itemId, level, unit1, unit2}] كما قُرئت من الهدف. يرجع ما يحتاج كتابة فقط.
 function diffAgainstCurrent(entries, current) {
   const cur = new Map((current || []).map((c) => [keyOf(c), c]));
   return entries.filter((e) => {
     const c = cur.get(keyOf(e));
-    return !c || !same(c.unit1, e.unit1) || !same(c.unit2, e.unit2);
+    return !c || !sameUnits(c, e);
   });
 }
 
@@ -97,7 +101,7 @@ function verifyReadBack(written, readBack) {
   for (const e of written) {
     const c = rb.get(keyOf(e));
     if (!c) mismatches.push({ ...e, reason: "MISSING_AFTER_WRITE" });
-    else if (!same(c.unit1, e.unit1) || !same(c.unit2, e.unit2)) mismatches.push({ ...e, actual: { unit1: c.unit1, unit2: c.unit2 }, reason: "VALUE_MISMATCH" });
+    else if (!sameUnits(c, e)) mismatches.push({ ...e, actual: { unit1: c.unit1, unit2: c.unit2 }, reason: "VALUE_MISMATCH" });
   }
   return { ok: mismatches.length === 0, mismatches };
 }

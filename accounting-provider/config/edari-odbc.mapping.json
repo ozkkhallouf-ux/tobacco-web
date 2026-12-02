@@ -84,6 +84,7 @@
     "amountsIn": null,
     "paidField": null,
     "extraField": null,
+    "retailSypRate": null,
     "evidence": null
   }
 }

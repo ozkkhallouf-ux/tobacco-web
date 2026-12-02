@@ -11,7 +11,8 @@
 const { toCanonical } = require("../../lib/canonical-invoice");
 const { invoices } = require("./normalize");
 
-const REQUIRED = Object.freeze(["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField"]);
+// retailSypRate: { pattern, min, max } أو false صراحةً — لا قيمة ضمنية لعملة إيصال المفرق.
+const REQUIRED = Object.freeze(["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]);
 
 function unmapped(missing) {
   const e = new Error(`edari print: unmapped ${missing.join(", ")} (confirm on OZK2026 before printing)`);
@@ -27,6 +28,10 @@ function assertPrintMapping(mapping) {
   if (!["entry", "base"].includes(p.qtyIn)) throw unmapped(["qtyIn (entry|base)"]);
   if (!["invoice", "base"].includes(p.amountsIn)) throw unmapped(["amountsIn (invoice|base)"]);
   if (!["Seq", "Num"].includes(p.partyKey)) throw unmapped(["partyKey (Seq|Num)"]);
+  if (p.retailSypRate !== false) {
+    const r = p.retailSypRate;
+    if (!r || typeof r.pattern !== "string" || !(r.min > 0) || !(r.max > r.min)) throw unmapped(["retailSypRate ({pattern,min,max}|false)"]);
+  }
   return p;
 }
 
@@ -54,10 +59,21 @@ function buildCanonicalInvoices(snap, ref, mapping) {
     if (book.kind !== "sale" && book.kind !== "sale_return") continue;
     try {
       const rh = rawHeads.get(h.doc_id) || {};
-      const currency = p.currencyByCurr[str(rh.curr)];
+      let currency = p.currencyByCurr[str(rh.curr)];
       if (!currency) throw new Error(`currency code ${str(rh.curr)} unmapped`);
-      const rate = num(rh.Equa) || 1;
-      const conv = (x) => (p.amountsIn === "base" ? r6(x / rate) : x);
+      let rate = num(rh.Equa) || 1;
+      let conv = (x) => (p.amountsIn === "base" ? r6(x / rate) : x);
+      // فواتير المفرق في الإداري محفوظة بالدولار (curr=0, Equa=1)، وسعر الليرة الفعلي مكتوب في البيان
+      // وحده («ل.س. سعر 16000»، 6,716 فاتورة، phase N). الإيصال يُطبع بالليرة كما اليوم، فتُحوَّل
+      // المبالغ بالسعر المكتوب. بيان مفرق بلا سعر صالح ⇒ رفض الطباعة بدل طباعة دولار للزبون.
+      if (p.retailSypRate && book.channel === "retail") {
+        const m = new RegExp(p.retailSypRate.pattern).exec(str(rh.remarks));
+        const syp = m ? Number(String(m[1]).replace(/,/g, "")) : NaN;
+        if (!(syp >= p.retailSypRate.min && syp <= p.retailSypRate.max)) throw new Error(`retail invoice without a valid SYP rate in remarks`);
+        currency = "SYP";
+        rate = syp;
+        conv = (x) => r6(x * syp);
+      }
       const party = accounts.get(str(rh.Two));
       if (!party) throw new Error(`party account ${str(rh.Two)} not found`);
       const docLines = (linesByDoc.get(h.doc_id) || []).sort((a, b) => a.line_no - b.line_no);

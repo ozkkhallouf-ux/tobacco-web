@@ -98,7 +98,7 @@ test("runner + Edari target: idle by default, dry run, write, re-read verify, se
 });
 
 // ---- printing --------------------------------------------------------------------------------
-const PRINT = { unitByOUnt: { 0: "unit1", 1: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 1: "USD" }, amountsIn: "invoice", paidField: "none", extraField: "none" };
+const PRINT = { unitByOUnt: { 0: "unit1", 1: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 1: "USD" }, amountsIn: "invoice", paidField: "none", extraField: "none", retailSypRate: false };
 const PMAP = { books: mappingFile.books, print: PRINT };
 const REF = {
   items_raw: [
@@ -168,4 +168,29 @@ test("print: historical, pre-cutover, zone-less and duplicate invoices are never
   // the Edari empty-date sentinel never counts as a creation time
   const sentinel = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ DtCreated: "1899-12-30T00:00:00+02:00" })] }, REF, PMAP).printable[0].canonical;
   assert.equal(emissionDecision(sentinel, ctx), "suppress_unknown_created_at");
+});
+
+test("print source: retail invoices print in SYP at the rate written in the remarks; no valid rate = refused", () => {
+  const SYP = { ...PMAP, print: { ...PRINT, retailSypRate: { pattern: "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)", min: 5000, max: 50000 } } };
+  const retail = { invoice_heads_changed: [head({ Book: 0, Total: 15.6, remarks: "ل.س. سعر 16000" })], invoice_lines_changed: [line({ Book: 0, Quant: 2, Price: 7.8, OUnt: 0 })] };
+  const c = buildCanonicalInvoices(retail, REF, SYP).printable[0].canonical;
+  assert.equal(c.channel, "retail");
+  assert.equal(c.currency, "SYP");
+  assert.equal(c.total, 249600);
+  assert.deepEqual(c.lines.map((l) => [l.unit, l.qty, l.price]), [["كروز", 2, 124800]]);
+  const noRate = { ...retail, invoice_heads_changed: [head({ Book: 0, Total: 15.6, remarks: "" })] };
+  assert.match(buildCanonicalInvoices(noRate, REF, SYP).refused[0].reason, /SYP rate/);
+  // wholesale stays in USD
+  assert.equal(buildCanonicalInvoices(SNAP, REF, SYP).printable[0].canonical.currency, "USD");
+  assert.throws(() => assertPrintMapping({ print: { ...PRINT, retailSypRate: null } }), (e) => e.code === "PRINT_UNMAPPED");
+});
+
+test("price target: a card without a carton unit (UFactor2 = 0) gets the unit1 price and is idempotent", async () => {
+  const io = fakeIo([{ ...CARD, Num: "0001", UFactor2: 0, SellPr1: 7.06 }]);
+  const t = createEdariPriceTarget({ io, mapping: MAP });
+  assert.deepEqual(await t.readPrices(["0001"]), [{ itemId: "0001", level: "wholesale", unit1: 7.06, unit2: null }]);
+  await t.writePrices([{ itemId: "0001", level: "wholesale", unit1: 7.8, unit2: 390 }]);
+  assert.equal(io.db.get("0001").SellPr1, 7.8);
+  const { diffAgainstCurrent } = require("../lib/price-write-plan.js");
+  assert.deepEqual(diffAgainstCurrent([{ itemId: "0001", level: "wholesale", unit1: 7.8, unit2: 390 }], await t.readPrices(["0001"])), []);
 });

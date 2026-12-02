@@ -67,7 +67,7 @@ test("committed mapping: every book has evidence; wholesale = SellPr1 from the i
   assert.deepEqual(mappingFile.priceLevels, { wholesale: 1, retail: null });
   assert.match(mappingFile.priceLevelsEvidence, /0005/);
   assert.equal(mappingFile.itemIdentity.edariId, "File13n.Num");
-  for (const k of ["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField"]) assert.equal(mappingFile.print[k], null, k);
+  for (const k of ["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]) assert.equal(mappingFile.print[k], null, k);
   assert.deepEqual(Object.keys(mappingFile.stores), ["1", "2", "3", "4"]);
 });
 

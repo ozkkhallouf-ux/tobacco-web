@@ -5,8 +5,10 @@
 //   * «أسعار المبيع» خمس خانات بالترتيب: الجملة، نصف الجملة، المفرق، المستهلك، خاص = SellPr1..5.
 //   * السعر للوحدة الأولى (كروز)، والكرتونة = الوحدة الثانية بعامل تحويل (UFactor2 = 50)،
 //     والوحدة الافتراضية «الوحدة 1»، وعملة المبيع «دولار».
-// فالمستوى يُكتب سعراً واحداً للوحدة الأولى بالدولار؛ سعر الكرتونة في الموقع يجب أن يساوي
-// سعر الوحدة × عامل الإداري، وإلا يُرفض الصنف (عامل مختلف بين الموقع والإداري = لا كتابة).
+// فالمستوى يُكتب سعراً واحداً للوحدة الأولى بالدولار (sale_price في الموقع). إن كان للبطاقة كرتونة
+// (UFactor2 > 0) فسعر الكرتونة في الموقع يجب أن يساوي سعر الوحدة × عامل الإداري، وإلا يُرفض الصنف.
+// بطاقة بلا كرتونة (UFactor2 = 0، 358 من 447 مادة، phase N) يُكتب لها سعر الوحدة الأولى وحده، ولا
+// يُقارن سعر كرتونة غير موجود في الإداري (unit2 = null في القراءة).
 //
 // الهوية: edariId = رقم المادة في الإداري (File13n.Num) — لا الاسم ولا Seq الداخلي.
 // io يُحقن: { readCards(nums) → [{Num, UFactor2, SellCurr, SellPr1..5}], writeCards(plan) → report }.
@@ -68,9 +70,9 @@ function createEdariPriceTarget({ io, mapping }) {
       if (!c) refuse("ITEM_NOT_FOUND", "no card with this item number");
       if (currency !== null && String(c.SellCurr).trim() !== String(currency)) refuse("CURRENCY_MISMATCH", `sale currency ${c.SellCurr}, expected ${currency}`);
       const factor = num(c.UFactor2);
-      if (!(factor > 0)) refuse("FACTOR_MISSING", "unit2 factor missing on the card");
+      if (factor < 0) refuse("FACTOR_INVALID", "negative unit2 factor on the card");
       if (!(e.unit1 > 0)) refuse("BAD_PRICE", "unit1 price must be > 0");
-      if (e.unit2 != null && Math.abs(e.unit1 * factor - e.unit2) > FACTOR_TOLERANCE) {
+      if (factor > 0 && e.unit2 != null && Math.abs(e.unit1 * factor - e.unit2) > FACTOR_TOLERANCE) {
         refuse("FACTOR_MISMATCH", `site carton ${e.unit2} != unit ${e.unit1} × Edari factor ${factor}`);
       }
       const n = levels[e.level];
@@ -89,4 +91,16 @@ function createEdariPriceTarget({ io, mapping }) {
   return { id: "edari", readPrices, writePrices };
 }
 
-module.exports = { FACTOR_TOLERANCE, createEdariPriceTarget };
+// فحص مسبق لسطر واحد (نفس قواعد writePrices) كي يُستبعد الصنف المرفوض من الدفعة قبلها بسبب واضح،
+// بدل أن يُسقط صنفٌ واحد الدفعة كلها داخل المعاملة.
+function screenEntry(card, entry, { currency = null } = {}) {
+  if (!card) return "ITEM_NOT_FOUND";
+  if (currency !== null && String(card.SellCurr).trim() !== String(currency)) return "CURRENCY_MISMATCH";
+  const factor = num(card.UFactor2);
+  if (factor < 0) return "FACTOR_INVALID";
+  if (!(entry.unit1 > 0)) return "BAD_PRICE";
+  if (factor > 0 && entry.unit2 != null && Math.abs(entry.unit1 * factor - entry.unit2) > FACTOR_TOLERANCE) return "FACTOR_MISMATCH";
+  return null;
+}
+
+module.exports = { FACTOR_TOLERANCE, createEdariPriceTarget, screenEntry };
