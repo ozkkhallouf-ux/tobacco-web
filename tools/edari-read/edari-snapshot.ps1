@@ -17,7 +17,8 @@ param(
   # fingerprint : every 5-10 min; all headers + per-bill fingerprint, to detect deletions
   #               (153 s with the old loop, dominated by File15n - re-measure with the compiled reader)
   # balances    : accounts, items and stock per warehouse
-  [ValidateSet('full', 'incremental', 'fingerprint', 'balances')][string]$Profile = 'full',
+  # ledger      : accounts + journal entries (File12n) for parties, receipts, cash movement and expenses
+  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger')][string]$Profile = 'full',
   [string[]]$Query,
   # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
   # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
@@ -30,10 +31,11 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'edari-read-lib.ps1')
 
 $profiles = @{
-  full        = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed')
+  full        = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed', 'ledger_raw')
   incremental = @('lines_watermark', 'invoice_heads_changed', 'invoice_lines_changed')
   fingerprint = @('lines_watermark', 'invoice_heads_raw', 'invoice_fingerprint')
   balances    = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
+  ledger      = @('accounts_raw', 'ledger_raw')
 }
 if (-not $Query) { $Query = $profiles[$Profile] }
 if ($Profile -eq 'incremental' -and $Since -le [datetime]'1900-01-02') { throw "incremental needs -Since (the previous watermark)" }

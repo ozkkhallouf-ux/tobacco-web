@@ -17,7 +17,15 @@ const QUERY_COLUMNS = Object.freeze({
   balances: ["account_id", "code", "name", "balance", "currency"],
   invoices_changed: ["doc_id", "number", "book_code", "date", "party_id", "party_name", "store_id", "currency", "rate", "total", "discount", "extra", "paid", "posted", "created_at", "updated_at", "cursor"],
   invoice_lines: ["doc_id", "line_no", "item_id", "unit", "unit_factor", "qty", "price", "discount", "extra", "store_id", "unit_cost"],
+  parties: ["account_id", "code", "name", "kind", "currency"],
+  accounts: ["account_id", "code", "name", "master", "currency"],
+  ledger: ["entry_id", "voucher_no", "date", "account_id", "contra_id", "debit", "amount", "rate", "amount_usd", "currency", "bill_kind", "posted", "cursor"],
 });
+
+// الحسابات الأب في دليل الإداري (File11n.Master). قابلة للتجاوز من mapping.accountMasters.
+const DEFAULT_MASTERS = Object.freeze({ customers: ["82", "83"], cash: ["7"], expenses: ["44"] });
+const round = (x, d = 6) => Math.round(x * 10 ** d) / 10 ** d;
+const bool = (v) => v === true || v === 1 || String(v).toLowerCase() === "true";
 
 class EdariAdapterError extends Error {
   constructor(code, message) {
@@ -70,7 +78,14 @@ function validateMapping(mapping) {
     const v = levels[k];
     if (v !== null && v !== undefined && !(Number.isInteger(v) && v >= 1 && v <= 5)) throw new EdariAdapterError("BAD_MAPPING", `priceLevels.${k} must be 1..5 or null`);
   }
-  return { books, priceLevels: { wholesale: levels.wholesale ?? null, retail: levels.retail ?? null } };
+  const am = m.accountMasters || {};
+  const accountMasters = {};
+  for (const k of ["customers", "cash", "expenses"]) {
+    if (am[k] == null) continue;
+    if (!Array.isArray(am[k]) || !am[k].length) throw new EdariAdapterError("BAD_MAPPING", `accountMasters.${k} must be a non-empty array`);
+    accountMasters[k] = am[k];
+  }
+  return { books, priceLevels: { wholesale: levels.wholesale ?? null, retail: levels.retail ?? null }, accountMasters };
 }
 
 function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
@@ -180,8 +195,189 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     return hit;
   }
 
+  // ---- الذمم: الأطراف ودفتر الأستاذ والمقبوضات ----
+  const masters = {
+    customers: (map.accountMasters?.customers || DEFAULT_MASTERS.customers).map(String),
+    cash: (map.accountMasters?.cash || DEFAULT_MASTERS.cash).map(String),
+    expenses: (map.accountMasters?.expenses || DEFAULT_MASTERS.expenses).map(String),
+  };
+  async function accountIndex() {
+    const byId = new Map();
+    for (const a of await q("accounts")) byId.set(str(a.account_id), { ...a, account_id: str(a.account_id), master: str(a.master) });
+    return byId;
+  }
+  const entryDate = (e) => (e.date == null || str(e.date) === "" ? null : isoDate(e.date, `ledger ${str(e.entry_id)} date`));
+  function toEntry(e, acc) {
+    const a = acc.get(str(e.account_id));
+    const id = str(e.entry_id);
+    return {
+      entryId: id, voucherNo: str(e.voucher_no), date: entryDate(e),
+      accountId: str(e.account_id), accountName: a ? str(a.name) : null,
+      contraId: str(e.contra_id) || null, debit: bool(e.debit),
+      amount: num(e.amount, `ledger ${id} amount`), rate: optNum(e.rate, `ledger ${id} rate`) ?? 1,
+      amountUsd: num(e.amount_usd, `ledger ${id} amount_usd`), currency: str(e.currency) || null,
+      billKind: optNum(e.bill_kind, `ledger ${id} bill_kind`) ?? 0, billSeq: str(e.bill_seq) || null, billNo: str(e.bill_no) || null,
+      remarks: str(e.remarks) || null, posted: bool(e.posted),
+      createdAt: str(e.created_at) || null, updatedAt: str(e.updated_at) || null, cursor: str(e.cursor),
+    };
+  }
+  async function allEntries() {
+    const acc = await accountIndex();
+    return { acc, entries: (await q("ledger")).map((e) => toEntry(e, acc)) };
+  }
+  const masterOf = (acc, id) => str(acc.get(str(id))?.master);
+  const byDateThenId = (a, b) => (str(a.date) < str(b.date) ? -1 : str(a.date) > str(b.date) ? 1 : Number(a.entryId) - Number(b.entryId));
+
+  async function getParties() {
+    return (await q("parties")).map((p) => ({
+      partyId: str(p.account_id), code: str(p.code), name: str(p.name), kind: str(p.kind), currency: str(p.currency) || null,
+    }));
+  }
+
+  // كشف حساب: accountId اختياري، والتاريخ بصيغة YYYY-MM-DD (from/to شاملان). القيود غير المرحّلة تُستبعد.
+  async function getLedger({ accountId = null, from = null, to = null } = {}) {
+    const { entries } = await allEntries();
+    return entries
+      .filter((e) => e.posted && (accountId == null || e.accountId === str(accountId))
+        && (from == null || (e.date && e.date >= from)) && (to == null || (e.date && e.date <= to)))
+      .sort(byDateThenId);
+  }
+
+  // المقبوض = قيد دائن مرحّل على حساب زبون في سند (BillKind 0، لا فاتورة). الصندوق: الحساب المقابل إن كان
+  // صندوقاً، وإلا أول قيد مدين على صندوق في السند نفسه. لا صندوق ⇒ cashboxId = null (تسوية، لا قبض نقدي).
+  async function receipts() {
+    const { acc, entries } = await allEntries();
+    const isCash = (id) => masters.cash.includes(masterOf(acc, id));
+    const isCustomer = (id) => masters.customers.includes(masterOf(acc, id));
+    const cashByVoucher = new Map();
+    for (const e of entries) if (e.posted && e.debit && isCash(e.accountId) && !cashByVoucher.has(e.voucherNo)) cashByVoucher.set(e.voucherNo, e.accountId);
+    return entries.filter((e) => e.posted && !e.debit && e.billKind === 0 && isCustomer(e.accountId)).map((e) => {
+      const box = e.contraId && isCash(e.contraId) ? e.contraId : cashByVoucher.get(e.voucherNo) || null;
+      return {
+        docId: `${e.voucherNo}:${e.entryId}`, voucherNo: e.voucherNo, date: e.date,
+        partyId: e.accountId, partyName: e.accountName, cashboxId: box, cashboxName: box ? str(acc.get(box)?.name) || null : null,
+        amount: e.amount, currency: e.currency, amountUsd: e.amountUsd, remarks: e.remarks,
+        createdAt: e.createdAt, updatedAt: e.updatedAt, cursor: e.cursor,
+      };
+    });
+  }
+  async function getReceiptsChangedSince(cursor) {
+    const c = cursor == null ? null : str(cursor);
+    const fresh = (await receipts()).filter((r) => c === null || r.cursor > c)
+      .sort((a, b) => (a.cursor < b.cursor ? -1 : a.cursor > b.cursor ? 1 : a.docId < b.docId ? -1 : a.docId > b.docId ? 1 : 0));
+    return { items: fresh, nextCursor: fresh.length ? fresh[fresh.length - 1].cursor : c };
+  }
+
+  // ---- الصناديق والملخص اليومي (شكل تقرير الحركة اليومية في الأمين) ----
+  // المبالغ بعملة الصندوق (Am). المناقلة = قيد مقابله صندوق آخر.
+  async function getCashMovement(date) {
+    const day = isoDate(date, "date");
+    const { acc, entries } = await allEntries();
+    const isCash = (id) => masters.cash.includes(masterOf(acc, id));
+    const boxes = [...acc.values()].filter((a) => masters.cash.includes(a.master))
+      .sort((a, b) => Number(a.account_id) - Number(b.account_id));
+    const posted = entries.filter((e) => e.posted && e.date);
+    const cashboxes = boxes.map((b) => {
+      const id = b.account_id;
+      const mine = posted.filter((e) => e.accountId === id);
+      const signed = (e) => (e.debit ? e.amount : -e.amount);
+      const opening = round(mine.filter((e) => e.date < day).reduce((s, e) => s + signed(e), 0));
+      const today = mine.filter((e) => e.date === day).sort(byDateThenId);
+      const sum = (f) => round(today.filter(f).reduce((s, e) => s + e.amount, 0));
+      const transfer = (e) => e.contraId != null && e.contraId !== id && isCash(e.contraId);
+      const incoming = sum((e) => e.debit), outgoing = sum((e) => !e.debit);
+      const rated = today.find((e) => e.amount !== 0);
+      return {
+        code: str(b.code), name: str(b.name), currency: str(b.currency) || null,
+        rateToUsd: rated ? round(rated.amountUsd / rated.amount, 10) : null,
+        opening, incoming, outgoing, closing: round(opening + incoming - outgoing),
+        externalIncoming: sum((e) => e.debit && !transfer(e)), externalOutgoing: sum((e) => !e.debit && !transfer(e)),
+        transferIn: sum((e) => e.debit && transfer(e)), transferOut: sum((e) => !e.debit && transfer(e)),
+        entries: today.map((e) => ({
+          entryId: e.entryId, voucherNo: e.voucherNo, debit: e.debit, amount: e.amount, amountUsd: e.amountUsd,
+          contraId: e.contraId, contraName: e.contraId ? str(acc.get(e.contraId)?.name) || null : null, remarks: e.remarks,
+        })),
+      };
+    });
+    const cashTotals = {};
+    for (const b of cashboxes) {
+      const t = (cashTotals[b.currency || "?"] ||= { opening: 0, incoming: 0, outgoing: 0, closing: 0 });
+      for (const f of ["opening", "incoming", "outgoing", "closing"]) t[f] = round(t[f] + b[f]);
+    }
+    const payments = (await receipts()).filter((r) => r.date === day && r.cashboxId);
+    const perCustomer = new Map();
+    for (const p of payments) {
+      const k = p.partyName || p.partyId;
+      perCustomer.set(k, round((perCustomer.get(k) || 0) + p.amountUsd));
+    }
+    return {
+      date: day, generatedAt: new Date().toISOString(), source: "edari",
+      payments, paymentSummary: { count: payments.length, totalUsd: round(payments.reduce((s, p) => s + p.amountUsd, 0)) },
+      usdPayments: [...perCustomer].map(([customer, paid]) => ({ customer, paid })),
+      cashboxes, cashTotals,
+    };
+  }
+
+  // ---- الربح اليومي والكلفة الوسطية (شكل ameen_daily_profit، بالدولار) ----
+  // الكلفة = (الكمية + البونص) × الكلفة الوسطية المخزّنة على السطر. سطر بلا كلفة يُعدّ ولا يُخمَّن.
+  async function getDailyProfit(date) {
+    const day = isoDate(date, "date");
+    const heads = (await q("invoices_changed")).filter((h) => isoDate(h.date, `invoice ${str(h.doc_id)} date`) === day);
+    const byDoc = new Map();
+    for (const l of await q("invoice_lines")) {
+      const k = str(l.doc_id);
+      if (!byDoc.has(k)) byDoc.set(k, []);
+      byDoc.get(k).push(l);
+    }
+    const r = { sales_gross: 0, sales_cost: 0, discounts: 0, sales_extras: 0, returns: 0, returns_cost: 0 };
+    let sales = 0, rets = 0, lineCount = 0, missing = 0;
+    for (const h of heads) {
+      const kind = bookOf(h.book_code).kind;
+      if (!bool(h.posted) || (kind !== "sale" && kind !== "sale_return")) continue;
+      const doc = str(h.doc_id);
+      const rate = optNum(h.rate, `invoice ${doc} rate`) ?? 1;
+      let gross = 0, cost = 0;
+      for (const l of byDoc.get(doc) || []) {
+        lineCount++;
+        const qty = num(l.qty, `invoice ${doc} qty`);
+        gross += qty * num(l.price, `invoice ${doc} price`) * rate;
+        const uc = optNum(l.unit_cost, `invoice ${doc} unit_cost`);
+        if (uc == null) missing++;
+        else cost += (qty + (optNum(l.bonus, `invoice ${doc} bonus`) ?? 0)) * uc;
+      }
+      const disc = (optNum(h.discount, `invoice ${doc} discount`) ?? 0) * rate;
+      if (kind === "sale") {
+        sales++;
+        r.sales_gross += gross; r.sales_cost += cost; r.discounts += disc;
+        r.sales_extras += (optNum(h.extra, `invoice ${doc} extra`) ?? 0) * rate;
+      } else {
+        rets++;
+        r.returns += gross - disc; r.returns_cost += cost;
+      }
+    }
+    const { acc, entries } = await allEntries();
+    const exp = entries.filter((e) => e.posted && e.date === day && masters.expenses.includes(masterOf(acc, e.accountId)));
+    const expenses = exp.reduce((s, e) => s + (e.debit ? e.amountUsd : -e.amountUsd), 0);
+    const net_sales = r.sales_gross - r.discounts + r.sales_extras - r.returns;
+    const net_cost = r.sales_cost - r.returns_cost;
+    const gross_profit = net_sales - net_cost;
+    const r4 = (x) => round(x, 4);
+    return {
+      report_date: day, currency: "USD", source: "edari",
+      sales_gross: r4(r.sales_gross), sales_cost: r4(r.sales_cost),
+      product_margin_before_adjustments: r4(r.sales_gross - r.sales_cost),
+      discounts: r4(r.discounts), sales_extras: r4(r.sales_extras),
+      returns: r4(r.returns), returns_cost: r4(r.returns_cost),
+      net_sales: r4(net_sales), net_cost: r4(net_cost), gross_profit: r4(gross_profit),
+      expenses: r4(expenses), net_profit: r4(gross_profit - expenses),
+      sales_bill_count: sales, return_bill_count: rets, line_count: lineCount,
+      missing_cost_lines: missing, expense_entry_count: exp.length,
+    };
+  }
+
   // لا writePrices هنا: الكتابة على الإداري لم تُثبت بعد (اختبار النسخة المعزولة أولاً).
-  return { id: "edari", getItems, getPrices, readPrices, getStock, getBalances, getInvoicesChangedSince, getInvoice };
+  return { id: "edari", getItems, getPrices, readPrices, getStock, getBalances, getInvoicesChangedSince, getInvoice,
+    getParties, getLedger, getReceiptsChangedSince, getCashMovement, getDailyProfit };
 }
 
-module.exports = { QUERY_COLUMNS, EdariAdapterError, createEdariOdbcAdapter, isoDate };
+module.exports = { QUERY_COLUMNS, DEFAULT_MASTERS, EdariAdapterError, createEdariOdbcAdapter, isoDate };

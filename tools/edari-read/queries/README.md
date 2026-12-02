@@ -13,4 +13,11 @@
 | `invoices_changed.sql` | doc_id, number, book_code, date, party_id, party_name, store_id, currency, rate, total, discount, extra, paid, posted, created_at, updated_at, cursor |
 | `invoice_lines.sql` | doc_id, line_no, item_id, unit, unit_factor, qty, price, discount, extra, store_id, unit_cost |
 
+الملفات الخام (`*_raw.sql`) تقرأ الجدول كما هو، وتحوّله `normalize.js` إلى الأسماء المحايدة:
+
+| الملف | الجدول | يغذّي |
+|---|---|---|
+| `accounts_raw.sql` | File11n (دليل الحسابات) | balances, parties, accounts |
+| `ledger_raw.sql` | File12n (قيود اليومية) | ledger ← getLedger, getReceiptsChangedSince, getCashMovement، ومصاريف getDailyProfit |
+
 الحارس: `edari-read-lib.ps1` يرفض أي نص ليس SELECT واحداً قبل إرساله.
