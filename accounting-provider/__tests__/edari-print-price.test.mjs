@@ -254,7 +254,9 @@ test("receipt: a line shown in cartons carries the unit name next to the item na
 test("live probe guard: one item, level 1, two modes only, rollback-probe never commits", async () => {
   const fs = await import("node:fs");
   const src = fs.readFileSync(new URL("../../tools/edari-write/edari-price-write.ps1", import.meta.url), "utf8");
-  assert.match(src, /\[ValidateSet\('rollback-probe', 'same-price'\)\]/);
+  assert.match(src, /\[ValidateSet\('rollback-probe', 'same-price', 'change'\)\]/);
+  assert.match(src, /\|new - old\| must be <= 0\.05/);
+  assert.match(src, /edari live change: CONFLICT/);
   assert.match(src, /level = 1; expectedOld = \$null/);
   assert.match(src, /if \(\$live -and \$LiveTestMode -eq 'rollback-probe'\) \{ \$tx\.Rollback\(\)/);
   assert.match(src, /sandbox\/plan\/AllowZero options are not allowed with a live probe/);

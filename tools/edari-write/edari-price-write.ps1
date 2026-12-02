@@ -10,6 +10,9 @@
 #   same-price     : UPDATE the card to its CURRENT price (value unchanged), read back, commit only
 #                    with -Apply, verify on a new connection. No other mode exists for live; a real
 #                    price change needs a further owner approval and a code change.
+#   change         : (owner-approved 2026-12-02 12:22Z for item 33001: 8.5 -> 8.51 and back) sets the
+#                    card to -LiveNewPrice ONLY if it currently holds -LiveExpectedOld; commits only
+#                    with -Apply; |new - old| <= 0.05. Restoring = the same mode with the values swapped.
 #
 #   .\edari-price-write.ps1 -SandboxDataPath C:\OZK-MIG\edari-connect-study\sandbox-write-X\edari2026 -PlanFile plan.json          # dry run: writes, verifies, ROLLS BACK
 #   .\edari-price-write.ps1 -SandboxDataPath ... -PlanFile plan.json -Apply                                                          # commits, then re-reads on a new connection
@@ -28,7 +31,9 @@ param(
   # Live single-item probe (see header). All three are required together.
   [string]$LiveAlias,
   [string]$LiveTestNum,
-  [ValidateSet('rollback-probe', 'same-price')][string]$LiveTestMode,
+  [ValidateSet('rollback-probe', 'same-price', 'change')][string]$LiveTestMode,
+  [double]$LiveNewPrice = -1,
+  [double]$LiveExpectedOld = -1,
   [double]$ProbeDelta = 0.01,
   [string]$PlanFile,
   # Read mode: print the current price cards of these item numbers and exit (SELECT only).
@@ -53,6 +58,10 @@ if ($live) {
   if ($LiveAlias -notmatch '^[A-Za-z0-9_]{1,60}$') { throw "edari live probe: bad alias '$LiveAlias'" }
   if ($LiveTestNum -notmatch '^[0-9A-Za-z_-]{1,20}$') { throw "edari live probe: bad item number '$LiveTestNum'" }
   if (-not ($ProbeDelta -gt 0 -and $ProbeDelta -le 1)) { throw "edari live probe: -ProbeDelta must be in (0, 1]" }
+  if ($LiveTestMode -eq 'change') {
+    if (-not ($LiveNewPrice -gt 0 -and $LiveExpectedOld -gt 0)) { throw "edari live change: -LiveNewPrice and -LiveExpectedOld (both > 0) are required" }
+    if ([math]::Abs($LiveNewPrice - $LiveExpectedOld) -gt 0.05) { throw "edari live change: |new - old| must be <= 0.05" }
+  } elseif ($LiveNewPrice -ne -1 -or $LiveExpectedOld -ne -1) { throw "edari live probe: -LiveNewPrice/-LiveExpectedOld are only for -LiveTestMode change" }
   if ($ReadNums -or $ReadNumsFile) { if (@($ReadNums).Count -ne 1 -or [string]$ReadNums[0] -ne $LiveTestNum -or $ReadNumsFile) { throw "edari live probe: read is limited to -ReadNums $LiveTestNum" } }
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live probe $LiveTestMode, item $LiveTestNum)"
   $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=16000;Database=$LiveAlias"
@@ -162,7 +171,8 @@ try {
     $before = Read-Price $conn $tx $num $lvl
     if ($live) {
       # The probe value comes from the card itself, inside the same transaction.
-      $new = $(if ($LiveTestMode -eq 'rollback-probe') { [math]::Round($before.pr + $ProbeDelta, 4) } else { [double]$before.pr })
+      if ($LiveTestMode -eq 'change' -and -not (Same $before.pr $LiveExpectedOld)) { throw "edari live change: CONFLICT on $num (card $($before.pr), expected $LiveExpectedOld); nothing written" }
+      $new = $(if ($LiveTestMode -eq 'rollback-probe') { [math]::Round($before.pr + $ProbeDelta, 4) } elseif ($LiveTestMode -eq 'change') { $LiveNewPrice } else { [double]$before.pr })
       $line = [ordered]@{ num = $num; level = $lvl; seq = $before.seq; old = $before.pr; new = $new; written = $false; mode = $LiveTestMode }
       $cmd = $conn.CreateCommand(); $cmd.Transaction = $tx
       $cmd.CommandText = Get-UpdateSql $lvl
@@ -173,7 +183,7 @@ try {
       $after = Read-Price $conn $tx $num $lvl
       if (-not (Same $after.pr $new)) { throw "edari live probe: in-transaction read-back mismatch ($($after.pr) != $new)" }
       $line.inTxReadBack = $after.pr
-      $line.written = ($LiveTestMode -eq 'same-price')
+      $line.written = ($LiveTestMode -ne 'rollback-probe')
       $report.lines += , $line
       continue
     }
