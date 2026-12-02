@@ -18,25 +18,26 @@ const itemProposal = {
 const partyProposal = {
   rows: [
     { entity: "party", ameenId: "c-1", edariId: "700", status: "verified", cardinality: "one_to_one", evidence: [code, { kind: "balance_match", ref: "b" }] },
-    { entity: "party", ameenId: "c-2", edariId: "701", status: "proposed", cardinality: "one_to_one", evidence: [code] },
+    { entity: "party", ameenId: "c-2", edariId: "701", status: "verified", cardinality: "one_to_one", evidence: [code, { kind: "balance_match", ref: "ameen 0 = edari 0" }] },
+    { entity: "party", ameenId: "c-3", edariId: "702", status: "verified", cardinality: "one_to_one", evidence: [code, { kind: "balance_match", ref: "snapshot" }] },
   ],
-  report: { details: [{ customerGuid: "c-1", accountCode: "1101" }, { customerGuid: "c-2", accountCode: "1102" }] },
+  report: { details: [{ customerGuid: "c-1", accountCode: "1101" }, { customerGuid: "c-2", accountCode: "1102" }, { customerGuid: "c-3", accountCode: "1103" }] },
 };
 const itemsCsv = '﻿verdict,itemCode,edariItemId,ameenUnit1,edariUnit1,ameenPrice1,edariSellPr1,evUnit,evPrice\n'
   + 'confirmed_by_evidence,100,10,كروز,كروز,5.7,5.7,true,equal\n'
   + 'confirmed_by_evidence,13006,11,كروز,كروز,6.56,6.56,true,true\n'
   + 'likely_stock_timing,300,12,"كروز, علبة",كروز,4.9,4.9,true,true\n'
   + 'confirmed_by_evidence,400,13,كروز,كروز,4.9,5,true,close\n';
-const partiesCsv = 'verdict,accountCode,edariAccountId,ameenBalance,edariBalance\r\nconfirmed_by_evidence,1101,700,5,5\r\nconfirmed_code_zero_balance,1102,701,0,0\r\n';
+const partiesCsv = 'verdict,accountCode,edariAccountId,ameenBalance,edariBalance,cutoffClass,cutoffDiff\r\nconfirmed_by_evidence,1101,700,5,5,exact,0\r\nconfirmed_by_evidence,1102,701,0,0,exact,0\r\nconfirmed_by_evidence,1103,702,9,9.7,different,0.7\r\n';
 
 test("csv parser: BOM, quotes with commas, CRLF", () => {
   assert.equal(parseCsv(itemsCsv)[2].ameenUnit1, "كروز, علبة");
-  assert.equal(parseCsv(partiesCsv)[1].verdict, "confirmed_code_zero_balance");
+  assert.equal(parseCsv(partiesCsv)[2].cutoffClass, "different");
 });
 
-test("candidate: only re-verified rows sign; owner exclusion holds 13006; zero balance and stock-only verdicts stay held", () => {
+test("candidate: only re-verified rows sign; 13006 excluded; zero-zero balance, differing cut-off balance, close price and stock-only verdicts stay held", () => {
   const r = buildCandidate({ itemProposal, partyProposal, itemsEvidence: parseCsv(itemsCsv), partiesEvidence: parseCsv(partiesCsv), excludeItemCodes: ["13006"], approvedBy: "owner-in-principle", approvedAt: "2026-12-02T20:31:42Z" });
   assert.equal(r.ok, true);
   assert.deepEqual(r.rows.map((x) => [x.entity, x.ameenId]), [["item", "g-1"], ["party", "c-1"]]);
-  assert.deepEqual(r.held.map((h) => [h.ameenId, h.reason]), [["g-2", "EXCLUDED_BY_OWNER"], ["g-3", "ONE_INDEPENDENT_EVIDENCE"], ["g-4", "ONE_INDEPENDENT_EVIDENCE"], ["c-2", "ONE_INDEPENDENT_EVIDENCE"]]);
+  assert.deepEqual(r.held.map((h) => [h.ameenId, h.reason]), [["g-2", "EXCLUDED_BY_OWNER"], ["g-3", "ONE_INDEPENDENT_EVIDENCE"], ["g-4", "ONE_INDEPENDENT_EVIDENCE"], ["c-2", "ONE_INDEPENDENT_EVIDENCE"], ["c-3", "ONE_INDEPENDENT_EVIDENCE"]]);
 });

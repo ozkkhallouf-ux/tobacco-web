@@ -9,7 +9,8 @@
 // أدلة إعادة التحقق (CSV من مطابقة الجهاز): يُضمّ منها دليل مستقل إلى صف الاقتراح المطابق حرفياً فقط:
 //   مادة verdict=confirmed_by_evidence وevUnit=true وevPrice=equal ⇒ fingerprint (الوحدة الأولى والسعر الأول).
 //     المخزون لا يدخل في الهوية (قرار المالك: اختلاف المخزون ليس اختلاف هوية).
-//   زبون verdict=confirmed_by_evidence ⇒ balance_match عند القطع، إن لم يحمله صف الاقتراح.
+//   زبون verdict=confirmed_by_evidence وcutoffClass=exact|within_0.01 ورصيد غير صفري ⇒ balance_match عند القطع؛
+//     مطابقة الرصيد في صف الاقتراح (لقطة، وقد تكون صفراً = صفر) لا تُعتمد.
 // ما سوى ذلك (رصيد صفري على الطرفين، فرق رصيد، فرق مخزون فقط) لا يمنح دليلاً، فيبقى الصف محجوزاً بسببه.
 // الناتج: identity-candidate.json (صفوف approved) وheld.csv وsummary.json.
 
@@ -63,14 +64,18 @@ function buildCandidate({ itemProposal, partyProposal, itemsEvidence, partiesEvi
     const r = itemRow.get(`${s(e.itemCode)}|${s(e.edariItemId)}`);
     if (r) extra.push({ entity: "item", ameenId: r.ameenId, edariId: r.edariId, kind: "fingerprint", ref: `re-verified: unit1 ${s(e.ameenUnit1)} = ${s(e.edariUnit1)}; price1 ${s(e.ameenPrice1)} = ${s(e.edariSellPr1)}` });
   }
+  // الزبائن: رصيد اللقطة في الاقتراح يُستبدل بمطابقة القطع المعاد التحقق منها، ورصيد صفري على الطرفين لا يُعدّ
+  // دليلاً (كالمخزون الصفري): حساب غير نشط برصيد صفر يطابق أي حساب صفري آخر.
   const partyRow = new Map(partyProposal.rows.map((r) => [`${s((partyProposal.report.details.find((d) => s(d.customerGuid).toLowerCase() === s(r.ameenId).toLowerCase()) || {}).accountCode)}|${s(r.edariId)}`, r]));
+  const partyRows = partyProposal.rows.map((r) => ({ ...r, evidence: (r.evidence || []).filter((x) => x.kind !== "balance_match") }));
   for (const e of partiesEvidence) {
-    if (e.verdict !== "confirmed_by_evidence") continue;
+    if (e.verdict !== "confirmed_by_evidence" || !["exact", "within_0.01"].includes(s(e.cutoffClass))) continue;
+    if (!(Math.abs(Number(e.ameenBalance)) > 0.01)) continue;
     const r = partyRow.get(`${s(e.accountCode)}|${s(e.edariAccountId)}`);
-    if (r && !(r.evidence || []).some((x) => x.kind === "balance_match")) extra.push({ entity: "party", ameenId: r.ameenId, edariId: r.edariId, kind: "balance_match", ref: `re-verified at cut-off: ameen ${s(e.ameenBalance)} = edari ${s(e.edariBalance)}` });
+    if (r) extra.push({ entity: "party", ameenId: r.ameenId, edariId: r.edariId, kind: "balance_match", ref: `re-verified at cut-off (${s(e.cutoffClass)}, diff ${s(e.cutoffDiff)}): ameen ${s(e.ameenBalance)}` });
   }
   return signIdentityRows({
-    rows: [...itemProposal.rows, ...partyProposal.rows],
+    rows: [...itemProposal.rows, ...partyRows],
     extraEvidence: extra,
     excluded: excludeItemCodes.map((c) => ({ entity: "item", ameenCode: c })),
     codeOf: (r) => (r.entity === "item" ? itemCodeByGuid.get(s(r.ameenId).toLowerCase()) || "" : ""),
