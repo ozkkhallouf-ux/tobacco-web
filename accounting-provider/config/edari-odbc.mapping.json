@@ -1,0 +1,6 @@
+{
+  "_comment": "Meaning of Edari codes for the ODBC read adapter. Every value stays null until proven by a read on OZK2026 (phase L reports in C:\\OZK-MIG\\edari-connect-study) and approved by the owner. An unmapped book or price level makes the adapter refuse instead of guessing.",
+  "books": {},
+  "priceLevels": { "wholesale": null, "retail": null },
+  "evidence": null
+}

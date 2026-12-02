@@ -1,0 +1,173 @@
+// محوّل الإداري عبر ODBC: الحارس والمحوّل ببيانات وهمية فقط. لا اتصال بأي قاعدة.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const guard = require("../adapters/edari-odbc/sql-guard.js");
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+test("sql guard accepts plain SELECTs", () => {
+  for (const q of [
+    "SELECT COUNT(*) FROM T",
+    "select a, b from t where c = 'x;y' and d = 'update'",
+    'SELECT "Set" FROM "Insert" WHERE x > 1 ORDER BY 1',
+    "  SELECT TOP 5 * FROM T",
+  ]) assert.equal(guard.assertReadOnlySelect(q), q);
+});
+
+test("sql guard rejects anything that can write or chain", () => {
+  for (const q of [
+    "", "UPDATE t SET a = 1", "DELETE FROM t", "INSERT INTO t VALUES (1)",
+    "SELECT 1; DELETE FROM t", "SELECT * INTO x FROM t", "SELECT 1 -- x", "SELECT /* x */ 1",
+    "WITH a AS (SELECT 1) DELETE FROM t", "DROP TABLE t", "START TRANSACTION", "COMMIT",
+    "SELECT 'unterminated", "EXEC p", "ALTER TABLE t ADD c INT", "SELECT 1 # x",
+  ]) assert.throws(() => guard.assertReadOnlySelect(q), (e) => e.code === "SQL_NOT_READ_ONLY", q);
+});
+
+test("PowerShell guard word list equals the JS list", () => {
+  const ps = fs.readFileSync(path.join(here, "../../tools/edari-read/edari-read-lib.ps1"), "utf8");
+  const m = /\$EdariForbiddenWords\s*=\s*@\(([\s\S]*?)\)/.exec(ps);
+  assert.ok(m, "word list not found in PowerShell lib");
+  const words = [...m[1].matchAll(/'([a-z_]+)'/g)].map((x) => x[1]);
+  assert.deepEqual(words, [...guard.FORBIDDEN_WORDS]);
+});
+
+const { createEdariOdbcAdapter, isoDate } = require("../adapters/edari-odbc/adapter.js");
+const { toCanonical } = require("../lib/canonical-invoice.js");
+const mappingFile = require("../config/edari-odbc.mapping.json");
+
+const FIX = {
+  items: [{ item_id: "963001", code: "963001", name: "قداحة", unit1_name: "قطعة", unit2_name: "علبة", unit2_factor: 50, unit3_name: "", unit3_factor: null }],
+  prices: [1, 2, 3, 4, 5].map((level) => ({ item_id: "963001", level, unit1_price: level === 1 ? 0.2 : 0, unit2_price: level === 1 ? 10 : 0, unit3_price: null })),
+  stock: [{ item_id: "963001", store_id: "1", qty: -20 }],
+  balances: [{ account_id: "2210367", code: "2210367", name: "x", balance: -411750, currency: "USD" }],
+  invoices_changed: [
+    { doc_id: "B2", number: "75", book_code: "3", date: "2026-11-30T00:00:00", party_id: "p", party_name: "n", store_id: "1", currency: "USD", rate: 1, total: 20, discount: 0, extra: 0, paid: 0, posted: 1, created_at: "2026-12-01T10:00:00Z", updated_at: null, cursor: "0002" },
+    { doc_id: "B1", number: "74", book_code: "3", date: "30/11/2026", party_id: "p", party_name: "n", store_id: "1", currency: "USD", rate: 1, total: 10, discount: 0, extra: 0, paid: 0, posted: true, created_at: null, updated_at: null, cursor: "0001" },
+  ],
+  invoice_lines: [
+    { doc_id: "B1", line_no: 1, item_id: "963001", unit: "علبة", unit_factor: 50, qty: 1, price: 10, discount: 0, extra: 0, store_id: "1", unit_cost: null },
+    { doc_id: "B2", line_no: 1, item_id: "963001", unit: "علبة", unit_factor: 50, qty: 2, price: 10, discount: 0, extra: 0, store_id: "1", unit_cost: 7.5 },
+  ],
+};
+const MAP = { books: { 3: { kind: "sale", channel: "wholesale" } }, priceLevels: { wholesale: 1, retail: null } };
+const run = (fx = FIX) => async (name) => structuredClone(fx[name]);
+
+test("committed mapping has no unproven Edari meaning", () => {
+  assert.deepEqual(mappingFile.books, {});
+  assert.deepEqual(mappingFile.priceLevels, { wholesale: null, retail: null });
+});
+
+test("adapter maps items, all five price levels, stock and balances", async () => {
+  const a = createEdariOdbcAdapter({ runQuery: run(), mapping: MAP });
+  const items = await a.getItems();
+  assert.deepEqual(items[0].units, [{ unit: "قطعة", factor: 1 }, { unit: "علبة", factor: 50 }]);
+  const prices = await a.getPrices();
+  assert.equal(prices.length, 5, "zero levels are kept, not dropped");
+  assert.equal((await a.getStock())[0].qty, -20);
+  assert.equal((await a.getBalances())[0].balance, -411750);
+});
+
+test("invoices: cursor order, lines attached, canonical-valid", async () => {
+  const a = createEdariOdbcAdapter({ runQuery: run(), mapping: MAP });
+  const p1 = await a.getInvoicesChangedSince(null);
+  assert.deepEqual(p1.items.map((x) => x.number), ["74", "75"]);
+  assert.equal(p1.nextCursor, "0002");
+  for (const raw of p1.items) {
+    const inv = toCanonical("edari", raw);
+    assert.equal(inv.kind, "sale");
+    assert.equal(inv.lines.length, 1);
+  }
+  assert.equal(p1.items[0].date, "2026-11-30");
+  const p2 = await a.getInvoicesChangedSince("0001");
+  assert.deepEqual(p2.items.map((x) => x.number), ["75"]);
+  const p3 = await a.getInvoicesChangedSince("0002");
+  assert.deepEqual(p3, { items: [], nextCursor: "0002" });
+});
+
+test("adapter refuses instead of guessing", async () => {
+  const noBook = createEdariOdbcAdapter({ runQuery: run(), mapping: { books: {}, priceLevels: {} } });
+  await assert.rejects(noBook.getInvoicesChangedSince(null), (e) => e.code === "BOOK_UNMAPPED");
+  await assert.rejects(noBook.readPrices(["963001"]), (e) => e.code === "LEVEL_UNMAPPED");
+  const bad = createEdariOdbcAdapter({ runQuery: async () => [{ item_id: "x" }], mapping: MAP });
+  await assert.rejects(bad.getStock(), (e) => e.code === "BAD_RESULT");
+  const nan = createEdariOdbcAdapter({ runQuery: async () => [{ item_id: "x", store_id: "1", qty: "abc" }], mapping: MAP });
+  await assert.rejects(nan.getStock(), (e) => e.code === "BAD_ROW");
+  assert.throws(() => isoDate("Nov 30"), (e) => e.code === "BAD_ROW");
+  assert.throws(() => createEdariOdbcAdapter({ runQuery: run(), mapping: { priceLevels: { wholesale: 7 } } }), (e) => e.code === "BAD_MAPPING");
+});
+
+test("readPrices returns contract levels from the verified level only", async () => {
+  const a = createEdariOdbcAdapter({ runQuery: run(), mapping: { books: {}, priceLevels: { wholesale: 1, retail: 2 } } });
+  const r = await a.readPrices(["963001"]);
+  assert.deepEqual(r, [
+    { itemId: "963001", level: "wholesale", unit1: 0.2, unit2: 10 },
+    { itemId: "963001", level: "retail", unit1: 0, unit2: 0 },
+  ]);
+});
+
+const os = require("os");
+const shadowSync = require("../workers/edari-shadow-sync.js");
+const modesLib = require("../lib/domain-modes.js");
+const idmap = require("../lib/identity-map.js");
+
+function writeSnapshot(fx, finishedAt) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-snap-"));
+  const queries = {};
+  for (const [k, rows] of Object.entries(fx)) { fs.writeFileSync(path.join(dir, `${k}.json`), JSON.stringify(rows)); queries[k] = { rows: rows.length }; }
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", startedAt: finishedAt, finishedAt, queries }));
+  return dir;
+}
+const approved = (entity, a, e) => ({ entity, ameenId: a, edariId: e, status: "approved", evidence: [{ kind: "code", ref: "x" }, { kind: "migration_file", ref: "y" }], approvedBy: "owner-test", approvedAt: "2026-12-01T00:00:00Z" });
+const MAPRES = idmap.validateMap([approved("item", "g-963001", "963001"), approved("store", "s-main", "1"), approved("party", "g-cust", "2210367")]);
+const AMEEN = {
+  getItems: async () => [{ itemId: "g-963001", unit2Factor: 50, wholesale: 10, retail: null }],
+  getStock: async () => [{ itemId: "g-963001", storeId: "s-main", qty: -20 }],
+  getBalances: async () => [{ partyId: "g-cust", balance: -411750 }],
+};
+const NOWMS = Date.parse("2026-12-02T04:00:00Z");
+
+test("shadow worker: dry run by default, no rpc, clean when equal", async () => {
+  assert.ok(MAPRES.ok, JSON.stringify(MAPRES.errors));
+  const dir = writeSnapshot(FIX, "2026-12-02T03:55:00Z");
+  let called = 0;
+  const r = await shadowSync.runEdariShadow({ snapshotDir: dir, mapping: MAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: { read: { verified: false }, write: { verified: false } }, rpc: async () => { called++; }, now: NOWMS });
+  assert.equal(called, 0);
+  for (const d of ["items_prices_read", "stock", "receivables"]) {
+    assert.equal(r.domains[d].status, "dry_run", d);
+    assert.equal(r.domains[d].total, 0, `${d}: ${JSON.stringify(r.domains[d].sample)}`);
+  }
+});
+
+test("shadow worker: reports differences and records only in shadow mode", async () => {
+  const fx = structuredClone(FIX);
+  fx.stock[0].qty = -920;
+  const dir = writeSnapshot(fx, "2026-12-02T03:55:00Z");
+  const modes = modesLib.defaultModes();
+  modes.domains.stock = { primary: "ameen", shadow: "edari" };
+  const access = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: false, method: null, evidence: null } };
+  const calls = [];
+  const r = await shadowSync.runEdariShadow({ snapshotDir: dir, mapping: MAP, ameen: AMEEN, mapResult: MAPRES, modes, edariAccess: access, rpc: async (n, a) => { calls.push([n, a]); return 7; }, now: NOWMS });
+  assert.equal(r.domains.stock.status, "recorded");
+  assert.equal(r.domains.stock.total, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "accounting_shadow_record_run");
+  assert.equal(calls[0][1].p_domain, "stock");
+  assert.equal(r.domains.receivables.status, "dry_run");
+});
+
+test("shadow worker refuses stale or unfinished snapshots", async () => {
+  const dir = writeSnapshot(FIX, "2026-12-02T01:00:00Z");
+  await assert.rejects(shadowSync.runEdariShadow({ snapshotDir: dir, mapping: MAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: {}, now: NOWMS }), /stale/);
+});
+
+test("shadow edari cannot be enabled without verified read access", () => {
+  const modes = modesLib.defaultModes();
+  modes.domains.stock = { primary: "ameen", shadow: "edari" };
+  const edariConstants = require("../config/edari.constants.json");
+  assert.throws(() => modesLib.validateModes(modes, edariConstants.access));
+});
