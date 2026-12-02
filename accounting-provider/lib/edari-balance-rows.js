@@ -17,7 +17,7 @@
 // لا تقرير ناقص: زبون أمين بلا ربط معتمد، أو حساب إداري برصيد غير صفري لا يعود لزبون أمين، يوقف البناء كله.
 // تقرير ناقص كان سيُظهر مديناً على أنه «بلا رصيد» ويُسقط تنبيه تجاوز الحد.
 
-const { resolve } = require("./identity-map");
+const { resolve, reverse } = require("./identity-map");
 const { MONEY_TOLERANCE } = require("./comparator");
 
 const s = (v) => String(v == null ? "" : v).trim();
@@ -60,6 +60,14 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
       id = s(resolve(mapResult, "party", guid));
     } catch (err) {
       problems.push({ kind: err.code || "UNMAPPED", customerGuid: guid, name: s(ap.name) });
+      continue;
+    }
+    // حساب إداري مدمج من عدة أطراف أمين (many_to_one): لا قاعدة توزيع معتمدة لرصيده ودفعاته، فنسخه كاملاً
+    // لكل طرف يضاعف الرصيد. يُرفض حتى يقرّر المالك قاعدة توزيع.
+    try {
+      reverse(mapResult, "party", id);
+    } catch (err) {
+      problems.push({ kind: err.code === "AMBIGUOUS_REVERSE" ? "MERGED_TARGET" : err.code || "UNMAPPED", customerGuid: guid, edariId: id });
       continue;
     }
     const p = partyById.get(id);

@@ -68,3 +68,11 @@ test("balance rows: last activity columns present when invoice dates are supplie
   assert.equal(a.last_receipt_date, "2026-12-02");
   assert.equal(r.rows.find((x) => x.customer_guid === "g-s").last_disbursement_date, "2026-12-02");
 });
+
+test("balance rows: a merged Edari account (many_to_one) is refused, never copied to each Ameen party", () => {
+  const merged = (a) => ({ ...row(a, "8201"), cardinality: "many_to_one", evidence: [...ev, { kind: "owner_decision", ref: "merged" }] });
+  const r = buildEdariBalanceRows({ ...base(), ameenParties: [ameenParties[0], { customerGuid: "g-b", name: "زبون ب", creditLimit: 0 }], mapResult: idmap.validateMap([merged("g-a"), merged("g-b")]) });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.problems.filter((p) => p.kind === "MERGED_TARGET").map((p) => p.customerGuid), ["g-a", "g-b"]);
+  assert.deepEqual(r.rows, []);
+});
