@@ -17,3 +17,6 @@ delete from supabase_migrations.schema_migrations where version = '2026120213000
 do $$ begin perform set_config('ozk.migration35_rollback_ran', 'yes', false); end $$;
 
 commit;
+
+-- الدالة جديدة (أو حُذفت): أعد تحميل مخطط PostgREST كي تظهر في REST فوراً، لا ننتظر مراقب DDL.
+notify pgrst, 'reload schema';

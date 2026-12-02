@@ -51,3 +51,4 @@ do $$ begin perform set_config('ozk.migration36_rollback_ran', 'yes', false); en
 commit;
 
 notify pgrst, 'reload config';
+notify pgrst, 'reload schema';

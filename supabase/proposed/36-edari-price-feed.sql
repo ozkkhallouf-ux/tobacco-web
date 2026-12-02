@@ -94,3 +94,4 @@ values ('20261202140000', 'accounting_edari_price_feed', array['-- applied from 
 commit;
 
 notify pgrst, 'reload config';
+notify pgrst, 'reload schema';

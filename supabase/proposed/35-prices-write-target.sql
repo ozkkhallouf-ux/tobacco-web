@@ -48,3 +48,6 @@ insert into supabase_migrations.schema_migrations (version, name, statements)
 values ('20261202130000', 'accounting_prices_write_target', array['-- applied from supabase/proposed/35-prices-write-target.sql (atomic paste)']);
 
 commit;
+
+-- الدالة جديدة (أو حُذفت): أعد تحميل مخطط PostgREST كي تظهر في REST فوراً، لا ننتظر مراقب DDL.
+notify pgrst, 'reload schema';
