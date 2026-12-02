@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { buildEdariCustomerInvoices } = require("../lib/edari-customer-invoices.js");
+const { buildEdariCustomerInvoices } = require("../adapters/edari-odbc/customer-invoices.js");
 const idmap = require("../lib/identity-map.js");
 const mappingFile = require("../config/edari-odbc.mapping.json");
 

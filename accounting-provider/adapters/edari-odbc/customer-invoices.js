@@ -15,8 +15,8 @@
 // guid الفاتورة هنا "edari:<Seq>" (مفتاح المستند الموحّد)، لا GUID أمين: ربطها بقيود دفتر الحساب يتطلب أن
 // يأتي الدفتر من الإداري أيضاً — يُبدَّل المجالان معاً.
 
-const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
-const { reverse } = require("./identity-map");
+const { buildCanonicalInvoices } = require("./print-source");
+const { reverse } = require("../../lib/identity-map");
 
 const s = (v) => String(v == null ? "" : v).trim();
 const r3 = (x) => Math.round(Number(x) * 1000) / 1000;
