@@ -85,9 +85,16 @@ function validateMapping(mapping) {
     if (!Array.isArray(am[k]) || !am[k].length) throw new EdariAdapterError("BAD_MAPPING", `accountMasters.${k} must be a non-empty array`);
     accountMasters[k] = am[k];
   }
+  const ja = m.journalAdjustments || {};
+  const journalAdjustments = {};
+  for (const k of ["discountAccountCodes", "extraAccountCodes"]) {
+    if (ja[k] == null) { journalAdjustments[k] = null; continue; }
+    if (!Array.isArray(ja[k]) || !ja[k].length || ja[k].some((c) => typeof c !== "string" || !c.trim())) throw new EdariAdapterError("BAD_MAPPING", `journalAdjustments.${k} must be a non-empty array of account codes or null`);
+    journalAdjustments[k] = ja[k].map((c) => c.trim());
+  }
   const inc = m.ledgerIncludesUnposted;
   if (inc !== undefined && inc !== null && typeof inc !== "boolean") throw new EdariAdapterError("BAD_MAPPING", "ledgerIncludesUnposted must be true, false or null");
-  return { books, priceLevels: { wholesale: levels.wholesale ?? null, retail: levels.retail ?? null }, accountMasters, ledgerIncludesUnposted: inc === true };
+  return { books, priceLevels: { wholesale: levels.wholesale ?? null, retail: levels.retail ?? null }, accountMasters, ledgerIncludesUnposted: inc === true, journalAdjustments };
 }
 
 // مجموع بعملة كل سطر (Am) لا يُجمع عبر العملات: المفتاح رمز العملة الخام في القيد (File12n.Curr) كما هو،
@@ -391,6 +398,21 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     const exp = entries.filter((e) => counted(e) && e.date === day && inGroup(acc, e.accountId, masters.expenses));
     const expenses = exp.reduce((s, e) => s + (e.debit ? e.amountUsd : -e.amountUsd), 0);
     const expensesByCurrency = sumByCurrency(exp, (e) => (e.debit ? e.amount : -e.amount));
+    // الحسم والتدوير اليدويان: رؤوس الإداري لا تحمل حسم الأمين ولا تدويره (DisCnt = 0)، فصُحّحا بسندات قيد على
+    // حساب الحسم وحساب إضافات الفاتورة (مطابقة 2026-12-02). يُعدّ من هذه الحسابات سطر السند اليدوي وحده
+    // (BillKind 0): السطر الذي تولّده فاتورة (BillKind ≠ 0) هو نفسه حسم الرأس المعدود أعلاه، فعدّه ثانيةً تكرار.
+    const byCode = (codes) => new Set([...acc.values()].filter((a) => codes.includes(str(a.code))).map((a) => a.account_id));
+    const jAdj = (codes, sign) => {
+      if (!codes) return { amount: 0, count: 0 };
+      const ids = byCode(codes);
+      for (const id of ids) if (inGroup(acc, id, masters.expenses)) throw new EdariAdapterError("BAD_MAPPING", `journal adjustment account ${str(acc.get(id).code)} is also an expense account (would be counted twice)`);
+      const rows = entries.filter((e) => counted(e) && e.date === day && e.billKind === 0 && ids.has(e.accountId));
+      return { amount: rows.reduce((t, e) => t + sign * (e.debit ? e.amountUsd : -e.amountUsd), 0), count: rows.length };
+    };
+    const jDisc = jAdj(map.journalAdjustments.discountAccountCodes, 1);
+    const jExtra = jAdj(map.journalAdjustments.extraAccountCodes, -1);
+    const headDiscounts = r.discounts, headExtras = r.sales_extras;
+    r.discounts += jDisc.amount; r.sales_extras += jExtra.amount;
     const net_sales = r.sales_gross - r.discounts + r.sales_extras - r.returns;
     const net_cost = r.sales_cost - r.returns_cost;
     const gross_profit = net_sales - net_cost;
@@ -406,6 +428,9 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       sales_bill_count: sales, return_bill_count: rets, line_count: lineCount,
       missing_cost_lines: missing, undated_sale_bills: undated, expense_entry_count: exp.length,
       expenses_by_currency: expensesByCurrency,
+      discounts_from_heads: r4(headDiscounts), discounts_from_journal: r4(jDisc.amount), discount_journal_lines: jDisc.count,
+      extras_from_heads: r4(headExtras), extras_from_journal: r4(jExtra.amount), extra_journal_lines: jExtra.count,
+      journal_adjustments_mapped: map.journalAdjustments.discountAccountCodes != null && map.journalAdjustments.extraAccountCodes != null,
     };
   }
 

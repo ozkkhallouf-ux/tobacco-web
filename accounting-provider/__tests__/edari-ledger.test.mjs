@@ -229,3 +229,49 @@ test("expenses_by_currency keeps currencies apart", async () => {
   const p = await adapter().getDailyProfit("2026-12-02");
   assert.deepEqual(p.expenses_by_currency, { 1: { count: 1, amount: 20 } });
 });
+
+// الحسم والتدوير اليدويان (مطابقة 2026-12-02): سند يدوي على حساب الحسم 34 وحساب الإضافات 333 يُعدّ مرة واحدة؛
+// سطر الحسم الذي تولّده فاتورة (BillKind ≠ 0) لا يُعدّ لأن حسم الرأس معدود.
+function adjRaw() {
+  const raw = structuredClone(RAW);
+  raw.accounts_raw.push({ Seq: 43, Num: "34", Name1: "الحسم التجاري الممنوح", Master: 3, Acur: 0, SubCount: 0 },
+    { Seq: 92, Num: "333", Name1: "إضافات الفاتورة", Master: 3, Acur: 0, SubCount: 0 });
+  raw.ledger_raw.push(
+    { Seq: 30, Num: "40", Date: D("2026-12-02"), Acc: 43, Two: 8201, Dept: true, Am: 6, Equal: 1, Curr: "1", BillKind: 0, UnPosted: true, DtCreated: "2026-12-02T18:00:00+03:00" },
+    { Seq: 31, Num: "40", Date: D("2026-12-02"), Acc: 8201, Two: 43, Dept: false, Am: 6, Equal: 1, Curr: "1", BillKind: 0, UnPosted: true, DtCreated: "2026-12-02T18:00:00+03:00" },
+    { Seq: 32, Num: "41", Date: D("2026-12-02"), Acc: 92, Two: 8201, Dept: false, Am: 0.4, Equal: 1, Curr: "1", BillKind: 0, UnPosted: true, DtCreated: "2026-12-02T18:05:00+03:00" },
+    { Seq: 33, Num: "41", Date: D("2026-12-02"), Acc: 8201, Two: 92, Dept: true, Am: 0.4, Equal: 1, Curr: "1", BillKind: 0, UnPosted: true, DtCreated: "2026-12-02T18:05:00+03:00" },
+    { Seq: 34, Num: "42", Date: D("2026-12-02"), Acc: 43, Two: 8201, Dept: true, Am: 5, Equal: 1, Curr: "1", BillKind: 4, BillNum: "1", UnPosted: false, DtCreated: "2026-12-02T18:10:00+03:00" },
+    { Seq: 35, Num: "43", Date: D("2026-12-01"), Acc: 43, Two: 8201, Dept: true, Am: 9, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-01T18:10:00+03:00" });
+  const rq = async (name) => (name in INV ? structuredClone(INV[name]) : N.runQueryFromRaw(structuredClone(raw))(name));
+  return rq;
+}
+const ADJ = { discountAccountCodes: ["34"], extraAccountCodes: ["333"] };
+
+test("journal discount and rounding: manual vouchers counted once, invoice-generated lines and other days skipped", async () => {
+  const a = createEdariOdbcAdapter({ runQuery: adjRaw(), mapping: { ...MAP, ledgerIncludesUnposted: true, journalAdjustments: ADJ } });
+  const p = await a.getDailyProfit("2026-12-02");
+  assert.equal(p.discounts_from_heads, 5);
+  assert.equal(p.discounts_from_journal, 6);
+  assert.equal(p.discount_journal_lines, 1);
+  assert.equal(p.discounts, 11);
+  assert.equal(p.extras_from_heads, 2);
+  assert.equal(p.extras_from_journal, 0.4);
+  assert.equal(p.sales_extras, 2.4);
+  assert.equal(p.net_sales, 100 - 11 + 2.4 - 10);
+  assert.equal(p.journal_adjustments_mapped, true);
+});
+
+test("journal adjustments unmapped: heads only, flagged; posted-only mapping ignores unposted vouchers", async () => {
+  const p = await createEdariOdbcAdapter({ runQuery: adjRaw(), mapping: MAP }).getDailyProfit("2026-12-02");
+  assert.equal(p.discounts, 5);
+  assert.equal(p.journal_adjustments_mapped, false);
+  const q = await createEdariOdbcAdapter({ runQuery: adjRaw(), mapping: { ...MAP, journalAdjustments: ADJ } }).getDailyProfit("2026-12-02");
+  assert.equal(q.discounts_from_journal, 0);
+});
+
+test("journal adjustment mapping: bad value rejected; an expense account is refused (double count)", async () => {
+  assert.throws(() => createEdariOdbcAdapter({ runQuery, mapping: { ...MAP, journalAdjustments: { discountAccountCodes: [] } } }), /discountAccountCodes/);
+  const a = createEdariOdbcAdapter({ runQuery: adjRaw(), mapping: { ...MAP, journalAdjustments: { discountAccountCodes: ["4401"], extraAccountCodes: null } } });
+  await assert.rejects(() => a.getDailyProfit("2026-12-02"), /expense account/);
+});
