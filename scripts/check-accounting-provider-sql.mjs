@@ -562,7 +562,11 @@ async function runDbTests() {
 
     // ── الانتقال إلى الإداري بأدلة القاعدة (بيئة الاختبار وحدها تفترض وسيلة رسمية متحققاً منها) ──
     sql("update accounting_provider_edari_access set read_verified = true, read_method = 'test-only', read_evidence = 'isolated check';");
+    // تاريخ مستند الأمين الذي يُنقل برقمه إلى الإداري: غداً بتوقيت دمشق، فيقع دائماً في يوم التحويل أو بعده.
+    // تاريخ ثابت (كان 2026-12-02) صار «تاريخياً» حين تجاوزت دمشق منتصف الليل، فتغيّر سبب الرفض.
+    let day900 = null;
     test("الانتقال إلى الإداري: 7 أيام ظل نظيفة من نتائج المقارن المخزّنة، لا من المستدعي", () => {
+      day900 = asOwner("select ((now() + interval '1 day') at time zone 'Asia/Damascus')::date;");
       assert.match(resolve(request("'invoices','ameen','edari'")), /applied/);
       const cut = "now() + interval '1 minute'";
       assert.match(resolve(request(`'invoices','edari',null, ${cut}`)), /no_shadow_period/);
@@ -579,7 +583,7 @@ async function runDbTests() {
       assert.match(resolve(request(`'invoices','edari',null, ${cut}`)), /unexplained_diffs/);
       sql("update accounting_shadow_compare_runs set total_diffs = 0 where total_diffs > 0;");
       // مستند أمين صدر قبل التبديل بالمفتاح المحاسبي نفسه الذي سيحمله في الإداري.
-      assert.match(claim("print_auto", "AMEEN-GUID-900", "token-x-0900", { key: "sale:wholesale:900:2026-12-02", date: "2026-12-02" }), /"emit": true/);
+      assert.match(claim("print_auto", "AMEEN-GUID-900", "token-x-0900", { key: `sale:wholesale:900:${day900}`, date: day900 }), /"emit": true/);
       finish("print_auto", "AMEEN-GUID-900", "token-x-0900", true);
       const id = request(`'invoices','edari',null, ${cut}`);
       const early = resolve(id);
@@ -601,7 +605,7 @@ async function runDbTests() {
       assert.match(claim("print_auto", "E-11", "token-y-0003", { provider: "edari", created: null, date: day }), /suppress_unknown_created_at/);
       assert.match(claim("print_auto", "E-12", "token-y-0004", { provider: "edari", created: "2026-01-01T00:00:00Z", date: day }), /suppress_before_cutover/);
       assert.match(claim("print_auto", "E-13", "token-y-0005", { provider: "edari", created: after, date: "2026-06-30" }), /suppress_historical_date/);
-      assert.match(claim("print_auto", "E-900", "token-y-0006", { provider: "edari", created: after, date: "2026-12-02", key: "sale:wholesale:900:2026-12-02" }), /already_emitted_other_provider/);
+      assert.match(claim("print_auto", "E-900", "token-y-0006", { provider: "edari", created: after, date: day900, key: `sale:wholesale:900:${day900}` }), /already_emitted_other_provider/);
       assert.match(claim("print_auto", "E-14", "token-y-0007", { provider: "edari", created: after, date: day }), /"emit": true/);
       finish("print_auto", "E-14", "token-y-0007", true, "edari");
       assert.ok(cutIso.endsWith("Z"));
