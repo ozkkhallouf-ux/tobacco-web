@@ -10,6 +10,10 @@
 #   same-price     : UPDATE the card to its CURRENT price (value unchanged), read back, commit only
 #                    with -Apply, verify on a new connection. No other mode exists for live; a real
 #                    price change needs a further owner approval and a code change.
+#   -LivePlanFile  : (prepared 2026-12-02, owner approval needed per run) a plan through the live server:
+#                    EVERY line must carry expectedOld (conflict => whole batch rolled back), levels
+#                    limited by -LiveLevels (default 1 = wholesale), at most -MaxBatch lines, commits
+#                    only with -Apply. Same transaction/read-back/new-connection verify as the sandbox.
 #   change         : (owner-approved 2026-12-02 12:22Z for item 33001: 8.5 -> 8.51 and back) sets the
 #                    card to -LiveNewPrice ONLY if it currently holds -LiveExpectedOld; commits only
 #                    with -Apply; |new - old| <= 0.05. Restoring = the same mode with the values swapped.
@@ -32,6 +36,8 @@ param(
   [string]$LiveAlias,
   [string]$LiveTestNum,
   [ValidateSet('rollback-probe', 'same-price', 'change')][string]$LiveTestMode,
+  [string]$LivePlanFile,
+  [int[]]$LiveLevels = @(1),
   [double]$LiveNewPrice = -1,
   [double]$LiveExpectedOld = -1,
   [double]$ProbeDelta = 0.01,
@@ -51,8 +57,21 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 # ---- target guard: sandbox copies only ---------------------------------------------------------
-$live = [bool]($LiveAlias -or $LiveTestNum -or $LiveTestMode)
-if ($live) {
+$livePlan = [bool]$LivePlanFile
+if ($livePlan) {
+  if (-not $LiveAlias) { throw "edari live plan: -LiveAlias required" }
+  if ($LiveTestNum -or $LiveTestMode -or $SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $ReadNums -or $ReadNumsFile) { throw "edari live plan: -LivePlanFile cannot be combined with probe/sandbox/plan/read options" }
+  if ($LiveAlias -notmatch '^[A-Za-z0-9_]{1,60}$') { throw "edari live plan: bad alias '$LiveAlias'" }
+  foreach ($lv in $LiveLevels) { if ($lv -ne 1 -and $lv -ne 3) { throw "edari live plan: level $lv not allowed (1 wholesale, 3 retail)" } }
+  if ($MaxBatch -gt 200) { throw "edari live plan: -MaxBatch above 200 refused" }
+  $PlanFile = $LivePlanFile
+  $full = "tcp://127.0.0.1:16000/$LiveAlias (live plan)"
+  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=16000;Database=$LiveAlias"
+}
+$live = [bool]($LiveTestNum -or $LiveTestMode -or ($LiveAlias -and -not $livePlan))
+if ($livePlan) {
+  # handled above
+} elseif ($live) {
   if (-not ($LiveAlias -and $LiveTestNum -and $LiveTestMode)) { throw "edari live probe: -LiveAlias, -LiveTestNum and -LiveTestMode are required together" }
   if ($SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $AllowZero) { throw "edari live probe: sandbox/plan/AllowZero options are not allowed with a live probe" }
   if ($LiveAlias -notmatch '^[A-Za-z0-9_]{1,60}$') { throw "edari live probe: bad alias '$LiveAlias'" }
@@ -135,6 +154,10 @@ foreach ($p in $plan) {
   $new = [double]$p.new
   if ([double]::IsNaN($new) -or [double]::IsInfinity($new) -or $new -lt 0 -or ($new -eq 0 -and -not $AllowZero)) { throw "edari write: new price must be > 0 ($num) (0 only with -AllowZero)" }
   if ($AllowZero -and $null -eq $p.expectedOld) { throw "edari write: -AllowZero requires expectedOld on every line ($num)" }
+  if ($livePlan) {
+    if ($null -eq $p.expectedOld) { throw "edari live plan: expectedOld required on every line ($num)" }
+    if (@($LiveLevels) -notcontains $lvl) { throw "edari live plan: level $lvl not in -LiveLevels ($num)" }
+  }
   $k = "$num|$lvl"
   if ($seen.ContainsKey($k)) { throw "edari write: duplicate $k" }
   $seen[$k] = $true

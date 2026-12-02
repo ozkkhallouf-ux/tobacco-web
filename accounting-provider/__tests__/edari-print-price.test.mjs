@@ -260,5 +260,8 @@ test("live probe guard: one item, level 1, two modes only, rollback-probe never 
   assert.match(src, /level = 1; expectedOld = \$null/);
   assert.match(src, /if \(\$live -and \$LiveTestMode -eq 'rollback-probe'\) \{ \$tx\.Rollback\(\)/);
   assert.match(src, /sandbox\/plan\/AllowZero options are not allowed with a live probe/);
-  assert.equal((src.match(/Port=16000/g) || []).length, 1, "only the live-probe branch may name the live port");
+  assert.equal((src.match(/Port=16000/g) || []).length, 2, "only the live-probe and live-plan branches may name the live port");
+  assert.match(src, /edari live plan: expectedOld required on every line/);
+  assert.match(src, /level \$lv not allowed \(1 wholesale, 3 retail\)/);
+  assert.match(src, /-MaxBatch above 200 refused/);
 });
