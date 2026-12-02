@@ -16,6 +16,7 @@
 const fs = require("fs");
 const path = require("path");
 const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
+const { runQueryFromRaw } = require("../adapters/edari-odbc/normalize");
 const { validateModes, workerRole } = require("../lib/domain-modes");
 const { resolve } = require("../lib/identity-map");
 const { MONEY_TOLERANCE, QTY_TOLERANCE, FIELDS, compareKeyed, summarize } = require("../lib/comparator");
@@ -29,11 +30,12 @@ function loadSnapshot(dir, { now = Date.now() } = {}) {
   const finished = Date.parse(manifest.finishedAt || "");
   if (!Number.isFinite(finished)) throw new Error("snapshot: unfinished (no finishedAt)");
   if (now - finished > MAX_SNAPSHOT_AGE_MS) throw new Error("snapshot: stale");
-  const runQuery = async (name) => {
-    if (!manifest.queries || !manifest.queries[name]) throw new Error(`snapshot: query ${name} not captured`);
-    return JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
-  };
-  return { manifest, runQuery };
+  const raw = {};
+  for (const name of Object.keys(manifest.queries || {})) {
+    if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`snapshot: bad query name ${name}`);
+    raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
+  }
+  return { manifest, raw, runQuery: runQueryFromRaw(raw) };
 }
 
 const near = (a, b, tol) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tol;

@@ -1,0 +1,141 @@
+"use strict";
+// تحويل لقطة الإداري الخام (أسماء جداول وحقول NexusDB كما هي) إلى الصفوف المحايدة التي يقرؤها
+// adapter.js. كل قاعدة هنا مثبتة بقراءة على OZK2026 (C:\OZK-MIG\edari-connect-study، phase L،
+// 2026-12-02): أرصدة File11n مطابقة لإعادة الحساب من القيود 385/385 ولميزان المراجعة المصدَّر من
+// الواجهة، ومجموع مخزون المستودعات = File13n.CurTot1 في 447/447، وإجمالي كل فاتورة = مجموع أسطرها
+// 11,890/11,890.
+//
+// لماذا SELECT * للجداول ذات الحقول العربية: إسقاط حقل نصي عربي بالاسم يفشل في مشغّل Devart
+// ("Source string data is too wide")، وCAST يفسد الترميز. فاللقطة تأخذ الصف كاملاً، والانتقاء هنا.
+
+const KIND_SIGN = Object.freeze({ 0: 1, 1: 1, 2: -1, 3: 1, 4: -1, 5: 1, 6: -1, 7: 1, 8: -1 });
+const MASTER_TYPE = Object.freeze({ currency: 1, store: 2, book: 4 });
+
+const str = (v) => (v == null ? "" : String(v).trim());
+const numOr = (v, d) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? d : Number(v));
+const truthy = (v) => v === true || v === 1 || /^(true|1|-1)$/i.test(str(v));
+
+function need(raw, name) {
+  const rows = raw[name];
+  if (!Array.isArray(rows)) throw new Error(`snapshot: ${name} missing`);
+  return rows;
+}
+
+function stores(raw) {
+  return need(raw, "masters_raw").filter((r) => Number(r.Type) === MASTER_TYPE.store).map((r) => ({ storeSeq: str(r.Seq), num: str(r.Num), name: str(r.Name) }));
+}
+
+function items(raw) {
+  return need(raw, "items_raw").map((r) => ({
+    item_id: str(r.Seq), code: str(r.Num), name: str(r.Name1),
+    unit1_name: str(r.Unt1), unit2_name: str(r.Unt2), unit2_factor: numOr(r.UFactor2, null),
+    unit3_name: "", unit3_factor: null,
+  }));
+}
+
+// المستويات الخمسة كما هي، بلا افتراض أن الصفر «غير مستخدم». وحدة SellPrN غير مثبتة بعد ⇒ unit2 = null.
+function prices(raw) {
+  const out = [];
+  for (const r of need(raw, "items_raw")) {
+    for (let level = 1; level <= 5; level++) out.push({ item_id: str(r.Seq), level, unit1_price: numOr(r[`SellPr${level}`], 0), unit2_price: null, unit3_price: null });
+  }
+  return out;
+}
+
+// المخزون لكل مستودع من الحركات (Mst = رقم المستودع في الأسطر).
+function stock(raw) {
+  return need(raw, "stock_by_store").map((r) => ({ item_id: str(r.Mat), store_id: str(r.Mst), qty: numOr(r.Qty, 0) }));
+}
+
+// إجمالي المادة كما يحفظه الإداري؛ للتحقق المتقاطع مع مجموع المستودعات.
+function itemTotals(raw) {
+  return need(raw, "items_raw").map((r) => ({ item_id: str(r.Seq), code: str(r.Num), total: numOr(r.CurTot1, 0), avgCost: numOr(r.CurAvrg, null), lastCost: numOr(r.Last, null) }));
+}
+
+// الحسابات الفرعية وحدها (SubCount=0). الرصيد = Tot1 − Tot2 (موجب = مدين)، ويشمل القيود غير المرحّلة
+// تماماً كما يعرضه ميزان المراجعة في واجهة الإداري.
+function balances(raw) {
+  return need(raw, "accounts_raw").filter((r) => Number(r.SubCount) === 0).map((r) => ({
+    account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1),
+    balance: Math.round((numOr(r.Tot1, 0) - numOr(r.Tot2, 0)) * 1e6) / 1e6, currency: "USD",
+  }));
+}
+
+function watermark(raw) {
+  const r = need(raw, "lines_watermark")[0] || {};
+  const a = str(r.MaxCreated), b = str(r.MaxModified);
+  return a > b ? a : b;
+}
+
+// رؤوس File15n بلا طوابع زمنية؛ الفاتورة «متغيرة» إن تغيّر أحد أسطرها (DtCreated/DtModified).
+// cursor الفاتورة = أحدث طابع في أسطرها.
+function invoices(raw) {
+  const lines = need(raw, "invoice_lines_changed");
+  const byBill = new Map();
+  for (const l of lines) {
+    const k = str(l.BillSeq);
+    if (!byBill.has(k)) byBill.set(k, []);
+    byBill.get(k).push(l);
+  }
+  const heads = need(raw, "invoice_heads_raw").filter((h) => byBill.has(str(h.Seq)));
+  const outHeads = heads.map((h) => {
+    const ls = byBill.get(str(h.Seq));
+    const cursor = ls.reduce((m, l) => { const t = str(l.DtModified) > str(l.DtCreated) ? str(l.DtModified) : str(l.DtCreated); return t > m ? t : m; }, "");
+    const created = ls.reduce((m, l) => (str(l.DtCreated) && (!m || str(l.DtCreated) < m) ? str(l.DtCreated) : m), "");
+    return {
+      doc_id: str(h.Seq), number: str(h.Num), book_code: `${numOr(h.Kind, -1)}:${numOr(h.Book, 0)}`, date: h.Date,
+      party_id: str(h.Two) || null, party_name: null, store_id: null, currency: str(h.curr) || "1", rate: numOr(h.Equa, 1),
+      total: numOr(h.Total, 0), discount: numOr(h.DisCnt, 0) + numOr(h.Discnt2, 0), extra: 0, paid: 0,
+      posted: !truthy(h.UnPosted), created_at: created || null, updated_at: cursor || null, cursor, remarks: str(h.remarks),
+    };
+  });
+  const outLines = lines.map((l) => ({
+    doc_id: str(l.BillSeq), line_no: numOr(l.Seq, 0), item_id: str(l.Mat), unit: str(l.OUnt) || "1", unit_factor: 1,
+    qty: numOr(l.Quant, 0), price: numOr(l.Price, 0), discount: 0, extra: 0, store_id: str(l.Mst) || null,
+    unit_cost: numOr(l.OCurAvrg, null), bonus: numOr(l.OBonus, 0), sign: KIND_SIGN[numOr(l.Kind, -1)] ?? null,
+  }));
+  return { heads: outHeads, lines: outLines };
+}
+
+// بصمة كل فاتورة (أسطر + رأس) لكشف الجديد والمعدّل والمحذوف دون طوابع زمنية في الرؤوس.
+function fingerprints(raw) {
+  const crypto = require("crypto");
+  const agg = new Map(need(raw, "invoice_fingerprint").map((r) => [str(r.BillSeq), r]));
+  const out = new Map();
+  for (const h of need(raw, "invoice_heads_raw")) {
+    const k = str(h.Seq);
+    const a = agg.get(k) || {};
+    const body = JSON.stringify([h.Num, h.Kind, h.Book, str(h.Date), h.Two, h.curr, h.Equa, h.DisCnt, h.Discnt2, h.Total, h.UnPosted, str(h.remarks), a.NLines, a.Amt, a.Qty, a.MaxVer]);
+    out.set(k, crypto.createHash("sha256").update(body).digest("hex"));
+  }
+  return out;
+}
+
+// يقارن بصمتين (Map docId → hash): new / changed / deleted.
+function diffFingerprints(prev, next) {
+  const res = { added: [], changed: [], deleted: [] };
+  for (const [k, h] of next) {
+    if (!prev.has(k)) res.added.push(k);
+    else if (prev.get(k) !== h) res.changed.push(k);
+  }
+  for (const k of prev.keys()) if (!next.has(k)) res.deleted.push(k);
+  return res;
+}
+
+// يبني runQuery لـadapter.js من لقطة خام: { items_raw: [...], ... }.
+function runQueryFromRaw(raw) {
+  let inv = null;
+  return async (name) => {
+    switch (name) {
+      case "items": return items(raw);
+      case "prices": return prices(raw);
+      case "stock": return stock(raw);
+      case "balances": return balances(raw);
+      case "invoices_changed": return (inv ||= invoices(raw)).heads;
+      case "invoice_lines": return (inv ||= invoices(raw)).lines;
+      default: throw new Error(`no normalized query ${name}`);
+    }
+  };
+}
+
+module.exports = { KIND_SIGN, MASTER_TYPE, stores, items, prices, stock, itemTotals, balances, watermark, invoices, fingerprints, diffFingerprints, runQueryFromRaw };

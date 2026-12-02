@@ -90,13 +90,18 @@ function Invoke-EdariSelect {
     [Parameter(Mandatory)][System.Data.Odbc.OdbcConnection]$Connection,
     [Parameter(Mandatory)][string]$Sql,
     [int]$TimeoutSeconds = 60,
-    [int]$MaxRows = 500000
+    [int]$MaxRows = 500000,
+    # Positional ODBC parameters: one value per '?' in the SQL, in order.
+    [object[]]$Parameters = @()
   )
   Assert-EdariReadOnlySelect -Sql $Sql
+  $marks = ([regex]::Matches((Remove-EdariSqlLiterals -Sql $Sql), '\?')).Count
+  if ($marks -ne $Parameters.Count) { throw "edari read: query has $marks parameter(s), got $($Parameters.Count)" }
   $cmd = $Connection.CreateCommand()
   try {
     $cmd.CommandText = $Sql
     $cmd.CommandTimeout = $TimeoutSeconds
+    foreach ($p in $Parameters) { [void]$cmd.Parameters.AddWithValue('?', $p) }
     $reader = $cmd.ExecuteReader([System.Data.CommandBehavior]::SequentialAccess)
     try {
       $rows = New-Object System.Collections.Generic.List[object]

@@ -1,6 +1,24 @@
 {
-  "_comment": "Meaning of Edari codes for the ODBC read adapter. Every value stays null until proven by a read on OZK2026 (phase L reports in C:\\OZK-MIG\\edari-connect-study) and approved by the owner. An unmapped book or price level makes the adapter refuse instead of guessing.",
-  "books": {},
+  "_comment": "Meaning of Edari codes for the ODBC read adapter. Keys of books are '<File15n.Kind>:<File15n.Book>'. Each value is backed by a read on OZK2026 (phase L, 2026-12-02, C:\\OZK-MIG\\edari-connect-study). priceLevels stay null until the owner confirms which SellPrN is wholesale and which is retail: the adapter refuses price reads/writes for an unmapped level instead of guessing.",
+  "books": {
+    "0:0": { "kind": "other", "channel": "none", "evidence": "opening stock; stock sign +; phaseL-G-adapter.md" },
+    "1:0": { "kind": "purchase", "channel": "none", "evidence": "stock sign +; 275 bills, amount 4,234,742.30 equal to Ameen purchases; phaseL-final" },
+    "2:0": { "kind": "purchase_return", "channel": "none", "evidence": "stock sign -; phaseL-G-adapter.md" },
+    "3:0": { "kind": "other", "channel": "none", "evidence": "stock input (إدخال), sign +; phaseL-G-adapter.md" },
+    "4:0": { "kind": "sale", "channel": "retail", "evidence": "FileBlBk/FileCrMst Type=4: «مبيعات مركز», aTxt «مبيعات مفرق»" },
+    "4:1": { "kind": "sale", "channel": "wholesale", "evidence": "FileBlBk/FileCrMst Type=4: «مبيعات», aTxt «مبيعات جملة»" },
+    "5:0": { "kind": "sale_return", "channel": "retail", "evidence": "FileBlBk/FileCrMst Type=4: «مرتجع مبيعات مركز», aTxt «مرتجع مفرق»" },
+    "5:1": { "kind": "sale_return", "channel": "wholesale", "evidence": "FileBlBk/FileCrMst Type=4: «مرتجع مبيعات», aTxt «مرتجع جملة»" },
+    "6:0": { "kind": "other", "channel": "none", "evidence": "stock output (إخراج), sign -; phaseL-G-adapter.md" },
+    "7:0": { "kind": "other", "channel": "none", "evidence": "transfer in, sign +; phaseL-G-adapter.md" },
+    "8:0": { "kind": "other", "channel": "none", "evidence": "transfer out, sign -; phaseL-G-adapter.md" }
+  },
+  "stores": {
+    "1": "مركز",
+    "2": "دوما الاحتياطي",
+    "3": "دوما الأساسي",
+    "4": "مستودع الامانة"
+  },
   "priceLevels": { "wholesale": null, "retail": null },
-  "evidence": null
+  "evidence": "phase L reports on OZK2026, 2026-12-02"
 }

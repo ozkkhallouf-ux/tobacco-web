@@ -57,9 +57,15 @@ const FIX = {
 const MAP = { books: { 3: { kind: "sale", channel: "wholesale" } }, priceLevels: { wholesale: 1, retail: null } };
 const run = (fx = FIX) => async (name) => structuredClone(fx[name]);
 
-test("committed mapping has no unproven Edari meaning", () => {
-  assert.deepEqual(mappingFile.books, {});
+test("committed mapping: every book has evidence; price levels stay unproven", () => {
+  for (const [k, b] of Object.entries(mappingFile.books)) {
+    assert.match(k, /^\d:\d$/);
+    assert.ok(b.evidence, `${k}: evidence`);
+  }
+  assert.equal(mappingFile.books["4:1"].channel, "wholesale");
+  assert.equal(mappingFile.books["4:0"].channel, "retail");
   assert.deepEqual(mappingFile.priceLevels, { wholesale: null, retail: null });
+  assert.deepEqual(Object.keys(mappingFile.stores), ["1", "2", "3", "4"]);
 });
 
 test("adapter maps items, all five price levels, stock and balances", async () => {
@@ -115,6 +121,18 @@ const shadowSync = require("../workers/edari-shadow-sync.js");
 const modesLib = require("../lib/domain-modes.js");
 const idmap = require("../lib/identity-map.js");
 
+// لقطة خام بأسماء الإداري كما تكتبها edari-snapshot.ps1.
+const RAW = {
+  lines_watermark: [{ MaxCreated: "2026-12-02T01:36:02.000", MaxModified: "2026-12-02T02:25:07.000" }],
+  items_raw: [{ Seq: 963001, Num: "963001", Name1: "قداحة", Unt1: "قطعة", Unt2: "علبة", UFactor2: 50, CurTot1: -20, CurAvrg: 0.15, Last: 0.15, SellPr1: 0.2, SellPr2: 0, SellPr3: 0, SellPr4: 0, SellPr5: 0 }],
+  accounts_raw: [{ Seq: 2210367, Num: "2210367", Name1: "x", SubCount: 0, Tot1: 100000, Tot2: 511750 }, { Seq: 22, Num: "22", Name1: "parent", SubCount: 3, Tot1: 1, Tot2: 0 }],
+  masters_raw: [{ Seq: 1, Type: 2, Num: 1, Name: "مركز" }],
+  stock_by_store: [{ Mat: 963001, Mst: 1, Qty: -20 }],
+  invoice_heads_raw: [{ Seq: 1, Num: 74, Kind: 4, Book: 1, Date: "2026-12-01T00:00:00.000", Two: 2210367, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 10, UnPosted: false, remarks: "" }],
+  invoice_fingerprint: [{ BillSeq: 1, NLines: 1, Amt: 10, Qty: 1, MaxVer: 4 }],
+  invoice_lines_changed: [{ Seq: 9, BillSeq: 1, Kind: 4, Book: 1, Date: "2026-12-01T00:00:00.000", Mat: 963001, Mst: 1, Quant: 1, OBonus: 0, Price: 10, Equa: 1, OUnt: 2, OCurAvrg: 7.5, DtCreated: "2026-12-01T09:00:00.000", DtModified: null, Version: 4 }],
+};
+
 function writeSnapshot(fx, finishedAt) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-snap-"));
   const queries = {};
@@ -124,8 +142,9 @@ function writeSnapshot(fx, finishedAt) {
 }
 const approved = (entity, a, e) => ({ entity, ameenId: a, edariId: e, status: "approved", evidence: [{ kind: "code", ref: "x" }, { kind: "migration_file", ref: "y" }], approvedBy: "owner-test", approvedAt: "2026-12-01T00:00:00Z" });
 const MAPRES = idmap.validateMap([approved("item", "g-963001", "963001"), approved("store", "s-main", "1"), approved("party", "g-cust", "2210367")]);
+const WMAP = { books: mappingFile.books, priceLevels: { wholesale: 1, retail: null } };
 const AMEEN = {
-  getItems: async () => [{ itemId: "g-963001", unit2Factor: 50, wholesale: 10, retail: null }],
+  getItems: async () => [{ itemId: "g-963001", unit2Factor: 50, wholesale: null, retail: null }],
   getStock: async () => [{ itemId: "g-963001", storeId: "s-main", qty: -20 }],
   getBalances: async () => [{ partyId: "g-cust", balance: -411750 }],
 };
@@ -133,9 +152,9 @@ const NOWMS = Date.parse("2026-12-02T04:00:00Z");
 
 test("shadow worker: dry run by default, no rpc, clean when equal", async () => {
   assert.ok(MAPRES.ok, JSON.stringify(MAPRES.errors));
-  const dir = writeSnapshot(FIX, "2026-12-02T03:55:00Z");
+  const dir = writeSnapshot(RAW, "2026-12-02T03:55:00Z");
   let called = 0;
-  const r = await shadowSync.runEdariShadow({ snapshotDir: dir, mapping: MAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: { read: { verified: false }, write: { verified: false } }, rpc: async () => { called++; }, now: NOWMS });
+  const r = await shadowSync.runEdariShadow({ snapshotDir: dir, mapping: WMAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: { read: { verified: false }, write: { verified: false } }, rpc: async () => { called++; }, now: NOWMS });
   assert.equal(called, 0);
   for (const d of ["items_prices_read", "stock", "receivables"]) {
     assert.equal(r.domains[d].status, "dry_run", d);
@@ -144,14 +163,14 @@ test("shadow worker: dry run by default, no rpc, clean when equal", async () => 
 });
 
 test("shadow worker: reports differences and records only in shadow mode", async () => {
-  const fx = structuredClone(FIX);
-  fx.stock[0].qty = -920;
+  const fx = structuredClone(RAW);
+  fx.stock_by_store[0].Qty = -920;
   const dir = writeSnapshot(fx, "2026-12-02T03:55:00Z");
   const modes = modesLib.defaultModes();
   modes.domains.stock = { primary: "ameen", shadow: "edari" };
   const access = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: false, method: null, evidence: null } };
   const calls = [];
-  const r = await shadowSync.runEdariShadow({ snapshotDir: dir, mapping: MAP, ameen: AMEEN, mapResult: MAPRES, modes, edariAccess: access, rpc: async (n, a) => { calls.push([n, a]); return 7; }, now: NOWMS });
+  const r = await shadowSync.runEdariShadow({ snapshotDir: dir, mapping: WMAP, ameen: AMEEN, mapResult: MAPRES, modes, edariAccess: access, rpc: async (n, a) => { calls.push([n, a]); return 7; }, now: NOWMS });
   assert.equal(r.domains.stock.status, "recorded");
   assert.equal(r.domains.stock.total, 1);
   assert.equal(calls.length, 1);
@@ -161,8 +180,8 @@ test("shadow worker: reports differences and records only in shadow mode", async
 });
 
 test("shadow worker refuses stale or unfinished snapshots", async () => {
-  const dir = writeSnapshot(FIX, "2026-12-02T01:00:00Z");
-  await assert.rejects(shadowSync.runEdariShadow({ snapshotDir: dir, mapping: MAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: {}, now: NOWMS }), /stale/);
+  const dir = writeSnapshot(RAW, "2026-12-02T01:00:00Z");
+  await assert.rejects(shadowSync.runEdariShadow({ snapshotDir: dir, mapping: WMAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: {}, now: NOWMS }), /stale/);
 });
 
 test("shadow edari cannot be enabled without verified read access", () => {
@@ -170,4 +189,47 @@ test("shadow edari cannot be enabled without verified read access", () => {
   modes.domains.stock = { primary: "ameen", shadow: "edari" };
   const edariConstants = require("../config/edari.constants.json");
   assert.throws(() => modesLib.validateModes(modes, edariConstants.access));
+});
+
+const norm = require("../adapters/edari-odbc/normalize.js");
+const syncState = require("../workers/edari-sync-state.js");
+
+test("normalize: balances = Tot1 - Tot2 on leaf accounts; stock per store; invoices canonical", async () => {
+  const b = norm.balances(RAW);
+  assert.deepEqual(b.map((x) => [x.code, x.balance]), [["2210367", -411750]]);
+  assert.deepEqual(norm.stores(RAW), [{ storeSeq: "1", num: "1", name: "مركز" }]);
+  const a = createEdariOdbcAdapter({ runQuery: norm.runQueryFromRaw(RAW), mapping: { books: mappingFile.books, priceLevels: {} } });
+  const page = await a.getInvoicesChangedSince(null);
+  const inv = toCanonical("edari", page.items[0]);
+  assert.equal(inv.channel, "wholesale");
+  assert.equal(inv.createdAt, "2026-12-01T09:00:00.000");
+  assert.equal(norm.prices(RAW).length, 5);
+});
+
+test("sync state: first run is a silent baseline; then new, changed and deleted are detected", () => {
+  let st = { ...syncState.EMPTY, fingerprints: {} };
+  const r1 = syncState.advance(st, RAW, { now: "2026-12-02T04:00:00Z" });
+  assert.equal(r1.baseline, true);
+  assert.deepEqual([r1.added, r1.changed, r1.deleted], [[], [], []]);
+  assert.equal(r1.historical, 1);
+  assert.equal(r1.state.cursor, "2026-12-02T02:25:07.000");
+  st = r1.state;
+  const raw2 = structuredClone(RAW);
+  raw2.invoice_heads_raw.push({ ...RAW.invoice_heads_raw[0], Seq: 2, Num: 75 });
+  raw2.invoice_fingerprint.push({ BillSeq: 2, NLines: 1, Amt: 5, Qty: 1, MaxVer: 4 });
+  raw2.invoice_fingerprint[0].MaxVer = 5;
+  const r2 = syncState.advance(st, raw2);
+  assert.deepEqual([r2.added, r2.changed, r2.deleted], [["2"], ["1"], []]);
+  const raw3 = structuredClone(raw2);
+  raw3.invoice_heads_raw = raw3.invoice_heads_raw.filter((h) => h.Seq !== 1);
+  raw3.invoice_fingerprint = raw3.invoice_fingerprint.filter((f) => f.BillSeq !== 1);
+  const r3 = syncState.advance(r2.state, raw3);
+  assert.deepEqual([r3.added, r3.changed, r3.deleted], [[], [], ["1"]]);
+});
+
+test("sync state persists atomically", () => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "edari-state-")), "s.json");
+  const r = syncState.advance({ ...syncState.EMPTY, fingerprints: {} }, RAW);
+  syncState.saveState(f, r.state);
+  assert.deepEqual(syncState.loadState(f), r.state);
 });

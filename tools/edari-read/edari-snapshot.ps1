@@ -2,7 +2,7 @@
 # Nothing is sent anywhere: the snapshot is consumed later by the shadow/sync worker.
 #
 #   .\tools\edari-read\edari-snapshot.ps1 -Alias edari2026
-#   .\tools\edari-read\edari-snapshot.ps1 -Alias edari2026 -Query items,stock
+#   .\tools\edari-read\edari-snapshot.ps1 -Alias edari2026 -Since '2026-12-02 03:00'
 #
 # Every query file is tools\edari-read\queries\<name>.sql and must be a single SELECT
 # (checked by Assert-EdariReadOnlySelect before it is sent). One connection, closed at the end.
@@ -11,7 +11,10 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Alias,
-  [string[]]$Query = @('items', 'prices', 'stock', 'balances', 'invoices_changed', 'invoice_lines'),
+  [string[]]$Query = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed'),
+  # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
+  # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
+  [datetime]$Since = [datetime]'1900-01-01',
   [string]$OutRoot = (Join-Path $env:ProgramData 'OZK\edari-read\snapshots'),
   [int]$Port = 16000
 )
@@ -40,13 +43,16 @@ $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $outDir = Join-Path $OutRoot $stamp
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; alias = $Alias; startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
+$sinceSafe = if ($Since -le [datetime]'1900-01-02') { $Since } else { $Since.AddMinutes(-2) }
+$manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; alias = $Alias; since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
 
 $conn = Open-EdariConnection -Alias $Alias -Port $Port
 try {
   foreach ($name in $sqlByName.Keys) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $rows = Invoke-EdariSelect -Connection $conn -Sql $sqlByName[$name]
+    $marks = ([regex]::Matches((Remove-EdariSqlLiterals -Sql $sqlByName[$name]), '\?')).Count
+    $params = @(for ($i = 0; $i -lt $marks; $i++) { $sinceSafe })
+    $rows = Invoke-EdariSelect -Connection $conn -Sql $sqlByName[$name] -Parameters $params
     $plain = foreach ($r in $rows) {
       $o = [ordered]@{}
       foreach ($k in $r.Keys) { $o[$k] = ConvertTo-EdariJsonValue $r[$k] }
