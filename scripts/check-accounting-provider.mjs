@@ -98,7 +98,16 @@ for (const r of prodRoots) {
 // المرحلة 2: مستهلكان إنتاجيان فقط، وكلاهما يستورد worker-gate وحده داخل try، فتعذّر
 // التحميل لا يوقف عامل الأمين. أي مستهلك جديد يُضاف هنا صراحة وبمراجعة.
 const ALLOWED_CONSUMERS = ["tools/ameen-autoprint/watcher.js", "tools/drive-invoice-archive/worker.js"].map((p) => p.split("/").join(path.sep));
-assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
+// مشغّلات Windows: لا تستورد شيئاً، بل تشغّل عامل إداري واحداً بعملية node مستقلة (لا تأثير على عمال الأمين).
+const ALLOWED_LAUNCHERS = { "tools/edari-write/run-edari-price-worker.ps1": "accounting-provider/workers/edari-price-live.js" };
+for (const [rel, target] of Object.entries(ALLOWED_LAUNCHERS)) {
+  const text = read(rel);
+  const refs = [...text.matchAll(/accounting-provider[\\/][^'"\s)]*/g)].map((m) => m[0].replace(/\\/g, "/"));
+  assert.deepEqual([...new Set(refs)], [target], `${rel}: يشير إلى غير العامل المصرّح`);
+  assert.doesNotMatch(text, /require\(|import /, `${rel}: مشغّل لا يستورد`);
+}
+const launcherPaths = Object.keys(ALLOWED_LAUNCHERS).map((p) => p.split("/").join(path.sep));
+assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
 for (const rel of ALLOWED_CONSUMERS) {
   const text = read(rel.split(path.sep).join("/"));
   const uses = [...text.matchAll(/require\(["']([^"']*accounting-provider[^"']*)["']\)/g)].map((m) => m[1]);
