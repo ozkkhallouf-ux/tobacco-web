@@ -69,6 +69,40 @@ function balances(raw) {
   }));
 }
 
+// File11n: Master يحدد الحساب الأب. 82 زبائن دولار، 83 زبائن ليرة، 31 موردون، 7 صناديق،
+// 44 مصاريف. Acur: 0 دولار، 2 ليرة. الأوراق فقط (SubCount = 0).
+const ACCOUNT_CURRENCY = Object.freeze({ 0: "USD", 2: "SYP" });
+const PARTY_MASTER = Object.freeze({ 82: "customer", 83: "customer", 31: "supplier" });
+function accounts(raw) {
+  return need(raw, "accounts_raw").filter((r) => Number(r.SubCount) === 0).map((r) => ({
+    account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1), master: str(r.Master),
+    currency: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] || null,
+  }));
+}
+function parties(raw) {
+  return accounts(raw).filter((a) => PARTY_MASTER[a.master]).map((a) => ({
+    account_id: a.account_id, code: a.code, name: a.name, kind: PARTY_MASTER[a.master], currency: a.currency,
+  }));
+}
+
+// File12n: سطر قيد لكل حساب. Dept = مدين، Two = الحساب المقابل، BillKind 0 = سند (لا فاتورة).
+// المبلغ بالدولار = Am × Equal. التاريخ 1899-12-30 = بلا تاريخ.
+function ledger(raw) {
+  return need(raw, "ledger_raw").map((r) => {
+    const created = zoned(r.DtCreated), modified = zoned(r.DtModified);
+    const cur = created && modified ? later(modified, created) : modified || created;
+    const amount = numOr(r.Am, 0), rate = numOr(r.Equal, 1);
+    return {
+      entry_id: str(r.Seq), voucher_no: str(r.Num), date: SENTINEL.test(str(r.Date)) ? null : (str(r.Date) || null),
+      account_id: str(r.Acc), contra_id: str(r.Two) || null, debit: truthy(r.Dept),
+      amount, rate, amount_usd: Math.round(amount * rate * 1e6) / 1e6, currency: str(r.Curr) || null,
+      bill_kind: numOr(r.BillKind, 0), bill_seq: str(r.BillSeq) || null, bill_no: str(r.BillNum) || null,
+      remarks: str(r.Exp1) || str(r.Remarks) || null, posted: !truthy(r.UnPosted),
+      created_at: created, updated_at: modified, cursor: cur ? new Date(ms(cur)).toISOString() : "",
+    };
+  });
+}
+
 function watermark(raw) {
   const r = need(raw, "lines_watermark")[0] || {};
   const a = zoned(r.MaxCreated), b = zoned(r.MaxModified);
@@ -162,7 +196,7 @@ function diffFingerprints(prev, next) {
 
 // يبني runQuery لـadapter.js من لقطة خام: { items_raw: [...], ... }.
 function runQueryFromRaw(raw) {
-  let inv = null;
+  let inv = null, led = null;
   return async (name) => {
     switch (name) {
       case "items": return items(raw);
@@ -171,9 +205,12 @@ function runQueryFromRaw(raw) {
       case "balances": return balances(raw);
       case "invoices_changed": return (inv ||= invoices(raw)).heads;
       case "invoice_lines": return (inv ||= invoices(raw)).lines;
+      case "parties": return parties(raw);
+      case "accounts": return accounts(raw);
+      case "ledger": return (led ||= ledger(raw));
       default: throw new Error(`no normalized query ${name}`);
     }
   };
 }
 
-module.exports = { zoned, aggregatesFromLines, KIND_SIGN, MASTER_TYPE, stores, items, prices, stock, itemTotals, balances, watermark, invoices, fingerprints, diffFingerprints, runQueryFromRaw };
+module.exports = { zoned, aggregatesFromLines, KIND_SIGN, MASTER_TYPE, stores, items, prices, stock, itemTotals, balances, accounts, parties, ledger, ACCOUNT_CURRENCY, PARTY_MASTER, watermark, invoices, fingerprints, diffFingerprints, runQueryFromRaw };

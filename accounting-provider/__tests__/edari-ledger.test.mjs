@@ -1,0 +1,171 @@
+// الذمم والصناديق والربح في محوّل الإداري: بيانات وهمية فقط، لا اتصال بأي قاعدة.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const N = require("../adapters/edari-odbc/normalize.js");
+const { createEdariOdbcAdapter, DEFAULT_MASTERS, QUERY_COLUMNS } = require("../adapters/edari-odbc/adapter.js");
+const { READ_DOMAINS } = (() => { try { return require("../lib/contract.js"); } catch { return {}; } })();
+
+const D = (d) => `${d}T00:00:00+03:00`;
+const RAW = {
+  accounts_raw: [
+    { Seq: 7, Num: "7", Name1: "الصناديق", Master: 0, Acur: 0, SubCount: 2 },
+    { Seq: 701, Num: "701", Name1: "صندوق دولار", Master: 7, Acur: 0, SubCount: 0 },
+    { Seq: 702, Num: "702", Name1: "صندوق ليرة", Master: 7, Acur: 2, SubCount: 0 },
+    { Seq: 8201, Num: "8201", Name1: "زبون أ", Master: 82, Acur: 0, SubCount: 0 },
+    { Seq: 8301, Num: "8301", Name1: "زبون ب", Master: 83, Acur: 2, SubCount: 0 },
+    { Seq: 3101, Num: "3101", Name1: "مورد", Master: 31, Acur: 0, SubCount: 0 },
+    { Seq: 4401, Num: "4401", Name1: "كهرباء", Master: 44, Acur: 0, SubCount: 0 },
+  ],
+  ledger_raw: [
+    // رصيد افتتاحي في الصندوق قبل اليوم
+    { Seq: 1, Num: "10", Date: D("2026-12-01"), Acc: 701, Two: 3101, Dept: true, Am: 500, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-01T09:00:00+03:00" },
+    // قبض من زبون أ نقداً: الصندوق مدين، الزبون دائن
+    { Seq: 2, Num: "11", Date: D("2026-12-02"), Acc: 701, Two: 8201, Dept: true, Am: 100, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T10:00:00+03:00" },
+    { Seq: 3, Num: "11", Date: D("2026-12-02"), Acc: 8201, Two: 701, Dept: false, Am: 100, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T10:00:00+03:00" },
+    // مناقلة من صندوق الدولار إلى صندوق الليرة
+    { Seq: 4, Num: "12", Date: D("2026-12-02"), Acc: 701, Two: 702, Dept: false, Am: 50, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T11:00:00+03:00" },
+    { Seq: 5, Num: "12", Date: D("2026-12-02"), Acc: 702, Two: 701, Dept: true, Am: 700000, Equal: 0.0000714286, Curr: "2", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T11:00:00+03:00" },
+    // مصروف كهرباء من الصندوق
+    { Seq: 6, Num: "13", Date: D("2026-12-02"), Acc: 4401, Two: 701, Dept: true, Am: 20, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T12:00:00+03:00" },
+    { Seq: 7, Num: "13", Date: D("2026-12-02"), Acc: 701, Two: 4401, Dept: false, Am: 20, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T12:00:00+03:00" },
+    // قيد فاتورة على الزبون (BillKind ≠ 0) ليس مقبوضاً
+    { Seq: 8, Num: "14", Date: D("2026-12-02"), Acc: 8201, Two: 0, Dept: false, Am: 30, Equal: 1, Curr: "1", BillKind: 4, BillNum: "75", UnPosted: false, DtCreated: "2026-12-02T12:30:00+03:00" },
+    // تسوية على الزبون بلا صندوق
+    { Seq: 9, Num: "15", Date: D("2026-12-02"), Acc: 8201, Two: 3101, Dept: false, Am: 5, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T13:00:00+03:00", DtModified: "2026-12-02T14:00:00+03:00" },
+    // غير مرحّل: يُستبعد من كل شيء
+    { Seq: 10, Num: "16", Date: D("2026-12-02"), Acc: 701, Two: 8201, Dept: true, Am: 999, Equal: 1, Curr: "1", BillKind: 0, UnPosted: true, DtCreated: "2026-12-02T15:00:00+03:00" },
+    { Seq: 11, Num: "16", Date: D("2026-12-02"), Acc: 8201, Two: 701, Dept: false, Am: 999, Equal: 1, Curr: "1", BillKind: 0, UnPosted: true, DtCreated: "2026-12-02T15:00:00+03:00" },
+    // بلا تاريخ (القيمة الحارسة)
+    { Seq: 12, Num: "17", Date: "1899-12-30T00:00:00+02:00", Acc: 701, Two: 3101, Dept: true, Am: 1, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T16:00:00+03:00" },
+  ],
+};
+
+const INV = {
+  invoices_changed: [
+    { doc_id: "S1", number: "1", book_code: "4:1", date: "2026-12-02T00:00:00", party_id: "8201", party_name: "زبون أ", store_id: "1", currency: "1", rate: 1, total: 100, discount: 5, extra: 2, paid: 0, posted: true, created_at: null, updated_at: null, cursor: "a" },
+    { doc_id: "R1", number: "2", book_code: "5:1", date: "2026-12-02T00:00:00", party_id: "8201", party_name: "زبون أ", store_id: "1", currency: "1", rate: 1, total: 10, discount: 0, extra: 0, paid: 0, posted: true, created_at: null, updated_at: null, cursor: "b" },
+    { doc_id: "S2", number: "3", book_code: "4:1", date: "2026-12-02T00:00:00", party_id: "8201", party_name: "زبون أ", store_id: "1", currency: "1", rate: 1, total: 50, discount: 0, extra: 0, paid: 0, posted: false, created_at: null, updated_at: null, cursor: "c" },
+    { doc_id: "S3", number: "4", book_code: "4:1", date: "2026-12-01T00:00:00", party_id: "8201", party_name: "زبون أ", store_id: "1", currency: "1", rate: 1, total: 50, discount: 0, extra: 0, paid: 0, posted: true, created_at: null, updated_at: null, cursor: "d" },
+  ],
+  invoice_lines: [
+    { doc_id: "S1", line_no: 1, item_id: "x", unit: "u", unit_factor: 1, qty: 10, price: 10, discount: 0, extra: 0, store_id: "1", unit_cost: 7, bonus: 1 },
+    { doc_id: "S1", line_no: 2, item_id: "y", unit: "u", unit_factor: 1, qty: 0, price: 0, discount: 0, extra: 0, store_id: "1", unit_cost: null, bonus: 0 },
+    { doc_id: "R1", line_no: 1, item_id: "x", unit: "u", unit_factor: 1, qty: 1, price: 10, discount: 0, extra: 0, store_id: "1", unit_cost: 7, bonus: 0 },
+    { doc_id: "S2", line_no: 1, item_id: "x", unit: "u", unit_factor: 1, qty: 5, price: 10, discount: 0, extra: 0, store_id: "1", unit_cost: 7, bonus: 0 },
+    { doc_id: "S3", line_no: 1, item_id: "x", unit: "u", unit_factor: 1, qty: 5, price: 10, discount: 0, extra: 0, store_id: "1", unit_cost: 7, bonus: 0 },
+  ],
+};
+
+const MAP = { books: { "4:1": { kind: "sale", channel: "wholesale" }, "5:1": { kind: "sale_return", channel: "wholesale" } }, priceLevels: { wholesale: 1, retail: 2 } };
+const runQuery = async (name) => {
+  if (name in INV) return structuredClone(INV[name]);
+  return N.runQueryFromRaw(structuredClone(RAW))(name);
+};
+const adapter = () => createEdariOdbcAdapter({ runQuery, mapping: MAP });
+
+test("normalize: leaf accounts with master and currency; parties are customers and suppliers only", () => {
+  const acc = N.accounts(RAW);
+  assert.equal(acc.length, 6);
+  assert.deepEqual(acc.find((a) => a.account_id === "702"), { account_id: "702", code: "702", name: "صندوق ليرة", master: "7", currency: "SYP" });
+  const p = N.parties(RAW);
+  assert.deepEqual(p.map((x) => [x.account_id, x.kind]), [["8201", "customer"], ["8301", "customer"], ["3101", "supplier"]]);
+});
+
+test("normalize: ledger maps debit, usd amount, posted, sentinel date and cursor", () => {
+  const l = N.ledger(RAW);
+  const e5 = l.find((e) => e.entry_id === "5");
+  assert.equal(e5.debit, true);
+  assert.equal(e5.amount_usd, 50.00002);
+  const e9 = l.find((e) => e.entry_id === "9");
+  assert.equal(e9.cursor, new Date("2026-12-02T14:00:00+03:00").toISOString());
+  assert.equal(l.find((e) => e.entry_id === "10").posted, false);
+  assert.equal(l.find((e) => e.entry_id === "12").date, null);
+  for (const e of l) for (const c of QUERY_COLUMNS.ledger) assert.ok(c in e, `${e.entry_id}: ${c}`);
+});
+
+test("default masters match the Edari chart", () => {
+  assert.deepEqual(DEFAULT_MASTERS, { customers: ["82", "83"], cash: ["7"], expenses: ["44"] });
+});
+
+test("getParties and getLedger (posted only, date filters, sorted)", async () => {
+  const a = adapter();
+  assert.equal((await a.getParties()).length, 3);
+  const l = await a.getLedger({ accountId: "701" });
+  assert.deepEqual(l.map((e) => e.entryId).sort(), ["1", "12", "2", "4", "7"]);
+  assert.deepEqual(l.filter((e) => e.date).map((e) => e.entryId), ["1", "2", "4", "7"]);
+  assert.ok(l.every((e) => e.posted && e.accountId === "701"));
+  assert.ok(!l.some((e) => e.entryId === "10"));
+  const day = await a.getLedger({ accountId: "701", from: "2026-12-02", to: "2026-12-02" });
+  assert.deepEqual(day.map((e) => e.entryId), ["2", "4", "7"]);
+  assert.equal(day[0].accountName, "صندوق دولار");
+});
+
+test("receipts: customer credits in vouchers, cashbox resolved, invoices and unposted excluded", async () => {
+  const a = adapter();
+  const { items, nextCursor } = await a.getReceiptsChangedSince(null);
+  assert.deepEqual(items.map((r) => r.docId), ["11:3", "15:9"]);
+  assert.equal(items[0].cashboxId, "701");
+  assert.equal(items[0].cashboxName, "صندوق دولار");
+  assert.equal(items[0].partyName, "زبون أ");
+  assert.equal(items[1].cashboxId, null);
+  assert.equal(nextCursor, items[1].cursor);
+  const again = await a.getReceiptsChangedSince(nextCursor);
+  assert.deepEqual(again, { items: [], nextCursor });
+});
+
+test("cash movement: opening, in/out, transfers split, totals per currency, payments", async () => {
+  const m = await adapter().getCashMovement("2026-12-02");
+  assert.equal(m.source, "edari");
+  const usd = m.cashboxes.find((b) => b.code === "701");
+  assert.deepEqual(
+    { o: usd.opening, i: usd.incoming, out: usd.outgoing, c: usd.closing, ei: usd.externalIncoming, eo: usd.externalOutgoing, ti: usd.transferIn, to: usd.transferOut },
+    { o: 500, i: 100, out: 70, c: 530, ei: 100, eo: 20, ti: 0, to: 50 },
+  );
+  assert.equal(usd.rateToUsd, 1);
+  const syp = m.cashboxes.find((b) => b.code === "702");
+  assert.equal(syp.transferIn, 700000);
+  assert.equal(syp.currency, "SYP");
+  assert.deepEqual(m.cashTotals.SYP, { opening: 0, incoming: 700000, outgoing: 0, closing: 700000 });
+  assert.deepEqual(m.payments.map((p) => p.docId), ["11:3"]);
+  assert.deepEqual(m.paymentSummary, { count: 1, totalUsd: 100 });
+  assert.deepEqual(m.usdPayments, [{ customer: "زبون أ", paid: 100 }]);
+});
+
+test("daily profit: posted sales and returns of the day, (qty+bonus)×cost, expenses from master 44", async () => {
+  const p = await adapter().getDailyProfit("2026-12-02");
+  assert.equal(p.source, "edari");
+  assert.equal(p.sales_gross, 100);
+  assert.equal(p.sales_cost, 77);
+  assert.equal(p.discounts, 5);
+  assert.equal(p.sales_extras, 2);
+  assert.equal(p.returns, 10);
+  assert.equal(p.returns_cost, 7);
+  assert.equal(p.net_sales, 87);
+  assert.equal(p.net_cost, 70);
+  assert.equal(p.gross_profit, 17);
+  assert.equal(p.expenses, 20);
+  assert.equal(p.net_profit, -3);
+  assert.equal(p.sales_bill_count, 1);
+  assert.equal(p.return_bill_count, 1);
+  assert.equal(p.missing_cost_lines, 1);
+  assert.equal(p.expense_entry_count, 1);
+});
+
+test("custom masters from mapping override the defaults", async () => {
+  const a = createEdariOdbcAdapter({ runQuery, mapping: { ...MAP, accountMasters: { cash: ["44"] } } });
+  const m = await a.getCashMovement("2026-12-02");
+  assert.deepEqual(m.cashboxes.map((b) => b.code), ["4401"]);
+});
+
+test("contract read domains for the new methods, when the contract exposes them", () => {
+  if (!READ_DOMAINS) return;
+  const flat = JSON.stringify(READ_DOMAINS);
+  for (const m of ["getParties", "getLedger", "getReceiptsChangedSince", "getCashMovement", "getDailyProfit"]) assert.ok(flat.includes(m), m);
+});
+
+test("bad accountMasters mapping is rejected", () => {
+  assert.throws(() => createEdariOdbcAdapter({ runQuery, mapping: { ...MAP, accountMasters: { cash: [] } } }), /accountMasters\.cash/);
+});
