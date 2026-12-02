@@ -16,6 +16,9 @@
 const { ProviderError } = require("../../lib/contract");
 
 const FACTOR_TOLERANCE = 0.01;
+// سعر الوحدة في الموقع مقرّب لثلاث خانات (20 ÷ 120 = 0.167)، فخطأ التقريب في الكرتونة يصل 0.0005 × العامل
+// (0.167 × 120 = 20.04). السماح = الأكبر من 0.01 وخطأ التقريب هذا، لا أكثر.
+const cartonTolerance = (factor) => Math.max(FACTOR_TOLERANCE, 0.0005 * factor + 1e-9);
 
 function levelsOf(mapping) {
   const lv = (mapping && mapping.priceLevels) || {};
@@ -72,7 +75,7 @@ function createEdariPriceTarget({ io, mapping }) {
       const factor = num(c.UFactor2);
       if (factor < 0) refuse("FACTOR_INVALID", "negative unit2 factor on the card");
       if (!(e.unit1 > 0)) refuse("BAD_PRICE", "unit1 price must be > 0");
-      if (factor > 0 && e.unit2 != null && Math.abs(e.unit1 * factor - e.unit2) > FACTOR_TOLERANCE) {
+      if (factor > 0 && e.unit2 != null && Math.abs(e.unit1 * factor - e.unit2) > cartonTolerance(factor)) {
         refuse("FACTOR_MISMATCH", `site carton ${e.unit2} != unit ${e.unit1} × Edari factor ${factor}`);
       }
       const n = levels[e.level];
@@ -99,8 +102,8 @@ function screenEntry(card, entry, { currency = null } = {}) {
   const factor = num(card.UFactor2);
   if (factor < 0) return "FACTOR_INVALID";
   if (!(entry.unit1 > 0)) return "BAD_PRICE";
-  if (factor > 0 && entry.unit2 != null && Math.abs(entry.unit1 * factor - entry.unit2) > FACTOR_TOLERANCE) return "FACTOR_MISMATCH";
+  if (factor > 0 && entry.unit2 != null && Math.abs(entry.unit1 * factor - entry.unit2) > cartonTolerance(factor)) return "FACTOR_MISMATCH";
   return null;
 }
 
-module.exports = { FACTOR_TOLERANCE, createEdariPriceTarget, screenEntry };
+module.exports = { FACTOR_TOLERANCE, cartonTolerance, createEdariPriceTarget, screenEntry };

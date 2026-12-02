@@ -395,3 +395,10 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 `tools/get-prices-write-target.ps1` من `sync-approved-prices-to-ameen.ps1` قبل `-Apply`:
 الهدف ليس الأمين ⇒ لا كتابة على الأمين (نبض `preview_only` برسالة السبب). قبل تطبيقها
 (الدالة غائبة) يبقى السلوك القديم كما هو. التراجع: `35-prices-write-target-rollback.sql`.
+
+## 36: مصدر أسعار عامل الإداري الآلي (2026-12-02) — غير مطبَّقة
+
+`36-edari-price-feed.sql` يضيف `accounting_edari_price_feed()` (قراءة فقط: item_guid وitem_code وأسعار
+الجملة والكرتونة والعامل وكرتونة المفرق) للعامل المسجّل والمالك، ويعيد حارس 33 بالقائمة نفسها زائد
+هذا المسار. يقرؤه `accounting-provider/workers/edari-price-live.js`. لا يغيّر الأوضاع ولا الجداول.
+التراجع: `36-edari-price-feed-rollback.sql` (يعيد قائمة الحارس الأصلية).

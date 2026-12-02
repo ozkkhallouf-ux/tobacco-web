@@ -14,6 +14,7 @@
 #                    EVERY line must carry expectedOld (conflict => whole batch rolled back), levels
 #                    limited by -LiveLevels (default 1 = wholesale), at most -MaxBatch lines, commits
 #                    only with -Apply. Same transaction/read-back/new-connection verify as the sandbox.
+#   live read      : -LiveAlias + -ReadNums/-ReadNumsFile only: SELECT of the price cards, nothing else.
 #   change         : (owner-approved 2026-12-02 12:22Z for item 33001: 8.5 -> 8.51 and back) sets the
 #                    card to -LiveNewPrice ONLY if it currently holds -LiveExpectedOld; commits only
 #                    with -Apply; |new - old| <= 0.05. Restoring = the same mode with the values swapped.
@@ -68,9 +69,17 @@ if ($livePlan) {
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live plan)"
   $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=16000;Database=$LiveAlias"
 }
-$live = [bool]($LiveTestNum -or $LiveTestMode -or ($LiveAlias -and -not $livePlan))
+# Live read (SELECT only): -LiveAlias with -ReadNums/-ReadNumsFile and nothing else. Used by the automatic
+# price worker to read the cards before and after each write.
+$liveRead = [bool]($LiveAlias -and ($ReadNums -or $ReadNumsFile) -and -not ($LiveTestNum -or $LiveTestMode -or $livePlan))
+$live = [bool]($LiveTestNum -or $LiveTestMode -or ($LiveAlias -and -not $livePlan -and -not $liveRead))
 if ($livePlan) {
   # handled above
+} elseif ($liveRead) {
+  if ($SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $AllowZero -or $Apply) { throw "edari live read: read-only mode refuses sandbox/plan/AllowZero/Apply options" }
+  if ($LiveAlias -notmatch '^[A-Za-z0-9_]{1,60}$') { throw "edari live read: bad alias '$LiveAlias'" }
+  $full = "tcp://127.0.0.1:16000/$LiveAlias (live read)"
+  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=16000;Database=$LiveAlias"
 } elseif ($live) {
   if (-not ($LiveAlias -and $LiveTestNum -and $LiveTestMode)) { throw "edari live probe: -LiveAlias, -LiveTestNum and -LiveTestMode are required together" }
   if ($SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $AllowZero) { throw "edari live probe: sandbox/plan/AllowZero options are not allowed with a live probe" }
