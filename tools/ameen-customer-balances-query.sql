@@ -165,6 +165,8 @@ select
   cast(coalesce(nullif(cu.MaxDebit, 0), nullif(ac.MaxDebit, 0), 0) - (coalesce(ac.Debit, 0) - coalesce(ac.Credit, 0)) as decimal(18, 3)) as remaining_limit,
   cu.GUID as customer_guid,
   cu.AccountGUID as customer_account_guid,
+  -- رقم الحساب في دليل الحسابات: الإداري ورث أرقام الحسابات نفسها، فهو جسر ربط هوية الزبون (customerGuid ↔ حساب الإداري).
+  ac.Code as account_code,
   case when acp.Name = N'الموردون' then 1 else 0 end as is_supplier,
   -- account-class-column:begin
   case (select min(r.pri) from account_class_chain x join account_class_root r on r.root_guid = x.anc where x.acct = cu.AccountGUID)
