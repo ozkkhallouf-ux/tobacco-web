@@ -119,3 +119,65 @@ function Invoke-EdariSelect {
     } finally { $reader.Close() }
   } finally { $cmd.Dispose() }
 }
+
+# Fast path for snapshots. Looping over every cell in PowerShell costs ~131 s for File15n on OZK2026;
+# the same loop compiled in C# takes ~1 s with byte-identical JSON (phase M2, 2026-12-02).
+# Values come back ready for JavaScriptSerializer:
+#   DateTime -> 'yyyy-MM-ddTHH:mm:ss+hh:mm' with the machine offset for that date (Edari stores local time);
+#   Edari's empty-date sentinel 1899-12-30 00:00:00 -> null; DBNull -> null; byte[] -> base64.
+if (-not ('OzkEdariFastReader' -as [type])) {
+  Add-Type -ReferencedAssemblies System.Data -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Data;
+public static class OzkEdariFastReader {
+  static readonly DateTime Sentinel = new DateTime(1899, 12, 30);
+  public static object Convert(object v) {
+    if (v == null || v is DBNull) return null;
+    if (v is DateTime) {
+      DateTime d = (DateTime)v;
+      if (d == Sentinel) return null;
+      TimeSpan off = TimeZoneInfo.Local.GetUtcOffset(d);
+      string sign = off < TimeSpan.Zero ? "-" : "+";
+      return d.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + sign + off.Duration().ToString(@"hh\:mm");
+    }
+    if (v is byte[]) return System.Convert.ToBase64String((byte[])v);
+    return v;
+  }
+  public static List<Dictionary<string, object>> Read(IDataReader r, int maxRows) {
+    var rows = new List<Dictionary<string, object>>();
+    int n = r.FieldCount;
+    var names = new string[n];
+    for (int i = 0; i < n; i++) names[i] = r.GetName(i);
+    while (r.Read()) {
+      if (rows.Count >= maxRows) throw new InvalidOperationException("edari read: more than " + maxRows + " rows");
+      var d = new Dictionary<string, object>(n);
+      for (int i = 0; i < n; i++) d[names[i]] = Convert(r.GetValue(i));
+      rows.Add(d);
+    }
+    return rows;
+  }
+}
+'@
+}
+
+function Invoke-EdariSelectJson {
+  param(
+    [Parameter(Mandatory)][System.Data.Odbc.OdbcConnection]$Connection,
+    [Parameter(Mandatory)][string]$Sql,
+    [int]$TimeoutSeconds = 60,
+    [int]$MaxRows = 500000,
+    [object[]]$Parameters = @()
+  )
+  Assert-EdariReadOnlySelect -Sql $Sql
+  $marks = ([regex]::Matches((Remove-EdariSqlLiterals -Sql $Sql), '\?')).Count
+  if ($marks -ne $Parameters.Count) { throw "edari read: query has $marks parameter(s), got $($Parameters.Count)" }
+  $cmd = $Connection.CreateCommand()
+  try {
+    $cmd.CommandText = $Sql
+    $cmd.CommandTimeout = $TimeoutSeconds
+    foreach ($p in $Parameters) { [void]$cmd.Parameters.AddWithValue('?', $p) }
+    $reader = $cmd.ExecuteReader([System.Data.CommandBehavior]::SequentialAccess)
+    try { return , ([OzkEdariFastReader]::Read($reader, $MaxRows)) } finally { $reader.Close() }
+  } finally { $cmd.Dispose() }
+}

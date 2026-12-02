@@ -11,9 +11,11 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Alias,
-  # full        : first load and periodic full pass (everything, ~7 min with JSON on OZK2026)
-  # incremental : every minute; only invoices whose lines changed since -Since (12-14 s measured)
-  # fingerprint : every 5-10 min; all headers + per-bill fingerprint, to detect deletions (~10 s)
+  # full        : first load and periodic full pass (everything; 7.4 min with the old PowerShell loop,
+  #               File15n alone dropped from 131 s to ~1 s with the compiled reader - re-measure)
+  # incremental : every minute; only invoices whose lines changed since -Since (~2.5 s measured, phase M2)
+  # fingerprint : every 5-10 min; all headers + per-bill fingerprint, to detect deletions
+  #               (153 s with the old loop, dominated by File15n - re-measure with the compiled reader)
   # balances    : accounts, items and stock per warehouse
   [ValidateSet('full', 'incremental', 'fingerprint', 'balances')][string]$Profile = 'full',
   [string[]]$Query,
@@ -39,16 +41,6 @@ if ($Profile -eq 'incremental' -and $Since -le [datetime]'1900-01-02') { throw "
 # Edari stores local wall-clock time without a zone. Each value is written with the UTC offset this
 # machine had at that moment (DST-aware), so consumers never read it as UTC by mistake.
 # Whole seconds only: the server rejects fractional seconds in parameters, and the watermark round-trips.
-function ConvertTo-EdariJsonValue($v) {
-  if ($v -is [datetime]) {
-    $off = [TimeZoneInfo]::Local.GetUtcOffset($v)
-    $sign = if ($off -lt [TimeSpan]::Zero) { '-' } else { '+' }
-    return $v.ToString('yyyy-MM-ddTHH:mm:ss') + $sign + $off.Duration().ToString('hh\:mm')
-  }
-  if ($v -is [byte[]]) { return [Convert]::ToBase64String($v) }
-  return $v
-}
-
 $queryDir = Join-Path $PSScriptRoot 'queries'
 $sqlByName = [ordered]@{}
 foreach ($name in $Query) {
@@ -78,16 +70,9 @@ try {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $marks = ([regex]::Matches((Remove-EdariSqlLiterals -Sql $sqlByName[$name]), '\?')).Count
     $params = @(for ($i = 0; $i -lt $marks; $i++) { $sinceSafe })
-    $rows = Invoke-EdariSelect -Connection $conn -Sql $sqlByName[$name] -Parameters $params
-    # ConvertTo-Json in PowerShell 5.1 is very slow on large tables (133 s for File15n on OZK2026);
-    # JavaScriptSerializer over plain dictionaries does the same in seconds.
-    $list = New-Object 'System.Collections.Generic.List[object]'
-    foreach ($r in $rows) {
-      $d = New-Object 'System.Collections.Generic.Dictionary[string,object]'
-      foreach ($k in $r.Keys) { $d[$k] = ConvertTo-EdariJsonValue $r[$k] }
-      $list.Add($d)
-    }
-    $json = $serializer.Serialize($list)
+    # Compiled reader (edari-read-lib.ps1): values already converted for JSON, no per-cell PowerShell loop.
+    $rows = Invoke-EdariSelectJson -Connection $conn -Sql $sqlByName[$name] -Parameters $params
+    $json = $serializer.Serialize($rows)
     $path = Join-Path $outDir ($name + '.json')
     [IO.File]::WriteAllText($path, $json, $utf8)
     $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash

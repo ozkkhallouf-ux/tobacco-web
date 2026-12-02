@@ -1,0 +1,93 @@
+"use strict";
+// معاينة طباعة فواتير الإداري — ملفات فقط، بلا طابعة وبلا تيليغرام وبلا أي شبكة.
+//
+//   node accounting-provider/workers/edari-print-preview.js --ref <full snapshot dir> --snap <snapshot dir>
+//        --out <folder> [--mapping <json>] [--cutover <ISO>] [--latest N] [--state <print-log.json>]
+//
+// لكل فاتورة بيع في --snap:
+//   * قرار الإصدار كما سيتخذه العامل الحقيقي: emissionDecision (المزوّد النشط = الإداري افتراضاً،
+//     cutoverAt) ثم printDecision مقابل سجل الطباعة (new | changed | duplicate).
+//   * --latest N: يرسم آخر N فاتورة بيع مهما كان القرار، للمقارنة البصرية مع ورقة الإداري.
+// الناتج: a4/<docId>.html (قالب invoice-html.js الحالي)، receipt/<docId>.json (حقول إيصال 80mm
+// لـSave-OzkReceiptPreview)، decisions.json. لا شيء يُرسل للطابعة: هذا الملف لا يستدعي أي أداة طباعة.
+
+const fs = require("fs");
+const path = require("path");
+const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
+const { emissionDecision, printDecision, consistencyIssues } = require("../lib/canonical-invoice");
+const { toPrintModel } = require("../lib/print-model");
+const { toReceiptModel } = require("../lib/receipt-model");
+const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html");
+
+function readSnapshot(dir) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
+  if (manifest.schema !== "ozk.edari-snapshot.v1") throw new Error(`${dir}: unknown snapshot schema`);
+  const raw = {};
+  for (const name of Object.keys(manifest.queries || {})) {
+    if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`bad query name ${name}`);
+    raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
+  }
+  return raw;
+}
+
+// الرصيد بعملة الفاتورة: الحساب بالدولار (عملة الإداري الأساسية)؛ «الحالي» = رصيد الحساب الآن،
+// و«السابق» = الحالي − أثر هذه الفاتورة. صحيح للفاتورة الأحدث فقط؛ المعاينة تذكر ذلك.
+function balanceFor(item) {
+  const c = item.canonical;
+  const toInv = (usd) => (String(c.currency).toUpperCase() === "USD" ? usd : usd * c.rate);
+  const current = toInv(item.partyAccount.balanceBase);
+  const effect = (c.total - c.discount + c.extra - c.paid) * (c.kind === "sale_return" ? -1 : 1);
+  return { found: true, value: current, current, previous: current - effect };
+}
+
+function main(argv) {
+  const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
+  const ref = readSnapshot(arg("ref"));
+  const snap = arg("snap") ? readSnapshot(arg("snap")) : ref;
+  const mapping = JSON.parse(fs.readFileSync(arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json")), "utf8"));
+  const out = arg("out");
+  if (!out) throw new Error("--out required");
+  const cutoverAt = arg("cutover");
+  const latest = Number(arg("latest", 0));
+  const logFile = arg("state");
+  const seen = new Map(logFile && fs.existsSync(logFile) ? Object.entries(JSON.parse(fs.readFileSync(logFile, "utf8"))) : []);
+
+  const { printable, refused } = buildCanonicalInvoices(snap, ref, mapping);
+  const itemNames = new Map((ref.items_raw || []).map((r) => [String(r.Seq).trim().toLowerCase(), String(r.Name1 || "").trim()]));
+  const itemName = (id) => itemNames.get(id);
+  const byCreated = [...printable].sort((a, b) => Date.parse(b.canonical.createdAt || 0) - Date.parse(a.canonical.createdAt || 0));
+  const sample = new Set(byCreated.slice(0, latest).map((x) => x.canonical.key));
+  fs.mkdirSync(path.join(out, "a4"), { recursive: true });
+  fs.mkdirSync(path.join(out, "receipt"), { recursive: true });
+  const decisions = [];
+  for (const item of printable) {
+    const c = item.canonical;
+    const emission = emissionDecision(c, { activeProvider: "edari", cutoverAt });
+    const pd = printDecision(seen, c);
+    const wouldPrint = emission === "emit" && pd.decision !== "duplicate";
+    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, emission, print: pd.decision, wouldPrint, issues: consistencyIssues(c) };
+    if (wouldPrint) seen.set(c.key, pd.fingerprint);
+    if (wouldPrint || sample.has(c.key)) {
+      const bal = balanceFor(item);
+      const file = `${c.channel}-${c.number}-${c.docId}`;
+      fs.writeFileSync(path.join(out, "a4", `${file}.html`), buildInvoiceHtml(toPrintModel(c, { itemName, balance: bal })));
+      if (c.kind === "sale") fs.writeFileSync(path.join(out, "receipt", `${file}.json`), JSON.stringify(toReceiptModel(c, { itemName, balance: bal }), null, 1));
+      row.rendered = file;
+    }
+    decisions.push(row);
+  }
+  if (logFile) fs.writeFileSync(logFile, JSON.stringify(Object.fromEntries(seen)));
+  const summary = {
+    sales: printable.length, refused: refused.length,
+    wouldPrint: decisions.filter((d) => d.wouldPrint).length,
+    byEmission: decisions.reduce((m, d) => ((m[d.emission] = (m[d.emission] || 0) + 1), m), {}),
+    rendered: decisions.filter((d) => d.rendered).length,
+  };
+  fs.writeFileSync(path.join(out, "decisions.json"), JSON.stringify({ summary, cutoverAt, decisions, refused }, null, 1));
+  return summary;
+}
+
+if (require.main === module) {
+  try { console.log(JSON.stringify(main(process.argv.slice(2)))); } catch (e) { console.error(e.message); process.exit(2); }
+}
+module.exports = { main, balanceFor };

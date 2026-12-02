@@ -3,5 +3,5 @@
   "private": true,
   "type": "commonjs",
   "description": "Accounting Provider phase 1: contract, identity map, price plan, canonical invoice. No database drivers, no runtime dependency.",
-  "scripts": { "test": "node --test __tests__/accounting-provider.test.mjs __tests__/dual-provider.test.mjs __tests__/price-write.test.mjs __tests__/worker-gate.test.mjs __tests__/print-model.test.mjs __tests__/edari-odbc.test.mjs" }
+  "scripts": { "test": "node --test __tests__/accounting-provider.test.mjs __tests__/dual-provider.test.mjs __tests__/price-write.test.mjs __tests__/worker-gate.test.mjs __tests__/print-model.test.mjs __tests__/edari-odbc.test.mjs __tests__/edari-print-price.test.mjs" }
 }

@@ -1,0 +1,97 @@
+"use strict";
+// فاتورة الإداري ← الفاتورة الموحّدة (canonical-invoice v1) للطباعة والأرشفة.
+//
+// المصدر: لقطة الإداري الخام (رؤوس File15n + أسطر file14n المتغيرة) + بيانات مرجعية من آخر
+// لقطة كاملة (File13n للمواد ووحداتها، File11n للحسابات، FileCrMst للعملات). لا اتصال هنا.
+//
+// قاعدة: لا تخمين. كل حقل يغيّر ما يُطبع (الوحدة، العملة، المدفوع، التدوير، اسم الزبون، أساس
+// الكمية) يأتي من قسم print في edari-odbc.mapping.json، وكل قيمة فيه مثبتة بقراءة على OZK2026
+// ومطابقة مع فاتورة مطبوعة من الإداري. قيمة فارغة ⇒ الطباعة مرفوضة بخطأ PRINT_UNMAPPED.
+
+const { toCanonical } = require("../../lib/canonical-invoice");
+const { invoices } = require("./normalize");
+
+const REQUIRED = Object.freeze(["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField"]);
+
+function unmapped(missing) {
+  const e = new Error(`edari print: unmapped ${missing.join(", ")} (confirm on OZK2026 before printing)`);
+  e.code = "PRINT_UNMAPPED";
+  e.missing = missing;
+  return e;
+}
+
+function assertPrintMapping(mapping) {
+  const p = (mapping && mapping.print) || {};
+  const missing = REQUIRED.filter((k) => p[k] === null || p[k] === undefined);
+  if (missing.length) throw unmapped(missing);
+  if (!["entry", "base"].includes(p.qtyIn)) throw unmapped(["qtyIn (entry|base)"]);
+  if (!["invoice", "base"].includes(p.amountsIn)) throw unmapped(["amountsIn (invoice|base)"]);
+  if (!["Seq", "Num"].includes(p.partyKey)) throw unmapped(["partyKey (Seq|Num)"]);
+  return p;
+}
+
+const str = (v) => (v == null ? "" : String(v).trim());
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const r6 = (x) => Math.round(x * 1e6) / 1e6;
+
+// ref: لقطة كاملة (items_raw, accounts_raw). snap: لقطة الفواتير (كاملة أو تزايدية).
+// يرجع { printable: [{ canonical, partyAccount }], refused: [{ docId, number, book, reason }] }
+function buildCanonicalInvoices(snap, ref, mapping) {
+  const p = assertPrintMapping(mapping);
+  const itemsBySeq = new Map((ref.items_raw || []).map((r) => [str(r.Seq), r]));
+  const accounts = new Map((ref.accounts_raw || []).map((r) => [str(r[p.partyKey]), r]));
+  const rawHeads = new Map(((snap.invoice_heads_raw || snap.invoice_heads_changed) || []).map((h) => [str(h.Seq), h]));
+  const { heads, lines } = invoices(snap);
+  const linesByDoc = new Map();
+  for (const l of lines) {
+    if (!linesByDoc.has(l.doc_id)) linesByDoc.set(l.doc_id, []);
+    linesByDoc.get(l.doc_id).push(l);
+  }
+  const printable = [], refused = [];
+  for (const h of heads) {
+    const book = (mapping.books || {})[h.book_code];
+    if (!book) { refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: "BOOK_UNMAPPED" }); continue; }
+    if (book.kind !== "sale" && book.kind !== "sale_return") continue;
+    try {
+      const rh = rawHeads.get(h.doc_id) || {};
+      const currency = p.currencyByCurr[str(rh.curr)];
+      if (!currency) throw new Error(`currency code ${str(rh.curr)} unmapped`);
+      const rate = num(rh.Equa) || 1;
+      const conv = (x) => (p.amountsIn === "base" ? r6(x / rate) : x);
+      const party = accounts.get(str(rh.Two));
+      if (!party) throw new Error(`party account ${str(rh.Two)} not found`);
+      const docLines = (linesByDoc.get(h.doc_id) || []).sort((a, b) => a.line_no - b.line_no);
+      const canonLines = docLines.map((l) => {
+        const item = itemsBySeq.get(l.item_id);
+        if (!item) throw new Error(`item ${l.item_id} not found`);
+        const which = p.unitByOUnt[str(l.unit)];
+        if (which !== "unit1" && which !== "unit2") throw new Error(`OUnt ${l.unit} unmapped`);
+        const factor = which === "unit2" ? num(item.UFactor2) : 1;
+        if (!(factor > 0)) throw new Error(`item ${l.item_id}: unit2 factor missing`);
+        const unitName = str(which === "unit2" ? item.Unt2 : item.Unt1);
+        if (!unitName) throw new Error(`item ${l.item_id}: unit name missing`);
+        // البونص (OBonus) لا مكان له في ورقة الفاتورة الحالية؛ إسقاطه يُخفي كمية مسلّمة، وإضافته
+        // للكمية تكسر «الكمية × السعر = الإجمالي». فالفاتورة ذات البونص تُرفض حتى قرار المالك.
+        if (l.bonus) throw new Error(`line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
+        const qtyEntry = p.qtyIn === "base" ? l.qty / factor : l.qty;
+        const priceEntry = p.qtyIn === "base" ? l.price * factor : l.price;
+        return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost };
+      });
+      const canonical = toCanonical("edari", {
+        docId: h.doc_id, number: h.number, kind: book.kind, channel: book.channel,
+        date: String(h.date || "").slice(0, 10), partyId: str(rh.Two), partyName: str(party.Name1),
+        currency, rate, total: conv(h.total), discount: conv(h.discount),
+        extra: p.extraField === "none" ? 0 : conv(num(rh[p.extraField])),
+        paid: p.paidField === "none" ? 0 : conv(num(rh[p.paidField])),
+        posted: h.posted, createdAt: h.created_at, updatedAt: h.updated_at, lines: canonLines,
+      });
+      const balance = r6(num(party.Tot1) - num(party.Tot2));
+      printable.push({ canonical, partyAccount: { key: str(rh.Two), name: str(party.Name1), balanceBase: balance } });
+    } catch (err) {
+      refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message });
+    }
+  }
+  return { printable, refused };
+}
+
+module.exports = { REQUIRED, assertPrintMapping, buildCanonicalInvoices };

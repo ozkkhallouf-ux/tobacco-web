@@ -16,7 +16,9 @@ const numOr = (v, d) => (v === null || v === undefined || v === "" || !Number.is
 // طابع زمني من اللقطة: يجب أن يحمل الإزاحة (+03:00 ...). بلا إزاحة = غير معروف، فلا يُبنى عليه
 // قرار إصدار (لو قُرئ وقت الإداري المحلي على أنه UTC لطُبعت فواتير أُنشئت قبل التحويل بساعات).
 const ZONED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
-const zoned = (v) => (ZONED.test(str(v)) ? str(v) : null);
+// 1899-12-30 00:00 هو «التاريخ الفارغ» في الإداري (393 سطراً ورأسان، phase M2): ليس وقتاً حقيقياً.
+const SENTINEL = /^1899-12-30T00:00:00/;
+const zoned = (v) => (ZONED.test(str(v)) && !SENTINEL.test(str(v)) ? str(v) : null);
 const ms = (v) => { const z = zoned(v); return z ? Date.parse(z) : NaN; };
 const later = (a, b) => (!Number.isFinite(ms(b)) || ms(a) >= ms(b) ? a : b);
 const truthy = (v) => v === true || v === 1 || /^(true|1|-1)$/i.test(str(v));

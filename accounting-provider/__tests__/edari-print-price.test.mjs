@@ -1,0 +1,171 @@
+// الإداري: كتابة الأسعار برقم المادة، والطباعة من فاتورة الإداري بالتصميم الحالي.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { createEdariPriceTarget } = require("../adapters/edari-odbc/price-target.js");
+const { buildCanonicalInvoices, assertPrintMapping } = require("../adapters/edari-odbc/print-source.js");
+const { toPrintModel } = require("../lib/print-model.js");
+const { toReceiptModel } = require("../lib/receipt-model.js");
+const { emissionDecision, printDecision } = require("../lib/canonical-invoice.js");
+const { runPriceWrite } = require("../lib/price-write-runner.js");
+const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html.js");
+const mappingFile = require("../config/edari-odbc.mapping.json");
+
+// ---- price target ----------------------------------------------------------------------------
+function fakeIo(cards) {
+  const db = new Map(cards.map((c) => [c.Num, { ...c }]));
+  const calls = [];
+  return {
+    db, calls,
+    async readCards(nums) { return nums.filter((n) => db.has(n)).map((n) => ({ ...db.get(n) })); },
+    async writeCards(plan) {
+      calls.push(plan);
+      for (const p of plan) if (db.get(p.num)[`SellPr${p.level}`] !== p.expectedOld) return { status: "failed_rolled_back", error: "CONFLICT", allVerified: true };
+      for (const p of plan) db.get(p.num)[`SellPr${p.level}`] = p.new;
+      return { status: "committed", allVerified: true, lines: plan };
+    },
+  };
+}
+const MAP = { priceLevels: { wholesale: 1, retail: null }, priceCurrency: "1" };
+const CARD = { Num: "0005", UFactor2: 50, SellCurr: "1", SellPr1: 5.76, SellPr2: 0, SellPr3: 0, SellPr4: 0, SellPr5: 0 };
+
+test("price target: reads SellPr1 per unit1 and derives the carton price with the Edari factor", async () => {
+  const t = createEdariPriceTarget({ io: fakeIo([CARD]), mapping: MAP });
+  assert.deepEqual(await t.readPrices(["0005"]), [{ itemId: "0005", level: "wholesale", unit1: 5.76, unit2: 288 }]);
+});
+
+test("price target: writes the unit1 price by item number with the value it read as expectedOld", async () => {
+  const io = fakeIo([CARD]);
+  const t = createEdariPriceTarget({ io, mapping: MAP });
+  await t.writePrices([{ itemId: "0005", level: "wholesale", unit1: 6.2, unit2: 310 }]);
+  assert.deepEqual(io.calls[0], [{ num: "0005", level: 1, expectedOld: 5.76, new: 6.2 }]);
+  assert.equal(io.db.get("0005").SellPr1, 6.2);
+});
+
+test("price target: refuses (not applied) on factor mismatch, other currency, unknown item, unmapped retail", async () => {
+  const t = createEdariPriceTarget({ io: fakeIo([CARD, { ...CARD, Num: "0006", SellCurr: "2" }]), mapping: MAP });
+  const refused = async (e, code) => assert.rejects(t.writePrices([e]), (err) => err.code === code && err.notApplied === true);
+  await refused({ itemId: "0005", level: "wholesale", unit1: 3.4, unit2: 170 * 1.47 }, "FACTOR_MISMATCH");
+  await refused({ itemId: "0006", level: "wholesale", unit1: 6.2, unit2: 310 }, "CURRENCY_MISMATCH");
+  await refused({ itemId: "9999", level: "wholesale", unit1: 6.2, unit2: 310 }, "ITEM_NOT_FOUND");
+  await refused({ itemId: "0005", level: "retail", unit1: 6.2, unit2: 310 }, "LEVEL_UNMAPPED");
+  assert.throws(() => createEdariPriceTarget({ io: fakeIo([]), mapping: { priceLevels: {} } }), (e) => e.code === "LEVEL_UNMAPPED");
+});
+
+test("price target: a conflict inside the batch rolls back and is reported as not applied", async () => {
+  const io = fakeIo([CARD]);
+  io.readCards = async () => [{ ...CARD }];
+  io.db.get("0005").SellPr1 = 5.9; // someone changed the card between read and write
+  const t = createEdariPriceTarget({ io, mapping: MAP });
+  await assert.rejects(t.writePrices([{ itemId: "0005", level: "wholesale", unit1: 6.2, unit2: 310 }]), (e) => e.code === "WRITE_FAILED" && e.notApplied === true);
+  assert.equal(io.db.get("0005").SellPr1, 5.9);
+});
+
+function memLease() {
+  let held = null, fence = 0;
+  return {
+    async acquire(d, h, token) { if (held) return { granted: false, reason: "held" }; held = token; return { granted: true, fence: ++fence }; },
+    async assertValid() {}, async beginBatch() { return "b1"; }, async finishBatch(_r, _t, st) { return st; },
+    async release() { held = null; },
+  };
+}
+const approved = (ameenId, edariId) => ({ entity: "item", ameenId, edariId, status: "approved", evidence: [{ kind: "code", ref: "x" }, { kind: "owner_decision", ref: "y" }], approvedBy: "t", approvedAt: "t" });
+
+test("runner + Edari target: idle by default, dry run, write, re-read verify, second run writes nothing", async () => {
+  const { validateMap } = require("../lib/identity-map.js");
+  const io = fakeIo([CARD]);
+  const target = createEdariPriceTarget({ io, mapping: MAP });
+  const mapResult = validateMap([approved("guid-0005", "0005")]);
+  const rows = [{ item_guid: "guid-0005", item_name: "x", sale_price: 6.2, unit2_price: 310, retail_carton_usd: 0 }];
+  const modesLib = require("../lib/domain-modes.js");
+  const m = modesLib.defaultModes();
+  m.domains.prices_write = { primary: "edari", shadow: null, cutoverAt: "2026-12-05T00:00:00Z", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z" };
+  const RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture" } };
+  const modes = modesLib.validateModes(m, RW);
+  // repository default: Ameen stays the price target, so the Edari target is idle
+  const idle = await runPriceWrite({ modes: modesLib.validateModes(modesLib.defaultModes(), null), target, lease: memLease(), rows, mapResult, token: "t0", apply: true });
+  assert.equal(idle.status, "idle_not_active_target");
+  const dry = await runPriceWrite({ modes, target, lease: memLease(), rows, mapResult, token: "t1" });
+  assert.equal(dry.status, "dry_run");
+  assert.equal(io.calls.length, 0);
+  const done = await runPriceWrite({ modes, target, lease: memLease(), rows, mapResult, token: "t2", apply: true });
+  assert.equal(done.status, "written_verified");
+  assert.deepEqual(done.rollback, [{ itemId: "0005", level: "wholesale", unit1: 5.76, unit2: 288 }]);
+  const again = await runPriceWrite({ modes, target, lease: memLease(), rows, mapResult, token: "t3", apply: true });
+  assert.equal(again.status, "nothing_to_write");
+});
+
+// ---- printing --------------------------------------------------------------------------------
+const PRINT = { unitByOUnt: { 0: "unit1", 1: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 1: "USD" }, amountsIn: "invoice", paidField: "none", extraField: "none" };
+const PMAP = { books: mappingFile.books, print: PRINT };
+const REF = {
+  items_raw: [
+    { Seq: 10, Num: "0005", Name1: "ماستر سليم أزرق", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 },
+    { Seq: 11, Num: "0004", Name1: "ماستر سليم فضي", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 },
+  ],
+  accounts_raw: [{ Seq: 700, Num: "2210258", Name1: "زبون تجريبي", SubCount: 0, Tot1: 1500, Tot2: 1000 }],
+};
+const head = (o) => ({ Seq: 1, Num: 42, Kind: 4, Book: 1, Date: "2026-12-02T00:00:00+03:00", Two: 700, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 620, UnPosted: false, remarks: "", ...o });
+const line = (o) => ({ Seq: 1, BillSeq: 1, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 310, OUnt: 1, OCurAvrg: 290, DtCreated: "2026-12-02T09:15:00+03:00", DtModified: null, Version: 1, ...o });
+const SNAP = { invoice_heads_changed: [head()], invoice_lines_changed: [line()] };
+const itemName = (id) => (REF.items_raw.find((r) => String(r.Seq) === id) || {}).Name1;
+
+test("print source: refuses to build anything while a print field is unproven (committed mapping)", () => {
+  assert.throws(() => buildCanonicalInvoices(SNAP, REF, mappingFile), (e) => e.code === "PRINT_UNMAPPED" && e.missing.includes("paidField"));
+  assert.throws(() => assertPrintMapping({ print: { ...PRINT, qtyIn: "carton" } }), (e) => e.code === "PRINT_UNMAPPED");
+});
+
+test("print source: Edari sale → canonical with entry unit names, party name and zoned createdAt", () => {
+  const { printable, refused } = buildCanonicalInvoices(SNAP, REF, PMAP);
+  assert.deepEqual(refused, []);
+  const { canonical, partyAccount } = printable[0];
+  assert.equal(canonical.key, "edari:1");
+  assert.equal(canonical.channel, "wholesale");
+  assert.equal(canonical.partyName, "زبون تجريبي");
+  assert.equal(canonical.createdAt, "2026-12-02T09:15:00+03:00");
+  assert.deepEqual(canonical.lines.map((l) => [l.unit, l.unitFactor, l.qty, l.price]), [["كرتونة", 50, 2, 310]]);
+  assert.equal(partyAccount.balanceBase, 500);
+});
+
+test("print source: base quantities convert to the entry unit; bonus, unknown unit and missing party are refused", () => {
+  const base = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ Quant: 100, Price: 6.2 })] }, REF, { ...PMAP, print: { ...PRINT, qtyIn: "base" } });
+  assert.deepEqual(base.printable[0].canonical.lines.map((l) => [l.qty, l.price]), [[2, 310]]);
+  const bad = (snap) => buildCanonicalInvoices(snap, REF, PMAP).refused.map((r) => r.reason).join();
+  assert.match(bad({ ...SNAP, invoice_lines_changed: [line({ OBonus: 1 })] }), /bonus/);
+  assert.match(bad({ ...SNAP, invoice_lines_changed: [line({ OUnt: 2 })] }), /OUnt 2 unmapped/);
+  assert.match(bad({ ...SNAP, invoice_heads_changed: [head({ Two: 999 })] }), /party account 999/);
+  // purchases are not printed at all
+  assert.equal(buildCanonicalInvoices({ invoice_heads_changed: [head({ Kind: 1, Book: 0 })], invoice_lines_changed: [line({ Kind: 1 })] }, REF, PMAP).printable.length, 0);
+});
+
+test("print: A4 and 80mm models come from the same canonical invoice with the current layouts", () => {
+  const { canonical } = buildCanonicalInvoices(SNAP, REF, PMAP).printable[0];
+  const a4 = buildInvoiceHtml(toPrintModel(canonical, { itemName, balance: { found: true, value: 500 } }));
+  assert.ok(a4.includes("ماستر سليم أزرق") && a4.includes("كرتونة"));
+  const r = toReceiptModel(canonical, { itemName, balance: { found: true, previous: 120, current: 740 } });
+  assert.equal(r.InvoiceNumber, 42);
+  assert.equal(r.Time, "9:15 AM");
+  assert.equal(r.Date, "2026/12/2");
+  assert.equal(r.NetTotal, 620);
+  assert.deepEqual(r.Lines, [{ Name: "ماستر سليم أزرق", Quantity: 2, UnitPrice: 310, Total: 620 }]);
+  assert.throws(() => toReceiptModel({ ...canonical, createdAt: "2026-12-02T09:15:00" }, { itemName }), /explicit offset/);
+});
+
+test("print: historical, pre-cutover, zone-less and duplicate invoices are never printed", () => {
+  const { canonical } = buildCanonicalInvoices(SNAP, REF, PMAP).printable[0];
+  const ctx = { activeProvider: "edari", cutoverAt: "2026-12-02T06:00:00Z" };
+  assert.equal(emissionDecision(canonical, ctx), "emit"); // 09:15+03 = 06:15Z
+  assert.equal(emissionDecision(canonical, { ...ctx, cutoverAt: "2026-12-02T06:30:00Z" }), "suppress_before_cutover");
+  assert.equal(emissionDecision({ ...canonical, createdAt: null }, ctx), "suppress_unknown_created_at");
+  assert.equal(emissionDecision(canonical, { ...ctx, activeProvider: "ameen" }), "suppress_inactive_provider");
+  const seen = new Map();
+  const first = printDecision(seen, canonical);
+  seen.set(canonical.key, first.fingerprint);
+  assert.equal(first.decision, "new");
+  assert.equal(printDecision(seen, canonical).decision, "duplicate");
+  // the Edari empty-date sentinel never counts as a creation time
+  const sentinel = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ DtCreated: "1899-12-30T00:00:00+02:00" })] }, REF, PMAP).printable[0].canonical;
+  assert.equal(emissionDecision(sentinel, ctx), "suppress_unknown_created_at");
+});

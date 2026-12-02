@@ -1,0 +1,157 @@
+# Writes approved prices into Edari item cards (File13n.SellPr<level>), keyed by the item NUMBER
+# (File13n.Num), never by name. One transaction for the whole batch; any conflict or error rolls
+# everything back.
+#
+# STAGE 1 (this file): ISOLATED COPIES ONLY. The script refuses any target that is not a sandbox
+# folder under C:\OZK-MIG, and it has no server/TCP mode at all. Writing to live Edari needs a
+# separate, owner-approved change (and the Devart licence), not a flag.
+#
+#   .\edari-price-write.ps1 -SandboxDataPath C:\OZK-MIG\edari-connect-study\sandbox-write-X\edari2026 -PlanFile plan.json          # dry run: writes, verifies, ROLLS BACK
+#   .\edari-price-write.ps1 -SandboxDataPath ... -PlanFile plan.json -Apply                                                          # commits, then re-reads on a new connection
+#
+# plan.json: [{ "num": "963001", "level": 1, "expectedOld": 0.2, "new": 0.25 }, ...]
+#   expectedOld = the value the site last saw. If the card holds anything else, nothing is written
+#   (same conflict guard as the Ameen writer).
+
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory)][string]$SandboxDataPath,
+  [string]$PlanFile,
+  # Read mode: print the current price cards of these item numbers and exit (SELECT only).
+  [string[]]$ReadNums,
+  [switch]$Apply,
+  [int]$MaxBatch = 200,
+  [string]$ReportPath
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+# ---- target guard: sandbox copies only ---------------------------------------------------------
+$full = [IO.Path]::GetFullPath($SandboxDataPath).TrimEnd('\')
+if ($full -notmatch '^C:\\OZK-MIG\\' -or $full -notmatch '\\sandbox') { throw "edari write: target must be a sandbox copy under C:\OZK-MIG (got $full)" }
+if ($full -match '(?i)\\Edari429(\\|$)|\\idari') { throw "edari write: live Edari folders are refused" }
+if (-not (Test-Path -LiteralPath (Join-Path $full 'File13n.nx1'))) { throw "edari write: File13n.nx1 not found in $full" }
+
+function Open-Sandbox {
+  $c = New-Object System.Data.Odbc.OdbcConnection("DRIVER={Devart ODBC Driver for NexusDB};Database=$full")
+  $c.ConnectionTimeout = 15
+  $c.Open()
+  return $c
+}
+
+if ($ReadNums) {
+  $conn = Open-Sandbox
+  try {
+    $cards = @()
+    foreach ($n in $ReadNums) {
+      if ($n -notmatch '^[0-9A-Za-z_-]{1,20}$') { throw "edari read: bad item number '$n'" }
+      $cmd = $conn.CreateCommand()
+      $cmd.CommandText = 'SELECT * FROM File13n WHERE Num = ?'
+      [void]$cmd.Parameters.AddWithValue('?', $n)
+      $r = $cmd.ExecuteReader()
+      try {
+        while ($r.Read()) {
+          $row = [ordered]@{}
+          foreach ($f in 'Seq','Num','UFactor2','DefUnit','SellCurr','SellPr1','SellPr2','SellPr3','SellPr4','SellPr5') {
+            $i = $r.GetOrdinal($f); $row[$f] = $(if ($r.IsDBNull($i)) { $null } else { $r.GetValue($i) })
+          }
+          $cards += , $row
+        }
+      } finally { $r.Close(); $cmd.Dispose() }
+    }
+  } finally { $conn.Close(); $conn.Dispose() }
+  Write-Output (ConvertTo-Json -InputObject @($cards) -Depth 3 -Compress)
+  return
+}
+if (-not $PlanFile) { throw "edari write: -PlanFile or -ReadNums required" }
+
+# ---- plan validation ---------------------------------------------------------------------------
+$plan = @(Get-Content -LiteralPath $PlanFile -Raw -Encoding UTF8 | ConvertFrom-Json)
+if ($plan.Count -eq 0) { throw "edari write: empty plan" }
+if ($plan.Count -gt $MaxBatch) { throw "edari write: batch of $($plan.Count) exceeds $MaxBatch (refused as a whole)" }
+$seen = @{}
+foreach ($p in $plan) {
+  $num = [string]$p.num
+  if ($num -notmatch '^[0-9A-Za-z_-]{1,20}$') { throw "edari write: bad item number '$num'" }
+  $lvl = [int]$p.level
+  if ($lvl -lt 1 -or $lvl -gt 5) { throw "edari write: level must be 1..5 ($num)" }
+  $new = [double]$p.new
+  if (-not ($new -gt 0) -or [double]::IsInfinity($new)) { throw "edari write: new price must be > 0 ($num)" }
+  $k = "$num|$lvl"
+  if ($seen.ContainsKey($k)) { throw "edari write: duplicate $k" }
+  $seen[$k] = $true
+}
+
+# Only these statement shapes are ever sent. The column comes from a fixed map, never from input.
+$columns = @{ 1 = 'SellPr1'; 2 = 'SellPr2'; 3 = 'SellPr3'; 4 = 'SellPr4'; 5 = 'SellPr5' }
+function Get-SelectSql([int]$lvl) { "SELECT Seq, $($columns[$lvl]) AS Pr FROM File13n WHERE Num = ?" }
+function Get-UpdateSql([int]$lvl) { "UPDATE File13n SET $($columns[$lvl]) = ? WHERE Num = ?" }
+function Same([double]$a, [double]$b) { [math]::Abs($a - $b) -lt 0.00005 }
+
+function Read-Price($conn, $tx, [string]$num, [int]$lvl) {
+  $cmd = $conn.CreateCommand(); $cmd.Transaction = $tx
+  $cmd.CommandText = Get-SelectSql $lvl
+  [void]$cmd.Parameters.AddWithValue('?', $num)
+  $r = $cmd.ExecuteReader()
+  try {
+    $rows = @()
+    while ($r.Read()) { $rows += , @{ seq = $r.GetValue(0); pr = $(if ($r.IsDBNull(1)) { 0.0 } else { [double]$r.GetValue(1) }) } }
+  } finally { $r.Close(); $cmd.Dispose() }
+  if ($rows.Count -ne 1) { throw "edari write: item $num matched $($rows.Count) cards (must be exactly 1)" }
+  return $rows[0]
+}
+
+$report = [ordered]@{ target = $full; apply = [bool]$Apply; startedAt = (Get-Date).ToUniversalTime().ToString('o'); status = $null; lines = @(); rollbackPlan = @() }
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$conn = Open-Sandbox
+$tx = $null
+try {
+  $tx = $conn.BeginTransaction()
+  foreach ($p in $plan) {
+    $num = [string]$p.num; $lvl = [int]$p.level; $new = [double]$p.new
+    $before = Read-Price $conn $tx $num $lvl
+    if ($null -ne $p.expectedOld -and -not (Same $before.pr ([double]$p.expectedOld))) {
+      throw "edari write: CONFLICT on $num level $lvl (card $($before.pr), site expected $($p.expectedOld))"
+    }
+    $line = [ordered]@{ num = $num; level = $lvl; seq = $before.seq; old = $before.pr; new = $new; written = $false }
+    if (-not (Same $before.pr $new)) {
+      $cmd = $conn.CreateCommand(); $cmd.Transaction = $tx
+      $cmd.CommandText = Get-UpdateSql $lvl
+      [void]$cmd.Parameters.AddWithValue('?', $new)
+      [void]$cmd.Parameters.AddWithValue('?', $num)
+      $n = $cmd.ExecuteNonQuery(); $cmd.Dispose()
+      if ($n -ne 1) { throw "edari write: update of $num affected $n rows" }
+      $after = Read-Price $conn $tx $num $lvl
+      if (-not (Same $after.pr $new)) { throw "edari write: read-back mismatch on $num ($($after.pr) != $new)" }
+      $line.written = $true
+      $report.rollbackPlan += , [ordered]@{ num = $num; level = $lvl; expectedOld = $new; new = $before.pr }
+    }
+    $report.lines += , $line
+  }
+  if ($Apply) { $tx.Commit(); $report.status = 'committed' } else { $tx.Rollback(); $report.status = 'dry_run_rolled_back' }
+  $tx = $null
+} catch {
+  if ($tx) { try { $tx.Rollback() } catch {} }
+  $report.status = 'failed_rolled_back'
+  $report.error = $_.Exception.Message
+} finally {
+  $conn.Close(); $conn.Dispose()
+}
+
+# Independent verification on a fresh connection.
+$verify = Open-Sandbox
+try {
+  foreach ($l in $report.lines) {
+    $now = (Read-Price $verify $null $l.num $l.level).pr
+    $expect = if ($report.status -eq 'committed' -and $l.written) { $l.new } else { $l.old }
+    $l.verifiedValue = $now
+    $l.verified = (Same $now $expect)
+  }
+} finally { $verify.Close(); $verify.Dispose() }
+$report.ms = $sw.ElapsedMilliseconds
+$report.allVerified = (@($report.lines | Where-Object { -not $_.verified }).Count -eq 0)
+$json = $report | ConvertTo-Json -Depth 6
+if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, $json, (New-Object System.Text.UTF8Encoding($false))) }
+Write-Output $json
+if ($report.status -eq 'failed_rolled_back' -or -not $report.allVerified) { exit 2 }

@@ -57,14 +57,17 @@ const FIX = {
 const MAP = { books: { 3: { kind: "sale", channel: "wholesale" } }, priceLevels: { wholesale: 1, retail: null } };
 const run = (fx = FIX) => async (name) => structuredClone(fx[name]);
 
-test("committed mapping: every book has evidence; price levels stay unproven", () => {
+test("committed mapping: every book has evidence; wholesale = SellPr1 from the item card; print fields unproven", () => {
   for (const [k, b] of Object.entries(mappingFile.books)) {
     assert.match(k, /^\d:\d$/);
     assert.ok(b.evidence, `${k}: evidence`);
   }
   assert.equal(mappingFile.books["4:1"].channel, "wholesale");
   assert.equal(mappingFile.books["4:0"].channel, "retail");
-  assert.deepEqual(mappingFile.priceLevels, { wholesale: null, retail: null });
+  assert.deepEqual(mappingFile.priceLevels, { wholesale: 1, retail: null });
+  assert.match(mappingFile.priceLevelsEvidence, /0005/);
+  assert.equal(mappingFile.itemIdentity.edariId, "File13n.Num");
+  for (const k of ["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField"]) assert.equal(mappingFile.print[k], null, k);
   assert.deepEqual(Object.keys(mappingFile.stores), ["1", "2", "3", "4"]);
 });
 
