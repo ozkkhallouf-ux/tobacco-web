@@ -71,7 +71,7 @@
     "discountAccountCodes": ["34"],
     "extraAccountCodes": ["333"]
   },
-  "journalAdjustmentsEvidence": "Read-only reconciliation on OZK2026 2026-12-02: Edari invoice heads carry no Ameen discount or rounding (DisCnt = Discnt2 = 0, Total = gross); discounts were corrected by manual journal vouchers on account 34 (discount granted), rounding belongs to account 333 (invoice extras). Daily profit counts only manual voucher lines (BillKind 0) on these accounts; invoice-generated lines are the head discount already counted. Owner approved the method 2026-12-02 on condition it matches the official reports without double counting.",
+  "journalAdjustmentsEvidence": "Read-only reconciliation on OZK2026 2026-12-02: Edari invoice heads carry no Ameen discount or rounding (DisCnt = Discnt2 = 0, Total = gross); discounts were corrected by manual journal vouchers on account 34 (discount granted), rounding belongs to account 333 (invoice extras). Daily profit counts only manual voucher lines (BillKind 0) on these accounts; invoice-generated lines are the head discount already counted. Owner approved the method 2026-12-02 on condition it matches the official reports without double counting. Every code in this file is an Edari chart code: 23 general-ledger codes mean different accounts in the Ameen chart (34 is discount earned there, 31 cost of sales; gl-code-collisions.csv on the device), so no general-ledger account is ever matched across the two by code.",
   "dailyMovement": {
     "cashboxGroups": [
       { "key": "usd", "label": "صناديق الدولار", "codes": ["132", "136"] },
