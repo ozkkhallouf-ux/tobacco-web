@@ -139,6 +139,8 @@ function invoices(raw) {
     byBill.get(k).push(l);
   }
   const heads = headsOf(raw).filter((h) => byBill.has(str(h.Seq)));
+  // extra: 0 عن قصد — رأس فاتورة الإداري لا يحمل حقل إضافة؛ التدوير/الإضافة يُحتسب من سندات الحساب 333 اليدوية
+  // (journalAdjustments في الربح اليومي)، فوضعه هنا يكرّره.
   const outHeads = heads.map((h) => {
     const ls = byBill.get(str(h.Seq));
     let cursor = null, created = null;
