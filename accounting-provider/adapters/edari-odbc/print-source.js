@@ -97,7 +97,7 @@ function buildCanonicalInvoices(snap, ref, mapping) {
         const cartonF = num(item.UFactor2);
         const cartons = qtyEntry / cartonF;
         if (p.displayCarton === true && which === "unit1" && cartonF > 1 && str(item.Unt2) && qtyEntry > 0 && Math.abs(cartons - Math.round(cartons)) < 1e-9) {
-          return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(r6(priceEntry * cartonF)), storeId: l.store_id, unitCost: l.unit_cost };
+          return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost };
         }
         return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost };
       });
@@ -109,7 +109,9 @@ function buildCanonicalInvoices(snap, ref, mapping) {
         paid: p.paidField === "none" ? 0 : conv(num(rh[p.paidField])),
         posted: h.posted, createdAt: h.created_at, updatedAt: h.updated_at, lines: canonLines,
       });
-      const balance = r6(num(party.Tot1) - num(party.Tot2));
+      // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
+      // التقريب مرة واحدة عند العرض (print-model / receipt-model).
+      const balance = num(party.Tot1) - num(party.Tot2);
       printable.push({ canonical, partyAccount: { key: str(rh.Two), name: str(party.Name1), balanceBase: balance } });
     } catch (err) {
       refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message });

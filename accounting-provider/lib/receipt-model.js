@@ -30,6 +30,10 @@ function clock(createdAt) {
 }
 
 // balance: { found, previous, current } بعملة الفاتورة.
+// قرار المالك (2026-12-02): المبالغ تُعرض بمنزلتين؛ التقريب مرة واحدة هنا على القيمة الكاملة
+// (لا تقريب وسيط قبل الضرب بسعر الليرة)، فلا تظهر فروق نصف السنت (phase P). سعر الوحدة يبقى كما هو.
+const round2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
+
 function toReceiptModel(canonical, { itemName, partyName = null, balance = null } = {}) {
   if (!canonical || canonical.schema !== "ozk.canonical-invoice.v1") throw receiptError("canonical invoice v1 required");
   if (canonical.kind !== "sale") throw receiptError(`kind ${canonical.kind} is not a cashier receipt`);
@@ -42,7 +46,10 @@ function toReceiptModel(canonical, { itemName, partyName = null, balance = null 
     const name = String(itemName(l.itemId) || "").trim();
     if (!name) throw receiptError(`no name for item ${l.itemId}`);
     totalQuantity += l.qty;
-    return { Name: name, Quantity: l.qty, UnitPrice: l.price, Total: l.qty * l.price - l.discount + l.extra };
+    // إيصال 80mm لا عمود وحدة فيه (والجسر لا يُلمس)، فالسطر المعروض بوحدة غير الأولى (كرتونة كاملة)
+    // يحمل اسم وحدته بجانب اسم المادة، كي لا يُقرأ «5» على أنها 5 كروز.
+    const shown = l.unitFactor > 1 && String(l.unit || "").trim() ? `${name} (${String(l.unit).trim()})` : name;
+    return { Name: shown, Quantity: l.qty, UnitPrice: l.price, Total: round2(l.qty * l.price - l.discount + l.extra) };
   });
   const found = !!(balance && balance.found === true && Number.isFinite(balance.current) && Number.isFinite(balance.previous));
   return {
@@ -53,13 +60,13 @@ function toReceiptModel(canonical, { itemName, partyName = null, balance = null 
     CustomerName: String(partyName ?? canonical.partyName ?? "").trim() || "-",
     Description: "-",
     Lines,
-    GrossTotal: canonical.total,
-    Discount: canonical.discount,
-    TotalExtra: canonical.extra,
-    NetTotal: canonical.total - canonical.discount + canonical.extra,
-    Payment: canonical.paid,
-    PreviousBalance: found ? balance.previous : 0,
-    CurrentBalance: found ? balance.current : 0,
+    GrossTotal: round2(canonical.total),
+    Discount: round2(canonical.discount),
+    TotalExtra: round2(canonical.extra),
+    NetTotal: round2(canonical.total - canonical.discount + canonical.extra),
+    Payment: round2(canonical.paid),
+    PreviousBalance: found ? round2(balance.previous) : 0,
+    CurrentBalance: found ? round2(balance.current) : 0,
     ItemCount: Lines.length,
     TotalQuantity: totalQuantity,
     CurrencyIso: String(canonical.currency || "").trim().toUpperCase(),

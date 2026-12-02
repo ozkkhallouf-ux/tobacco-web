@@ -149,7 +149,7 @@ test("print: A4 and 80mm models come from the same canonical invoice with the cu
   assert.equal(r.Time, "9:15 AM");
   assert.equal(r.Date, "2026/12/2");
   assert.equal(r.NetTotal, 620);
-  assert.deepEqual(r.Lines, [{ Name: "ماستر سليم أزرق", Quantity: 2, UnitPrice: 310, Total: 620 }]);
+  assert.deepEqual(r.Lines, [{ Name: "ماستر سليم أزرق (كرتونة)", Quantity: 2, UnitPrice: 310, Total: 620 }]);
   assert.throws(() => toReceiptModel({ ...canonical, createdAt: "2026-12-02T09:15:00" }, { itemName }), /explicit offset/);
 });
 
@@ -230,4 +230,23 @@ test("print model: invoice totals display with two decimals; the canonical (acco
   const m = toPrintModel(c, { itemName, balance: { found: true, value: 60668.1584 } });
   assert.equal(m.total, 9120.01);
   assert.equal(m.customerBalance, 60668.16);
+});
+
+test("rounding: SYP carton price and balance are rounded once, after the rate (no half-cent drift)", () => {
+  const RET = { ...PMAP, print: { ...PRINT, qtyIn: "base", displayCarton: true } };
+  const c = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ OUnt: 0, Quant: 50, Price: 2.875 })], invoice_heads_changed: [head({ Total: 143.75 })] }, REF, RET).printable[0];
+  assert.equal(c.partyAccount.balanceBase, Number(c.partyAccount.balanceBase));
+  const r = toReceiptModel({ ...c.canonical, total: 143.755, discount: 0.004 }, { itemName, balance: { found: true, previous: 7.6875 * 16000 + 0.0049, current: 1.005 } });
+  assert.equal(r.GrossTotal, 143.76);
+  assert.equal(r.Discount, 0);
+  assert.equal(r.CurrentBalance, 1.01);
+  assert.equal(r.Lines[0].Total, Math.round(c.canonical.lines[0].qty * c.canonical.lines[0].price * 100) / 100);
+});
+
+test("receipt: a line shown in cartons carries the unit name next to the item name; unit-1 lines are unchanged", () => {
+  const DC = { ...PMAP, print: { ...PRINT, qtyIn: "base", displayCarton: true } };
+  const whole = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ OUnt: 0, Quant: 250, Price: 8.06 })], invoice_heads_changed: [head({ Total: 2015 })] }, REF, DC).printable[0].canonical;
+  assert.equal(toReceiptModel(whole, { itemName }).Lines[0].Name, "ماستر سليم أزرق (كرتونة)");
+  const part = buildCanonicalInvoices({ ...SNAP, invoice_lines_changed: [line({ OUnt: 0, Quant: 30, Price: 6.2 })], invoice_heads_changed: [head({ Total: 186 })] }, REF, DC).printable[0].canonical;
+  assert.equal(toReceiptModel(part, { itemName }).Lines[0].Name, "ماستر سليم أزرق");
 });
