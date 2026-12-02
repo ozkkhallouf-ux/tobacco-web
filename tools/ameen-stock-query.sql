@@ -10,7 +10,7 @@
 -- Expected output for the sync agent (unchanged):
 --   item_name, item_number, item_guid, group_name,
 --   stock_qty, stock_qty_net, stock_qty_positive,
---   unit1_name, unit2_name, unit2_factor
+--   unit1_name, unit2_name, unit2_factor, item_code
 --
 -- stock_qty is always the NET balance across stores (stock_qty_net), including
 -- negative values. It must never fall back to stock_qty_positive: a material
@@ -76,7 +76,9 @@ select
       else 1
     end
     as decimal(18, 3)
-  ) as unit2_factor
+  ) as unit2_factor,
+  -- رمز المادة (الكود على بطاقة الأمين = item_code في الموقع)؛ آخر عمود كي لا تتغير مواضع الأعمدة القائمة.
+  nullif(ltrim(rtrim(cast(mt.Code as nvarchar(64)))), '') as item_code
 from dbo.mt000 mt
 left join dbo.gr000 gr
   on gr.GUID = mt.GroupGUID
