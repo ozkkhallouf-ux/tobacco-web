@@ -123,14 +123,14 @@ const idmap = require("../lib/identity-map.js");
 
 // لقطة خام بأسماء الإداري كما تكتبها edari-snapshot.ps1.
 const RAW = {
-  lines_watermark: [{ MaxCreated: "2026-12-02T01:36:02.000", MaxModified: "2026-12-02T02:25:07.000" }],
+  lines_watermark: [{ MaxCreated: "2026-12-02T01:36:02+02:00", MaxModified: "2026-12-02T02:25:07+02:00" }],
   items_raw: [{ Seq: 963001, Num: "963001", Name1: "قداحة", Unt1: "قطعة", Unt2: "علبة", UFactor2: 50, CurTot1: -20, CurAvrg: 0.15, Last: 0.15, SellPr1: 0.2, SellPr2: 0, SellPr3: 0, SellPr4: 0, SellPr5: 0 }],
   accounts_raw: [{ Seq: 2210367, Num: "2210367", Name1: "x", SubCount: 0, Tot1: 100000, Tot2: 511750 }, { Seq: 22, Num: "22", Name1: "parent", SubCount: 3, Tot1: 1, Tot2: 0 }],
   masters_raw: [{ Seq: 1, Type: 2, Num: 1, Name: "مركز" }],
   stock_by_store: [{ Mat: 963001, Mst: 1, Qty: -20 }],
   invoice_heads_raw: [{ Seq: 1, Num: 74, Kind: 4, Book: 1, Date: "2026-12-01T00:00:00.000", Two: 2210367, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 10, UnPosted: false, remarks: "" }],
   invoice_fingerprint: [{ BillSeq: 1, NLines: 1, Amt: 10, Qty: 1, MaxVer: 4 }],
-  invoice_lines_changed: [{ Seq: 9, BillSeq: 1, Kind: 4, Book: 1, Date: "2026-12-01T00:00:00.000", Mat: 963001, Mst: 1, Quant: 1, OBonus: 0, Price: 10, Equa: 1, OUnt: 2, OCurAvrg: 7.5, DtCreated: "2026-12-01T09:00:00.000", DtModified: null, Version: 4 }],
+  invoice_lines_changed: [{ Seq: 9, BillSeq: 1, Kind: 4, Book: 1, Date: "2026-12-01T00:00:00.000", Mat: 963001, Mst: 1, Quant: 1, OBonus: 0, Price: 10, Equa: 1, OUnt: 2, OCurAvrg: 7.5, DtCreated: "2026-12-01T09:00:00+02:00", DtModified: null, Version: 4 }],
 };
 
 function writeSnapshot(fx, finishedAt) {
@@ -202,7 +202,7 @@ test("normalize: balances = Tot1 - Tot2 on leaf accounts; stock per store; invoi
   const page = await a.getInvoicesChangedSince(null);
   const inv = toCanonical("edari", page.items[0]);
   assert.equal(inv.channel, "wholesale");
-  assert.equal(inv.createdAt, "2026-12-01T09:00:00.000");
+  assert.equal(inv.createdAt, "2026-12-01T09:00:00+02:00");
   assert.equal(norm.prices(RAW).length, 5);
 });
 
@@ -212,7 +212,7 @@ test("sync state: first run is a silent baseline; then new, changed and deleted 
   assert.equal(r1.baseline, true);
   assert.deepEqual([r1.added, r1.changed, r1.deleted], [[], [], []]);
   assert.equal(r1.historical, 1);
-  assert.equal(r1.state.cursor, "2026-12-02T02:25:07.000");
+  assert.equal(r1.state.cursor, "2026-12-02T02:25:07+02:00");
   st = r1.state;
   const raw2 = structuredClone(RAW);
   raw2.invoice_heads_raw.push({ ...RAW.invoice_heads_raw[0], Seq: 2, Num: 75 });
@@ -232,4 +232,33 @@ test("sync state persists atomically", () => {
   const r = syncState.advance({ ...syncState.EMPTY, fingerprints: {} }, RAW);
   syncState.saveState(f, r.state);
   assert.deepEqual(syncState.loadState(f), r.state);
+});
+
+test("timestamps without a zone never drive emission (no UTC misreading)", async () => {
+  const raw = structuredClone(RAW);
+  raw.invoice_lines_changed[0].DtCreated = "2026-12-01T09:00:00.000";
+  const a = createEdariOdbcAdapter({ runQuery: norm.runQueryFromRaw(raw), mapping: { books: mappingFile.books, priceLevels: {} } });
+  const inv = toCanonical("edari", (await a.getInvoicesChangedSince(null)).items[0]);
+  assert.equal(inv.createdAt, null);
+  const { emissionDecision } = require("../lib/canonical-invoice.js");
+  assert.equal(emissionDecision(inv, { activeProvider: "edari", cutoverAt: "2026-12-01T00:00:00Z" }), "suppress_unknown_created_at");
+});
+
+test("cutover compares real instants across zones", () => {
+  const { emissionDecision } = require("../lib/canonical-invoice.js");
+  const base = { provider: "edari", migratedFromAmeen: false };
+  assert.equal(emissionDecision({ ...base, createdAt: "2026-12-05T05:59:00+03:00" }, { activeProvider: "edari", cutoverAt: "2026-12-05T03:00:00Z" }), "suppress_before_cutover");
+  assert.equal(emissionDecision({ ...base, createdAt: "2026-12-05T06:01:00+03:00" }, { activeProvider: "edari", cutoverAt: "2026-12-05T03:00:00Z" }), "emit");
+});
+
+test("incremental pass: new/changed without false deletions; same hash as the full pass", () => {
+  const r1 = syncState.advance({ ...syncState.EMPTY, fingerprints: {} }, RAW);
+  const inc = { lines_watermark: RAW.lines_watermark, invoice_heads_changed: [], invoice_lines_changed: [] };
+  const r2 = syncState.advance(r1.state, inc);
+  assert.deepEqual([r2.added, r2.changed, r2.deleted], [[], [], []]);
+  assert.equal(Object.keys(r2.state.fingerprints).length, 1, "absent from batch != deleted");
+  const inc2 = { lines_watermark: RAW.lines_watermark, invoice_heads_changed: RAW.invoice_heads_raw, invoice_lines_changed: RAW.invoice_lines_changed };
+  const r3 = syncState.advance(r2.state, inc2);
+  assert.deepEqual([r3.added, r3.changed], [[], []], "line-derived fingerprint equals the SQL aggregate fingerprint");
+  assert.throws(() => syncState.advance({ ...syncState.EMPTY, fingerprints: {} }, inc), /full pass/);
 });

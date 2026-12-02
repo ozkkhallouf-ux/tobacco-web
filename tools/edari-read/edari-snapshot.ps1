@@ -11,7 +11,12 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Alias,
-  [string[]]$Query = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed'),
+  # full        : first load and periodic full pass (everything, ~7 min with JSON on OZK2026)
+  # incremental : every minute; only invoices whose lines changed since -Since (12-14 s measured)
+  # fingerprint : every 5-10 min; all headers + per-bill fingerprint, to detect deletions (~10 s)
+  # balances    : accounts, items and stock per warehouse
+  [ValidateSet('full', 'incremental', 'fingerprint', 'balances')][string]$Profile = 'full',
+  [string[]]$Query,
   # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
   # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
   [datetime]$Since = [datetime]'1900-01-01',
@@ -22,8 +27,24 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'edari-read-lib.ps1')
 
+$profiles = @{
+  full        = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed')
+  incremental = @('lines_watermark', 'invoice_heads_changed', 'invoice_lines_changed')
+  fingerprint = @('lines_watermark', 'invoice_heads_raw', 'invoice_fingerprint')
+  balances    = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
+}
+if (-not $Query) { $Query = $profiles[$Profile] }
+if ($Profile -eq 'incremental' -and $Since -le [datetime]'1900-01-02') { throw "incremental needs -Since (the previous watermark)" }
+
+# Edari stores local wall-clock time without a zone. Each value is written with the UTC offset this
+# machine had at that moment (DST-aware), so consumers never read it as UTC by mistake.
+# Whole seconds only: the server rejects fractional seconds in parameters, and the watermark round-trips.
 function ConvertTo-EdariJsonValue($v) {
-  if ($v -is [datetime]) { return $v.ToString('yyyy-MM-ddTHH:mm:ss.fff') }
+  if ($v -is [datetime]) {
+    $off = [TimeZoneInfo]::Local.GetUtcOffset($v)
+    $sign = if ($off -lt [TimeSpan]::Zero) { '-' } else { '+' }
+    return $v.ToString('yyyy-MM-ddTHH:mm:ss') + $sign + $off.Duration().ToString('hh\:mm')
+  }
   if ($v -is [byte[]]) { return [Convert]::ToBase64String($v) }
   return $v
 }
@@ -46,8 +67,10 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName System.Web.Extensions
 $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $serializer.MaxJsonLength = [int]::MaxValue
+if ($Since.Kind -eq [DateTimeKind]::Utc) { $Since = $Since.ToLocalTime() }
+$Since = $Since.AddTicks(-($Since.Ticks % [TimeSpan]::TicksPerSecond))
 $sinceSafe = if ($Since -le [datetime]'1900-01-02') { $Since } else { $Since.AddMinutes(-2) }
-$manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; alias = $Alias; since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
+$manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; profile = $Profile; alias = $Alias; utcOffsetNow = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).ToString(); since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
 
 $conn = Open-EdariConnection -Alias $Alias -Port $Port
 try {

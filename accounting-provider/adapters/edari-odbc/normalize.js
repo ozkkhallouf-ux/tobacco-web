@@ -13,6 +13,12 @@ const MASTER_TYPE = Object.freeze({ currency: 1, store: 2, book: 4 });
 
 const str = (v) => (v == null ? "" : String(v).trim());
 const numOr = (v, d) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? d : Number(v));
+// طابع زمني من اللقطة: يجب أن يحمل الإزاحة (+03:00 ...). بلا إزاحة = غير معروف، فلا يُبنى عليه
+// قرار إصدار (لو قُرئ وقت الإداري المحلي على أنه UTC لطُبعت فواتير أُنشئت قبل التحويل بساعات).
+const ZONED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const zoned = (v) => (ZONED.test(str(v)) ? str(v) : null);
+const ms = (v) => { const z = zoned(v); return z ? Date.parse(z) : NaN; };
+const later = (a, b) => (!Number.isFinite(ms(b)) || ms(a) >= ms(b) ? a : b);
 const truthy = (v) => v === true || v === 1 || /^(true|1|-1)$/i.test(str(v));
 
 function need(raw, name) {
@@ -63,8 +69,16 @@ function balances(raw) {
 
 function watermark(raw) {
   const r = need(raw, "lines_watermark")[0] || {};
-  const a = str(r.MaxCreated), b = str(r.MaxModified);
-  return a > b ? a : b;
+  const a = zoned(r.MaxCreated), b = zoned(r.MaxModified);
+  if (!a && !b) return null;
+  if (!a || !b) return a || b;
+  return later(a, b);
+}
+
+function headsOf(raw) {
+  if (Array.isArray(raw.invoice_heads_raw)) return raw.invoice_heads_raw;
+  if (Array.isArray(raw.invoice_heads_changed)) return raw.invoice_heads_changed;
+  throw new Error("snapshot: invoice heads missing");
 }
 
 // رؤوس File15n بلا طوابع زمنية؛ الفاتورة «متغيرة» إن تغيّر أحد أسطرها (DtCreated/DtModified).
@@ -77,16 +91,20 @@ function invoices(raw) {
     if (!byBill.has(k)) byBill.set(k, []);
     byBill.get(k).push(l);
   }
-  const heads = need(raw, "invoice_heads_raw").filter((h) => byBill.has(str(h.Seq)));
+  const heads = headsOf(raw).filter((h) => byBill.has(str(h.Seq)));
   const outHeads = heads.map((h) => {
     const ls = byBill.get(str(h.Seq));
-    const cursor = ls.reduce((m, l) => { const t = str(l.DtModified) > str(l.DtCreated) ? str(l.DtModified) : str(l.DtCreated); return t > m ? t : m; }, "");
-    const created = ls.reduce((m, l) => (str(l.DtCreated) && (!m || str(l.DtCreated) < m) ? str(l.DtCreated) : m), "");
+    let cursor = null, created = null;
+    for (const l of ls) {
+      for (const t of [zoned(l.DtCreated), zoned(l.DtModified)]) if (t && (!cursor || ms(t) > ms(cursor))) cursor = t;
+      const c = zoned(l.DtCreated);
+      if (c && (!created || ms(c) < ms(created))) created = c;
+    }
     return {
       doc_id: str(h.Seq), number: str(h.Num), book_code: `${numOr(h.Kind, -1)}:${numOr(h.Book, 0)}`, date: h.Date,
       party_id: str(h.Two) || null, party_name: null, store_id: null, currency: str(h.curr) || "1", rate: numOr(h.Equa, 1),
       total: numOr(h.Total, 0), discount: numOr(h.DisCnt, 0) + numOr(h.Discnt2, 0), extra: 0, paid: 0,
-      posted: !truthy(h.UnPosted), created_at: created || null, updated_at: cursor || null, cursor, remarks: str(h.remarks),
+      posted: !truthy(h.UnPosted), created_at: created, updated_at: cursor, cursor: cursor ? new Date(ms(cursor)).toISOString() : "", remarks: str(h.remarks),
     };
   });
   const outLines = lines.map((l) => ({
@@ -98,14 +116,32 @@ function invoices(raw) {
 }
 
 // بصمة كل فاتورة (أسطر + رأس) لكشف الجديد والمعدّل والمحذوف دون طوابع زمنية في الرؤوس.
+// المجاميع من استعلام invoice_fingerprint (مرور كامل)، أو تُحسب من الأسطر نفسها في المرور
+// التزايدي — بالصيغة نفسها وبتقريب ثابت، فتتساوى البصمتان لنفس الفاتورة.
+const r6 = (x) => Math.round(Number(x || 0) * 1e6) / 1e6;
+function aggregatesFromLines(lines) {
+  const m = new Map();
+  for (const l of lines) {
+    const k = str(l.BillSeq);
+    const a = m.get(k) || { NLines: 0, Amt: 0, Qty: 0, MaxVer: 0 };
+    a.NLines += 1;
+    a.Amt += numOr(l.Quant, 0) * numOr(l.Price, 0);
+    a.Qty += numOr(l.Quant, 0) + numOr(l.OBonus, 0);
+    a.MaxVer = Math.max(a.MaxVer, numOr(l.Version, 0));
+    m.set(k, a);
+  }
+  return m;
+}
 function fingerprints(raw) {
   const crypto = require("crypto");
-  const agg = new Map(need(raw, "invoice_fingerprint").map((r) => [str(r.BillSeq), r]));
+  const agg = Array.isArray(raw.invoice_fingerprint)
+    ? new Map(raw.invoice_fingerprint.map((r) => [str(r.BillSeq), r]))
+    : aggregatesFromLines(need(raw, "invoice_lines_changed"));
   const out = new Map();
-  for (const h of need(raw, "invoice_heads_raw")) {
+  for (const h of headsOf(raw)) {
     const k = str(h.Seq);
     const a = agg.get(k) || {};
-    const body = JSON.stringify([h.Num, h.Kind, h.Book, str(h.Date), h.Two, h.curr, h.Equa, h.DisCnt, h.Discnt2, h.Total, h.UnPosted, str(h.remarks), a.NLines, a.Amt, a.Qty, a.MaxVer]);
+    const body = JSON.stringify([h.Num, h.Kind, h.Book, str(h.Date), h.Two, h.curr, h.Equa, h.DisCnt, h.Discnt2, h.Total, truthy(h.UnPosted), str(h.remarks), Number(a.NLines || 0), r6(a.Amt), r6(a.Qty), Number(a.MaxVer || 0)]);
     out.set(k, crypto.createHash("sha256").update(body).digest("hex"));
   }
   return out;
@@ -138,4 +174,4 @@ function runQueryFromRaw(raw) {
   };
 }
 
-module.exports = { KIND_SIGN, MASTER_TYPE, stores, items, prices, stock, itemTotals, balances, watermark, invoices, fingerprints, diffFingerprints, runQueryFromRaw };
+module.exports = { zoned, aggregatesFromLines, KIND_SIGN, MASTER_TYPE, stores, items, prices, stock, itemTotals, balances, watermark, invoices, fingerprints, diffFingerprints, runQueryFromRaw };

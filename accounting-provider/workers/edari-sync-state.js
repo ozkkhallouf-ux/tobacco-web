@@ -29,16 +29,33 @@ function saveState(file, state) {
   fs.renameSync(tmp, file);
 }
 
-// raw = لقطة خام كاملة (invoice_heads_raw + invoice_fingerprint + lines_watermark).
+// raw = لقطة خام. نوعان:
+//   * مرور كامل (invoice_heads_raw): كل الرؤوس ⇒ جديد ومعدّل ومحذوف.
+//   * مرور تزايدي (invoice_heads_changed): الفواتير التي تغيّرت أسطرها فقط ⇒ جديد ومعدّل، ولا
+//     تُعدّ فاتورة محذوفة لمجرد غيابها من الدفعة. الحذف يكشفه المرور الكامل التالي (كل 5–10 دقائق).
 function advance(state, raw, { now = new Date().toISOString() } = {}) {
-  const next = fingerprints(raw);
+  const full = Array.isArray(raw.invoice_heads_raw);
+  const seen = fingerprints(raw);
   const prev = new Map(Object.entries(state.fingerprints || {}));
   const mark = watermark(raw) || state.cursor;
-  const newState = { version: 1, baselinedAt: state.baselinedAt || now, cursor: mark, fingerprints: Object.fromEntries(next) };
   if (!state.baselinedAt) {
-    return { baseline: true, added: [], changed: [], deleted: [], historical: next.size, state: newState };
+    if (!full) throw new Error("sync state: the first run must be a full pass (baseline)");
+    return { baseline: true, full, added: [], changed: [], deleted: [], historical: seen.size, state: { version: 1, baselinedAt: now, cursor: mark, fingerprints: Object.fromEntries(seen) } };
   }
-  return { baseline: false, ...diffFingerprints(prev, next), historical: 0, state: newState };
+  let merged, diff;
+  if (full) {
+    merged = seen;
+    diff = diffFingerprints(prev, seen);
+  } else {
+    merged = new Map(prev);
+    diff = { added: [], changed: [], deleted: [] };
+    for (const [k, h] of seen) {
+      if (!prev.has(k)) diff.added.push(k);
+      else if (prev.get(k) !== h) diff.changed.push(k);
+      merged.set(k, h);
+    }
+  }
+  return { baseline: false, full, ...diff, historical: 0, state: { version: 1, baselinedAt: state.baselinedAt, cursor: mark, fingerprints: Object.fromEntries(merged) } };
 }
 
 module.exports = { EMPTY, loadState, saveState, advance };
