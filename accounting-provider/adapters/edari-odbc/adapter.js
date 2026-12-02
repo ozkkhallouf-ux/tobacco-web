@@ -203,7 +203,11 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
   };
   async function accountIndex() {
     const byId = new Map();
-    for (const a of await q("accounts")) byId.set(str(a.account_id), { ...a, account_id: str(a.account_id), master: str(a.master) });
+    for (const a of await q("accounts")) {
+      const master = str(a.master);
+      const ancestors = Array.isArray(a.ancestors) && a.ancestors.length ? a.ancestors.map(str) : [master];
+      byId.set(str(a.account_id), { ...a, account_id: str(a.account_id), master, ancestors });
+    }
     return byId;
   }
   const entryDate = (e) => (e.date == null || str(e.date) === "" ? null : isoDate(e.date, `ledger ${str(e.entry_id)} date`));
@@ -225,7 +229,8 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     const acc = await accountIndex();
     return { acc, entries: (await q("ledger")).map((e) => toEntry(e, acc)) };
   }
-  const masterOf = (acc, id) => str(acc.get(str(id))?.master);
+  // عضوية مجموعة عبر سلسلة الآباء كلها، لا الأب المباشر وحده.
+  const inGroup = (acc, id, group) => { const a = acc.get(str(id)); return !!a && a.ancestors.some((m) => group.includes(m)); };
   const byDateThenId = (a, b) => (str(a.date) < str(b.date) ? -1 : str(a.date) > str(b.date) ? 1 : Number(a.entryId) - Number(b.entryId));
 
   async function getParties() {
@@ -247,8 +252,8 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
   // صندوقاً، وإلا أول قيد مدين على صندوق في السند نفسه. لا صندوق ⇒ cashboxId = null (تسوية، لا قبض نقدي).
   async function receipts() {
     const { acc, entries } = await allEntries();
-    const isCash = (id) => masters.cash.includes(masterOf(acc, id));
-    const isCustomer = (id) => masters.customers.includes(masterOf(acc, id));
+    const isCash = (id) => inGroup(acc, id, masters.cash);
+    const isCustomer = (id) => inGroup(acc, id, masters.customers);
     const cashByVoucher = new Map();
     for (const e of entries) if (e.posted && e.debit && isCash(e.accountId) && !cashByVoucher.has(e.voucherNo)) cashByVoucher.set(e.voucherNo, e.accountId);
     return entries.filter((e) => e.posted && !e.debit && e.billKind === 0 && isCustomer(e.accountId)).map((e) => {
@@ -273,8 +278,8 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
   async function getCashMovement(date) {
     const day = isoDate(date, "date");
     const { acc, entries } = await allEntries();
-    const isCash = (id) => masters.cash.includes(masterOf(acc, id));
-    const boxes = [...acc.values()].filter((a) => masters.cash.includes(a.master))
+    const isCash = (id) => inGroup(acc, id, masters.cash);
+    const boxes = [...acc.values()].filter((a) => a.ancestors.some((m) => masters.cash.includes(m)))
       .sort((a, b) => Number(a.account_id) - Number(b.account_id));
     const posted = entries.filter((e) => e.posted && e.date);
     const cashboxes = boxes.map((b) => {
@@ -322,7 +327,17 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
   // الكلفة = (الكمية + البونص) × الكلفة الوسطية المخزّنة على السطر. سطر بلا كلفة يُعدّ ولا يُخمَّن.
   async function getDailyProfit(date) {
     const day = isoDate(date, "date");
-    const heads = (await q("invoices_changed")).filter((h) => isoDate(h.date, `invoice ${str(h.doc_id)} date`) === day);
+    // الرأس بلا تاريخ (ODBC يعيد null لبعض الرؤوس، phase shadow 2026-12-02) لا يقع في أي يوم: لا يُرمى
+    // خطأ على كل التقرير بسببه. سند غير البيع يُتجاهل كما كان؛ فاتورة بيع/مرتجع بلا تاريخ تُعدّ في
+    // undated_sale_bills ليظهر النقص بدل أن يختفي.
+    let undated = 0;
+    const heads = [];
+    for (const h of await q("invoices_changed")) {
+      const kind = bookOf(h.book_code).kind;
+      if (kind !== "sale" && kind !== "sale_return") continue;
+      if (h.date == null || str(h.date) === "" || /^1899-12-30/.test(str(h.date))) { undated++; continue; }
+      if (isoDate(h.date, `invoice ${str(h.doc_id)} date`) === day) heads.push(h);
+    }
     const byDoc = new Map();
     for (const l of await q("invoice_lines")) {
       const k = str(l.doc_id);
@@ -356,7 +371,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       }
     }
     const { acc, entries } = await allEntries();
-    const exp = entries.filter((e) => e.posted && e.date === day && masters.expenses.includes(masterOf(acc, e.accountId)));
+    const exp = entries.filter((e) => e.posted && e.date === day && inGroup(acc, e.accountId, masters.expenses));
     const expenses = exp.reduce((s, e) => s + (e.debit ? e.amountUsd : -e.amountUsd), 0);
     const net_sales = r.sales_gross - r.discounts + r.sales_extras - r.returns;
     const net_cost = r.sales_cost - r.returns_cost;
@@ -371,7 +386,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       net_sales: r4(net_sales), net_cost: r4(net_cost), gross_profit: r4(gross_profit),
       expenses: r4(expenses), net_profit: r4(gross_profit - expenses),
       sales_bill_count: sales, return_bill_count: rets, line_count: lineCount,
-      missing_cost_lines: missing, expense_entry_count: exp.length,
+      missing_cost_lines: missing, undated_sale_bills: undated, expense_entry_count: exp.length,
     };
   }
 

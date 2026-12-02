@@ -73,15 +73,26 @@ function balances(raw) {
 // 44 مصاريف. Acur: 0 دولار، 2 ليرة. الأوراق فقط (SubCount = 0).
 const ACCOUNT_CURRENCY = Object.freeze({ 0: "USD", 2: "SYP" });
 const PARTY_MASTER = Object.freeze({ 82: "customer", 83: "customer", 31: "supplier" });
+// ancestors: سلسلة الآباء كاملة (Master → Master الأب ...)، لأن الصندوق أو الزبون قد يقع تحت حساب
+// فرعي من الأب المعرّف (7 أو 82 ...) لا تحته مباشرة؛ الأب المباشر وحده أسقط صناديق من الحركة.
 function accounts(raw) {
-  return need(raw, "accounts_raw").filter((r) => Number(r.SubCount) === 0).map((r) => ({
-    account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1), master: str(r.Master),
+  const all = need(raw, "accounts_raw");
+  const parentOf = new Map(all.map((r) => [str(r.Seq), str(r.Master)]));
+  const chain = (seq) => {
+    const out = [];
+    let cur = parentOf.get(seq);
+    while (cur && cur !== "0" && !out.includes(cur) && out.length < 32) { out.push(cur); cur = parentOf.get(cur); }
+    return out;
+  };
+  return all.filter((r) => Number(r.SubCount) === 0).map((r) => ({
+    account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1), master: str(r.Master), ancestors: chain(str(r.Seq)),
     currency: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] || null,
   }));
 }
 function parties(raw) {
-  return accounts(raw).filter((a) => PARTY_MASTER[a.master]).map((a) => ({
-    account_id: a.account_id, code: a.code, name: a.name, kind: PARTY_MASTER[a.master], currency: a.currency,
+  const kindOf = (a) => PARTY_MASTER[a.ancestors.find((m) => PARTY_MASTER[m])];
+  return accounts(raw).filter((a) => kindOf(a)).map((a) => ({
+    account_id: a.account_id, code: a.code, name: a.name, kind: kindOf(a), currency: a.currency,
   }));
 }
 

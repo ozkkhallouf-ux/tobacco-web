@@ -69,7 +69,7 @@ const adapter = () => createEdariOdbcAdapter({ runQuery, mapping: MAP });
 test("normalize: leaf accounts with master and currency; parties are customers and suppliers only", () => {
   const acc = N.accounts(RAW);
   assert.equal(acc.length, 6);
-  assert.deepEqual(acc.find((a) => a.account_id === "702"), { account_id: "702", code: "702", name: "صندوق ليرة", master: "7", currency: "SYP" });
+  assert.deepEqual(acc.find((a) => a.account_id === "702"), { account_id: "702", code: "702", name: "صندوق ليرة", master: "7", ancestors: ["7"], currency: "SYP" });
   const p = N.parties(RAW);
   assert.deepEqual(p.map((x) => [x.account_id, x.kind]), [["8201", "customer"], ["8301", "customer"], ["3101", "supplier"]]);
 });
@@ -168,4 +168,37 @@ test("contract read domains for the new methods, when the contract exposes them"
 
 test("bad accountMasters mapping is rejected", () => {
   assert.throws(() => createEdariOdbcAdapter({ runQuery, mapping: { ...MAP, accountMasters: { cash: [] } } }), /accountMasters\.cash/);
+});
+
+// الواقع على OZK2026 (مطابقة الظل 2026-12-02): صناديق تحت حساب فرعي من 7، لا تحته مباشرة، وSeq ≠ Num.
+test("cash boxes and customers nested under a sub-group of the configured master are included", async () => {
+  const raw = structuredClone(RAW);
+  raw.accounts_raw.push(
+    { Seq: 900, Num: "13", Name1: "صناديق عمر", Master: 7, Acur: 0, SubCount: 1 },
+    { Seq: 901, Num: "132", Name1: "صندوق عمر $", Master: 900, Acur: 0, SubCount: 0 },
+    { Seq: 910, Num: "821", Name1: "زبائن دوما", Master: 82, Acur: 0, SubCount: 1 },
+    { Seq: 911, Num: "8211", Name1: "زبون دوما", Master: 910, Acur: 0, SubCount: 0 },
+  );
+  raw.ledger_raw.push({ Seq: 20, Num: "30", Date: D("2026-12-02"), Acc: 901, Two: 911, Dept: true, Am: 40, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T17:00:00+03:00" },
+    { Seq: 21, Num: "30", Date: D("2026-12-02"), Acc: 911, Two: 901, Dept: false, Am: 40, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T17:00:00+03:00" });
+  assert.deepEqual(N.accounts(raw).find((a) => a.account_id === "901").ancestors, ["900", "7"]);
+  assert.equal(N.parties(raw).find((x) => x.account_id === "911").kind, "customer");
+  const a = createEdariOdbcAdapter({ runQuery: async (name) => (name in INV ? structuredClone(INV[name]) : N.runQueryFromRaw(raw)(name)), mapping: MAP });
+  const m = await a.getCashMovement("2026-12-02");
+  assert.deepEqual(m.cashboxes.map((b) => b.code), ["701", "702", "132"]);
+  assert.equal(m.cashboxes.find((b) => b.code === "132").incoming, 40);
+  assert.ok(m.payments.some((p) => p.partyId === "911" && p.cashboxId === "901"));
+});
+
+test("daily profit: a sale head with no date is counted, not fatal; non-sale heads are ignored", async () => {
+  const inv = structuredClone(INV);
+  inv.invoices_changed.push(
+    { ...inv.invoices_changed[0], doc_id: "U1", number: "40", date: null, cursor: "e" },
+    { ...inv.invoices_changed[0], doc_id: "K3", number: "41", book_code: "3:0", date: null, cursor: "f" },
+  );
+  const mapping = { ...MAP, books: { ...MAP.books, "3:0": { kind: "other", channel: "none" } } };
+  const a = createEdariOdbcAdapter({ runQuery: async (name) => (name in inv ? structuredClone(inv[name]) : N.runQueryFromRaw(structuredClone(RAW))(name)), mapping });
+  const p = await a.getDailyProfit("2026-12-02");
+  assert.equal(p.sales_gross, 100);
+  assert.equal(p.undated_sale_bills, 1);
 });
