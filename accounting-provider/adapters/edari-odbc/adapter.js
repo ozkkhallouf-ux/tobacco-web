@@ -85,7 +85,20 @@ function validateMapping(mapping) {
     if (!Array.isArray(am[k]) || !am[k].length) throw new EdariAdapterError("BAD_MAPPING", `accountMasters.${k} must be a non-empty array`);
     accountMasters[k] = am[k];
   }
-  return { books, priceLevels: { wholesale: levels.wholesale ?? null, retail: levels.retail ?? null }, accountMasters };
+  const inc = m.ledgerIncludesUnposted;
+  if (inc !== undefined && inc !== null && typeof inc !== "boolean") throw new EdariAdapterError("BAD_MAPPING", "ledgerIncludesUnposted must be true, false or null");
+  return { books, priceLevels: { wholesale: levels.wholesale ?? null, retail: levels.retail ?? null }, accountMasters, ledgerIncludesUnposted: inc === true };
+}
+
+// مجموع بعملة كل سطر (Am) لا يُجمع عبر العملات: المفتاح رمز العملة الخام في القيد (File12n.Curr) كما هو،
+// بلا تخمين لاسمه؛ القيمة الموحدة عبر العملات هي amountUsd وحدها.
+function sumByCurrency(rows, value) {
+  const out = {};
+  for (const r of rows) {
+    const t = (out[r.currency || "?"] ||= { count: 0, amount: 0 });
+    t.count++; t.amount = round(t.amount + value(r));
+  }
+  return out;
 }
 
 function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
@@ -201,6 +214,10 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     cash: (map.accountMasters?.cash || DEFAULT_MASTERS.cash).map(String),
     expenses: (map.accountMasters?.expenses || DEFAULT_MASTERS.expenses).map(String),
   };
+  // ميزان المراجعة الرسمي في الإداري يحتسب القيود غير المرحّلة (UnPosted) مع المرحّلة: ثُبت على OZK2026
+  // 2026-12-02 بمطابقة 385/385 حساباً (الرصيد = الافتتاحي + كل أسطر File12n). mapping.ledgerIncludesUnposted
+  // = true يعتمدها بالطريقة نفسها، مرة واحدة (كل سطر قيد يُعدّ مرة واحدة سواء رُحّل أم لا). غيابه = المرحّل وحده.
+  const counted = (e) => e.posted || map.ledgerIncludesUnposted;
   async function accountIndex() {
     const byId = new Map();
     for (const a of await q("accounts")) {
@@ -239,24 +256,24 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     }));
   }
 
-  // كشف حساب: accountId اختياري، والتاريخ بصيغة YYYY-MM-DD (from/to شاملان). القيود غير المرحّلة تُستبعد.
+  // كشف حساب: accountId اختياري، والتاريخ بصيغة YYYY-MM-DD (from/to شاملان). غير المرحّل حسب ledgerIncludesUnposted.
   async function getLedger({ accountId = null, from = null, to = null } = {}) {
     const { entries } = await allEntries();
     return entries
-      .filter((e) => e.posted && (accountId == null || e.accountId === str(accountId))
+      .filter((e) => counted(e) && (accountId == null || e.accountId === str(accountId))
         && (from == null || (e.date && e.date >= from)) && (to == null || (e.date && e.date <= to)))
       .sort(byDateThenId);
   }
 
-  // المقبوض = قيد دائن مرحّل على حساب زبون في سند (BillKind 0، لا فاتورة). الصندوق: الحساب المقابل إن كان
+  // المقبوض = قيد دائن (معتمد حسب ledgerIncludesUnposted) على حساب زبون في سند (BillKind 0، لا فاتورة). الصندوق: الحساب المقابل إن كان
   // صندوقاً، وإلا أول قيد مدين على صندوق في السند نفسه. لا صندوق ⇒ cashboxId = null (تسوية، لا قبض نقدي).
   async function receipts() {
     const { acc, entries } = await allEntries();
     const isCash = (id) => inGroup(acc, id, masters.cash);
     const isCustomer = (id) => inGroup(acc, id, masters.customers);
     const cashByVoucher = new Map();
-    for (const e of entries) if (e.posted && e.debit && isCash(e.accountId) && !cashByVoucher.has(e.voucherNo)) cashByVoucher.set(e.voucherNo, e.accountId);
-    return entries.filter((e) => e.posted && !e.debit && e.billKind === 0 && isCustomer(e.accountId)).map((e) => {
+    for (const e of entries) if (counted(e) && e.debit && isCash(e.accountId) && !cashByVoucher.has(e.voucherNo)) cashByVoucher.set(e.voucherNo, e.accountId);
+    return entries.filter((e) => counted(e) && !e.debit && e.billKind === 0 && isCustomer(e.accountId)).map((e) => {
       const box = e.contraId && isCash(e.contraId) ? e.contraId : cashByVoucher.get(e.voucherNo) || null;
       return {
         docId: `${e.voucherNo}:${e.entryId}`, voucherNo: e.voucherNo, date: e.date,
@@ -281,7 +298,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     const isCash = (id) => inGroup(acc, id, masters.cash);
     const boxes = [...acc.values()].filter((a) => a.ancestors.some((m) => masters.cash.includes(m)))
       .sort((a, b) => Number(a.account_id) - Number(b.account_id));
-    const posted = entries.filter((e) => e.posted && e.date);
+    const posted = entries.filter((e) => counted(e) && e.date);
     const cashboxes = boxes.map((b) => {
       const id = b.account_id;
       const mine = posted.filter((e) => e.accountId === id);
@@ -317,7 +334,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     }
     return {
       date: day, generatedAt: new Date().toISOString(), source: "edari",
-      payments, paymentSummary: { count: payments.length, totalUsd: round(payments.reduce((s, p) => s + p.amountUsd, 0)) },
+      payments, paymentSummary: { count: payments.length, totalUsd: round(payments.reduce((s, p) => s + p.amountUsd, 0)), byCurrency: sumByCurrency(payments, (p) => p.amount) },
       usdPayments: [...perCustomer].map(([customer, paid]) => ({ customer, paid })),
       cashboxes, cashTotals,
     };
@@ -371,8 +388,9 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       }
     }
     const { acc, entries } = await allEntries();
-    const exp = entries.filter((e) => e.posted && e.date === day && inGroup(acc, e.accountId, masters.expenses));
+    const exp = entries.filter((e) => counted(e) && e.date === day && inGroup(acc, e.accountId, masters.expenses));
     const expenses = exp.reduce((s, e) => s + (e.debit ? e.amountUsd : -e.amountUsd), 0);
+    const expensesByCurrency = sumByCurrency(exp, (e) => (e.debit ? e.amount : -e.amount));
     const net_sales = r.sales_gross - r.discounts + r.sales_extras - r.returns;
     const net_cost = r.sales_cost - r.returns_cost;
     const gross_profit = net_sales - net_cost;
@@ -387,6 +405,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       expenses: r4(expenses), net_profit: r4(gross_profit - expenses),
       sales_bill_count: sales, return_bill_count: rets, line_count: lineCount,
       missing_cost_lines: missing, undated_sale_bills: undated, expense_entry_count: exp.length,
+      expenses_by_currency: expensesByCurrency,
     };
   }
 

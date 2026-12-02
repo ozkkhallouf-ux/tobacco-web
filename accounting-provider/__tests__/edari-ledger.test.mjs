@@ -130,7 +130,7 @@ test("cash movement: opening, in/out, transfers split, totals per currency, paym
   assert.equal(syp.currency, "SYP");
   assert.deepEqual(m.cashTotals.SYP, { opening: 0, incoming: 700000, outgoing: 0, closing: 700000 });
   assert.deepEqual(m.payments.map((p) => p.docId), ["11:3"]);
-  assert.deepEqual(m.paymentSummary, { count: 1, totalUsd: 100 });
+  assert.deepEqual(m.paymentSummary, { count: 1, totalUsd: 100, byCurrency: { 1: { count: 1, amount: 100 } } });
   assert.deepEqual(m.usdPayments, [{ customer: "زبون أ", paid: 100 }]);
 });
 
@@ -201,4 +201,31 @@ test("daily profit: a sale head with no date is counted, not fatal; non-sale hea
   const p = await a.getDailyProfit("2026-12-02");
   assert.equal(p.sales_gross, 100);
   assert.equal(p.undated_sale_bills, 1);
+});
+
+// ميزان المراجعة الرسمي في الإداري يحتسب غير المرحّل (385/385 على OZK2026): مع العلم يُعدّ كل سطر مرة واحدة.
+test("ledgerIncludesUnposted: unposted lines counted once in ledger, receipts, cash and expenses", async () => {
+  const a = createEdariOdbcAdapter({ runQuery, mapping: { ...MAP, ledgerIncludesUnposted: true } });
+  const l = await a.getLedger({ accountId: "701" });
+  assert.deepEqual(l.map((e) => e.entryId).sort(), ["1", "10", "12", "2", "4", "7"]);
+  assert.equal(l.filter((e) => e.entryId === "10").length, 1);
+  const { items } = await a.getReceiptsChangedSince(null);
+  assert.deepEqual(items.map((r) => r.docId), ["11:3", "15:9", "16:11"]);
+  assert.equal(items[2].cashboxId, "701");
+  const m = await a.getCashMovement("2026-12-02");
+  const usd = m.cashboxes.find((b) => b.code === "701");
+  assert.deepEqual({ i: usd.incoming, c: usd.closing }, { i: 1099, c: 1529 });
+  assert.deepEqual(m.paymentSummary.byCurrency, { 1: { count: 2, amount: 1099 } });
+  assert.equal(m.paymentSummary.totalUsd, 1099);
+});
+
+test("ledgerIncludesUnposted absent: posted only (backward compatible); bad value rejected", async () => {
+  const m = await adapter().getCashMovement("2026-12-02");
+  assert.equal(m.cashboxes.find((b) => b.code === "701").incoming, 100);
+  assert.throws(() => createEdariOdbcAdapter({ runQuery, mapping: { ...MAP, ledgerIncludesUnposted: "yes" } }), /ledgerIncludesUnposted/);
+});
+
+test("expenses_by_currency keeps currencies apart", async () => {
+  const p = await adapter().getDailyProfit("2026-12-02");
+  assert.deepEqual(p.expenses_by_currency, { 1: { count: 1, amount: 20 } });
 });

@@ -65,6 +65,8 @@
   },
   "stockExcludedStores": ["4"],
   "stockExcludedStoresEvidence": "Owner decision 2026-09-30 (Ameen): goods in «مستودع الامانة» are not available stock; tools/ameen-stock-query.sql zeroes them. Edari store 4 = «مستودع الامانة» (stores map above, phase L).",
+  "ledgerIncludesUnposted": true,
+  "ledgerIncludesUnpostedEvidence": "Read-only reconciliation on OZK2026 2026-12-02 (recon-20261202): Edari's official trial balance equals opening + ALL File12n lines including UnPosted for 385/385 accounts; cash boxes at cut-off 2026-12-01 match the official figures only when unposted lines are counted. Each line counts once; nothing is posted or adjusted.",
   "dailyMovement": {
     "cashboxCodes": null,
     "note": "Edari cash box codes shown in the daily movement report, in display order. Null until the owner decides how Ameen boxes map to Edari boxes (e.g. 132+133 -> 136 merged); the builder refuses while null."
