@@ -53,6 +53,17 @@ try {
     foreach ($l in ($oldText -split "`n")) { $k = $l.Trim(); if ($pool.ContainsKey($k)) { $pool[$k]++ } else { $pool[$k] = 1 } }
     $added = New-Object System.Collections.Generic.List[string]
     foreach ($l in ($outside -split "`n")) { $k = $l.Trim(); if ($pool.ContainsKey($k) -and $pool[$k] -gt 0) { $pool[$k]-- } else { $added.Add($k) } }
+    # قيم كتلة الإجماليات (2026-12-02): السطر الوحيد المستبدَل في رسم الإيصال، ودالته الجديدة كاملة.
+    $fitCallOld = 'Draw-OzkText $graphics $valueText $font 20 $y 260 42 "Left" $false'
+    $fitCallNew = 'Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42'
+    $fitAst = [Management.Automation.Language.Parser]::ParseInput($newText, [ref]$null, [ref]$null)
+    $fitFn = $fitAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Draw-OzkFittedValue" }, $true) | Select-Object -First 1
+    Assert "Draw-OzkFittedValue موجودة" ($null -ne $fitFn)
+    $fitLines = @(($fitFn.Extent.Text -replace "`r`n", "`n") -split "`n" | ForEach-Object { $_.Trim() })
+    if ($pool.ContainsKey($fitCallOld) -and $pool[$fitCallOld] -gt 0) { $pool[$fitCallOld]-- }
+    $keep = @($added | Where-Object { $_ -ne $fitCallNew -and $fitLines -notcontains $_ })
+    $added = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $keep) { $added.Add($k) }
     $removed = @($pool.Keys | Where-Object { $pool[$_] -gt 0 -and $_ -ne "" })
     $allowedAdded = @(
         '$transport = Get-OzkReceiptTransport',

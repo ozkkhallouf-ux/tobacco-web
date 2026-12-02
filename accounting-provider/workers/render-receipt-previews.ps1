@@ -7,7 +7,7 @@
 # cashier (golden f7806b56) plus the long-receipt fix. NOT the older ozk-print-bridge\OzkReceiptRenderer.psm1,
 # whose 118 px total column wraps 7-digit SYP line totals onto a second line (preview of invoice 6994).
 # In the live design every table number goes through Draw-OzkFittedNumber (140 px, the font shrinks for
-# that cell only, never wraps) and the totals block has a 260 px value column.
+# that cell only, never wraps); totals-block values go through Draw-OzkFittedValue (260 px, same rule).
 #
 # Only Save-OzkReceiptPreview is called. Send-OzkReceiptToPrinter is never referenced by this script.
 [CmdletBinding()]

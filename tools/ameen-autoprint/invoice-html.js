@@ -124,6 +124,8 @@ function quantityTotalHtml(items) {
 // على الورقة بما لا يتجاوز 10% صغّرناه بـzoom في الطباعة وحدها ليتسع ورقة واحدة. أكثر من ذلك يبقى بلا تصغير
 // وتتوزع الخاتمة على الصفحات (انظر قواعد break أدناه). الحد الأدنى 0.9 كفاتورة الموقع (#388).
 // يُضمَّن في الصفحة، ويستدعيه عامل الأرشفة بـpage.evaluate لأنه يعطّل سكربتات الصفحة. تشغيله مرتين لا يغيّر شيئاً.
+// فاصل tbody الذيل: ما بعده (آخر أسطر الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
+const TAIL_OPEN = `</tbody><tbody class="tail">`;
 const FIT_TO_PAGE_JS = `(function () {
   try {
     var wrap = document.querySelector(".wrap");
@@ -153,14 +155,17 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   const qtyTotal = quantityTotalHtml(items);
   const brand = brandImages();
 
-  const rows = items.length
+  const rowHtml = items.length
     ? items.map((it, i) =>
         `<tr><td>${i + 1}</td><td>${esc(it.name)}</td>`
         + `<td>${money(it.qty)} ${esc(it.unit)}</td>`
         + (priced ? `<td class="num">${amt(inv, it.unitPrice)}</td><td class="num">${amt(inv, it.lineTotal)}</td>` : "")
         + `</tr>`
-      ).join("")
-    : `<tr><td colspan="3" style="color:var(--muted)">لا توجد أصناف</td></tr>`;
+      )
+    : [`<tr><td colspan="3" style="color:var(--muted)">لا توجد أصناف</td></tr>`];
+  // آخر سطرين (أو ثلاثة، كي يبقى عدد ما قبلها زوجياً فلا يتغيّر تناوب الألوان) يرافقان الخاتمة في tbody.tail.
+  const tailCount = Math.min(rowHtml.length, rowHtml.length % 2 === 0 ? 2 : 3);
+  const rows = rowHtml.slice(0, rowHtml.length - tailCount).join("") + TAIL_OPEN + rowHtml.slice(rowHtml.length - tailCount).join("");
 
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -239,10 +244,13 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   tr { break-inside:avoid; }
   .row, .sale-desc, .stamp-wrap, .foot { break-inside:avoid; }
   .stamp-wrap { break-after:avoid; }
-  /* الختم والتذييل لا ينتقلان وحدهما إلى ورقة: آخر سطر من ملخص الدفع وصفة البيع يرافقانهما. */
-  .rows .row:last-child { break-after:avoid; }
-  .sale-desc { break-before:avoid; break-after:avoid; }
-  .stamp-wrap { break-before:avoid; }
+  /* الختم والتذييل لا ينتقلان أبداً إلى ورقة بلا أسطر من الجدول (قرار عمر 2026-12-02، الفاتورتان 1415 و2926):
+     آخر سطرين أو ثلاثة من الجدول (العدد يحفظ تناوب ألوان الأسطر) وسطر الإجمالي والخاتمة كلها في tbody واحد
+     لا يُشطر، فينتقل معاً إن لم يتسع في آخر الورقة. قواعد break-after:avoid عبر حدود الجدول لا يطبّقها Chromium. */
+  tbody.tail { break-inside:avoid; }
+  .closing-row .closing-cell { padding:0; border:none; background:transparent; }
+  /* الخلية بلا حدود تفقد نصف بكسل من كل جانب في نموذج الحدود المدمجة: الخاتمة تبقى بعرض الجدول وموضعها السابق. */
+  .closing-cell .closing { margin:0 -0.5px; }
   /* أبعاد مساحة الطباعة لملاءمة الورقة الواحدة (A4 بهامش 12mm). ورق A5 يعيد تعريفها. */
   :root { --ozk-page-h:273mm; --ozk-page-w:186mm; }
   .ozk-measure-print .wrap { width:min(720px, var(--ozk-page-w)); max-width:none; margin:0;
@@ -300,9 +308,7 @@ ${priced ? PRICE_CSS : ""}</head>
         <td colspan="2">إجمالي الفاتورة${qtyTotal ? `<span class="tot-amt">${qtyTotal}</span>` : ""}</td>
         <td>${amt(inv, inv.total)}</td>`}
       </tr>
-      </tbody>
-    </table>
-
+      <tr class="closing-row"><td colspan="${priced ? 5 : 3}" class="closing-cell">
     <div class="closing">
     <div class="rows">
       ${inv.discount > 0 ? `<div class="row"><span>الحسم</span><b>${amt(inv, inv.discount)}</b></div>` : ""}${extra !== 0 ? `<div class="row"><span>تدوير</span><b>${amt(inv, extra)}</b></div>` : ""}
@@ -332,6 +338,9 @@ ${priced ? PRICE_CSS : ""}</head>
       <span dir="ltr">0985000771 — 0984000662</span>
     </div>
     </div>
+      </td></tr>
+      </tbody>
+    </table>
   </div>
 </div>
 ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
@@ -340,4 +349,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals, FIT_TO_PAGE_JS };
+module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals, FIT_TO_PAGE_JS, TAIL_OPEN };

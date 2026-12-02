@@ -9,9 +9,11 @@
 #   1) render-receipt-previews.ps1 turns every fixture into a 576 px PNG; no printer call exists in the script.
 #   2) Every table number (total, unit price, quantity) fits its column on ONE line at a font >= 12 px,
 #      measured exactly like Draw-OzkFittedNumber (same StringFormat, same columns 140/140/68).
-#   3) Every totals-block value fits the 260 px value column at its own font (24 px, net 27 px).
-#   4) Ceiling: -9,999,999,999.99 fits both the table column (>= 12 px) and the totals column (27 px),
-#      i.e. ~625,000 USD at 16,000 SYP per USD on one invoice line.
+#   3) Every totals-block value fits the 260 px value column on one line, measured like Draw-OzkFittedValue
+#      (starts at its own font, 24 px or net 27 px, shrinks that value only, never below 12 px).
+#   4) Acceptance amounts 123,456,789.12 / 1,234,567,890.12 / 12,345,678,901.12 / 123,456,789,012.34 (and
+#      negative) fit both the table column and the totals column. Before the fix the net total was clipped
+#      at 11 digits (12,345,678,901.1).
 [CmdletBinding()]
 param([string]$OutDir = "")
 
@@ -33,7 +35,8 @@ $rendererText = [IO.File]::ReadAllText($renderer) -replace "`r`n", "`n"
 Assert "preview script: uses live-renderer" ($scriptText -match 'live-renderer')
 Assert "preview script: never calls the printer" (($scriptText -replace '(?m)^\s*#.*$', '') -notmatch 'Send-OzkReceiptToPrinter')
 Assert "live renderer: table totals go through Draw-OzkFittedNumber (140 px)" ($rendererText -match 'Draw-OzkFittedNumber \$graphics \(Format-OzkAmount \$line\.Total\) \$tableNumberFont 20 \$y 140 \$rowHeight')
-Assert "live renderer: totals value column 260 px" ($rendererText -match 'Draw-OzkText \$graphics \$valueText \$font 20 \$y 260 42 "Left" \$false')
+Assert "live renderer: totals values go through Draw-OzkFittedValue (260 px)" ($rendererText -match 'Draw-OzkFittedValue \$graphics \$valueText \$font 20 \$y 260 42')
+Assert "live renderer: no totals value drawn with plain Draw-OzkText" ($rendererText -notmatch 'Draw-OzkText \$graphics \$valueText')
 $fixtureFiles = @(Get-ChildItem -LiteralPath $fixtures -Filter "*.json" | Sort-Object Name)
 Assert "fixtures: 5 synthetic receipts" ($fixtureFiles.Count -eq 5)
 
@@ -67,8 +70,8 @@ function Width-At([string]$Text, [float]$Px, $Format) {
     try { return $g.MeasureString($Text, $font, (New-Object Drawing.SizeF([float]10000, [float]60)), $Format).Width } finally { $font.Dispose() }
 }
 # Same loop as Draw-OzkFittedNumber: 19 px, then one px at a time down to 12 px.
-function Fitted-Size([string]$Text, [float]$Column) {
-    for ($px = 19; $px -ge 12; $px--) { if ((Width-At $Text $px $center) -le $Column) { return $px } }
+function Fitted-Size([string]$Text, [float]$Column, [int]$From = 19, $Format = $center) {
+    for ($px = $From; $px -ge 12; $px--) { if ((Width-At $Text $px $Format) -le $Column) { return $px } }
     return 0
 }
 
@@ -87,13 +90,16 @@ try {
         $values = @($r.GrossTotal, $r.Discount, $r.Payment)
         if ($r.PSObject.Properties["Extra"]) { $values += $r.Extra }
         if ($r.BalanceFound) { $values += @($r.PreviousBalance, $r.CurrentBalance) }
-        $tooWide = @($values | Where-Object { (Width-At (Fmt-Amount $_) 24 $left) -gt 260 })
-        $netWide = (Width-At (Fmt-Amount $r.NetTotal) 27 $left) -gt 260
-        Assert ("{0}: totals block values fit 260 px" -f $f.Name) ($tooWide.Count -eq 0 -and -not $netWide)
+        $tooWide = @($values | Where-Object { (Fitted-Size (Fmt-Amount $_) 260 24 $left) -eq 0 })
+        $netSize = Fitted-Size (Fmt-Amount $r.NetTotal) 260 27 $left
+        Assert ("{0}: totals block values on one line in 260 px (net at {1} px)" -f $f.Name, $netSize) ($tooWide.Count -eq 0 -and $netSize -ge 12)
     }
-    $ceiling = "-9,999,999,999.99"
-    Assert "ceiling: $ceiling fits the 140 px table column at >= 12 px" ((Fitted-Size $ceiling 140) -ge 12)
-    Assert "ceiling: $ceiling fits the 260 px totals column at 27 px" ((Width-At $ceiling 27 $left) -le 260)
+    foreach ($v in @(123456789.12, 1234567890.12, 12345678901.12, 123456789012.34, -123456789012.34)) {
+        $t = Fmt-Amount $v
+        $tableSize = Fitted-Size $t 140
+        $netSize = Fitted-Size $t 260 27 $left
+        Assert ("acceptance {0}: table column at {1} px, net total at {2} px (>= 12)" -f $t, $tableSize, $netSize) ($tableSize -ge 12 -and $netSize -ge 12)
+    }
 } finally {
     $center.Dispose(); $left.Dispose(); $g.Dispose(); $bitmap.Dispose()
 }

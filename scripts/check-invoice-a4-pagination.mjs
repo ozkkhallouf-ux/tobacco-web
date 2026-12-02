@@ -31,7 +31,7 @@ const { PAPERS, pdfOptions, applyPaperCss } = require(path.join(root, "tools/man
 // ألوان العلامات: قيم صافية يكتبها Chromium في تيار الصفحة «r g b rg» حرفياً.
 const MARK = { row: "1 1 0 rg", sums: "1 0 1 rg", seal: "0 1 1 rg", foot: "0 0 1 rg" };
 const MARK_CSS = `<style>
-  table tbody tr:not(.totrow) td { color:#ffff00 !important; }
+  table tbody tr:not(.totrow):not(.closing-row) > td { color:#ffff00 !important; }
   .rows .row, .rows .row b { color:#ff00ff !important; }
   .seal, .seal div { color:#00ffff !important; }
   .seal { opacity:1 !important; } /* الشفافية ترسم الختم في XObject منفصل خارج تيار الصفحة */
@@ -124,9 +124,12 @@ try {
     if (expectFit) assert.equal(z, 1, `${n} سطراً: بلا تصغير (z=${z})`);
     else assert.ok(z < 1 && z >= 0.895, `${n} سطراً بالأسعار: تصغير بين 0.9 و1 (z=${z})`);
   }
-  // ملخص يبدأ أسفل صفحة ولا يتسع كله: أسطره تنتقل سطراً سطراً لا كتلةً، فلا يبقى فراغ تحت الجدول.
+  // الفاتورة 1415 (4 أوراق) و99015 (2026-12-02): كانت الورقة الأخيرة سطر الرصيد وصفة البيع والختم والتذييل بلا أي سطر
+  // من الجدول. قرار عمر: الختم والتذييل لا ينتقلان أبداً إلى ورقة بلا أسطر من الجدول؛ آخر سطرين من الجدول وسطر
+  // الإجمالي والخاتمة كلها سلسلة واحدة. عدد الأوراق لا يزيد.
   const f20 = await layout(20, {});
-  assert.deepEqual(f20.map((p) => p.sums), [true, true], "20 سطراً: ملخص الدفع يبدأ في الصفحة الأولى ويكمل في الثانية");
+  assert.equal(f20.length, 2, "20 سطراً: ورقتان كما كانت");
+  assert.deepEqual(f20[1], { row: true, sums: true, seal: true, foot: true }, "20 سطراً: الورقة الأخيرة تحمل أسطراً من الجدول مع الملخص والختم والتذييل");
 
   // ١ب) مجموع الكميات بعدة وحدات (#455) على سطر واحد: لا يطيل سطر الإجمالي فلا يزيد ورقة.
   // العطل المصحَّح: الوحدات مفصولة بـ<br> جعلت فاتورة 12 سطراً بوحدتين صفحتين بدل واحدة.
@@ -187,13 +190,13 @@ try {
       // لا يُفصل عن التذييل، ولا ورقة فارغة، ولا ورقة بالتذييل وحده.
       assert.ok(last.seal && last.foot, `${label}: الختم والتذييل معاً في الصفحة الأخيرة`);
       assert.ok(last.sums || last.row, `${label}: الختم والتذييل لا ينتقلان وحدهما إلى ورقة (${JSON.stringify(pages)})`);
+      assert.ok(last.row && last.sums, `${label}: ورقة الختم تحمل أسطراً من الجدول وملخص الدفع كاملاً معها (${JSON.stringify(pages)})`);
+      assert.ok(pages.slice(0, -1).every((p) => !p.sums), `${label}: ملخص الدفع لا يتوزع على ورقتين`);
       assert.ok(pages.some((p) => p.sums), `${label}: ملخص الدفع مطبوع`);
-      const firstSums = pages.findIndex((p) => p.sums);
       pages.forEach((p, i) => {
         assert.ok(p.row || p.sums || p.seal, `${label}: الصفحة ${i + 1} ليست فارغة`);
         assert.equal(p.foot, p.seal, `${label}: الصفحة ${i + 1} الختم والتذييل لا ينفصلان`);
         if (i < pages.length - 1) assert.ok(!p.foot && !p.seal, `${label}: الصفحة ${i + 1} لا ختم ولا تذييل قبل الأخيرة`);
-        if (i > firstSums) assert.ok(!p.row, `${label}: الصفحة ${i + 1} لا أسطر جدول بعد بدء الملخص`);
       });
       assert.ok(pages.some((p) => p.row), `${label}: أسطر الجدول موجودة`);
       cases++;
@@ -202,4 +205,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log(`check-invoice-a4-pagination: اجتاز ${cases + 4} حالة (فاتورة 1100 صفحة واحدة، والتدوير بلا ورقة زائدة حتى 10 أسطر، الخاتمة ديناميكية، لا تذييل منفرد، الخط والعرض ثابتان).`);
+console.log(`check-invoice-a4-pagination: اجتاز ${cases + 4} حالة (فاتورة 1100 صفحة واحدة، والتدوير بلا ورقة زائدة حتى 10 أسطر، الخاتمة مع آخر أسطر الجدول، لا ختم ولا تذييل بلا أسطر، الخط والعرض ثابتان).`);

@@ -61,19 +61,31 @@ $pool = @{}; foreach ($l in $goldenLines) { if ($pool.ContainsKey($l)) { $pool[$
 $added = New-Object System.Collections.Generic.List[string]
 foreach ($l in $fixedLines) { if ($pool.ContainsKey($l) -and $pool[$l] -gt 0) { $pool[$l]-- } else { $added.Add($l) } }
 $removed = @($pool.Keys | Where-Object { $pool[$_] -gt 0 } | ForEach-Object { $k = $_; 1..$pool[$k] | ForEach-Object { $k } })
-$allowedRemoved = @('    $canvasHeight = 2600', '        $payload = [OzkRawThermalPrinter]::ToEscPosRaster($bitmap, 190)')
+$allowedRemoved = @('    $canvasHeight = 2600', '        $payload = [OzkRawThermalPrinter]::ToEscPosRaster($bitmap, 190)',
+    '            Draw-OzkText $graphics $valueText $font 20 $y 260 42 "Left" $false')
 $functionLines = @($texts[0] -split "`n")
+# قيم كتلة الإجماليات (2026-12-02، قرار عمر: لا قصّ للمبالغ الكبيرة): Draw-OzkFittedValue بدل Draw-OzkText في سطر
+# واحد. ما يسع العمود يُرسم بالاستدعاء نفسه (VisualMatch يثبت البكسلات)؛ الدالة نفسها حرفياً في الرسّامين.
+$fitTexts = @($renderers | ForEach-Object {
+    $a = [Management.Automation.Language.Parser]::ParseFile($_, [ref]$null, [ref]$null)
+    $d = $a.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Draw-OzkFittedValue" }, $true) | Select-Object -First 1
+    if ($null -ne $d) { $d.Extent.Text -replace "`r`n", "`n" } })
+Assert "Draw-OzkFittedValue في الرسّام الحي المُصلَح" ($fitTexts.Count -ge 1)
+Assert "Draw-OzkFittedValue متطابقة حرفياً حيث وُجدت" (@($fitTexts | Select-Object -Unique).Count -eq 1)
+$fitLines = @($fitTexts[0] -split "`n")
+$functionLines += $fitLines
 $allowedAdded = @('$script:ReceiptBandRows = 128', '$script:ReceiptMaxCanvasHeight = 15000', '    $canvasHeight = $script:ReceiptMaxCanvasHeight',
     '        if ([math]::Ceiling($y) -gt $canvasHeight) {', '        }',
     '            throw (New-Object InvalidOperationException(("Receipt layout needs {0} px which exceeds the {1} px safety limit; refusing to print a truncated receipt." -f [math]::Ceiling($y), $canvasHeight)))',
-    '        $payload = ConvertTo-OzkBandedRaster ([OzkRawThermalPrinter]::ToEscPosRaster($bitmap, 190)) $script:ReceiptBandRows')
+    '        $payload = ConvertTo-OzkBandedRaster ([OzkRawThermalPrinter]::ToEscPosRaster($bitmap, 190)) $script:ReceiptBandRows',
+    '            Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42')
 $unexpectedAdded = @($added | Where-Object { $_.Trim() -ne "" -and -not $_.TrimStart().StartsWith("#") -and $functionLines -notcontains $_ -and $allowedAdded -notcontains $_ })
 $unexpectedRemoved = @($removed | Where-Object { $allowedRemoved -notcontains $_ })
 foreach ($u in $unexpectedAdded) { Write-Host "DIFF+ $u" }
 foreach ($u in $unexpectedRemoved) { Write-Host "DIFF- $u" }
-Assert "لا تغيير غير مقصود: حُذف السطران المستبدَلان فقط ($($removed.Count))" ($unexpectedRemoved.Count -eq 0 -and $removed.Count -eq 2)
+Assert "لا تغيير غير مقصود: حُذفت الأسطر الثلاثة المستبدَلة فقط ($($removed.Count))" ($unexpectedRemoved.Count -eq 0 -and $removed.Count -eq 3)
 Assert "لا تغيير غير مقصود: كل سطر مضاف من الإضافات المعدودة ($($added.Count) سطراً)" ($unexpectedAdded.Count -eq 0 -and $added.Count -gt 0)
-Assert "لا تغيير غير مقصود: دوال التنسيق والرسم (Format-OzkAmount، Format-OzkQuantity، New-OzkReceiptBitmap) لم تُمسّ" (@($added | Where-Object { $_ -match 'Format-Ozk|DrawString|Draw-Ozk|GrossTotal|NetTotal|Discount|UnitPrice' -and $functionLines -notcontains $_ }).Count -eq 0)
+Assert "لا تغيير غير مقصود: دوال التنسيق والرسم (Format-OzkAmount، Format-OzkQuantity، New-OzkReceiptBitmap) لم تُمسّ" (@($added | Where-Object { $_ -match 'Format-Ozk|DrawString|Draw-Ozk|GrossTotal|NetTotal|Discount|UnitPrice' -and $functionLines -notcontains $_ -and $_ -ne '            Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42' }).Count -eq 0)
 
 # ── مُرمِّز مرجعي بحِزَم 512 (نفس صيغة ToEscPosRaster) وفاكّ ──────────────────
 $W = 72

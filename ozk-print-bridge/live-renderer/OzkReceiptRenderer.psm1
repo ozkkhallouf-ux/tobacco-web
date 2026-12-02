@@ -291,6 +291,33 @@ function Draw-OzkFittedNumber($Graphics, [string]$Text, $Font, [float]$X, [float
     }
 }
 
+function Draw-OzkFittedValue($Graphics, [string]$Text, $Font, [float]$X, [float]$Y, [float]$Width, [float]$Height) {
+    # قيم كتلة الإجماليات (صافي الفاتورة، الرصيد...) بمحاذاة اليسار: لا تُقصّ ولا تلتف أبداً. ما يسع العمود
+    # يُرسم بالاستدعاء نفسه الذي كان يرسمه Draw-OzkText (بكسلاً بكسلاً)، وما يطول يُصغَّر خطه وحده درجةً درجة.
+    $format = New-OzkTextFormat "Left" $false
+    try {
+        $probe = New-Object Drawing.SizeF([float]10000, $Height)
+        if ($Graphics.MeasureString($Text, $Font, $probe, $format).Width -le $Width) {
+            $Graphics.DrawString($Text, $Font, [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF($X, $Y, $Width, $Height)), $format)
+            return
+        }
+        $emSize = [float]$Font.Size
+        while ($emSize -gt 12) {
+            $emSize -= 1
+            $candidate = New-Object Drawing.Font($Font.FontFamily, $emSize, $Font.Style, [Drawing.GraphicsUnit]::Pixel)
+            try {
+                if ($Graphics.MeasureString($Text, $candidate, $probe, $format).Width -le $Width) {
+                    $Graphics.DrawString($Text, $candidate, [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF($X, $Y, $Width, $Height)), $format)
+                    return
+                }
+            } finally { $candidate.Dispose() }
+        }
+        $Graphics.DrawString($Text, $Font, [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF($X, $Y, $Width, $Height)), $format)
+    } finally {
+        $format.Dispose()
+    }
+}
+
 function New-OzkReceiptBitmap {
     [CmdletBinding()]
     param(
@@ -421,7 +448,7 @@ function New-OzkReceiptBitmap {
             $isQuantity = $total.ContainsKey("Quantity") -and [bool]$total.Quantity
             $valueText = if ($isInteger) { ([int]$total.Value).ToString($script:Invariant) } elseif ($isQuantity) { Format-OzkQuantity $total.Value } else { Format-OzkAmount $total.Value }
             Draw-OzkText $graphics ([string]$total.Label) $font 300 $y 256 42 "Right" $true
-            Draw-OzkText $graphics $valueText $font 20 $y 260 42 "Left" $false
+            Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42
             $y += 43
             Draw-OzkDashedLine $graphics $y 20 556 ([Drawing.Color]::Gray)
         }

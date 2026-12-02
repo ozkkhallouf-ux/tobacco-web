@@ -270,9 +270,18 @@ const noBrand = (html) => {
 };
 // ملاءمة الورقة الواحدة وعدم انتقال الختم والتذييل وحدهما (قرار عمر 2026-12-02، فاتورة 2926): قواعد CSS طباعة
 // وقياس فقط، وسكربت القياس في آخر الصفحة. تُحذف هنا حرفياً، فأي فرق آخر في الناتج يُسقط البصمة.
-const FIT_CSS = new RegExp("  /\\* الختم والتذييل لا ينتقلان وحدهما[\\s\\S]*?@media print \\{ \\.wrap \\{ zoom:var\\(--ozk-fit, 1\\); \\} \\}\n");
+const FIT_CSS = new RegExp("  /\\* الختم والتذييل لا ينتقلان[\\s\\S]*?@media print \\{ \\.wrap \\{ zoom:var\\(--ozk-fit, 1\\); \\} \\}\n");
 const FIT_SCRIPT = /<script>\(function \(\) \{[\s\S]*?\}\)\(\);<\/script>\n/;
-const legacyTotalRow = (html) => noBrand(html.replace(FIT_CSS, "").replace(FIT_SCRIPT, ""))
+// ذيل الجدول (2026-12-02، الفاتورتان 1415 و99015): آخر أسطر الجدول والخاتمة في tbody.tail داخل الجدول. يُعاد هنا
+// حرفياً إلى البنية القديمة (فاصل tbody يُحذف، والخاتمة تخرج من خليتها إلى ما بعد الجدول)، مرة واحدة بالضبط.
+const TAIL_SPLIT = `</tbody><tbody class="tail">`;
+const CLOSING_CELL = /\n {6}<tr class="closing-row"><td colspan="[35]" class="closing-cell">(\n {4}<div class="closing">[\s\S]*?\n {4}<\/div>\n {4}<\/div>)\n {6}<\/td><\/tr>\n {6}<\/tbody>\n {4}<\/table>/;
+const noTail = (html) => {
+  assert.equal(html.split(TAIL_SPLIT).length - 1, 1, "فاصل ذيل الجدول ليس مرة واحدة بالضبط");
+  assert.ok(CLOSING_CELL.test(html), "الخاتمة ليست في خلية ذيل الجدول");
+  return html.replace(TAIL_SPLIT, "").replace(CLOSING_CELL, "\n      </tbody>\n    </table>\n$1");
+};
+const legacyTotalRow = (html) => noBrand(noTail(html.replace(FIT_CSS, "").replace(FIT_SCRIPT, "")))
   .replace(PAGINATION_CSS, () => PAGINATION_CSS_27311e2)
   .replace("\n  .totrow .tot-amt { float:left; }", "")
   .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");

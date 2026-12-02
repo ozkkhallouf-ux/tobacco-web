@@ -41,7 +41,10 @@ $drawStart = '$graphics.Clear([Drawing.Color]::White)'
 $drawEnd = 'شكراً لتعاملكم معنا'
 $refDraw = $referenceText.Substring($referenceText.IndexOf($drawStart), $referenceText.IndexOf($drawEnd) - $referenceText.IndexOf($drawStart))
 $candDraw = $candidateText.Substring($candidateText.IndexOf($drawStart), $candidateText.IndexOf($drawEnd) - $candidateText.IndexOf($drawStart))
-Assert "المرشّح: كود الرسم من المسح حتى التذييل مطابق للحي حرفياً" ($refDraw -eq $candDraw)
+# الاستثناء الوحيد (2026-12-02): قيم كتلة الإجماليات تُرسم بـDraw-OzkFittedValue (لا قصّ للمبالغ الكبيرة)، وهي
+# تستدعي DrawString نفسه حين تسع القيمة عمودها، فتبقى البكسلات كما هي (Test-CashierReceiptVisualMatch).
+$candDraw = $candDraw.Replace('Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42', 'Draw-OzkText $graphics $valueText $font 20 $y 260 42 "Left" $false')
+Assert "المرشّح: كود الرسم من المسح حتى التذييل مطابق للحي حرفياً (عدا قيم الإجماليات)" ($refDraw -eq $candDraw)
 
 if ($env:OS -ne "Windows_NT") {
     Write-Host "SKIP الرسم والمقارنة بالبكسل (GDI+ وخط Tahoma يحتاجان Windows)"
