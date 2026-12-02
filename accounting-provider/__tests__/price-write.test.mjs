@@ -17,7 +17,7 @@ const G3 = "aaaaaaaa-0000-0000-0000-000000000003";
 const ev = [{ kind: "code", ref: "T" }, { kind: "fingerprint", ref: "T" }];
 const ok = (a, e) => ({ entity: "item", ameenId: a, edariId: e, status: "approved", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z", evidence: ev });
 const MAP = idmap.validateMap([ok(G1, "E-1"), ok(G2, "E-2")]);
-const FAKE_RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture" } };
+const FAKE_RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture", domains: ["prices_write"] } };
 const edariTarget = () => modesLib.validateModes((() => {
   const m = modesLib.defaultModes();
   m.domains.prices_write = { primary: "edari", shadow: null, cutoverAt: "2026-12-05T00:00:00Z", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z" };

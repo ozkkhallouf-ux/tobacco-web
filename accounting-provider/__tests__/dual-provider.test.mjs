@@ -19,7 +19,7 @@ const AFTER_CUT = "2026-12-06T00:00:00Z";
 const REAL_ACCESS = edariConstants.access; // كما في المستودع: غير متحقق منه
 const UNVERIFIED = { read: { verified: false, method: null, evidence: null }, write: { verified: false, method: null, evidence: null } };
 const FAKE_READ = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: false, method: null, evidence: null } };
-const FAKE_RW = { read: FAKE_READ.read, write: { verified: true, method: "test-only", evidence: "fixture" } };
+const FAKE_RW = { read: FAKE_READ.read, write: { verified: true, method: "test-only", evidence: "fixture", domains: ["prices_write"] } };
 const approve = { cutoverAt: CUT, approvedBy: "owner-test", approvedAt: "2026-12-01T10:00:00Z" };
 
 function withDomains(patch) {
@@ -301,4 +301,14 @@ test("rollback sync evidence (mirror of SQL): bad connection, error after check,
   assert.deepEqual(syncEvidenceReasons({ ...base, edari: { ...ok, lastSourceTxnAt: "2026-12-06T09:30:00Z" } }, rb), ["edari_moved_after_check"]);
   assert.deepEqual(syncEvidenceReasons({ ...base, ameen: { ...ok, lastSyncAt: "2026-12-06T09:00:00Z" } }, rb), ["ameen_not_synced_after_check"]);
   assert.deepEqual(syncEvidenceReasons({ ...base, checkedAt: "2026-12-06T09:30:00Z", edari: { ...ok, lastSyncAt: "2026-12-06T09:40:00Z" } }, rb), ["edari_sync_stale"]);
+});
+
+test("verified Edari write opens only the domains it names", () => {
+  const noScope = { read: FAKE_READ.read, write: { verified: true, method: "test-only", evidence: "fixture" } };
+  const pw = withDomains({ prices_write: { primary: "edari", shadow: null, ...approve } });
+  assert.throws(() => modesLib.validateModes(pw, noScope), { code: "EDARI_WRITE_UNVERIFIED" });
+  assert.throws(() => modesLib.validateModes(pw, { ...noScope, write: { ...noScope.write, domains: ["invoices"] } }), { code: "EDARI_WRITE_UNVERIFIED" });
+  assert.equal(modesLib.accessVerified(FAKE_RW, "write", "prices_write"), true);
+  assert.equal(modesLib.accessVerified(FAKE_RW, "write", "stock"), false);
+  assert.equal(modesLib.accessVerified(FAKE_RW, "read"), true);
 });

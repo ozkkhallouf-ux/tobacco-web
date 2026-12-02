@@ -52,9 +52,13 @@ function isIsoInstant(v) {
 }
 
 // access = { read: { verified, method, evidence }, write: { ... } } من edari.constants.json
-function accessVerified(access, op) {
+// الكتابة مجزّأة بالمجال: إثبات كتابة متحقق لا يفتح إلا المجالات المذكورة صراحة في write.domains
+// (اليوم prices_write وحده). مجال كتابة جديد يحتاج دليله وإضافته بموافقة المالك.
+function accessVerified(access, op, domain) {
   const a = access && access[op];
-  return !!(a && a.verified === true && typeof a.method === "string" && a.method && a.evidence);
+  if (!(a && a.verified === true && typeof a.method === "string" && a.method && a.evidence)) return false;
+  if (op === "write") return Array.isArray(a.domains) && a.domains.includes(domain);
+  return true;
 }
 
 function validateModes(modes, edariAccess) {
@@ -77,7 +81,7 @@ function validateModes(modes, edariAccess) {
       if (!isIsoInstant(e.cutoverAt)) throw new ProviderError("NO_CUTOVER", `${d}: edari needs cutoverAt (UTC ISO)`);
       if (!e.approvedBy || !isIsoInstant(e.approvedAt)) throw new ProviderError("NOT_APPROVED", `${d}: edari needs approvedBy and approvedAt`);
       if (!accessVerified(edariAccess, "read")) throw new ProviderError("EDARI_READ_UNVERIFIED", `${d}: no verified official Edari read method`);
-      if (def.kind === "write" && !accessVerified(edariAccess, "write")) {
+      if (def.kind === "write" && !accessVerified(edariAccess, "write", d)) {
         throw new ProviderError("EDARI_WRITE_UNVERIFIED", `${d}: no verified official Edari write method`);
       }
     }

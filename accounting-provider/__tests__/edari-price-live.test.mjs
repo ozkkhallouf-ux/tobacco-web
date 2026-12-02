@@ -9,7 +9,7 @@ const { runCycle, prepareRows } = require("../workers/edari-price-live.js");
 const { cartonTolerance, screenEntry } = require("../adapters/edari-odbc/price-target.js");
 const { createSupabaseWriteLease } = require("../lib/supabase-write-lease.js");
 
-const FAKE_RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture" } };
+const FAKE_RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture", domains: ["prices_write"] } };
 const modesFor = (primary) => {
   const m = modesLib.defaultModes();
   if (primary === "edari") m.domains.prices_write = { primary: "edari", shadow: null, cutoverAt: "2026-12-05T00:00:00Z", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z" };

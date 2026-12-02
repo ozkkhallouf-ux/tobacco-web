@@ -82,7 +82,7 @@ test("runner + Edari target: idle by default, dry run, write, re-read verify, se
   const modesLib = require("../lib/domain-modes.js");
   const m = modesLib.defaultModes();
   m.domains.prices_write = { primary: "edari", shadow: null, cutoverAt: "2026-12-05T00:00:00Z", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z" };
-  const RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture" } };
+  const RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture", domains: ["prices_write"] } };
   const modes = modesLib.validateModes(m, RW);
   // repository default: Ameen stays the price target, so the Edari target is idle
   const idle = await runPriceWrite({ modes: modesLib.validateModes(modesLib.defaultModes(), null), target, lease: memLease(), rows, mapResult, token: "t0", apply: true });
