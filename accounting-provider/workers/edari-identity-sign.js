@@ -4,7 +4,9 @@
 //   node accounting-provider/workers/edari-identity-sign.js \
 //     --item-proposal <item-proposal.json> --party-proposal <party-proposal.json> \
 //     --items-evidence <items-evidence.csv> --parties-evidence <parties-evidence.csv> \
-//     --exclude-item-codes 13006 --approved-by <اسم> --approved-at <ISO> --out <مجلد>
+//     --exclude-item-codes 13006 [--owner-links <owner-links.csv>] --approved-by <اسم> --approved-at <ISO> --out <مجلد>
+//
+//   owner-links.csv: accountCode,edariAccountId,evidenceRef,note — زبائن تغيّر رمزهم، بقرار المالك وحده.
 //
 // أدلة إعادة التحقق (CSV من مطابقة الجهاز): يُضمّ منها دليل مستقل إلى صف الاقتراح المطابق حرفياً فقط:
 //   مادة verdict=confirmed_by_evidence وevUnit=true وevPrice=equal ⇒ fingerprint (الوحدة الأولى والسعر الأول).
@@ -54,7 +56,25 @@ function parseCsv(text) {
   return body.map((r) => Object.fromEntries(head.map((h, i) => [s(h), r[i] == null ? "" : r[i]])));
 }
 
-function buildCandidate({ itemProposal, partyProposal, itemsEvidence, partiesEvidence, excludeItemCodes = [], approvedBy, approvedAt }) {
+// ربط زبون بتغيّر رمزه بين البرنامجين (owner-links): لا يظهر في الاقتراح لأن الاقتراح يطابق بالرمز. يُضاف بقرار
+// المالك الصريح فقط، ومعه دليل مستقل موثّق من سجل الفواتير والدفعات (fingerprint)، فيحمل الصف دليلين:
+// fingerprint + owner_decision. رمز أمين غير موجود في تقرير الاقتراح يرفض الملف كله (لا تخمين للمعرّف)،
+// وأي تعارض مع صف قائم (المصدر أو الهدف نفسه) يحجز الصفين معاً في التوقيع.
+function ownerLinkRows(partyProposal, ownerLinks, approvedAt) {
+  const guidByCode = new Map((partyProposal.report.details || []).map((d) => [s(d.accountCode), s(d.customerGuid)]));
+  return ownerLinks.map((l) => {
+    const code = s(l.accountCode), edariId = s(l.edariAccountId), ref = s(l.evidenceRef);
+    if (!code || !edariId || !ref) throw new Error(`owner link needs accountCode, edariAccountId and evidenceRef: ${JSON.stringify(l)}`);
+    const guid = guidByCode.get(code);
+    if (!guid) throw new Error(`owner link: Ameen account ${code} is not in the party proposal report`);
+    return { entity: "party", ameenId: guid, edariId, status: "proposed", cardinality: "one_to_one", evidence: [
+      { kind: "fingerprint", ref: `invoices/payments: ${ref}` },
+      { kind: "owner_decision", ref: `owner approved ${code} -> ${edariId} on ${approvedAt}${s(l.note) ? `: ${s(l.note)}` : ""}` },
+    ] };
+  });
+}
+
+function buildCandidate({ itemProposal, partyProposal, itemsEvidence, partiesEvidence, excludeItemCodes = [], ownerLinks = [], approvedBy, approvedAt }) {
   const itemCodeByGuid = new Map((itemProposal.report.details || []).map((d) => [s(d.itemGuid).toLowerCase(), s(d.itemCode)]));
   const extra = [];
   const itemRow = new Map(itemProposal.rows.map((r) => [`${itemCodeByGuid.get(s(r.ameenId).toLowerCase())}|${s(r.edariId)}`, r]));
@@ -67,7 +87,7 @@ function buildCandidate({ itemProposal, partyProposal, itemsEvidence, partiesEvi
   // الزبائن: رصيد اللقطة في الاقتراح يُستبدل بمطابقة القطع المعاد التحقق منها، ورصيد صفري على الطرفين لا يُعدّ
   // دليلاً (كالمخزون الصفري): حساب غير نشط برصيد صفر يطابق أي حساب صفري آخر.
   const partyRow = new Map(partyProposal.rows.map((r) => [`${s((partyProposal.report.details.find((d) => s(d.customerGuid).toLowerCase() === s(r.ameenId).toLowerCase()) || {}).accountCode)}|${s(r.edariId)}`, r]));
-  const partyRows = partyProposal.rows.map((r) => ({ ...r, evidence: (r.evidence || []).filter((x) => x.kind !== "balance_match") }));
+  const partyRows = [...partyProposal.rows.map((r) => ({ ...r, evidence: (r.evidence || []).filter((x) => x.kind !== "balance_match") })), ...ownerLinkRows(partyProposal, ownerLinks, approvedAt)];
   for (const e of partiesEvidence) {
     // مطابقة الرصيد: لقطتا الطرفين في الوقت نفسه (evBalSnapshot = equal | rounding) أو القطع (exact | within_0.01).
     if (e.verdict !== "confirmed_by_evidence") continue;
@@ -102,6 +122,7 @@ function main(argv) {
     itemProposal: j(a["item-proposal"]), partyProposal: j(a["party-proposal"]),
     itemsEvidence: parseCsv(fs.readFileSync(a["items-evidence"], "utf8")), partiesEvidence: parseCsv(fs.readFileSync(a["parties-evidence"], "utf8")),
     excludeItemCodes: s(a["exclude-item-codes"]).split(",").map(s).filter(Boolean),
+    ownerLinks: a["owner-links"] ? parseCsv(fs.readFileSync(a["owner-links"], "utf8")) : [],
     approvedBy: a["approved-by"], approvedAt: a["approved-at"],
   });
   const count = (list, entity) => list.filter((r) => r.entity === entity).length;

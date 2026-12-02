@@ -43,3 +43,21 @@ test("candidate: only re-verified rows sign; 13006 excluded; zero-zero balance, 
   assert.deepEqual(r.rows.map((x) => [x.entity, x.ameenId]), [["item", "g-1"], ["party", "c-1"], ["party", "c-4"]]);
   assert.deepEqual(r.held.map((h) => [h.ameenId, h.reason]), [["g-3", "NOT_REVERIFIED"], ["g-5", "NOT_REVERIFIED"], ["g-2", "EXCLUDED_BY_OWNER"], ["g-4", "ONE_INDEPENDENT_EVIDENCE"], ["c-2", "ONE_INDEPENDENT_EVIDENCE"], ["c-3", "ONE_INDEPENDENT_EVIDENCE"]]);
 });
+
+test("owner links: a renumbered party signs with fingerprint + owner_decision; unknown code refuses; a clash holds both rows", () => {
+  const base = { itemProposal, partyProposal, itemsEvidence: [], partiesEvidence: [], approvedBy: "owner", approvedAt: "2026-12-02T21:58:01Z" };
+  const ok = buildCandidate({ ...base, ownerLinks: parseCsv("accountCode,edariAccountId,evidenceRef,note\n1104,9000,168 invoices matched,renumbered\n") });
+  const row = ok.rows.find((r) => r.ameenId === "c-4");
+  assert.equal(ok.ok, true);
+  assert.equal(row, undefined, "c-4 maps to two Edari accounts now (703 from the proposal, 9000 from the owner link): both are held");
+  assert.deepEqual(ok.held.filter((h) => h.ameenId === "c-4").map((h) => h.reason), ["SOURCE_MAPPED_TWICE", "SOURCE_MAPPED_TWICE"]);
+
+  const fresh = { ...partyProposal, report: { details: [...partyProposal.report.details, { customerGuid: "c-9", accountCode: "1211063" }] } };
+  const r = buildCandidate({ ...base, partyProposal: fresh, ownerLinks: [{ accountCode: "1211063", edariAccountId: "2211063", evidenceRef: "invoices 168/177, ledger 159/221" }] });
+  const signed = r.rows.find((x) => x.ameenId === "c-9");
+  assert.equal(signed.edariId, "2211063");
+  assert.deepEqual(signed.evidence.map((e) => e.kind), ["fingerprint", "owner_decision"]);
+
+  assert.throws(() => buildCandidate({ ...base, ownerLinks: [{ accountCode: "999", edariAccountId: "1", evidenceRef: "x" }] }), /not in the party proposal report/);
+  assert.throws(() => buildCandidate({ ...base, ownerLinks: [{ accountCode: "1104", edariAccountId: "1", evidenceRef: "" }] }), /needs accountCode/);
+});
