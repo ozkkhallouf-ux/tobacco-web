@@ -11,8 +11,9 @@ const itemProposal = {
     { entity: "item", ameenId: "g-1", edariId: "10", status: "proposed", cardinality: "one_to_one", evidence: [code, { kind: "name", ref: "n" }] },
     { entity: "item", ameenId: "g-2", edariId: "11", status: "proposed", cardinality: "one_to_one", evidence: [code] },
     { entity: "item", ameenId: "g-3", edariId: "12", status: "proposed", cardinality: "one_to_one", evidence: [code] },
+    { entity: "item", ameenId: "g-4", edariId: "13", status: "proposed", cardinality: "one_to_one", evidence: [code] },
   ],
-  report: { details: [{ itemGuid: "g-1", itemCode: "100" }, { itemGuid: "g-2", itemCode: "13006" }, { itemGuid: "g-3", itemCode: "300" }] },
+  report: { details: [{ itemGuid: "g-1", itemCode: "100" }, { itemGuid: "g-2", itemCode: "13006" }, { itemGuid: "g-3", itemCode: "300" }, { itemGuid: "g-4", itemCode: "400" }] },
 };
 const partyProposal = {
   rows: [
@@ -22,9 +23,10 @@ const partyProposal = {
   report: { details: [{ customerGuid: "c-1", accountCode: "1101" }, { customerGuid: "c-2", accountCode: "1102" }] },
 };
 const itemsCsv = '﻿verdict,itemCode,edariItemId,ameenUnit1,edariUnit1,ameenPrice1,edariSellPr1,evUnit,evPrice\n'
-  + 'confirmed_by_evidence,100,10,كروز,كروز,5.7,5.7,true,true\n'
+  + 'confirmed_by_evidence,100,10,كروز,كروز,5.7,5.7,true,equal\n'
   + 'confirmed_by_evidence,13006,11,كروز,كروز,6.56,6.56,true,true\n'
-  + 'likely_stock_timing,300,12,"كروز, علبة",كروز,4.9,4.9,true,true\n';
+  + 'likely_stock_timing,300,12,"كروز, علبة",كروز,4.9,4.9,true,true\n'
+  + 'confirmed_by_evidence,400,13,كروز,كروز,4.9,5,true,close\n';
 const partiesCsv = 'verdict,accountCode,edariAccountId,ameenBalance,edariBalance\r\nconfirmed_by_evidence,1101,700,5,5\r\nconfirmed_code_zero_balance,1102,701,0,0\r\n';
 
 test("csv parser: BOM, quotes with commas, CRLF", () => {
@@ -36,5 +38,5 @@ test("candidate: only re-verified rows sign; owner exclusion holds 13006; zero b
   const r = buildCandidate({ itemProposal, partyProposal, itemsEvidence: parseCsv(itemsCsv), partiesEvidence: parseCsv(partiesCsv), excludeItemCodes: ["13006"], approvedBy: "owner-in-principle", approvedAt: "2026-12-02T20:31:42Z" });
   assert.equal(r.ok, true);
   assert.deepEqual(r.rows.map((x) => [x.entity, x.ameenId]), [["item", "g-1"], ["party", "c-1"]]);
-  assert.deepEqual(r.held.map((h) => [h.ameenId, h.reason]), [["g-2", "EXCLUDED_BY_OWNER"], ["g-3", "ONE_INDEPENDENT_EVIDENCE"], ["c-2", "ONE_INDEPENDENT_EVIDENCE"]]);
+  assert.deepEqual(r.held.map((h) => [h.ameenId, h.reason]), [["g-2", "EXCLUDED_BY_OWNER"], ["g-3", "ONE_INDEPENDENT_EVIDENCE"], ["g-4", "ONE_INDEPENDENT_EVIDENCE"], ["c-2", "ONE_INDEPENDENT_EVIDENCE"]]);
 });

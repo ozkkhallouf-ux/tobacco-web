@@ -7,7 +7,7 @@
 //     --exclude-item-codes 13006 --approved-by <اسم> --approved-at <ISO> --out <مجلد>
 //
 // أدلة إعادة التحقق (CSV من مطابقة الجهاز): يُضمّ منها دليل مستقل إلى صف الاقتراح المطابق حرفياً فقط:
-//   مادة verdict=confirmed_by_evidence وevUnit=true وevPrice=true ⇒ fingerprint (الوحدة الأولى والسعر الأول).
+//   مادة verdict=confirmed_by_evidence وevUnit=true وevPrice=equal ⇒ fingerprint (الوحدة الأولى والسعر الأول).
 //     المخزون لا يدخل في الهوية (قرار المالك: اختلاف المخزون ليس اختلاف هوية).
 //   زبون verdict=confirmed_by_evidence ⇒ balance_match عند القطع، إن لم يحمله صف الاقتراح.
 // ما سوى ذلك (رصيد صفري على الطرفين، فرق رصيد، فرق مخزون فقط) لا يمنح دليلاً، فيبقى الصف محجوزاً بسببه.
@@ -58,7 +58,8 @@ function buildCandidate({ itemProposal, partyProposal, itemsEvidence, partiesEvi
   const extra = [];
   const itemRow = new Map(itemProposal.rows.map((r) => [`${itemCodeByGuid.get(s(r.ameenId).toLowerCase())}|${s(r.edariId)}`, r]));
   for (const e of itemsEvidence) {
-    if (e.verdict !== "confirmed_by_evidence" || e.evUnit !== "true" || e.evPrice !== "true") continue;
+    // evPrice في ملف الجهاز: "equal" (السعر الأول متساوٍ) أو "true"؛ "close" أو غيره لا يُعدّ دليلاً.
+    if (e.verdict !== "confirmed_by_evidence" || e.evUnit !== "true" || !["true", "equal"].includes(e.evPrice)) continue;
     const r = itemRow.get(`${s(e.itemCode)}|${s(e.edariItemId)}`);
     if (r) extra.push({ entity: "item", ameenId: r.ameenId, edariId: r.edariId, kind: "fingerprint", ref: `re-verified: unit1 ${s(e.ameenUnit1)} = ${s(e.edariUnit1)}; price1 ${s(e.ameenPrice1)} = ${s(e.edariSellPr1)}` });
   }
