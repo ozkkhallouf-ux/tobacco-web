@@ -31,7 +31,6 @@ function levelsOf(mapping) {
 }
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-const r4 = (x) => Math.round(x * 10000) / 10000;
 
 function createEdariPriceTarget({ io, mapping }) {
   if (!io || typeof io.readCards !== "function" || typeof io.writeCards !== "function") throw new ProviderError("BAD_IO", "io.readCards/writeCards required");
@@ -52,10 +51,11 @@ function createEdariPriceTarget({ io, mapping }) {
     const m = await cardsBy(itemIds);
     const out = [];
     for (const [numKey, c] of m) {
-      const factor = num(c.UFactor2);
+      // الإداري لا يحفظ سعر كرتونة: هو سعر الوحدة × UFactor2 مشتقاً، ومقارنته بكرتونة الموقع بدقة 0.0001
+      // تُفشل كل صنف سعر وحدته مقرّب (12.083 × 12 = 144.996 ≠ 145؛ phase O: 5 بطاقات كانت تُكتب في كل
+      // دورة وتُعلَّم mismatch). فالمقارنة بسعر الوحدة وحده، واتساق الكرتونة يُفحص قبل الكتابة (screenEntry).
       for (const [level, n] of Object.entries(levels)) {
-        const unit1 = num(c[`SellPr${n}`]);
-        out.push({ itemId: numKey, level, unit1, unit2: factor > 0 ? r4(unit1 * factor) : null });
+        out.push({ itemId: numKey, level, unit1: num(c[`SellPr${n}`]), unit2: null });
       }
     }
     return out;

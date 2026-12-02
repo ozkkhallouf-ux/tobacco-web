@@ -28,7 +28,9 @@ function toPrintModel(canonical, { itemName, partyName = null, balance = null } 
   const items = canonical.lines.map((l) => {
     const name = String(itemName(l.itemId) || "").trim();
     if (!name) throw printError(`no name for item ${l.itemId} (line ${l.lineNo})`);
-    return { name, unit: l.unit, qty: round3(l.qty) };
+    // سعر الوحدة وإجمالي السطر لنسخة الأرشيف ذات أعمدة الأسعار (buildInvoiceHtml بـlinePrices)؛
+    // القالب العادي لا يطبعهما، فالورقة الحالية لا تتغيّر.
+    return { name, unit: l.unit, qty: round3(l.qty), unitPrice: l.price, lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
   });
   const model = {
     guid: canonical.key,

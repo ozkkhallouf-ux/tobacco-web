@@ -22,6 +22,8 @@ param(
   # Same as -ReadNums, from a JSON array file (item numbers like 0004 keep their leading zeros).
   [string]$ReadNumsFile,
   [switch]$Apply,
+  # Rollback only: allows new = 0 (restoring a card that had no price). Requires expectedOld on every line.
+  [switch]$AllowZero,
   [int]$MaxBatch = 200,
   [string]$ReportPath
 )
@@ -84,7 +86,8 @@ foreach ($p in $plan) {
   $lvl = [int]$p.level
   if ($lvl -lt 1 -or $lvl -gt 5) { throw "edari write: level must be 1..5 ($num)" }
   $new = [double]$p.new
-  if (-not ($new -gt 0) -or [double]::IsInfinity($new)) { throw "edari write: new price must be > 0 ($num)" }
+  if ([double]::IsNaN($new) -or [double]::IsInfinity($new) -or $new -lt 0 -or ($new -eq 0 -and -not $AllowZero)) { throw "edari write: new price must be > 0 ($num) (0 only with -AllowZero)" }
+  if ($AllowZero -and $null -eq $p.expectedOld) { throw "edari write: -AllowZero requires expectedOld on every line ($num)" }
   $k = "$num|$lvl"
   if ($seen.ContainsKey($k)) { throw "edari write: duplicate $k" }
   $seen[$k] = $true

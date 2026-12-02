@@ -31,9 +31,9 @@ function fakeIo(cards) {
 const MAP = { priceLevels: { wholesale: 1, retail: null }, priceCurrency: "1" };
 const CARD = { Num: "0005", UFactor2: 50, SellCurr: "1", SellPr1: 5.76, SellPr2: 0, SellPr3: 0, SellPr4: 0, SellPr5: 0 };
 
-test("price target: reads SellPr1 per unit1 and derives the carton price with the Edari factor", async () => {
+test("price target: reads SellPr1 per unit1 (no stored carton price)", async () => {
   const t = createEdariPriceTarget({ io: fakeIo([CARD]), mapping: MAP });
-  assert.deepEqual(await t.readPrices(["0005"]), [{ itemId: "0005", level: "wholesale", unit1: 5.76, unit2: 288 }]);
+  assert.deepEqual(await t.readPrices(["0005"]), [{ itemId: "0005", level: "wholesale", unit1: 5.76, unit2: null }]);
 });
 
 test("price target: writes the unit1 price by item number with the value it read as expectedOld", async () => {
@@ -92,7 +92,7 @@ test("runner + Edari target: idle by default, dry run, write, re-read verify, se
   assert.equal(io.calls.length, 0);
   const done = await runPriceWrite({ modes, target, lease: memLease(), rows, mapResult, token: "t2", apply: true });
   assert.equal(done.status, "written_verified");
-  assert.deepEqual(done.rollback, [{ itemId: "0005", level: "wholesale", unit1: 5.76, unit2: 288 }]);
+  assert.deepEqual(done.rollback, [{ itemId: "0005", level: "wholesale", unit1: 5.76, unit2: null }]);
   const again = await runPriceWrite({ modes, target, lease: memLease(), rows, mapResult, token: "t3", apply: true });
   assert.equal(again.status, "nothing_to_write");
 });
@@ -193,4 +193,23 @@ test("price target: a card without a carton unit (UFactor2 = 0) gets the unit1 p
   assert.equal(io.db.get("0001").SellPr1, 7.8);
   const { diffAgainstCurrent } = require("../lib/price-write-plan.js");
   assert.deepEqual(diffAgainstCurrent([{ itemId: "0001", level: "wholesale", unit1: 7.8, unit2: 390 }], await t.readPrices(["0001"])), []);
+});
+
+test("price target: a rounded unit price (12.083 × 12 = 144.996 vs carton 145) is written once and then idempotent", async () => {
+  const { diffAgainstCurrent, verifyReadBack } = require("../lib/price-write-plan.js");
+  let card = { Num: "25000", UFactor2: 12, SellCurr: "1", SellPr1: 0, SellPr2: 0, SellPr3: 0, SellPr4: 0, SellPr5: 0 };
+  const io = { async readCards() { return [card]; }, async writeCards(plan) { card = { ...card, SellPr1: plan[0].new }; return { status: "committed", allVerified: true }; } };
+  const t = createEdariPriceTarget({ io, mapping: MAP });
+  const e = [{ itemId: "25000", level: "wholesale", unit1: 12.083, unit2: 145 }];
+  assert.equal(diffAgainstCurrent(e, await t.readPrices(["25000"])).length, 1);
+  await t.writePrices(e);
+  assert.equal(verifyReadBack(e, await t.readPrices(["25000"])).ok, true);
+  assert.deepEqual(diffAgainstCurrent(e, await t.readPrices(["25000"])), []);
+});
+
+test("print model: line unit price and line total are carried for the archive layout with price columns", () => {
+  const { canonical } = buildCanonicalInvoices(SNAP, REF, PMAP).printable[0];
+  const m = toPrintModel(canonical, { itemName });
+  assert.deepEqual(m.items, [{ name: "ماستر سليم أزرق", unit: "كرتونة", qty: 2, unitPrice: 310, lineTotal: 620 }]);
+  assert.ok(buildInvoiceHtml(m, { linePrices: true }).includes("620"));
 });
