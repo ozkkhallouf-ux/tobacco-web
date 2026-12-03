@@ -44,6 +44,13 @@ $candDraw = $candidateText.Substring($candidateText.IndexOf($drawStart), $candid
 # الاستثناء الوحيد (2026-12-02): قيم كتلة الإجماليات تُرسم بـDraw-OzkFittedValue (لا قصّ للمبالغ الكبيرة)، وهي
 # تستدعي DrawString نفسه حين تسع القيمة عمودها، فتبقى البكسلات كما هي (Test-CashierReceiptVisualMatch).
 $candDraw = $candDraw.Replace('Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42', 'Draw-OzkText $graphics $valueText $font 20 $y 260 42 "Left" $false')
+# وسطر هاتف الزبون (2026-12-03) يُرسم فقط حين تحمل البطاقة هاتفاً؛ بلا هاتف يبقى الرسم كما هو.
+$phoneBlock = ('        $customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }' + "`n" +
+    '        if ($customerPhone -ne "") {' + "`n" +
+    '            Draw-OzkText $graphics ("الهاتف:  {0}" -f $customerPhone) $bodyFont 20 $y 536 43 "Right" $true' + "`n" +
+    '            $y += 43' + "`n" + '        }' + "`n")
+Assert "المرشّح: سطر الهاتف موجود مرة واحدة ومشروط" (([regex]::Matches($candDraw, [regex]::Escape($phoneBlock))).Count -eq 1)
+$candDraw = $candDraw.Replace($phoneBlock, "")
 Assert "المرشّح: كود الرسم من المسح حتى التذييل مطابق للحي حرفياً (عدا قيم الإجماليات)" ($refDraw -eq $candDraw)
 
 if ($env:OS -ne "Windows_NT") {

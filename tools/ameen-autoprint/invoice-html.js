@@ -122,7 +122,18 @@ function quantityTotalHtml(items) {
 // فاصل tbody الذيل: ما بعده (آخر سطر من الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
 const TAIL_OPEN = `</tbody><tbody class="tail">`;
 
-function buildInvoiceHtml(inv, { linePrices = false } = {}) {
+// رقم هاتف الزبون من بطاقته (طلب عمر 2026-12-03): نص كما هو بلا تحويل رقمي كي يبقى الصفر الأول، تُطوى
+// المسافات فقط. لا رقم (أو نص بلا أرقام كافية) ⇒ null، فلا يُطبع سطر ولا عبارة ولا فراغ.
+function customerPhoneText(value) {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!/^[0-9+()\/ -]+$/.test(text) || (text.match(/[0-9]/g) || []).length < 6) return null;
+  return text;
+}
+
+// accountRows=false (خيار «بالليرة السورية» في الطباعة اليدوية): لا «المدفوع» ولا «المتبقي» ولا «الرصيد
+// الحالي للزبون» — الفاتورة وحدها. الافتراضي true فيبقى الناتج حرفياً كما هو لكل المسارات الأخرى.
+function buildInvoiceHtml(inv, { linePrices = false, accountRows = true } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const { extra, net, remaining } = invoiceSummary(inv);
   const priced = linePrices === true && pricedItems(items);
@@ -130,6 +141,7 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   // ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» (طلب المالك 2026-11-30، فاتورة 1400).
   const qtyTotal = quantityTotalHtml(items);
   const brand = brandImages();
+  const phone = customerPhoneText(inv.customerPhone);
 
   const rowHtml = items.length
     ? items.map((it, i) =>
@@ -186,6 +198,7 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
           align-items:center; gap:10px; margin-bottom:14px; flex-wrap:wrap; }
   .cust .nm { font-weight:900; font-size:16px; }
   .cust .meta { font-size:12px; color:var(--muted); }
+  .cust .ph { font-size:14px; font-weight:700; color:var(--muted); text-align:right; margin-top:2px; }
   .amount-box { text-align:left; }
   .amount-box .lbl { font-size:12px; color:var(--muted); }
   .amount-box .big { font-size:26px; font-weight:900; color:var(--red); direction:ltr; }
@@ -230,6 +243,14 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   .closing-row .closing-cell { padding:0; border:none; background:transparent; }
   /* الخلية بلا حدود تفقد نصف بكسل من كل جانب في نموذج الحدود المدمجة: الخاتمة تبقى بعرض الجدول وموضعها السابق. */
   .closing-cell .closing { margin:0 -0.5px; }
+  /* الخاتمة مضغوطة بلا تصغير خط (طلب عمر 2026-12-03، فاتورة 2917): الختم بجانب ملخص الدفع لا تحته، فيُسترد
+     ارتفاع الختم كاملاً (~115px) وتتسع ورقة واحدة لأسطر أكثر. الترتيب البصري: الملخص يميناً والختم يساراً،
+     ثم صفة البيع ثم التذييل بعرض الجدول. لا تغيير في أي نص أو خط أو لون. */
+  .closing { display:grid; grid-template-columns:1fr auto; column-gap:28px; align-items:center; }
+  .closing .rows { grid-column:1; grid-row:1; }
+  .closing .stamp-wrap { grid-column:2; grid-row:1; margin:12px 14px 6px 10px; }
+  .closing .sale-desc { grid-column:1 / -1; grid-row:2; }
+  .closing .foot { grid-column:1 / -1; grid-row:3; margin-top:10px; }
   @page { size:A4 portrait; margin:12mm; }
   /* إطار المستند مخفي في الطباعة، فحشوته الرأسية فراغ أبيض يدفع آخر المحتوى إلى
      صفحة ثانية (فاتورة 11 سطراً). الحشوة الأفقية تبقى كي لا يتغيّر عرض الجدول. */
@@ -259,7 +280,8 @@ ${priced ? PRICE_CSS : ""}</head>
 
     <div class="cust">
       <div>
-        <div class="nm">${esc(inv.customer || "—")}</div>
+        <div class="nm">${esc(inv.customer || "—")}</div>${phone ? `
+        <div class="ph" dir="ltr">${esc(phone)}</div>` : ""}
       </div>
       <div class="amount-box">
         <div class="lbl">إجمالي الفاتورة</div>
@@ -286,12 +308,12 @@ ${priced ? PRICE_CSS : ""}</head>
     <div class="rows">
       ${inv.discount > 0 ? `<div class="row"><span>الحسم</span><b>${amt(inv, inv.discount)}</b></div>` : ""}${extra !== 0 ? `<div class="row"><span>تدوير</span><b>${amt(inv, extra)}</b></div>` : ""}
       ${inv.discount > 0 || extra !== 0 ? `<div class="row"><span>الصافي</span><b>${amt(inv, net)}</b></div>` : ""}
-      <div class="row"><span>المدفوع</span><b>${amt(inv, inv.firstPay)}</b></div>
+      ${accountRows ? `<div class="row"><span>المدفوع</span><b>${amt(inv, inv.firstPay)}</b></div>
       <div class="row"><span>المتبقي من هذه الفاتورة</span><b>${amt(inv, remaining)}</b></div>
       ${inv.customerBalanceFound
         ? `<div class="row"><span>الرصيد الحالي للزبون</span><b>${amt(inv, inv.customerBalance)}</b></div>`
         : `<div class="row"><span>الرصيد الحالي للزبون</span><b style="color:var(--muted)">غير متاح</b></div>`
-      }
+      }` : ""}
     </div>
 
     <div class="sale-desc">صفة البيع: من تاجر جملة الجملة إلى تاجر جملة ومفرق</div>
@@ -321,4 +343,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals, TAIL_OPEN };
+module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals, customerPhoneText, TAIL_OPEN };

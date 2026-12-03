@@ -36,7 +36,8 @@ function clock(createdAt) {
 // (لا تقريب وسيط قبل الضرب بسعر الليرة)، فلا تظهر فروق نصف السنت (phase P). سعر الوحدة يبقى كما هو.
 const round2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 
-function toReceiptModel(canonical, { itemName, partyName = null, balance = null } = {}) {
+// partyPhone: هاتف بطاقة الزبون كنص (الصفر البادئ محفوظ). فارغ ⇒ لا حقل، والرسّام لا يرسم سطراً.
+function toReceiptModel(canonical, { itemName, partyName = null, partyPhone = null, balance = null } = {}) {
   if (!canonical || canonical.schema !== "ozk.canonical-invoice.v1") throw receiptError("canonical invoice v1 required");
   if (canonical.kind !== "sale") throw receiptError(`kind ${canonical.kind} is not a cashier receipt`);
   if (typeof itemName !== "function") throw receiptError("itemName resolver required");
@@ -60,6 +61,7 @@ function toReceiptModel(canonical, { itemName, partyName = null, balance = null 
     Date: `${y}/${mo}/${d}`,
     Time: clock(canonical.createdAt),
     CustomerName: String(partyName ?? canonical.partyName ?? "").trim() || "-",
+    ...(typeof partyPhone === "string" && partyPhone.trim() ? { CustomerPhone: partyPhone.trim() } : {}),
     Description: "-",
     Lines,
     GrossTotal: round2(canonical.total),

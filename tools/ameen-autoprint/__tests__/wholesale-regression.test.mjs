@@ -270,7 +270,9 @@ const noBrand = (html) => {
 };
 // عدم انتقال الختم والتذييل وحدهما (قرار عمر 2026-12-02، فاتورة 2926؛ بلا تصغير 2026-12-03): قواعد CSS طباعة فقط
 // تُحذف هنا حرفياً، فأي فرق آخر في الناتج يُسقط البصمة.
-const FIT_CSS = new RegExp("  /\\* الختم والتذييل لا ينتقلان[\\s\\S]*?\\.closing-cell \\.closing \\{ margin:0 -0\\.5px; \\}\n");
+const FIT_CSS = new RegExp("  /\\* الختم والتذييل لا ينتقلان[\\s\\S]*?\\.closing \\.foot \\{ grid-column:1 / -1; grid-row:3; margin-top:10px; \\}\n");
+// سطر هاتف الزبون (2026-12-03): قاعدة CSS وحدها حين لا رقم؛ تُحذف حرفياً.
+const PHONE_CSS = "\n  .cust .ph { font-size:14px; font-weight:700; color:var(--muted); text-align:right; margin-top:2px; }";
 // تناوب الألوان بصنف صريح (z) بدل nth-child: يُعاد حرفياً إلى القاعدة القديمة.
 const ZEBRA_CSS = "  tr.z td { background:var(--cream); }";
 const noZebra = (html) => {
@@ -286,7 +288,7 @@ const noTail = (html) => {
   assert.ok(CLOSING_CELL.test(html), "الخاتمة ليست في خلية ذيل الجدول");
   return html.replace(TAIL_SPLIT, "").replace(CLOSING_CELL, "\n      </tbody>\n    </table>\n$1");
 };
-const legacyTotalRow = (html) => noBrand(noTail(noZebra(html.replace(FIT_CSS, ""))))
+const legacyTotalRow = (html) => noBrand(noTail(noZebra(html.replace(FIT_CSS, "").replace(PHONE_CSS, ""))))
   .replace(PAGINATION_CSS, () => PAGINATION_CSS_27311e2)
   .replace("\n  .totrow .tot-amt { float:left; }", "")
   .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");
@@ -361,6 +363,17 @@ await test("إجمالي الكميات ٥: لا يمسّ أي مبلغ — ال
   const noQty = buildInvoiceHtml({ ...inv, items: inv.items.map((it) => ({ ...it, qty: "x" })) });
   assert.deepEqual(closingRows(withQty), closingRows(noQty));
   assert.deepEqual(invoiceSummary(inv), { extra: 0.02, net: 3000, remaining: 2950 });
+});
+
+await test("هاتف الزبون: تحت الاسم بنصّه كما هو (الصفر الأول باقٍ)، وبلا رقم صالح لا سطر ولا فراغ", () => {
+  const base = sumInv({ total: 177.86 });
+  const plain = buildInvoiceHtml(base);
+  const withPhone = buildInvoiceHtml({ ...base, customerPhone: " 0988  123 456 " });
+  assert.match(withPhone, /<div class="nm">[^<]*<\/div>\n {8}<div class="ph" dir="ltr">0988 123 456<\/div>/);
+  for (const v of [undefined, null, "", "   ", "غير معروف", "12-3", 988123456, {}]) {
+    assert.equal(buildInvoiceHtml({ ...base, customerPhone: v }), plain, `customerPhone=${JSON.stringify(v)}`);
+  }
+  assert.equal(withPhone.replace(/\n {8}<div class="ph" dir="ltr">0988 123 456<\/div>/, ""), plain, "الرقم لا يغيّر أي شيء آخر");
 });
 
 await test("تدوير ٣: تدوير مع مدفوع (9.99 + 0.01 − 5 ⇒ 5) وتدوير كبير بخانتين (111.51 + 20.49 − 50 ⇒ 82)", () => {

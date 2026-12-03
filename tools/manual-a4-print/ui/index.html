@@ -63,6 +63,10 @@
       <div id="invInfo"></div>
       <div class="opts">
         <div>
+          <label for="mode">نوع الطباعة</label>
+          <select id="mode"><option value="plain">بدون أسعار</option><option value="syp">بالليرة السورية</option></select>
+        </div>
+        <div>
           <label for="paper">حجم الورق</label>
           <select id="paper"></select>
         </div>
@@ -97,10 +101,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-  const money = (n, iso) => {
-    const v = Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
-    return iso === "USD" ? "$ " + v : (iso === "SYP" || !iso ? v + " ل.س" : v + " " + iso);
-  };
   const fmtTime = (iso) => { try { return new Date(iso).toLocaleString("ar-SY"); } catch { return iso; } };
   let health = null, selected = null, previewToken = null, busy = false, maxCopies = 5;
   // رقم جيل المعاينة: كل اختيار أو تغيير ورق أو بحث جديد يرفعه، فتُهمَل استجابة
@@ -163,7 +163,7 @@
         <div class="match ${m.printable ? "" : "blocked"}" data-i="${i}">
           <div class="t">${esc(m.typeName)} · رقم ${esc(m.number)}</div>
           <div class="m">التاريخ: ${esc(m.date)} · الزبون: ${esc(m.customer || "—")}</div>
-          <div class="m">الإجمالي: ${esc(money(m.total, m.currencyIso))} · الأصناف: ${esc(m.lineCount)}${m.isPosted ? "" : " · <b>غير مرحّلة</b>"}</div>
+          <div class="m">الأصناف: ${esc(m.lineCount)}${m.isPosted ? "" : " · <b>غير مرحّلة</b>"}</div>
           ${m.printable ? "" : `<div class="m" style="color:var(--red)">${esc(m.blockReason)}</div>`}
         </div>`).join("");
       document.querySelectorAll(".match").forEach((el) => el.addEventListener("click", () => {
@@ -182,7 +182,7 @@
   async function selectInvoice(m) {
     selected = m;
     $("printBox").style.display = "";
-    $("invInfo").innerHTML = `<div class="msg ok"><b>${esc(m.typeName)} رقم ${esc(m.number)}</b><br>${esc(m.customer || "—")} · ${esc(m.date)} · ${esc(money(m.total, m.currencyIso))}</div>`;
+    $("invInfo").innerHTML = `<div class="msg ok"><b>${esc(m.typeName)} رقم ${esc(m.number)}</b><br>${esc(m.customer || "—")} · ${esc(m.date)}</div>`;
     await loadPreview();
   }
 
@@ -190,18 +190,19 @@
     if (!selected) return;
     resetPreview();
     const gen = previewGen;
-    const want = { guid: selected.guid, paper: $("paper").value };
+    const want = { guid: selected.guid, paper: $("paper").value, mode: $("mode").value };
     msg("previewMsg", "warn", "جارٍ توليد المعاينة…");
     try {
       const p = await api("/api/preview", want);
-      if (gen !== previewGen || !selected || selected.guid !== want.guid || p.invoice.guid !== want.guid || p.paper !== want.paper) return;
+      if (gen !== previewGen || !selected || selected.guid !== want.guid || p.invoice.guid !== want.guid || p.paper !== want.paper || p.mode !== want.mode) return;
       previewToken = p.token;
       $("emptyPreview").style.display = "none";
       $("pdf").src = p.pdfUrl; $("pdf").style.display = "";
       const notes = [];
       notes.push(`المعاينة: ${p.pages} صفحة ${esc(p.paper)}`);
       if (!p.fontOk) notes.push("<b>تحذير: خط Cairo لم يُضمَّن — الطباعة ممنوعة</b>");
-      if (!p.invoice.customerBalanceFound) notes.push("رصيد الزبون غير متاح لهذه الفاتورة");
+      if (p.mode === "syp") notes.push("الأسعار بالليرة السورية — بلا رصيد ولا مدفوع");
+      else if (!p.invoice.customerBalanceFound) notes.push("رصيد الزبون غير متاح لهذه الفاتورة");
       if (p.autoPrint && p.autoPrint.autoPrintedAt) notes.push(`<b>طُبعت تلقائياً على Canon في ${esc(fmtTime(p.autoPrint.autoPrintedAt))}</b>`);
       if (p.previousPrints && p.previousPrints.length) notes.push(`<b>طُبعت يدوياً على هذا الجهاز ${p.previousPrints.length} مرة، آخرها ${esc(fmtTime(p.previousPrints[p.previousPrints.length - 1].at))}</b>`);
       msg("previewMsg", p.fontOk ? "ok" : "err", notes.join("<br>"));
@@ -211,6 +212,7 @@
     }
   }
   $("paper").addEventListener("change", loadPreview);
+  $("mode").addEventListener("change", loadPreview);
 
   function askConfirm(text) {
     return new Promise((resolve) => {

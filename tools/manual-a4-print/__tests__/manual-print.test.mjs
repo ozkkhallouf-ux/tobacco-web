@@ -22,6 +22,7 @@ const CASHIER = "cc1097b1-662d-4d80-8e4e-3b493249591c";
 const G1 = "11111111-1111-4111-8111-111111111111";
 const G2 = "22222222-2222-4222-8222-222222222222";
 const G3 = "33333333-3333-4333-8333-333333333333";
+const G4 = "44444444-4444-4444-8444-444444444444";
 
 function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), "ozk-manual-")); }
 
@@ -227,6 +228,21 @@ const SEARCH_ROWS = {
     { invoice_guid: G3, invoice_number: 43, invoice_date: "2026-10-26", type_guid: WHOLESALE, type_name: "مبيعات", bill_type: 1, is_posted: 1, customer_name: "زبون تجريبي", total: 3000.98, discount: 0, first_pay: 1000, total_extra: 0.02, currency_val: 1, currency_iso: "USD", line_count: 2 },
   ],
 };
+// فاتورة جملة بالليرة (CurrencyVal = 1/13250): الإجمالي بعملة الأساس كما يرجعه search-query.sql.
+SEARCH_ROWS[44] = [
+  { invoice_guid: G4, invoice_number: 44, invoice_date: "2026-10-27", type_guid: WHOLESALE, type_name: "مبيعات ل.س", bill_type: 1, is_posted: 1, customer_name: "زبون ليرة", total: 20, discount: 0, first_pay: 0, total_extra: 0, currency_val: 0.000075471698, currency_iso: "SYP", line_count: 1 },
+];
+// أسطر بالسعر (priced-lines-query.sql): السعر لوحدة إدخال السطر بعملة الأساس؛ 250 + 3.6×10 = 286.
+const PRICED_LINES = {
+  [G1]: [
+    { item_name: "دخان تجريبي أحمر", input_unit: 2, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 50, price: 250 },
+    { item_name: "دخان تجريبي أزرق", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10, price: 3.6 },
+  ],
+  [G4]: [
+    { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 2, price: 10 },
+  ],
+};
+const SYP_RATE_ROWS = [{ currency_iso: "SYP", currency_val: 0.0000714285714 }]; // 1 $ = 14,000 ل.س
 const LINES = {
   [G3]: [
     { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10 },
@@ -246,6 +262,8 @@ function fakeAmeen() {
     search: async (n) => { calls.push(["search", n]); return SEARCH_ROWS[n] || []; },
     lines: async (g) => { calls.push(["lines", g]); return LINES[g] || []; },
     balance: async () => 1234.5,
+    pricedLines: async (g) => { calls.push(["pricedLines", g]); return PRICED_LINES[g] || []; },
+    sypRate: async () => { calls.push(["sypRate"]); return fakeAmeen.rateRows || SYP_RATE_ROWS; },
   };
 }
 
@@ -467,4 +485,93 @@ test("HTTP: خطأ مكتبة يحمل status لا يُعامل كـhttpError و
   assert.equal(out.status, 500);
   assert.match(out.body, /خطأ داخلي/);
   assert.doesNotMatch(out.body, /secret-detail|Password|at Object.search/);
+});
+
+// ─── «طباعة بالليرة السورية» (طلب عمر 2026-12-03، سعر الليرة من الأمين) ────────────
+function captureHtml(renderer) {
+  const box = { html: "" };
+  const realRender = renderer.render;
+  renderer.render = async (h, paper, out) => { box.html = h; return realRender(h, paper, out); };
+  return box;
+}
+const MONEY_KEYS = ["total", "discount", "firstPay", "extra", "currencyVal", "currencyIso", "customerBalance"];
+
+test("بالليرة: فاتورة بالدولار تُحوَّل بسعر الليرة في الأمين، بلا دولار ولا سعر صرف ولا رصيد", async () => {
+  const { app, renderer, ameen } = makeApp({ browserPath: "" });
+  const box = captureHtml(renderer);
+  for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+  const p = await app.preview(G1, "A4", "syp");
+  assert.equal(p.mode, "syp");
+  const text = box.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(text, /سعر الوحدة/);
+  assert.match(text, /3,500,000 ل\.س 3,500,000 ل\.س/, "كرتونة: سعر الوحدة وإجمالي السطر بالليرة");
+  assert.match(text, /50,400 ل\.س 504,000 ل\.س/, "10 كروز × 50,400");
+  assert.match(text, /4,004,000 ل\.س/, "إجمالي الفاتورة 286 × 14,000");
+  const visible = box.html.replace(/<style[\s\S]*?<\/style>/g, "").replace(/data:[^"')]+/g, "");
+  assert.doesNotMatch(visible, /\$|USD|14,000|0\.0000714|سعر الصرف/, "لا دولار ولا سعر صرف في الفاتورة");
+  assert.doesNotMatch(text, /المدفوع|المتبقي|الرصيد الحالي|غير متاح/, "لا مدفوع ولا متبقٍّ ولا رصيد");
+  assert.ok(!ameen.calls.some(([c]) => c === "lines"), "خيار الليرة يقرأ الأسطر بالسعر وحدها");
+  // الإجمالي = مجموع أسطر الليرة المطبوعة بالضبط، والمبالغ بليرة صحيحة.
+  const lib = require(path.join(dir, "lib", "syp-view.js"));
+  const h = model.headerFromRow({ ...SEARCH_ROWS[42][0], total: 286.003 }, {});
+  const inv = lib.buildSypInvoice(h, PRICED_LINES[G1].map((r, i) => (i ? { ...r, price: 3.6003 } : r)), 1 / 12000);
+  assert.equal(inv.total, inv.items.reduce((s, it) => s + it.lineTotal, 0));
+  assert.ok(inv.items.every((it) => Number.isInteger(it.unitPrice) && Number.isInteger(it.lineTotal)));
+  assert.equal("currencyVal" in inv, false);
+  for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `الرد لا يحمل ${k}`);
+  assert.doesNotMatch(JSON.stringify(p), /286|250|3\.6|14000|0\.0000714/);
+});
+
+test("بالليرة: فاتورة بالليرة تُطبع بمبالغها بالليرة كما قيدها الأمين (لا تحويل ثانٍ)", async () => {
+  const { app, renderer } = makeApp({ browserPath: "" });
+  const box = captureHtml(renderer);
+  for (const m of await app.search(44)) app.knownNumbers.set(m.guid, 44);
+  await app.preview(G4, "A4", "syp");
+  const text = box.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(text, /132,500 ل\.س 265,000 ل\.س/);
+  assert.doesNotMatch(text, /\$|المدفوع|الرصيد الحالي/);
+});
+
+test("بالليرة: سعر ليرة مفقود أو مكرر، أو أسطر لا تطابق الإجمالي ⇒ رفض صريح بلا مبالغ", async () => {
+  for (const rows of [[], [SYP_RATE_ROWS[0], SYP_RATE_ROWS[0]], [{ currency_iso: "SYP", currency_val: 0 }]]) {
+    fakeAmeen.rateRows = rows;
+    try {
+      const { app } = makeApp({ browserPath: "" });
+      for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+      await assert.rejects(app.preview(G1, "A4", "syp"), (e) => e.status === 409 && /سعر الليرة/.test(e.message) && !/\d/.test(e.message));
+    } finally { fakeAmeen.rateRows = null; }
+  }
+  const saved = PRICED_LINES[G1][1].price;
+  PRICED_LINES[G1][1].price = 3.7;
+  try {
+    const { app } = makeApp({ browserPath: "" });
+    for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+    await assert.rejects(app.preview(G1, "A4", "syp"), (e) => e.status === 409 && /لا يطابق/.test(e.message) && !/\d/.test(e.message));
+  } finally { PRICED_LINES[G1][1].price = saved; }
+  const { app } = makeApp({ browserPath: "" });
+  for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+  await assert.rejects(app.preview(G1, "A4", "usd"), /نوع طباعة غير معروف/);
+});
+
+test("الواجهة لا تستلم مبالغ: البحث والمعاينة العادية بلا إجمالي ولا عملة ولا سعر صرف", async () => {
+  const { app } = makeApp({ browserPath: "" });
+  const matches = await app.search(42);
+  for (const m of matches) {
+    app.knownNumbers.set(m.guid, 42);
+    for (const k of MONEY_KEYS) assert.equal(k in m, false, `البحث لا يحمل ${k}`);
+  }
+  const p = await app.preview(G1, "A4");
+  assert.equal(p.mode, "plain");
+  for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
+  assert.equal(p.invoice.customerBalanceFound, true);
+});
+
+test("الخيار القائم «بدون أسعار» لم يتغيّر: نفس HTML الفاتورة حرفياً", async () => {
+  const { app, renderer } = makeApp({ browserPath: "" });
+  const box = captureHtml(renderer);
+  for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+  await app.preview(G1, "A4");
+  const { buildInvoiceHtml } = require(path.join(dir, "..", "ameen-autoprint", "invoice-html.js"));
+  const header = model.headerFromRow(SEARCH_ROWS[42][0], {});
+  assert.equal(box.html, buildInvoiceHtml(model.buildInvoice(header, LINES[G1], 1234.5)));
 });

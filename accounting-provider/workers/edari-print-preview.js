@@ -77,8 +77,8 @@ function main(argv) {
     if (wouldPrint || sample.has(c.key)) {
       const bal = balanceFor(item);
       const file = `${c.channel}-${c.number}-${c.docId}`;
-      fs.writeFileSync(path.join(out, "a4", `${file}.html`), buildInvoiceHtml(toPrintModel(c, { itemName, balance: bal })));
-      if (c.kind === "sale") fs.writeFileSync(path.join(out, "receipt", `${file}.json`), JSON.stringify(toReceiptModel(c, { itemName, balance: bal }), null, 1));
+      fs.writeFileSync(path.join(out, "a4", `${file}.html`), buildInvoiceHtml(toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal })));
+      if (c.kind === "sale") fs.writeFileSync(path.join(out, "receipt", `${file}.json`), JSON.stringify(toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal }), null, 1));
       row.rendered = file;
     }
     decisions.push(row);

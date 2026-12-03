@@ -773,6 +773,11 @@ function New-OzkReceiptBitmap {
         $y += 47
         Draw-OzkText $graphics ("العميل:  {0}" -f $Receipt.CustomerName) $bodyFont 20 $y 536 43 "Right" $true
         $y += 43
+        $customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }
+        if ($customerPhone -ne "") {
+            Draw-OzkText $graphics ("الهاتف:  {0}" -f $customerPhone) $bodyFont 20 $y 536 43 "Right" $true
+            $y += 43
+        }
         Draw-OzkText $graphics ("البيان:  {0}" -f $Receipt.Description) $bodyFont 20 $y 536 43 "Right" $true
         $y += 49
         Draw-OzkDashedLine $graphics $y

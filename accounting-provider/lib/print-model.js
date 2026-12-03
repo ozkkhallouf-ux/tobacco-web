@@ -23,8 +23,9 @@ const round3 = (x) => Math.round(x * 1000) / 1000;
 // تبقى كما هي (أرشيف الأمين يطبع 12.083 و144.996).
 const round2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 
-// canonical: ناتج toCanonical. opts: { itemName(itemId) → string, partyName?, balance? {found, value} }
-function toPrintModel(canonical, { itemName, partyName = null, balance = null } = {}) {
+// canonical: ناتج toCanonical. opts: { itemName(itemId) → string, partyName?, partyPhone?, balance? {found, value} }
+// partyPhone: هاتف بطاقة الزبون كنص كما هو (الصفر البادئ محفوظ)؛ القالب يرسمه تحت الاسم أو لا يرسم شيئاً.
+function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null, balance = null } = {}) {
   if (!canonical || canonical.schema !== "ozk.canonical-invoice.v1") throw printError("canonical invoice v1 required");
   if (canonical.kind !== "sale" && canonical.kind !== "sale_return") throw printError(`kind ${canonical.kind} is not printed`);
   if (typeof itemName !== "function") throw printError("itemName resolver required");
@@ -41,6 +42,7 @@ function toPrintModel(canonical, { itemName, partyName = null, balance = null } 
     number: canonical.number,
     date: canonical.date,
     customer: String(partyName ?? canonical.partyName ?? "").trim(),
+    customerPhone: typeof partyPhone === "string" && partyPhone.trim() ? partyPhone.trim() : null,
     total: round2(canonical.total),
     discount: round2(canonical.discount),
     firstPay: round2(canonical.paid),

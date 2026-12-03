@@ -116,6 +116,13 @@ try {
     assert.ok(pages.length <= 2, `${n} سطراً ${JSON.stringify(opts)}: ورقتان على الأكثر`);
     assert.deepEqual(pages[pages.length - 1], { row: true, sums: true, seal: true, foot: true }, "الورقة الأخيرة: أسطر + ملخص + ختم + تذييل");
   }
+  // الخاتمة المضغوطة (الختم بجانب ملخص الدفع، 2026-12-03): ورقة واحدة حتى 16 سطراً بلا حسم، و2926 (13 بالأسعار)
+  // و1400 (11 بحسم) ورقة واحدة، بلا أي تصغير.
+  for (const [n, opts] of [[13, { prices: true }], [11, { discount: true, prices: true }], [16, {}], [16, { prices: true }]]) {
+    const pages = await layout(n, opts);
+    assert.equal(pages.length, 1, `${n} سطراً ${JSON.stringify(opts)}: ورقة واحدة بالخاتمة المضغوطة`);
+    assert.deepEqual(pages[0], { row: true, sums: true, seal: true, foot: true });
+  }
   // ذيل الجدول سطر واحد بالضبط (لا 2–3): الورقة الأولى لا تُفرَّغ من أسطر تتسع لها، ولا سكربت ملاءمة ولا zoom.
   for (const n of [1, 2, 3, 13, 20]) {
     await page.setContent(htmlFor(n, {}), { waitUntil: "load" });

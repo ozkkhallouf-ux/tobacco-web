@@ -27,6 +27,10 @@ const model = require("./lib/invoice-model");
 const { paperFor, pdfOptions, sumatraSettings, applyPaperCss } = require("./lib/paper");
 const { createPrintLog } = require("./lib/print-log");
 const { createPrintGuard } = require("./lib/print-guard");
+const { sypRateFromRows, buildSypInvoice } = require("./lib/syp-view");
+
+// نوعا الطباعة في الأداة (طلب عمر 2026-12-03). plain = الخيار القائم بلا أي تغيير.
+const PRINT_MODES = Object.freeze({ plain: "بدون أسعار", syp: "بالليرة السورية" });
 
 const APP_DIR = __dirname;
 const AUTOPRINT_DIR = path.join(APP_DIR, "..", "ameen-autoprint");
@@ -36,6 +40,8 @@ const VERSION = (() => {
 
 const SEARCH_SQL = assertReadOnlySql(fs.readFileSync(path.join(APP_DIR, "lib", "search-query.sql"), "utf8"));
 const LINES_SQL = assertReadOnlySql(fs.readFileSync(path.join(APP_DIR, "lib", "lines-query.sql"), "utf8"));
+const PRICED_LINES_SQL = assertReadOnlySql(fs.readFileSync(path.join(APP_DIR, "lib", "priced-lines-query.sql"), "utf8"));
+const SYP_RATE_SQL = assertReadOnlySql(fs.readFileSync(path.join(APP_DIR, "lib", "syp-rate-query.sql"), "utf8"));
 const BALANCE_SQL = assertReadOnlySql(fs.readFileSync(path.join(AUTOPRINT_DIR, "ameen-customer-balance-query.sql"), "utf8"));
 const PING_SQL = assertReadOnlySql("SELECT DB_NAME() AS db, SUSER_SNAME() AS login");
 
@@ -129,6 +135,8 @@ function createAmeenSource(connString) {
     ping: async () => (await q(PING_SQL))[0],
     search: (number) => q(SEARCH_SQL, (r, s) => r.input("number", s.Int, number)),
     lines: (guid) => q(LINES_SQL, (r, s) => r.input("invoiceGuid", s.UniqueIdentifier, guid)),
+    pricedLines: (guid) => q(PRICED_LINES_SQL, (r, s) => r.input("invoiceGuid", s.UniqueIdentifier, guid)),
+    sypRate: () => q(SYP_RATE_SQL),
     balance: async (guid) => {
       const rows = await q(BALANCE_SQL, (r, s) => r.input("invoiceGuid", s.UniqueIdentifier, guid));
       if (!rows.length || rows[0].document_current === null || rows[0].document_current === undefined) return null;
@@ -385,6 +393,7 @@ function createApp(deps) {
       dryRun: Boolean(cfg.dryRun),
       printerName: cfg.printerName,
       papers: cfg.papers,
+      printModes: PRINT_MODES,
       maxCopies: cfg.maxCopies,
       sumatra: fs.existsSync(cfg.sumatraPath),
       browser: renderer.browserPath() || "",
@@ -404,36 +413,61 @@ function createApp(deps) {
     return h;
   }
 
+  // ما يصل الواجهة من رأس الفاتورة: لا مبالغ ولا عملة ولا سعر صرف (طلب عمر 2026-12-03: لا يصل الموظف
+  // لأي سعر بالدولار عبر الأداة أو طلباتها). المبالغ تبقى على الخادم وفي PDF المعاينة وحده.
+  function publicHeader(h) {
+    const { guid, number, date, typeName, isPosted, customer, lineCount, printable, blockReason } = h;
+    return { guid, number, date, typeName, isPosted, customer, lineCount, printable, blockReason };
+  }
+
   async function search(number) {
     const rows = await ameen.search(number);
-    const matches = rows.map((r) => model.headerFromRow(r, cfg));
+    const matches = rows.map((r) => publicHeader(model.headerFromRow(r, cfg)));
     log.append({ event: "search", number, matches: matches.length });
     return matches;
   }
 
-  async function preview(guid, paperName) {
+  // mode: "plain" = الخيار الحالي كما هو حرفياً؛ "syp" = بالليرة السورية (lib/syp-view.js).
+  async function invoiceFor(header, guid, mode) {
+    if (mode === "syp") {
+      const [lines, rateRows] = await Promise.all([ameen.pricedLines(guid), ameen.sypRate()]);
+      try {
+        const inv = buildSypInvoice(header, lines, sypRateFromRows(rateRows));
+        return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false }) };
+      } catch (err) {
+        if (err && err.code === "SYP_REFUSED") throw httpError(409, err.message);
+        throw err;
+      }
+    }
+    const [lines, balance] = await Promise.all([ameen.lines(guid), ameen.balance(guid)]);
+    const inv = model.buildInvoice(header, lines, balance);
+    return { inv, html: buildInvoiceHtml(inv) };
+  }
+
+  async function preview(guid, paperName, modeName = "plain") {
     const paper = paperFor(paperName, cfg);
+    const mode = PRINT_MODES[modeName];
+    if (!mode) throw httpError(400, "نوع طباعة غير معروف");
     const header = await headerByGuid(guid);
     if (!header) throw httpError(404, "الفاتورة غير موجودة");
     if (!header.printable) throw httpError(409, header.blockReason);
-    const [lines, balance] = await Promise.all([ameen.lines(guid), ameen.balance(guid)]);
-    const inv = model.buildInvoice(header, lines, balance);
-    const html = buildInvoiceHtml(inv);
+    const { inv, html } = await invoiceFor(header, guid, modeName);
     const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
-    const token = guard.issue(guid, { paper: paper.label, number: header.number });
+    const token = guard.issue(guid, { paper: paper.label, number: header.number, mode: modeName });
     const pdfPath = path.join(previewDir, `${token}.pdf`);
     const result = await renderer.render(html, paper, pdfPath);
     const fontOk = fontEmbedded && result.fontOk;
     guard.lookup(token).pdfPath = pdfPath;
     guard.lookup(token).fontOk = fontOk;
-    log.append({ event: "preview", guid, number: header.number, type: header.typeName, paper: paper.label, pages: result.pages, fontOk });
+    log.append({ event: "preview", guid, number: header.number, type: header.typeName, paper: paper.label, mode: modeName, pages: result.pages, fontOk });
     return {
       token,
       pdfUrl: `/preview/${token}.pdf`,
       pages: result.pages,
       fontOk,
       paper: paper.label,
-      invoice: { ...header, items: inv.items.length, customerBalanceFound: inv.customerBalanceFound },
+      mode: modeName,
+      invoice: { ...publicHeader(header), items: inv.items.length, customerBalanceFound: modeName === "plain" ? inv.customerBalanceFound : null },
       previousPrints: log.successfulPrints(guid).slice(-5),
       autoPrint: autoPrintInfo(cfg, guid),
     };
@@ -471,7 +505,7 @@ function createApp(deps) {
 
   function dispatchToPrinter(t, n, reprint) {
     const paper = paperFor(t.paper, cfg);
-    const base = { guid: t.guid, number: t.number, copies: n, paper: paper.label };
+    const base = { guid: t.guid, number: t.number, copies: n, paper: paper.label, mode: t.mode || "plain" };
     log.append({ event: "print_requested", ...base, reprint, dryRun: Boolean(cfg.dryRun) });
     if (cfg.dryRun) {
       log.append({ event: "dry_run", ...base, printer: cfg.printerName });
@@ -610,7 +644,7 @@ function createHttpHandler(app, cfg, sessionKey) {
       const body = await readJson(req);
       const guid = model.normGuid(body.guid);
       if (!model.isGuid(guid)) throw httpError(400, "معرّف فاتورة غير صالح");
-      return [200, await app.preview(guid, body.paper || "A4")];
+      return [200, await app.preview(guid, body.paper || "A4", body.mode || "plain")];
     },
     "POST /api/print": async (req) => {
       const body = await readJson(req);

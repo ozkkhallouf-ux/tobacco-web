@@ -104,6 +104,18 @@ try {
     $center.Dispose(); $left.Dispose(); $g.Dispose(); $bitmap.Dispose()
 }
 
+# Customer phone (2026-12-03, Omar): one line under the customer name only when the card has a phone;
+# no phone = the same receipt height as before (no empty line, no extra space).
+Import-Module $renderer -Force -DisableNameChecking
+$logoPath = Join-Path (Join-Path (Join-Path $repoRoot "ozk-print-bridge") "assets") "ozk-receipt-horse-logo.png"
+function Receipt-Height($Receipt) { $b = New-OzkReceiptBitmap -Receipt $Receipt -LogoPath $logoPath; try { return $b.Height } finally { $b.Dispose() } }
+$base = [IO.File]::ReadAllText($fixtureFiles[0].FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
+$hNone = Receipt-Height $base
+$withEmpty = $base.PSObject.Copy(); $withEmpty | Add-Member -NotePropertyName CustomerPhone -NotePropertyValue "  " -Force
+$withPhone = $base.PSObject.Copy(); $withPhone | Add-Member -NotePropertyName CustomerPhone -NotePropertyValue "0944123456" -Force
+Assert "customer phone: blank phone adds no space" ((Receipt-Height $withEmpty) -eq $hNone)
+Assert "customer phone: one 43 px line when present" ((Receipt-Height $withPhone) -eq ($hNone + 43))
+
 $work = if ($OutDir) { $OutDir } else { Join-Path ([IO.Path]::GetTempPath()) ("ozk-receipt-large-" + [guid]::NewGuid().ToString("N")) }
 try {
     & $previewScript -InputDir $fixtures -OutDir $work | Out-Host

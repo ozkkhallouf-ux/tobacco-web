@@ -40,6 +40,15 @@ const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const r6 = (x) => Math.round(x * 1e6) / 1e6;
 
 // ref: لقطة كاملة (items_raw, accounts_raw). snap: لقطة الفواتير (كاملة أو تزايدية).
+// هاتف الزبون من بطاقة حسابه في الإداري (طلب عمر 2026-12-03): الحقل File11n.Address (ShortString50)،
+// مثبت قراءةً على OZK2026 (الحساب 22105886: العمود الوحيد الذي تغيّر بإدخال الرقم؛ جداول FileTel* فارغة).
+// نص كما هو كي يبقى الصفر الأول؛ نص ليس رقم هاتف (عنوان مثلاً) ⇒ null فلا يُطبع شيء.
+function cardPhone(value) {
+  const text = String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+  if (!/^[0-9+()\/ -]+$/.test(text) || (text.match(/[0-9]/g) || []).length < 6) return null;
+  return text;
+}
+
 // يرجع { printable: [{ canonical, partyAccount }], refused: [{ docId, number, book, reason }] }
 function buildCanonicalInvoices(snap, ref, mapping) {
   const p = assertPrintMapping(mapping);
@@ -112,7 +121,7 @@ function buildCanonicalInvoices(snap, ref, mapping) {
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);
-      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), balanceBase: balance } });
+      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance } });
     } catch (err) {
       refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message });
     }
@@ -120,4 +129,4 @@ function buildCanonicalInvoices(snap, ref, mapping) {
   return { printable, refused };
 }
 
-module.exports = { REQUIRED, assertPrintMapping, buildCanonicalInvoices };
+module.exports = { cardPhone, REQUIRED, assertPrintMapping, buildCanonicalInvoices };

@@ -266,3 +266,21 @@ test("live probe guard: one item, level 1, two modes only, rollback-probe never 
   assert.match(src, /level \$lv not allowed \(1 wholesale, 2 half-wholesale = site retail; 3-5 never written\)/);
   assert.match(src, /-MaxBatch above 200 refused/);
 });
+
+test("customer phone: File11n.Address of the party card under the name (A4 + 80mm), leading zero kept; none ⇒ nothing", () => {
+  const { cardPhone } = require("../adapters/edari-odbc/print-source.js");
+  assert.equal(cardPhone(" 0944123456 "), "0944123456");
+  assert.equal(cardPhone("0944 123 456"), "0944 123 456");
+  for (const v of [null, undefined, "", "   ", "دوما ساحة الغنم", "12-3"]) assert.equal(cardPhone(v), null);
+  const withPhone = { ...REF, accounts_raw: [{ ...REF.accounts_raw[0], Address: "0944123456" }] };
+  const [p1] = buildCanonicalInvoices(SNAP, withPhone, PMAP).printable;
+  assert.equal(p1.partyAccount.phone, "0944123456");
+  const r1 = toReceiptModel(p1.canonical, { itemName, partyPhone: p1.partyAccount.phone });
+  assert.equal(r1.CustomerPhone, "0944123456");
+  const [p0] = buildCanonicalInvoices(SNAP, REF, PMAP).printable;
+  assert.equal(p0.partyAccount.phone, null);
+  const r0 = toReceiptModel(p0.canonical, { itemName, partyPhone: p0.partyAccount.phone });
+  assert.equal("CustomerPhone" in r0, false, "no phone ⇒ no field, the 80mm renderer draws no line");
+  const { CustomerPhone, ...rest } = r1;
+  assert.deepEqual(rest, r0, "the phone changes nothing else on the receipt");
+});

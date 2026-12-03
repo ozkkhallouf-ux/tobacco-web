@@ -48,3 +48,15 @@ test("print model: refuses instead of guessing (no item name, no number, non-sal
   assert.throws(() => toPrintModel({ ...canonical, kind: "purchase" }, { itemName }), /not printed/);
   assert.throws(() => toPrintModel({ ...canonical, schema: "x" }, { itemName }), /canonical invoice v1/);
 });
+
+test("print model: customer phone from the party card under the name, leading zero kept; none ⇒ same HTML", () => {
+  const withPhone = buildInvoiceHtml(toPrintModel(canonical, { itemName, partyPhone: " 0944123456 " }));
+  assert.match(withPhone, /<div class="ph" dir="ltr">0944123456<\/div>/);
+  assert.ok(withPhone.indexOf('class="ph"') > withPhone.indexOf("زبون تجريبي"));
+  for (const partyPhone of [null, "", "   "]) {
+    const model = toPrintModel(canonical, { itemName, partyPhone });
+    assert.equal(model.customerPhone, null);
+    assert.equal(buildInvoiceHtml(model), buildInvoiceHtml(toPrintModel(canonical, { itemName })));
+    assert.doesNotMatch(buildInvoiceHtml(model), /class="ph"/);
+  }
+});

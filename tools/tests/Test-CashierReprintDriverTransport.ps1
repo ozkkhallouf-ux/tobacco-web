@@ -71,7 +71,12 @@ try {
         '$jobId = Send-OzkReceiptViaDriver ([OzkRawThermalPrinter]::ToEscPosRaster($bitmap, 190)) $PrinterName',
         '} else {', '}', '',
         'Write-Host ("OzkReceiptTransport: driver (job {0})" -f $jobId)',
-        'return [pscustomobject]@{ Submitted = $true; PrinterName = $PrinterName; JobId = $jobId; Transport = "Windows driver (GDI)"; SubmittedAt = (Get-Date).ToString("o") }')
+        'return [pscustomobject]@{ Submitted = $true; PrinterName = $PrinterName; JobId = $jobId; Transport = "Windows driver (GDI)"; SubmittedAt = (Get-Date).ToString("o") }',
+        # هاتف الزبون تحت اسمه حين تحمله بطاقته فقط (2026-12-03).
+        '$customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }',
+        'if ($customerPhone -ne "") {',
+        'Draw-OzkText $graphics ("الهاتف:  {0}" -f $customerPhone) $bodyFont 20 $y 536 43 "Right" $true',
+        '$y += 43')
     $unexpected = @($added | Where-Object { -not $_.StartsWith("#") -and $allowedAdded -notcontains $_ })
     foreach ($u in $unexpected) { Write-Host "DIFF+ $u" }
     foreach ($u in $removed) { Write-Host "DIFF- $u" }
