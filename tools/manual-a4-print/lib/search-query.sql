@@ -15,6 +15,7 @@ SELECT TOP (50)
   ISNULL(bt.BillType, -1)                           AS bill_type,
   ISNULL(u.IsPosted, 0)                             AS is_posted,
   LTRIM(RTRIM(ISNULL(u.Cust_Name, N'')))            AS customer_name,
+  LOWER(CONVERT(nvarchar(36), u.CustGUID))          AS customer_guid,
   CAST(ISNULL(u.Total,     0) AS decimal(18,2))     AS total,
   CAST(ISNULL(u.TotalDisc, 0) AS decimal(18,2))     AS discount,
   CAST(ISNULL(u.FirstPay,  0) AS decimal(18,2))     AS first_pay,

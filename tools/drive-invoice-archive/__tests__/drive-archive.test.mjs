@@ -1184,10 +1184,9 @@ test("القالب المشترك: بلا الخيار الناتج حرفياً
   const watcher = fs.readFileSync(path.join(dir, "../ameen-autoprint/watcher.js"), "utf8");
   assert.match(watcher, /buildInvoiceHtml\(inv\);/, "watcher.js: الاستدعاء بلا خيار");
   assert.doesNotMatch(watcher, /linePrices/, "watcher.js: لا يطلب الأسعار");
-  // اليدوية: خيار «بدون أسعار» بلا معامل، والأسعار في خيار «بالليرة السورية» وحده (طلب عمر 2026-12-03)
-  // وبلا أسطر الحساب (المدفوع/المتبقي/الرصيد).
+  // اليدوية: «فاتورة طريق» بالليرة وحدها (طلب عمر 2026-12-03)، بالأسعار وبلا أسطر الحساب (المدفوع/المتبقي/الرصيد).
   const manual = fs.readFileSync(path.join(dir, "../manual-a4-print/server.js"), "utf8");
-  assert.match(manual, /return \{ inv, html: buildInvoiceHtml\(inv\) \};/, "server.js: «بدون أسعار» بلا خيار");
+  assert.equal((manual.match(/buildInvoiceHtml\(/g) || []).length, 2, "server.js: فحص الخط في health + فاتورة الليرة فقط");
   assert.deepEqual(manual.match(/linePrices[^)]*/g), ["linePrices: true, accountRows: false }"], "server.js: الأسعار في خيار الليرة وحده");
 });
 

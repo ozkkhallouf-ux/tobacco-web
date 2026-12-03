@@ -333,7 +333,8 @@ function New-OzkReceiptBitmap {
     $logo = $null
     $fonts = New-Object System.Collections.Generic.List[Drawing.Font]
     try {
-        # هاتف الزبون (2026-12-03) بعد «العميل:» فقط حين تحمله البطاقة: التسمية RTL والرقم LTR في استدعاء منفصل
+        # هاتف الزبون (2026-12-03) بعد «العميل:» فقط حين تحمله البطاقة: التسمية RTL، والرقم LTR في استدعاء منفصل
+        # ملاصقاً لها من اليسار (عرضه مقيس؛ "Right" مع LTR يعني اليسار في New-OzkTextFormat).
         # (رموز الاتجاه LRE/PDF تُرسم مربعات بخط Tahoma في GDI+).
         $graphics.Clear([Drawing.Color]::White)
         $graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
@@ -385,7 +386,8 @@ function New-OzkReceiptBitmap {
         $customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }
         if ($customerPhone -ne "") {
             Draw-OzkText $graphics "الهاتف:" $bodyFont 466 $y 90 43 "Right" $true
-            Draw-OzkText $graphics $customerPhone $bodyFont 20 $y 440 43 "Right" $false
+            $phoneWidth = [math]::Ceiling($graphics.MeasureString($customerPhone, $bodyFont).Width)
+            Draw-OzkText $graphics $customerPhone $bodyFont (458 - $phoneWidth) $y ($phoneWidth + 8) 43 "Left" $false
             $y += 43
         }
         Draw-OzkText $graphics ("البيان:  {0}" -f $Receipt.Description) $bodyFont 20 $y 536 43 "Right" $true

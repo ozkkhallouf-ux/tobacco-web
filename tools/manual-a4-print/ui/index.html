@@ -63,10 +63,6 @@
       <div id="invInfo"></div>
       <div class="opts">
         <div>
-          <label for="mode">نوع الطباعة</label>
-          <select id="mode"><option value="plain">بدون أسعار</option><option value="syp">بالليرة السورية</option></select>
-        </div>
-        <div>
           <label for="paper">حجم الورق</label>
           <select id="paper"></select>
         </div>
@@ -190,7 +186,7 @@
     if (!selected) return;
     resetPreview();
     const gen = previewGen;
-    const want = { guid: selected.guid, paper: $("paper").value, mode: $("mode").value };
+    const want = { guid: selected.guid, paper: $("paper").value, mode: "syp" };
     msg("previewMsg", "warn", "جارٍ توليد المعاينة…");
     try {
       const p = await api("/api/preview", want);
@@ -201,8 +197,8 @@
       const notes = [];
       notes.push(`المعاينة: ${p.pages} صفحة ${esc(p.paper)}`);
       if (!p.fontOk) notes.push("<b>تحذير: خط Cairo لم يُضمَّن — الطباعة ممنوعة</b>");
-      if (p.mode === "syp") notes.push("الأسعار بالليرة السورية — بلا رصيد ولا مدفوع");
-      else if (!p.invoice.customerBalanceFound) notes.push("رصيد الزبون غير متاح لهذه الفاتورة");
+      notes.push("فاتورة طريق بالليرة السورية — بلا رصيد ولا مدفوع");
+      if (!p.invoice.customerPhone) notes.push("لا رقم هاتف مسجّل لهذا الزبون");
       if (p.autoPrint && p.autoPrint.autoPrintedAt) notes.push(`<b>طُبعت تلقائياً على Canon في ${esc(fmtTime(p.autoPrint.autoPrintedAt))}</b>`);
       if (p.previousPrints && p.previousPrints.length) notes.push(`<b>طُبعت يدوياً على هذا الجهاز ${p.previousPrints.length} مرة، آخرها ${esc(fmtTime(p.previousPrints[p.previousPrints.length - 1].at))}</b>`);
       msg("previewMsg", p.fontOk ? "ok" : "err", notes.join("<br>"));
@@ -212,7 +208,6 @@
     }
   }
   $("paper").addEventListener("change", loadPreview);
-  $("mode").addEventListener("change", loadPreview);
 
   function askConfirm(text) {
     return new Promise((resolve) => {

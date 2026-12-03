@@ -238,6 +238,9 @@ const PRICED_LINES = {
     { item_name: "دخان تجريبي أحمر", input_unit: 2, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 50, price: 250 },
     { item_name: "دخان تجريبي أزرق", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10, price: 3.6 },
   ],
+  [G3]: [
+    { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10, price: 300.098 },
+  ],
   [G4]: [
     { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 2, price: 10 },
   ],
@@ -339,7 +342,7 @@ test("PDF حقيقي: خط Cairo مضمَّن، صفحة A4 واحدة، وA5 ب
   }
 });
 
-test("A4 اليدوية: فاتورة بتدوير تُطبع بسطر «تدوير» والصافي والمتبقي كما في قيد الأمين", async () => {
+test("A4 اليدوية (بالليرة): فاتورة بتدوير تُطبع بسطر «تدوير» والصافي بالليرة، بلا مدفوع ولا متبقٍّ", async () => {
   const { app, renderer } = makeApp({ browserPath: "" });
   let html = "";
   const realRender = renderer.render;
@@ -347,8 +350,9 @@ test("A4 اليدوية: فاتورة بتدوير تُطبع بسطر «تدو�
   for (const m of await app.search(43)) app.knownNumbers.set(m.guid, 43);
   await app.preview(G3, "A4");
   const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  assert.match(text, /تدوير \$ 0\.02 الصافي \$ 3,001 المدفوع \$ 1,000 المتبقي من هذه الفاتورة \$ 2,001/);
-  assert.match(text, /إجمالي الفاتورة \$ 3,000\.98/, "إجمالي البضاعة بلا تغيير");
+  assert.match(text, /تدوير 280 ل\.س الصافي 42,014,000 ل\.س/, "0.02 $ و3,001 $ × 14,000");
+  assert.match(text, /إجمالي الفاتورة 42,013,720 ل\.س/, "إجمالي البضاعة = مجموع الأسطر بالليرة");
+  assert.doesNotMatch(text, /المدفوع|المتبقي|\$/);
 });
 
 test("dryRun: لا إرسال للطابعة إطلاقاً ويُسجَّل الحدث", async () => {
@@ -560,25 +564,47 @@ test("بالليرة: سعر ليرة مفقود أو مكرر، أو أسطر �
   await assert.rejects(app.preview(G1, "A4", "usd"), /نوع طباعة غير معروف/);
 });
 
-test("الواجهة لا تستلم مبالغ: البحث والمعاينة العادية بلا إجمالي ولا عملة ولا سعر صرف", async () => {
+test("الواجهة لا تستلم مبالغ: البحث والمعاينة بلا إجمالي ولا عملة ولا سعر صرف ولا معرّف زبون", async () => {
   const { app } = makeApp({ browserPath: "" });
   const matches = await app.search(42);
   for (const m of matches) {
     app.knownNumbers.set(m.guid, 42);
-    for (const k of MONEY_KEYS) assert.equal(k in m, false, `البحث لا يحمل ${k}`);
+    for (const k of [...MONEY_KEYS, "customerGuid"]) assert.equal(k in m, false, `البحث لا يحمل ${k}`);
   }
   const p = await app.preview(G1, "A4");
-  assert.equal(p.mode, "plain");
-  for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
-  assert.equal(p.invoice.customerBalanceFound, true);
+  assert.equal(p.mode, "syp", "الأداة بالليرة وحدها");
+  for (const k of [...MONEY_KEYS, "customerGuid"]) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
 });
 
-test("الخيار القائم «بدون أسعار» لم يتغيّر: نفس HTML الفاتورة حرفياً", async () => {
-  const { app, renderer } = makeApp({ browserPath: "" });
-  const box = captureHtml(renderer);
+test("الأداة فاتورة طريق بالليرة وحدها: «بدون أسعار» (المبالغ بالدولار) لم يعد خياراً", async () => {
+  const { app, ameen } = makeApp({ browserPath: "" });
   for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
-  await app.preview(G1, "A4");
-  const { buildInvoiceHtml } = require(path.join(dir, "..", "ameen-autoprint", "invoice-html.js"));
-  const header = model.headerFromRow(SEARCH_ROWS[42][0], {});
-  assert.equal(box.html, buildInvoiceHtml(model.buildInvoice(header, LINES[G1], 1234.5)));
+  await assert.rejects(app.preview(G1, "A4", "plain"), /نوع طباعة غير معروف/);
+  assert.ok(!ameen.calls.some(([c]) => c === "lines"));
+});
+
+test("هاتف الزبون من دفتر الإداري تحت الاسم؛ دفتر مفقود أو تالف أو زبون بلا رقم ⇒ لا سطر", async () => {
+  const CUST = "55555555-5555-4555-8555-555555555555";
+  const saved = SEARCH_ROWS[42][0].customer_guid;
+  SEARCH_ROWS[42][0].customer_guid = CUST.toUpperCase();
+  try {
+    const book = path.join(tmp(), "customer-phones.json");
+    const run = async (content) => {
+      if (content === null) { try { fs.unlinkSync(book); } catch {} } else fs.writeFileSync(book, content);
+      const { app, renderer } = makeApp({ browserPath: "", phoneBookFile: book });
+      const box = captureHtml(renderer);
+      for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+      const p = await app.preview(G1, "A4");
+      return { p, html: box.html };
+    };
+    const good = await run(JSON.stringify({ schema: "ozk.customer-phone-book.v1", phones: { [CUST]: "0944123456" } }));
+    assert.match(good.html, /<div class="ph" dir="ltr">0944123456<\/div>/);
+    assert.equal(good.p.invoice.customerPhone, true);
+    assert.doesNotMatch(JSON.stringify(good.p), /0944123456/, "الرقم في PDF وحده لا في الرد");
+    for (const content of [null, "{bad json", JSON.stringify({ schema: "other", phones: { [CUST]: "0944123456" } }), JSON.stringify({ schema: "ozk.customer-phone-book.v1", phones: {} })]) {
+      const r = await run(content);
+      assert.doesNotMatch(r.html, /class="ph"/);
+      assert.equal(r.p.invoice.customerPhone, false);
+    }
+  } finally { SEARCH_ROWS[42][0].customer_guid = saved; }
 });

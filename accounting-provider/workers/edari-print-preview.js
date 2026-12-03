@@ -98,4 +98,4 @@ function main(argv) {
 if (require.main === module) {
   try { console.log(JSON.stringify(main(process.argv.slice(2)))); } catch (e) { console.error(e.message); process.exit(2); }
 }
-module.exports = { main, balanceFor };
+module.exports = { main, balanceFor, readSnapshot };

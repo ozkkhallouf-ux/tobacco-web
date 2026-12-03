@@ -51,6 +51,7 @@ function headerFromRow(row, config) {
     billType: Number(row.bill_type),
     isPosted: Number(row.is_posted) === 1,
     customer: String(row.customer_name || "").trim(),
+    customerGuid: normGuid(row.customer_guid),
     total: Number(row.total) / cv,
     discount: Number(row.discount) / cv,
     firstPay: Number(row.first_pay) / cv,

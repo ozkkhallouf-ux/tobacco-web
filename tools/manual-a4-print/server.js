@@ -29,8 +29,24 @@ const { createPrintLog } = require("./lib/print-log");
 const { createPrintGuard } = require("./lib/print-guard");
 const { sypRateFromRows, buildSypInvoice } = require("./lib/syp-view");
 
-// نوعا الطباعة في الأداة (طلب عمر 2026-12-03). plain = الخيار القائم بلا أي تغيير.
-const PRINT_MODES = Object.freeze({ plain: "بدون أسعار", syp: "بالليرة السورية" });
+// نوع الطباعة (طلب عمر 2026-12-03): الأداة «فاتورة طريق» بالليرة السورية وحدها، كي لا يرى الموظف الذي
+// يوصل الفاتورة أي سعر بالدولار. لا خيار آخر.
+const PRINT_MODES = Object.freeze({ syp: "بالليرة السورية" });
+
+// دفتر هواتف الزبائن من بطاقات الإداري (عامل المزوّد edari-phone-book.js): ملف محلي
+// { schema, phones: { <cu000.GUID>: "09…" } }. غيابه أو تلفه ⇒ لا سطر هاتف، والطباعة تستمر.
+const PHONE_BOOK_SCHEMA = "ozk.customer-phone-book.v1";
+function customerPhoneFrom(file, customerGuid) {
+  if (!file || !customerGuid) return null;
+  try {
+    const book = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    if (!book || book.schema !== PHONE_BOOK_SCHEMA || typeof book.phones !== "object" || !book.phones) return null;
+    const phone = book.phones[customerGuid];
+    return typeof phone === "string" && phone.trim() ? phone.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 const APP_DIR = __dirname;
 const AUTOPRINT_DIR = path.join(APP_DIR, "..", "ameen-autoprint");
@@ -54,6 +70,7 @@ const DEFAULTS = {
   sumatraPath: path.join(APP_DIR, "bin", "SumatraPDF.exe"),
   browserPath: "",
   dataDir: path.join(process.env.LOCALAPPDATA || os.homedir(), "OZK", "ManualA4Print"),
+  phoneBookFile: path.join(process.env.ProgramData || os.homedir(), "OZK", "ManualA4Print", "customer-phones.json"),
   dryRun: true,
   maxCopies: 5,
   papers: ["A4"],
@@ -427,31 +444,27 @@ function createApp(deps) {
     return matches;
   }
 
-  // mode: "plain" = الخيار الحالي كما هو حرفياً؛ "syp" = بالليرة السورية (lib/syp-view.js).
-  async function invoiceFor(header, guid, mode) {
-    if (mode === "syp") {
-      const [lines, rateRows] = await Promise.all([ameen.pricedLines(guid), ameen.sypRate()]);
-      try {
-        const inv = buildSypInvoice(header, lines, sypRateFromRows(rateRows));
-        return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false }) };
-      } catch (err) {
-        if (err && err.code === "SYP_REFUSED") throw httpError(409, err.message);
-        throw err;
-      }
+  // بالليرة السورية وحدها (lib/syp-view.js)، مع هاتف الزبون من دفتر الإداري إن وُجد.
+  async function invoiceFor(header, guid) {
+    const [lines, rateRows] = await Promise.all([ameen.pricedLines(guid), ameen.sypRate()]);
+    try {
+      const customerPhone = customerPhoneFrom(cfg.phoneBookFile, header.customerGuid);
+      const inv = buildSypInvoice(header, lines, sypRateFromRows(rateRows), { customerPhone });
+      return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false }) };
+    } catch (err) {
+      if (err && err.code === "SYP_REFUSED") throw httpError(409, err.message);
+      throw err;
     }
-    const [lines, balance] = await Promise.all([ameen.lines(guid), ameen.balance(guid)]);
-    const inv = model.buildInvoice(header, lines, balance);
-    return { inv, html: buildInvoiceHtml(inv) };
   }
 
-  async function preview(guid, paperName, modeName = "plain") {
+  async function preview(guid, paperName, modeName = "syp") {
     const paper = paperFor(paperName, cfg);
     const mode = PRINT_MODES[modeName];
     if (!mode) throw httpError(400, "نوع طباعة غير معروف");
     const header = await headerByGuid(guid);
     if (!header) throw httpError(404, "الفاتورة غير موجودة");
     if (!header.printable) throw httpError(409, header.blockReason);
-    const { inv, html } = await invoiceFor(header, guid, modeName);
+    const { inv, html } = await invoiceFor(header, guid);
     const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
     const token = guard.issue(guid, { paper: paper.label, number: header.number, mode: modeName });
     const pdfPath = path.join(previewDir, `${token}.pdf`);
@@ -467,7 +480,7 @@ function createApp(deps) {
       fontOk,
       paper: paper.label,
       mode: modeName,
-      invoice: { ...publicHeader(header), items: inv.items.length, customerBalanceFound: modeName === "plain" ? inv.customerBalanceFound : null },
+      invoice: { ...publicHeader(header), items: inv.items.length, customerPhone: Boolean(inv.customerPhone) },
       previousPrints: log.successfulPrints(guid).slice(-5),
       autoPrint: autoPrintInfo(cfg, guid),
     };
@@ -644,7 +657,7 @@ function createHttpHandler(app, cfg, sessionKey) {
       const body = await readJson(req);
       const guid = model.normGuid(body.guid);
       if (!model.isGuid(guid)) throw httpError(400, "معرّف فاتورة غير صالح");
-      return [200, await app.preview(guid, body.paper || "A4", body.mode || "plain")];
+      return [200, await app.preview(guid, body.paper || "A4", body.mode || "syp")];
     },
     "POST /api/print": async (req) => {
       const body = await readJson(req);

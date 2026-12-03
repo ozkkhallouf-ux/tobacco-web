@@ -48,7 +48,8 @@ $candDraw = $candDraw.Replace('Draw-OzkFittedValue $graphics $valueText $font 20
 $phoneBlock = ('        $customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }' + "`n" +
     '        if ($customerPhone -ne "") {' + "`n" +
     '            Draw-OzkText $graphics "الهاتف:" $bodyFont 466 $y 90 43 "Right" $true' + "`n" +
-    '            Draw-OzkText $graphics $customerPhone $bodyFont 20 $y 440 43 "Right" $false' + "`n" +
+    '            $phoneWidth = [math]::Ceiling($graphics.MeasureString($customerPhone, $bodyFont).Width)' + "`n" +
+    '            Draw-OzkText $graphics $customerPhone $bodyFont (458 - $phoneWidth) $y ($phoneWidth + 8) 43 "Left" $false' + "`n" +
     '            $y += 43' + "`n" + '        }' + "`n")
 Assert "المرشّح: سطر الهاتف موجود مرة واحدة ومشروط" (([regex]::Matches($candDraw, [regex]::Escape($phoneBlock))).Count -eq 1)
 $candDraw = $candDraw.Replace($phoneBlock, "")

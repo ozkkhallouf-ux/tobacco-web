@@ -76,7 +76,8 @@ try {
         '$customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }',
         'if ($customerPhone -ne "") {',
         'Draw-OzkText $graphics "الهاتف:" $bodyFont 466 $y 90 43 "Right" $true',
-        'Draw-OzkText $graphics $customerPhone $bodyFont 20 $y 440 43 "Right" $false',
+        '$phoneWidth = [math]::Ceiling($graphics.MeasureString($customerPhone, $bodyFont).Width)',
+        'Draw-OzkText $graphics $customerPhone $bodyFont (458 - $phoneWidth) $y ($phoneWidth + 8) 43 "Left" $false',
         '$y += 43')
     $unexpected = @($added | Where-Object { -not $_.StartsWith("#") -and $allowedAdded -notcontains $_ })
     foreach ($u in $unexpected) { Write-Host "DIFF+ $u" }
