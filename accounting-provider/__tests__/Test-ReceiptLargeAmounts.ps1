@@ -1,4 +1,4 @@
-# 80mm receipt: large USD/SYP amounts never wrap or get clipped (Edari previews use the live renderer).
+﻿# 80mm receipt: large USD/SYP amounts never wrap or get clipped (Edari previews use the live renderer).
 #
 # Renderer: ozk-print-bridge/live-renderer/OzkReceiptRenderer.psm1 (the design printed today + long-receipt fix).
 # Fixtures: accounting-provider/__tests__/fixtures/receipt-previews/*.json (synthetic, no production data):

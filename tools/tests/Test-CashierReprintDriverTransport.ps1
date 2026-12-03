@@ -80,7 +80,7 @@ try {
         'Draw-OzkText $graphics $customerPhone $bodyFont (458 - $phoneWidth) $y ($phoneWidth + 8) 43 "Left" $false',
         '$y += 43',
         # الكمية لكل وحدة في إيصال الإداري المختلط الوحدات (2026-12-03).
-        '$quantityByUnit = if ($Receipt.PSObject.Properties["QuantityByUnit"]) { @($Receipt.QuantityByUnit) } else { @() }',
+        '$quantityByUnit = @(if ($Receipt.PSObject.Properties["QuantityByUnit"]) { $Receipt.QuantityByUnit })',
         'if ($quantityByUnit.Count -gt 1) {',
         '$totals = @($totals[0..($totals.Count - 2)])',
         'foreach ($unitQuantity in $quantityByUnit) { $totals += @{ Label = ("الكمية ({0}):" -f ([string]$unitQuantity.Unit).Trim()); Value = $unitQuantity.Quantity; Net = $false; Quantity = $true } }')

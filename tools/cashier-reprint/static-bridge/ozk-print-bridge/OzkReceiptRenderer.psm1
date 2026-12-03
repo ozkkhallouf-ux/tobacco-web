@@ -843,7 +843,7 @@ function New-OzkReceiptBitmap {
         $totals += @{ Label = "الكمية:"; Value = $Receipt.TotalQuantity; Net = $false; Quantity = $true }
         # الكمية لكل وحدة (طلب عمر 2026-12-03): إيصال يخلط كرتونة وعلبة وشرحة لا يجمعها في رقم واحد. الحقل يحمله
         # إيصال الإداري وحده حين تختلف الوحدات؛ بلا الحقل أو بوحدة واحدة يبقى سطر «الكمية:» كما هو.
-        $quantityByUnit = if ($Receipt.PSObject.Properties["QuantityByUnit"]) { @($Receipt.QuantityByUnit) } else { @() }
+        $quantityByUnit = @(if ($Receipt.PSObject.Properties["QuantityByUnit"]) { $Receipt.QuantityByUnit })
         if ($quantityByUnit.Count -gt 1) {
             $totals = @($totals[0..($totals.Count - 2)])
             foreach ($unitQuantity in $quantityByUnit) { $totals += @{ Label = ("الكمية ({0}):" -f ([string]$unitQuantity.Unit).Trim()); Value = $unitQuantity.Quantity; Net = $false; Quantity = $true } }
