@@ -119,32 +119,8 @@ function quantityTotalHtml(items) {
   return quantityTotals(items).map((t) => `${money(t.qty)} ${esc(t.unit)}`.trim()).join(" + ");
 }
 
-// ملاءمة الورقة الواحدة (قرار عمر 2026-12-02): فاتورة تزيد على ورقة بقليل كانت تنقل الختم والتذييل وحدهما
-// إلى ورقة ثانية. نقيس ارتفاع المستند بقواعد الطباعة نفسها (عرض الصفحة وبلا حشوة الإطار الرأسية)، فإن زاد
-// على الورقة بما لا يتجاوز 10% صغّرناه بـzoom في الطباعة وحدها ليتسع ورقة واحدة. أكثر من ذلك يبقى بلا تصغير
-// وتتوزع الخاتمة على الصفحات (انظر قواعد break أدناه). الحد الأدنى 0.9 كفاتورة الموقع (#388).
-// يُضمَّن في الصفحة، ويستدعيه عامل الأرشفة بـpage.evaluate لأنه يعطّل سكربتات الصفحة. تشغيله مرتين لا يغيّر شيئاً.
-// فاصل tbody الذيل: ما بعده (آخر أسطر الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
+// فاصل tbody الذيل: ما بعده (آخر سطر من الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
 const TAIL_OPEN = `</tbody><tbody class="tail">`;
-const FIT_TO_PAGE_JS = `(function () {
-  try {
-    var wrap = document.querySelector(".wrap");
-    if (!wrap || !document.querySelector(".closing") || wrap.getAttribute("data-ozk-fit")) return;
-    var root = document.documentElement;
-    var probe = document.createElement("div");
-    probe.style.cssText = "position:absolute;left:0;top:0;width:1px;height:var(--ozk-page-h);visibility:hidden";
-    document.body.appendChild(probe);
-    var pageH = probe.getBoundingClientRect().height;
-    probe.remove();
-    root.classList.add("ozk-measure-print");
-    var h = wrap.getBoundingClientRect().height;
-    root.classList.remove("ozk-measure-print");
-    var z = 1;
-    if (pageH > 0 && h > pageH && pageH / h >= ${0.9}) z = Math.floor((pageH / h) * 1000) / 1000 - 0.005;
-    wrap.setAttribute("data-ozk-fit", String(z));
-    if (z < 1) root.style.setProperty("--ozk-fit", String(z));
-  } catch (e) { /* القياس اختياري: بلا قياس تُطبع الفاتورة كما كانت */ }
-})();`;
 
 function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
@@ -157,15 +133,17 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
 
   const rowHtml = items.length
     ? items.map((it, i) =>
-        `<tr><td>${i + 1}</td><td>${esc(it.name)}</td>`
+        `<tr${(i + 1) % 2 === 0 ? ` class="z"` : ""}><td>${i + 1}</td><td>${esc(it.name)}</td>`
         + `<td>${money(it.qty)} ${esc(it.unit)}</td>`
         + (priced ? `<td class="num">${amt(inv, it.unitPrice)}</td><td class="num">${amt(inv, it.lineTotal)}</td>` : "")
         + `</tr>`
       )
     : [`<tr><td colspan="3" style="color:var(--muted)">لا توجد أصناف</td></tr>`];
-  // آخر سطرين (أو ثلاثة، كي يبقى عدد ما قبلها زوجياً فلا يتغيّر تناوب الألوان) يرافقان الخاتمة في tbody.tail.
-  const tailCount = Math.min(rowHtml.length, rowHtml.length % 2 === 0 ? 2 : 3);
-  const rows = rowHtml.slice(0, rowHtml.length - tailCount).join("") + TAIL_OPEN + rowHtml.slice(rowHtml.length - tailCount).join("");
+  // آخر سطر وحده يرافق الخاتمة في tbody.tail (قرار عمر 2026-12-03): الورقة الأولى تمتلئ حتى آخر سطر يتسع.
+  // تناوب الألوان بصنف صريح (z) لا بـnth-child، لأن الفاصل بين tbody يعيد عدّ nth-child.
+  const rows = rowHtml.slice(0, -1).join("") + TAIL_OPEN + rowHtml[rowHtml.length - 1];
+  // سطر الإجمالي يأخذ لون التناوب حين يقع في موضع زوجي من الجدول، كما كان بـnth-child.
+  const totZ = (rowHtml.length + 1) % 2 === 0 ? " z" : "";
 
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -215,7 +193,7 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   th { background:var(--card); padding:8px; text-align:right;
        border:1px solid var(--line); font-size:12px; }
   td { padding:7px 8px; border:1px solid var(--line); }
-  tr:nth-child(even) td { background:var(--cream); }
+  tr.z td { background:var(--cream); }
   .totrow td { background:var(--card); font-weight:900; }
   .totrow .tot-amt { float:left; }
   .rows { margin:10px 0; }
@@ -245,18 +223,13 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   .row, .sale-desc, .stamp-wrap, .foot { break-inside:avoid; }
   .stamp-wrap { break-after:avoid; }
   /* الختم والتذييل لا ينتقلان أبداً إلى ورقة بلا أسطر من الجدول (قرار عمر 2026-12-02، الفاتورتان 1415 و2926):
-     آخر سطرين أو ثلاثة من الجدول (العدد يحفظ تناوب ألوان الأسطر) وسطر الإجمالي والخاتمة كلها في tbody واحد
-     لا يُشطر، فينتقل معاً إن لم يتسع في آخر الورقة. قواعد break-after:avoid عبر حدود الجدول لا يطبّقها Chromium. */
+     آخر سطر من الجدول وسطر الإجمالي والخاتمة كلها في tbody واحد لا يُشطر، فينتقل معاً إن لم يتسع في آخر الورقة،
+     وتمتلئ الورقة قبلها حتى آخر سطر يتسع، بلا أي تصغير للخط (قرار عمر 2026-12-03).
+     قواعد break-after:avoid عبر حدود الجدول لا يطبّقها Chromium. */
   tbody.tail { break-inside:avoid; }
   .closing-row .closing-cell { padding:0; border:none; background:transparent; }
   /* الخلية بلا حدود تفقد نصف بكسل من كل جانب في نموذج الحدود المدمجة: الخاتمة تبقى بعرض الجدول وموضعها السابق. */
   .closing-cell .closing { margin:0 -0.5px; }
-  /* أبعاد مساحة الطباعة لملاءمة الورقة الواحدة (A4 بهامش 12mm). ورق A5 يعيد تعريفها. */
-  :root { --ozk-page-h:273mm; --ozk-page-w:186mm; }
-  .ozk-measure-print .wrap { width:min(720px, var(--ozk-page-w)); max-width:none; margin:0;
-                             padding-top:0; padding-bottom:0; }
-  .ozk-measure-print .doc { border:none; padding-top:0; padding-bottom:0; }
-  @media print { .wrap { zoom:var(--ozk-fit, 1); } }
   @page { size:A4 portrait; margin:12mm; }
   /* إطار المستند مخفي في الطباعة، فحشوته الرأسية فراغ أبيض يدفع آخر المحتوى إلى
      صفحة ثانية (فاتورة 11 سطراً). الحشوة الأفقية تبقى كي لا يتغيّر عرض الجدول. */
@@ -298,7 +271,7 @@ ${priced ? PRICE_CSS : ""}</head>
       <thead><tr><th>#</th><th>الصنف</th><th>الكمية</th>${priced ? `<th class="num">سعر الوحدة</th><th class="num">الإجمالي</th>` : ""}</tr></thead>
       <tbody>
       ${rows}
-      <tr class="totrow">${priced
+      <tr class="totrow${totZ}">${priced
         ? `
         <td colspan="2">إجمالي الفاتورة</td>
         <td>${qtyTotal}</td>
@@ -344,9 +317,8 @@ ${priced ? PRICE_CSS : ""}</head>
   </div>
 </div>
 ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
-<script>${FIT_TO_PAGE_JS}</script>
 </body>
 </html>`;
 }
 
-module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals, FIT_TO_PAGE_JS, TAIL_OPEN };
+module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals, TAIL_OPEN };

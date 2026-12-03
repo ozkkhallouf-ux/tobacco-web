@@ -268,10 +268,15 @@ const noBrand = (html) => {
   assert.equal((html.match(BRAND_WM_TAG) || []).length, 1, "وسم العلامة المائية ليس مرة واحدة بالضبط");
   return html.replace(BRAND_CSS_TEXT, "").replace(BRAND_LOGO_TAG, "").replace(BRAND_WM_TAG, "");
 };
-// ملاءمة الورقة الواحدة وعدم انتقال الختم والتذييل وحدهما (قرار عمر 2026-12-02، فاتورة 2926): قواعد CSS طباعة
-// وقياس فقط، وسكربت القياس في آخر الصفحة. تُحذف هنا حرفياً، فأي فرق آخر في الناتج يُسقط البصمة.
-const FIT_CSS = new RegExp("  /\\* الختم والتذييل لا ينتقلان[\\s\\S]*?@media print \\{ \\.wrap \\{ zoom:var\\(--ozk-fit, 1\\); \\} \\}\n");
-const FIT_SCRIPT = /<script>\(function \(\) \{[\s\S]*?\}\)\(\);<\/script>\n/;
+// عدم انتقال الختم والتذييل وحدهما (قرار عمر 2026-12-02، فاتورة 2926؛ بلا تصغير 2026-12-03): قواعد CSS طباعة فقط
+// تُحذف هنا حرفياً، فأي فرق آخر في الناتج يُسقط البصمة.
+const FIT_CSS = new RegExp("  /\\* الختم والتذييل لا ينتقلان[\\s\\S]*?\\.closing-cell \\.closing \\{ margin:0 -0\\.5px; \\}\n");
+// تناوب الألوان بصنف صريح (z) بدل nth-child: يُعاد حرفياً إلى القاعدة القديمة.
+const ZEBRA_CSS = "  tr.z td { background:var(--cream); }";
+const noZebra = (html) => {
+  assert.equal(html.split(ZEBRA_CSS).length - 1, 1, "قاعدة التناوب ليست مرة واحدة بالضبط");
+  return html.replace(ZEBRA_CSS, "  tr:nth-child(even) td { background:var(--cream); }").replaceAll('<tr class="z">', "<tr>").replace('<tr class="totrow z">', '<tr class="totrow">');
+};
 // ذيل الجدول (2026-12-02، الفاتورتان 1415 و99015): آخر أسطر الجدول والخاتمة في tbody.tail داخل الجدول. يُعاد هنا
 // حرفياً إلى البنية القديمة (فاصل tbody يُحذف، والخاتمة تخرج من خليتها إلى ما بعد الجدول)، مرة واحدة بالضبط.
 const TAIL_SPLIT = `</tbody><tbody class="tail">`;
@@ -281,7 +286,7 @@ const noTail = (html) => {
   assert.ok(CLOSING_CELL.test(html), "الخاتمة ليست في خلية ذيل الجدول");
   return html.replace(TAIL_SPLIT, "").replace(CLOSING_CELL, "\n      </tbody>\n    </table>\n$1");
 };
-const legacyTotalRow = (html) => noBrand(noTail(html.replace(FIT_CSS, "").replace(FIT_SCRIPT, "")))
+const legacyTotalRow = (html) => noBrand(noTail(noZebra(html.replace(FIT_CSS, ""))))
   .replace(PAGINATION_CSS, () => PAGINATION_CSS_27311e2)
   .replace("\n  .totrow .tot-amt { float:left; }", "")
   .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");
@@ -313,7 +318,7 @@ await test("تدوير ٢: تدوير وحده (3000.98 + 0.02) ⇒ سطر «ت�
 
 // ===== إجمالي الكميات في سطر «إجمالي الفاتورة» (2026-11-28) =====
 const totRow = (html) => {
-  const m = html.match(/<tr class="totrow">([\s\S]*?)<\/tr>/);
+  const m = html.match(/<tr class="totrow(?: z)?">([\s\S]*?)<\/tr>/);
   return m ? [...m[1].matchAll(/<td([^>]*)>([\s\S]*?)<\/td>/g)].map((c) => [c[1].trim(), c[2]]) : null;
 };
 

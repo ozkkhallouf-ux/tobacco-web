@@ -109,20 +109,25 @@ try {
   }
 
   // ١أ) شكل فاتورة 1400 (2026-11-30) وفاتورة 2926 (13 سطراً بالأسعار، 2026-12-02): الخاتمة لا تتسع للورقة الأولى
-  // إلا بقليل، فكان الختم والتذييل ينتقلان وحدهما إلى ورقة ثانية. قرار عمر (2026-12-02): ملاءمة ورقة واحدة
-  // بتصغير لا يتجاوز 10% في الطباعة وحدها.
+  // إلا بقليل، فكان الختم والتذييل ينتقلان وحدهما إلى ورقة ثانية. قرار عمر (2026-12-03): بلا أي تصغير للخط؛
+  // الورقة الأولى تمتلئ بالأسطر، وآخر سطر وحده ينتقل مع الإجمالي والخاتمة.
   for (const [n, opts] of [[11, { discount: true }], [11, { discount: true, prices: true }], [13, { prices: true }], [13, {}]]) {
-    const one = await layout(n, opts);
-    assert.equal(one.length, 1, `${n} سطراً ${JSON.stringify(opts)}: ورقة واحدة بالملاءمة`);
-    assert.deepEqual(one[0], { row: true, sums: true, seal: true, foot: true }, "الجدول والملخص والختم والتذييل في الورقة نفسها");
+    const pages = await layout(n, opts);
+    assert.ok(pages.length <= 2, `${n} سطراً ${JSON.stringify(opts)}: ورقتان على الأكثر`);
+    assert.deepEqual(pages[pages.length - 1], { row: true, sums: true, seal: true, foot: true }, "الورقة الأخيرة: أسطر + ملخص + ختم + تذييل");
   }
-  // الملاءمة لا تمسّ فاتورة تتسع أصلاً (لا تصغير)، ولا تصغّر أكثر من 10%.
-  for (const [n, opts, expectFit] of [[1, {}, true], [8, {}, true], [11, {}, true], [13, { prices: true }, false], [60, {}, true]]) {
-    await page.setContent(htmlFor(n, opts), { waitUntil: "load" });
-    await page.evaluate(() => document.fonts.ready);
-    const z = Number(await page.evaluate(() => document.querySelector(".wrap").getAttribute("data-ozk-fit")));
-    if (expectFit) assert.equal(z, 1, `${n} سطراً: بلا تصغير (z=${z})`);
-    else assert.ok(z < 1 && z >= 0.895, `${n} سطراً بالأسعار: تصغير بين 0.9 و1 (z=${z})`);
+  // ذيل الجدول سطر واحد بالضبط (لا 2–3): الورقة الأولى لا تُفرَّغ من أسطر تتسع لها، ولا سكربت ملاءمة ولا zoom.
+  for (const n of [1, 2, 3, 13, 20]) {
+    await page.setContent(htmlFor(n, {}), { waitUntil: "load" });
+    const t = await page.evaluate(() => ({
+      tail: document.querySelectorAll("tbody.tail tr:not(.totrow):not(.closing-row)").length,
+      scripts: document.querySelectorAll("script").length,
+      zebra: [...document.querySelectorAll("tbody tr:not(.closing-row)")].map((tr) => getComputedStyle(tr.cells[0]).backgroundColor),
+    }));
+    assert.equal(t.tail, 1, `${n} سطراً: سطر واحد يرافق الخاتمة`);
+    assert.equal(t.scripts, 0, `${n} سطراً: لا سكربت ملاءمة في القالب`);
+    const cream = t.zebra[1] || null;
+    t.zebra.forEach((bg, i) => { if (i < n) assert.equal(bg === cream, i % 2 === 1, `${n} سطراً: تناوب لون السطر ${i + 1} كما كان`); });
   }
   // الفاتورة 1415 (4 أوراق) و99015 (2026-12-02): كانت الورقة الأخيرة سطر الرصيد وصفة البيع والختم والتذييل بلا أي سطر
   // من الجدول. قرار عمر: الختم والتذييل لا ينتقلان أبداً إلى ورقة بلا أسطر من الجدول؛ آخر سطرين من الجدول وسطر
@@ -153,9 +158,9 @@ try {
     const px = (sel, prop) => { const el = document.querySelector(sel); return el ? getComputedStyle(el)[prop] : null; };
     return { td: px("td", "fontSize"), th: px("th", "fontSize"), row: px(".row", "fontSize"), foot: px(".foot", "fontSize"),
       big: px(".amount-box .big", "fontSize"), wrapX: px(".wrap", "paddingLeft"), docX: px(".doc", "paddingLeft"),
-      repeatHead: px("thead", "display") };
+      repeatHead: px("thead", "display"), zoom: px(".wrap", "zoom") };
   });
-  assert.deepEqual(css, { td: "13px", th: "12px", row: "14px", foot: "11px", big: "26px", wrapX: "14px", docX: "22px", repeatHead: "table-header-group" },
+  assert.deepEqual(css, { td: "13px", th: "12px", row: "14px", foot: "11px", big: "26px", wrapX: "14px", docX: "22px", repeatHead: "table-header-group", zoom: "1" },
     "أحجام الخط والحشوة الأفقية ثابتة، ورأس الجدول thead يتكرر في كل صفحة");
   // ٢ب) بالأسعار وأسماء طويلة: لا تجاوز لعرض الصفحة، والأرقام لا تلتف، ورأس الجدول يتكرر.
   for (const paperKey of ["A4", "A5"]) {
@@ -205,4 +210,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log(`check-invoice-a4-pagination: اجتاز ${cases + 4} حالة (فاتورة 1100 صفحة واحدة، والتدوير بلا ورقة زائدة حتى 10 أسطر، الخاتمة مع آخر أسطر الجدول، لا ختم ولا تذييل بلا أسطر، الخط والعرض ثابتان).`);
+console.log(`check-invoice-a4-pagination: اجتاز ${cases + 4} حالة (فاتورة 1100 صفحة واحدة، والتدوير بلا ورقة زائدة حتى 10 أسطر، الخاتمة مع آخر سطر من الجدول بلا تصغير، لا ختم ولا تذييل بلا أسطر، الخط والعرض ثابتان).`);
