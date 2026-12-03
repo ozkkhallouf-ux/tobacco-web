@@ -130,7 +130,9 @@ const idmap = require("../lib/identity-map.js");
 const RAW = {
   lines_watermark: [{ MaxCreated: "2026-12-02T01:36:02+02:00", MaxModified: "2026-12-02T02:25:07+02:00" }],
   items_raw: [{ Seq: 963001, Num: "963001", Name1: "قداحة", Unt1: "قطعة", Unt2: "علبة", UFactor2: 50, CurTot1: -20, CurAvrg: 0.15, Last: 0.15, SellPr1: 0.2, SellPr2: 0, SellPr3: 0, SellPr4: 0, SellPr5: 0 }],
-  accounts_raw: [{ Seq: 2210367, Num: "2210367", Name1: "x", SubCount: 0, Tot1: 100000, Tot2: 511750 }, { Seq: 22, Num: "22", Name1: "parent", SubCount: 3, Tot1: 1, Tot2: 0 }],
+  accounts_raw: [{ Seq: 2210367, Num: "2210367", Name1: "x", Master: 82, SubCount: 0, Tot1: 100000, Tot2: 511750 }, { Seq: 82, Num: "82", Name1: "زبائن", SubCount: 3, Tot1: 1, Tot2: 0 },
+    // حساب ورقي غير طرف (صندوق تحت 7): رصيده لا يدخل مقارنة الذمم.
+    { Seq: 7, Num: "7", Name1: "صناديق", SubCount: 1, Tot1: 0, Tot2: 0 }, { Seq: 132, Num: "132", Name1: "صندوق", Master: 7, SubCount: 0, Tot1: 9270.51, Tot2: 0 }],
   masters_raw: [{ Seq: 1, Type: 2, Num: 1, Name: "مركز" }],
   stock_by_store: [{ Mat: 963001, Mst: 1, Qty: -20 }],
   invoice_heads_raw: [{ Seq: 1, Num: 74, Kind: 4, Book: 1, Date: "2026-12-01T00:00:00.000", Two: 2210367, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 10, UnPosted: false, remarks: "" }],
@@ -149,7 +151,7 @@ const approved = (entity, a, e) => ({ entity, ameenId: a, edariId: e, status: "a
 const MAPRES = idmap.validateMap([approved("item", "g-963001", "963001"), approved("store", "s-main", "1"), approved("party", "g-cust", "2210367")]);
 const WMAP = { books: mappingFile.books, priceLevels: { wholesale: 1, retail: null } };
 const AMEEN = {
-  getItems: async () => [{ itemId: "g-963001", unit2Factor: 50, wholesale: null, retail: null }],
+  getItems: async () => [{ itemId: "g-963001", unit2Factor: 50, wholesale: 0.2, retail: null }],
   getStock: async () => [{ itemId: "g-963001", storeId: "s-main", qty: -20 }],
   getBalances: async () => [{ partyId: "g-cust", balance: -411750 }],
 };
@@ -184,6 +186,24 @@ test("shadow worker: reports differences and records only in shadow mode", async
   assert.equal(r.domains.receivables.status, "dry_run");
 });
 
+test("shadow worker compares wholesale on the unit-1 price (SellPrN), not the always-null unit2", async () => {
+  const fx = structuredClone(RAW);
+  fx.items_raw[0].SellPr1 = 0.25;
+  const r = await shadowSync.runEdariShadow({ snapshotDir: writeSnapshot(fx, "2026-12-02T03:55:00Z"), mapping: WMAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: {}, now: NOWMS });
+  const d = r.domains.items_prices_read;
+  assert.equal(d.total, 1, JSON.stringify(d.sample));
+  assert.deepEqual([d.sample[0].field, d.sample[0].primary, d.sample[0].shadow], ["wholesale", 0.2, 0.25]);
+});
+
+test("shadow receivables: only party accounts are compared; an unmapped party is still reported", async () => {
+  const fx = structuredClone(RAW);
+  fx.accounts_raw.push({ Seq: 2210999, Num: "2210999", Name1: "y", Master: 82, SubCount: 0, Tot1: 5, Tot2: 0 });
+  const r = await shadowSync.runEdariShadow({ snapshotDir: writeSnapshot(fx, "2026-12-02T03:55:00Z"), mapping: WMAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: {}, now: NOWMS });
+  const d = r.domains.receivables;
+  assert.equal(d.total, 1, JSON.stringify(d.sample));
+  assert.deepEqual([d.sample[0].kind, d.sample[0].shadowId], ["extra_in_shadow", "2210999"]);
+});
+
 test("shadow worker refuses stale or unfinished snapshots", async () => {
   const dir = writeSnapshot(RAW, "2026-12-02T01:00:00Z");
   await assert.rejects(shadowSync.runEdariShadow({ snapshotDir: dir, mapping: WMAP, ameen: AMEEN, mapResult: MAPRES, modes: modesLib.defaultModes(), edariAccess: {}, now: NOWMS }), /stale/);
@@ -201,7 +221,7 @@ const syncState = require("../workers/edari-sync-state.js");
 
 test("normalize: balances = Tot1 - Tot2 on leaf accounts; stock per store; invoices canonical", async () => {
   const b = norm.balances(RAW);
-  assert.deepEqual(b.map((x) => [x.code, x.balance]), [["2210367", -411750]]);
+  assert.deepEqual(b.map((x) => [x.code, x.balance]), [["2210367", -411750], ["132", 9270.51]]);
   assert.deepEqual(norm.stores(RAW), [{ storeSeq: "1", num: "1", name: "مركز" }]);
   const a = createEdariOdbcAdapter({ runQuery: norm.runQueryFromRaw(RAW), mapping: { books: mappingFile.books, priceLevels: {} } });
   const page = await a.getInvoicesChangedSince(null);

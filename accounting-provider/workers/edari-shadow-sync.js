@@ -8,7 +8,9 @@
 //
 // المدخلات المحقونة (لا مفاتيح هنا):
 //   snapshotDir  مجلد اللقطة (manifest.json + <query>.json)
-//   ameen        { getItems(), getStock(), getBalances() } بمعرّفات الأمين، من Supabase
+//   ameen        { getItems(), getStock(), getBalances() } بمعرّفات الأمين، من Supabase.
+//                getItems: wholesale/retail = سعر الوحدة الأولى (القطعة) كما في لائحة الأسعار — نفس ما يُكتب
+//                في SellPrN (price-write-plan: unit1 = sale_price). getBalances: أرصدة الأطراف (زبائن/موردون) وحدها.
 //   mapResult    ناتج identity-map.validateMap
 //   modes        أوضاع المجالات (domain-modes)، وedariAccess لـvalidateModes
 //   rpc(name,args) Supabase REST بحساب العامل — يُنادى فقط في وضع shadow
@@ -40,13 +42,15 @@ function loadSnapshot(dir, { now = Date.now() } = {}) {
 
 const near = (a, b, tol) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tol;
 
+// أساس المقارنة سعر الوحدة الأولى: SellPrN في الإداري سعر القطعة، وunit2 تُرجعه القراءة null دائماً
+// (normalize.prices)، فالمقارنة بـunit2 كانت تقارن null بـnull وتُسقط الجملة والمفرق كلياً.
 async function edariItemRecords(adapter, levels) {
   const items = await adapter.getItems();
   const prices = await adapter.getPrices();
   const priceAt = (itemId, level) => {
     if (level === null) return null;
     const p = prices.find((x) => x.itemId === itemId && x.level === level);
-    return p ? p.unit2 : null;
+    return p ? p.unit1 : null;
   };
   const m = new Map();
   for (const it of items) {
@@ -92,8 +96,11 @@ async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, e
     },
     stock: async () => compareStock(await ameen.getStock(), await adapter.getStock(), mapResult),
     receivables: async () => {
+      // الأمين يرجع أرصدة الأطراف وحدها، والإداري يرجع كل الحسابات الورقية (صناديق، مصاريف...):
+      // نحصر جهة الإداري بالأطراف وإلا صار كل حساب غير طرف extra_in_shadow. الطرف غير المربوط يبقى مكشوفاً.
+      const partyIds = new Set((await adapter.getParties()).map((p) => p.partyId));
+      const shadow = new Map((await adapter.getBalances()).filter((r) => partyIds.has(r.accountId)).map((r) => [r.accountId, { balance: r.balance }]));
       const primary = new Map((await ameen.getBalances()).map((r) => [r.partyId, r]));
-      const shadow = new Map((await adapter.getBalances()).map((r) => [r.accountId, { balance: r.balance }]));
       return compareKeyed({ entity: "party", primary, shadow, mapResult, primaryIsAmeen: true, fields: [{ name: "balance", tol: MONEY_TOLERANCE }] });
     },
   };
