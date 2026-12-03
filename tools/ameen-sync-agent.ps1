@@ -393,6 +393,8 @@ function Build-CustomerBalanceReport($Rows) {
       status = $status
       customerGuid = [string]$row.customer_guid
       customerAccountGuid = [string]$row.customer_account_guid
+      # رقم الحساب (ac000.Code): مفتاح ربط هوية الزبون بحساب الإداري. فراغ إن لم يحمله الاستعلام.
+      accountCode = if ($row.PSObject.Properties['account_code']) { ([string]$row.account_code).Trim() } else { '' }
       isSupplier = ((To-Number $row.is_supplier) -eq 1)
       # تصنيف الحساب من شجرة دليل الحسابات (account-class في ameen-customer-balances-query.sql).
       # فراغ حين لا يحمله الاستعلام؛ والعلامة accountClasses أدناه لا تُرفع إلا إن حمله كل صف.

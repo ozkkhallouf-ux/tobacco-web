@@ -1,0 +1,137 @@
+"use strict";
+// منتِج تقارير الموقع من الإداري — تجهيز فقط، ملفات للمراجعة، بلا أي إرسال (2026-12-02).
+//
+// يبني من لقطة إداري واحدة كل الحمولات التي تبنيها سكربتات الأمين اليوم، بالشكل نفسه، كي يقرأها الموقع
+// والبوت والتقارير وتنبيهات تيليغرام (التي تتبع جداول Supabase) بلا أي تعديل عندها:
+//   stock-rows.json        صفوف tools/ameen-stock-query.sql        ← Build-InventoryReport (ameen_sql_agent)
+//   balance-rows.json      صفوف tools/ameen-customer-balances-query.sql ← Build-CustomerBalanceReport
+//   customer-invoices.json حمولة push-customer-invoices.ps1 v2 (ameen_customer_invoices)
+//   daily-movement.json    حمولة push-daily-movement.ps1 (daily_movement_reports)
+//   daily-profit.json      شكل ameen_daily_profit
+//   summary.json           لكل حمولة: ok أو سبب الرفض، ودور العامل لو شُغّل الآن (produce/idle)
+//
+// لا تقرير ناقص: كل باني يرفض الحمولة كلها (ok=false) عند أي مادة أو زبون بلا ربط معتمد في identity map،
+// أو صناديق لم يقرّر المالك ربطها. لا إرسال إلى Supabase في هذا الملف إطلاقاً: الإرسال يأتي بعد اعتماد الهويات
+// وتبديل المجال في accounting_provider_modes، كلٌّ بموافقة المالك.
+//
+//   node accounting-provider/workers/edari-report-producer.js --snapshot <مجلد لقطة full> \
+//     --ameen-stock <تقرير ameen_sql_agent JSON> --ameen-balances <تقرير ameen_customer_balances JSON> \
+//     --identity <صفوف identity map المعتمدة JSON> --date YYYY-MM-DD --out <مجلد> [--invoices-from YYYY-MM-DD]
+
+const fs = require("fs");
+const path = require("path");
+const { loadSnapshot } = require("./edari-shadow-sync");
+const { readItems } = require("./edari-identity-proposal");
+const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
+const { buildEdariCustomerInvoices } = require("../adapters/edari-odbc/customer-invoices");
+const { buildEdariDailyMovement } = require("../adapters/edari-odbc/daily-movement");
+const { buildEdariStockRows } = require("../lib/edari-stock-rows");
+const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
+const { validateMap } = require("../lib/identity-map");
+
+const MAPPING = require("../config/edari-odbc.mapping.json");
+const s = (v) => String(v == null ? "" : v).trim();
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function args(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    if (!/^--[a-z-]+$/.test(k)) throw new Error(`bad argument ${k}`);
+    out[k.slice(2)] = argv[++i];
+  }
+  for (const need of ["snapshot", "ameen-stock", "ameen-balances", "identity", "date", "out"]) if (!out[need]) throw new Error(`--${need} required`);
+  if (!DAY.test(out.date)) throw new Error("--date must be YYYY-MM-DD");
+  return out;
+}
+
+// آخر فاتورة بيع وشراء لكل طرف، من الرؤوس المرحّلة المؤرّخة وحدها (رأس بلا تاريخ لا يقع في أي يوم).
+function lastInvoicesByParty(heads, books) {
+  const out = {};
+  for (const h of heads) {
+    const b = books[s(h.book_code)];
+    const d = s(h.date).slice(0, 10);
+    if (!b || !h.posted || !DAY.test(d) || d.startsWith("1899-12-30") || !s(h.party_id)) continue;
+    const field = b.kind === "sale" ? "lastSale" : b.kind === "purchase" ? "lastPurchase" : null;
+    if (!field) continue;
+    const p = (out[s(h.party_id)] ||= { lastSale: null, lastPurchase: null });
+    if (!p[field] || d > p[field]) p[field] = d;
+  }
+  return out;
+}
+
+async function attempt(fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    return { ok: false, problems: [{ kind: err.code || "ERROR", message: err.message }] };
+  }
+}
+
+async function produceReports({ snapshotDir, ameenStock, ameenBalances, identityRows, date, invoicesFrom = null, mapping = MAPPING, now } = {}) {
+  const { manifest, raw, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
+  const adapter = createEdariOdbcAdapter({ runQuery, mapping });
+  const mapResult = validateMap(identityRows || []);
+
+  const stock = await attempt(async () => buildEdariStockRows({
+    edariStock: await adapter.getStock(), ameenItems: ameenStock, mapResult, excludedStores: mapping.stockExcludedStores,
+  }));
+  // لقطة بلا فواتير (profile balances) ⇒ lastInvoices = null، فتغيب أعمدة آخر نشاط ويعرض الموقع «بانتظار المزامنة».
+  const balances = await attempt(async () => {
+    const mov = await adapter.getCashMovement(date);
+    return buildEdariBalanceRows({
+      parties: await adapter.getParties(), balances: await adapter.getBalances(), ledger: await adapter.getLedger(),
+      cashAccountIds: mov.cashboxes.map((b) => b.accountId),
+      lastInvoices: await runQuery("invoices_changed").then((h) => lastInvoicesByParty(h, mapping.books || {}), () => null),
+      ameenParties: ameenBalances, mapResult, now: now || Date.now(),
+    });
+  });
+  const itemNames = new Map(ameenStock.map((r) => [s(r.itemGuid).toLowerCase(), s(r.name)]));
+  const invoices = await attempt(async () => buildEdariCustomerInvoices({
+    snap: raw, ref: raw, mapping, mapResult, fromDate: invoicesFrom || date, itemNames, now: new Date(now || Date.now()),
+  }));
+  const movement = await attempt(async () => ({ ok: true, problems: [], payload: await buildEdariDailyMovement({ adapter, mapping, date }) }));
+  const profit = await attempt(async () => ({ ok: true, problems: [], payload: await adapter.getDailyProfit(date) }));
+
+  const brief = (r, n) => ({ ok: !!r.ok, count: r.ok ? n : 0, problems: (r.problems || []).length, firstProblems: (r.problems || []).slice(0, 10) });
+  const summary = {
+    schema: "ozk.edari-report-producer.v1",
+    date,
+    snapshot: { startedAt: manifest.startedAt, finishedAt: manifest.finishedAt, profile: manifest.profile },
+    identity: { ok: mapResult.ok, errors: mapResult.ok ? [] : (mapResult.errors || []).slice(0, 10) },
+    stock: brief(stock, (stock.rows || []).length),
+    balances: brief(balances, (balances.rows || []).length),
+    customerInvoices: brief(invoices, (invoices.items || []).length),
+    dailyMovement: brief(movement, 1),
+    dailyProfit: brief(profit, 1),
+    sent: false,
+    note: "files only: nothing was sent to Supabase; sending needs approved identities and the owner's domain switch",
+  };
+  return { summary, stock, balances, invoices, movement, profit };
+}
+
+async function main(argv) {
+  const a = args(argv);
+  const identity = JSON.parse(fs.readFileSync(a.identity, "utf8").replace(/^﻿/, ""));
+  const res = await produceReports({
+    snapshotDir: a.snapshot,
+    ameenStock: readItems(a["ameen-stock"]),
+    ameenBalances: readItems(a["ameen-balances"]),
+    identityRows: Array.isArray(identity) ? identity : identity.rows || [],
+    date: a.date,
+    invoicesFrom: a["invoices-from"] || null,
+  });
+  fs.mkdirSync(a.out, { recursive: true });
+  const w = (name, body) => fs.writeFileSync(path.join(a.out, name), JSON.stringify(body, null, 2), "utf8");
+  w("stock-rows.json", res.stock);
+  w("balance-rows.json", res.balances);
+  w("customer-invoices.json", res.invoices);
+  w("daily-movement.json", res.movement);
+  w("daily-profit.json", res.profit);
+  w("summary.json", res.summary);
+  process.stdout.write(JSON.stringify(res.summary) + "\n");
+}
+
+module.exports = { produceReports, lastInvoicesByParty };
+
+if (require.main === module) main(process.argv.slice(2)).catch((err) => { process.stderr.write(`edari-report-producer: ${err.message}\n`); process.exit(1); });

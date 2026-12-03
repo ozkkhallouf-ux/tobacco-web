@@ -1,6 +1,6 @@
 // claude-assistant — بروكسي آمن لـ Claude API
 // المفتاح ANTHROPIC_API_KEY يُخزَّن سرّاً في Supabase ولا يصل للموقع أبداً.
-// الحماية: لازم المستخدم مسجّل دخول حقيقي (ليس مجرد المفتاح العام) لمنع استنزاف الرصيد.
+// الحماية: جلسة حقيقية (ليس مجرد المفتاح العام) + دور المالك في app_metadata، لمنع استنزاف الرصيد.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
@@ -19,6 +19,10 @@ function json(body, status = 200) {
       "Content-Type": "application/json"
     }
   });
+}
+export function isOwner(user) {
+  const role = String(user?.app_metadata?.role ?? "").toLowerCase();
+  return role === "owner";
 }
 Deno.serve(async (req)=>{
   // طلب CORS التمهيدي
@@ -46,6 +50,15 @@ Deno.serve(async (req)=>{
     return json({
       error: "غير مصرّح: لازم تسجيل دخول."
     }, 401);
+  }
+  // —— التخويل: المالك وحده ——
+  // تسجيل الدخول وحده لا يكفي: كل حساب مسجّل (موظف، عدّاد جرد، عامل المحاسبة) كان يستطيع
+  // استنزاف رصيد Claude. الدور من app_metadata حصراً، فالمستخدم لا يعدّله بنفسه (user_metadata
+  // لا يُقرأ). نفس شرط public.is_owner() حرفياً: lower(role) = 'owner'.
+  if (!isOwner(user)) {
+    return json({
+      error: "ممنوع: هذه الخدمة للمالك فقط."
+    }, 403);
   }
   const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
   if (!apiKey) {

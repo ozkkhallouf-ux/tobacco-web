@@ -268,7 +268,27 @@ const noBrand = (html) => {
   assert.equal((html.match(BRAND_WM_TAG) || []).length, 1, "وسم العلامة المائية ليس مرة واحدة بالضبط");
   return html.replace(BRAND_CSS_TEXT, "").replace(BRAND_LOGO_TAG, "").replace(BRAND_WM_TAG, "");
 };
-const legacyTotalRow = (html) => noBrand(html)
+// عدم انتقال الختم والتذييل وحدهما (قرار عمر 2026-12-02، فاتورة 2926؛ بلا تصغير 2026-12-03): قواعد CSS طباعة فقط
+// تُحذف هنا حرفياً، فأي فرق آخر في الناتج يُسقط البصمة.
+const FIT_CSS = new RegExp("  /\\* الختم والتذييل لا ينتقلان[\\s\\S]*?\\.closing \\.foot \\{ grid-column:1 / -1; grid-row:3; margin-top:10px; \\}\n");
+// سطر هاتف الزبون (2026-12-03): قاعدة CSS وحدها حين لا رقم؛ تُحذف حرفياً.
+const PHONE_CSS = "\n  .cust .ph { font-size:14px; font-weight:700; color:var(--muted); text-align:right; margin-top:2px; }";
+// تناوب الألوان بصنف صريح (z) بدل nth-child: يُعاد حرفياً إلى القاعدة القديمة.
+const ZEBRA_CSS = "  tr.z td { background:var(--cream); }";
+const noZebra = (html) => {
+  assert.equal(html.split(ZEBRA_CSS).length - 1, 1, "قاعدة التناوب ليست مرة واحدة بالضبط");
+  return html.replace(ZEBRA_CSS, "  tr:nth-child(even) td { background:var(--cream); }").replaceAll('<tr class="z">', "<tr>").replace('<tr class="totrow z">', '<tr class="totrow">');
+};
+// ذيل الجدول (2026-12-02، الفاتورتان 1415 و99015): آخر أسطر الجدول والخاتمة في tbody.tail داخل الجدول. يُعاد هنا
+// حرفياً إلى البنية القديمة (فاصل tbody يُحذف، والخاتمة تخرج من خليتها إلى ما بعد الجدول)، مرة واحدة بالضبط.
+const TAIL_SPLIT = `</tbody><tbody class="tail">`;
+const CLOSING_CELL = /\n {6}<tr class="closing-row"><td colspan="[35]" class="closing-cell">(\n {4}<div class="closing">[\s\S]*?\n {4}<\/div>\n {4}<\/div>)\n {6}<\/td><\/tr>\n {6}<\/tbody>\n {4}<\/table>/;
+const noTail = (html) => {
+  assert.equal(html.split(TAIL_SPLIT).length - 1, 1, "فاصل ذيل الجدول ليس مرة واحدة بالضبط");
+  assert.ok(CLOSING_CELL.test(html), "الخاتمة ليست في خلية ذيل الجدول");
+  return html.replace(TAIL_SPLIT, "").replace(CLOSING_CELL, "\n      </tbody>\n    </table>\n$1");
+};
+const legacyTotalRow = (html) => noBrand(noTail(noZebra(html.replace(FIT_CSS, "").replace(PHONE_CSS, ""))))
   .replace(PAGINATION_CSS, () => PAGINATION_CSS_27311e2)
   .replace("\n  .totrow .tot-amt { float:left; }", "")
   .replace(/(<tr class="totrow">\n {8}<td colspan="2">إجمالي الفاتورة)<span class="tot-amt">[^<]*<\/span>(<\/td>)/, "$1$2");
@@ -300,7 +320,7 @@ await test("تدوير ٢: تدوير وحده (3000.98 + 0.02) ⇒ سطر «ت�
 
 // ===== إجمالي الكميات في سطر «إجمالي الفاتورة» (2026-11-28) =====
 const totRow = (html) => {
-  const m = html.match(/<tr class="totrow">([\s\S]*?)<\/tr>/);
+  const m = html.match(/<tr class="totrow(?: z)?">([\s\S]*?)<\/tr>/);
   return m ? [...m[1].matchAll(/<td([^>]*)>([\s\S]*?)<\/td>/g)].map((c) => [c[1].trim(), c[2]]) : null;
 };
 
@@ -343,6 +363,17 @@ await test("إجمالي الكميات ٥: لا يمسّ أي مبلغ — ال
   const noQty = buildInvoiceHtml({ ...inv, items: inv.items.map((it) => ({ ...it, qty: "x" })) });
   assert.deepEqual(closingRows(withQty), closingRows(noQty));
   assert.deepEqual(invoiceSummary(inv), { extra: 0.02, net: 3000, remaining: 2950 });
+});
+
+await test("هاتف الزبون: تحت الاسم بنصّه كما هو (الصفر الأول باقٍ)، وبلا رقم صالح لا سطر ولا فراغ", () => {
+  const base = sumInv({ total: 177.86 });
+  const plain = buildInvoiceHtml(base);
+  const withPhone = buildInvoiceHtml({ ...base, customerPhone: " 0988  123 456 " });
+  assert.match(withPhone, /<div class="nm">[^<]*<\/div>\n {8}<div class="ph" dir="ltr">0988 123 456<\/div>/);
+  for (const v of [undefined, null, "", "   ", "غير معروف", "12-3", 988123456, {}]) {
+    assert.equal(buildInvoiceHtml({ ...base, customerPhone: v }), plain, `customerPhone=${JSON.stringify(v)}`);
+  }
+  assert.equal(withPhone.replace(/\n {8}<div class="ph" dir="ltr">0988 123 456<\/div>/, ""), plain, "الرقم لا يغيّر أي شيء آخر");
 });
 
 await test("تدوير ٣: تدوير مع مدفوع (9.99 + 0.01 − 5 ⇒ 5) وتدوير كبير بخانتين (111.51 + 20.49 − 50 ⇒ 82)", () => {
@@ -666,9 +697,11 @@ console.log("\n== wholesale-regression: poll() — فشل استعلام رصي�
 // saveState وهمية. لا SQL حقيقي ولا Puppeteer ولا طباعة فعلية.
 const pollSrc = extractFunctionSource(watcherSrc, "async function poll(pool, state)");
 const groupIntoInvoicesSrc = extractFunctionSource(watcherSrc, "function groupIntoInvoices(rows)");
+const ledgerDocForSrc = extractFunctionSource(watcherSrc, "function ledgerDocFor(inv)");
 
-function makePoll({ getCustomerBalance: gcb, printInvoice: pi }) {
+function makePoll({ getCustomerBalance: gcb, printInvoice: pi, providerGate = null }) {
   const factory = new Function(
+    "providerGate",
     "sql",
     "config",
     "SALES_QUERY",
@@ -681,7 +714,7 @@ function makePoll({ getCustomerBalance: gcb, printInvoice: pi }) {
     "advanceWatchFromDate",
     "localDateStr",
     "migrationAdoptCutoff",
-    `${groupIntoInvoicesSrc}\n${pollSrc}\nreturn poll;`
+    `${groupIntoInvoicesSrc}\n${ledgerDocForSrc}\n${pollSrc}\nreturn poll;`
   );
   const sql = { UniqueIdentifier: "uniqueidentifier", NVarChar: "nvarchar" };
   const config = { wholesaleTypeGuid: "wt-guid" };
@@ -695,6 +728,7 @@ function makePoll({ getCustomerBalance: gcb, printInvoice: pi }) {
   const localDateStr = (ms) => new Date(ms).toISOString().slice(0, 10);
   const migrationAdoptCutoff = () => "9999-12-31";
   return factory(
+    providerGate,
     sql, "test-config" && config, "-- test double --", printerGate,
     gcb, pi, pruneOldGuids, saveState, persistState, advanceWatchFromDate,
     localDateStr, migrationAdoptCutoff
@@ -742,6 +776,124 @@ await test("poll(): استعلام رصيد ناجح مع رصيد موجود �
   assert.equal(printed[0].customerBalanceFound, true);
   assert.equal(printed[0].customerBalance, 500);
   assert.ok(state.printedGuids["inv-guid-1"], "لم تُعلَّم الفاتورة بعد الطباعة");
+});
+
+// ── Dual Provider: بوابة مزوّد المحاسبة (accounting-provider/lib/worker-gate.js) ──
+const { createRequire: createRequireForGate } = await import("node:module");
+const requireGate = createRequireForGate(import.meta.url);
+const { createWorkerGate } = requireGate("../../../accounting-provider/lib/worker-gate.js");
+const gateFor = (loaded, extra = {}) => createWorkerGate({ providerId: "ameen", domain: "print_auto", log: () => {}, load: () => loaded, ...extra });
+const modesWith = (patch) => {
+  const { defaultModes } = requireGate("../../../accounting-provider/lib/domain-modes.js");
+  const m = defaultModes();
+  Object.assign(m.domains, patch);
+  return m;
+};
+
+await test("بوابة المزوّد: لا ملف أوضاع + دفتر مُطفأ ⇒ طباعة كما اليوم تماماً", async () => {
+  const printed = [];
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }) });
+  const state = { printedGuids: {}, watchFromDate: "2026-01-01" };
+  await poll(fakePollPool([fakeSalesRow()]), state);
+  assert.equal(printed.length, 1);
+  assert.ok(state.printedGuids["inv-guid-1"]);
+});
+
+await test("بوابة المزوّد: ملف أوضاع تالف ⇒ الأمين يستمر بالطباعة (لا تعطيل بسبب ملف)", async () => {
+  const printed = [];
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "invalid", modes: null, error: "BAD_MODES" }) });
+  await poll(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  assert.equal(printed.length, 1);
+});
+
+await test("بوابة المزوّد: ملف صالح يجعل الطباعة التلقائية off ⇒ لا ورقة ولا علامة ولا استعلام", async () => {
+  const printed = [];
+  let queried = 0;
+  const pool = { request() { queried += 1; return fakePollPool([fakeSalesRow()]).request(); } };
+  const m = modesWith({ print_auto: { primary: "off", shadow: null } });
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "ok", modes: m }) });
+  const state = { printedGuids: {}, watchFromDate: "2026-01-01" };
+  await poll(pool, state);
+  assert.equal(printed.length, 0);
+  assert.equal(queried, 0);
+  assert.deepEqual(state.printedGuids, {});
+});
+
+await test("بوابة المزوّد: الدفتر يقول طُبعت في جهاز آخر ⇒ لا ورقة، علامة محلية؛ قيد الطباعة ⇒ لا علامة", async () => {
+  const printed = [];
+  const rpcReason = { value: "already_emitted" };
+  const rpc = async (name) => (name === "accounting_emitter_claim" ? { emit: false, reason: rpcReason.value } : "confirmed");
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  const s1 = { printedGuids: {}, watchFromDate: "2026-01-01" };
+  await poll(fakePollPool([fakeSalesRow()]), s1);
+  assert.equal(printed.length, 0);
+  assert.ok(s1.printedGuids["inv-guid-1"]);
+  rpcReason.value = "in_progress";
+  const s2 = { printedGuids: {}, watchFromDate: "2026-01-01" };
+  await poll(fakePollPool([fakeSalesRow()]), s2);
+  assert.equal(printed.length, 0);
+  assert.deepEqual(s2.printedGuids, {});
+});
+
+await test("بوابة المزوّد: مطالبة ثم تأكيد بعد الطباعة، وتحرير عند فشلها؛ تعذّر الدفتر لا يوقف الطباعة", async () => {
+  const calls = [];
+  const rpc = async (name, args) => { calls.push([name, args.p_success]); return name === "accounting_emitter_claim" ? { emit: true, reason: "claimed" } : name === "accounting_emitter_begin_effect" ? { go: true, reason: "effect_started" } : "ok"; };
+  const ok = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async () => {}, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  await ok(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  assert.deepEqual(calls, [["accounting_emitter_claim", undefined], ["accounting_emitter_begin_effect", undefined], ["accounting_emitter_finish", true]]);
+  calls.length = 0;
+  const fail = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async () => { throw new Error("paper jam"); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  await fail(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  assert.deepEqual(calls, [["accounting_emitter_claim", undefined], ["accounting_emitter_begin_effect", undefined], ["accounting_emitter_finish", false]]);
+  const printed = [];
+  const down = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc: async () => { throw new Error("offline"); } }) });
+  await down(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  assert.equal(printed.length, 1);
+});
+
+await test("بوابة المزوّد: المطالبة تحمل الهوية المحاسبية المشتركة وتصرّح بأن الفاتورة غير منقولة؛ in_doubt لا يطبع ولا يعلّم", async () => {
+  const { accountingDocKey } = createRequire(import.meta.url)(path.join(AUTOPRINT_DIR, "..", "..", "accounting-provider", "lib", "canonical-invoice.js"));
+  const calls = [];
+  const reason = { value: null };
+  const rpc = async (name, args) => { calls.push([name, args]); return name === "accounting_emitter_claim" ? (reason.value ? { emit: false, reason: reason.value } : { emit: true, reason: "claimed" }) : name === "accounting_emitter_begin_effect" ? { go: true } : "confirmed"; };
+  const printed = [];
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  await poll(fakePollPool([fakeSalesRow()]), { printedGuids: {}, watchFromDate: "2026-01-01" });
+  const args = calls[0][1];
+  assert.equal(args.p_doc_key, accountingDocKey({ kind: "sale", channel: "wholesale", number: "1001", date: "2026-09-01" }));
+  assert.equal(args.p_doc_date, "2026-09-01");
+  assert.equal(args.p_migrated, false);
+  assert.equal(args.p_doc_id, "inv-guid-1");
+  assert.equal(printed.length, 1);
+  for (const r of ["in_doubt", "doc_key_conflict", "already_emitted_other_provider", "a_future_reason"]) {
+    reason.value = r;
+    const st = { printedGuids: {}, watchFromDate: "2026-01-01" };
+    await poll(fakePollPool([fakeSalesRow()]), st);
+    assert.equal(printed.length, 1, `${r} طبع ورقة`);
+    assert.deepEqual(st.printedGuids, {}, `${r} علّم الفاتورة`);
+  }
+});
+
+await test("بوابة المزوّد: الدفتر يمنح المطالبة لكن بدء الأثر يُرفض (إيقاف طارئ، مطالبة متقادمة) ⇒ لا ورقة ولا علامة", async () => {
+  const begin = { value: { go: false, reason: "emitter_off" } };
+  const calls = [];
+  const rpc = async (name) => { calls.push(name); return name === "accounting_emitter_claim" ? { emit: true, reason: "claimed" } : name === "accounting_emitter_begin_effect" ? begin.value : "confirmed"; };
+  const printed = [];
+  const poll = makePoll({ getCustomerBalance: async () => ({ accountGuid: "G1", current: 1 }), printInvoice: async (inv) => { printed.push(inv); }, providerGate: gateFor({ state: "missing", modes: null }, { ledgerMode: "enforce", rpc }) });
+  for (const reason of ["emitter_off", "claim_stale", "suppress_inactive_provider"]) {
+    begin.value = { go: false, reason };
+    const st = { printedGuids: {}, watchFromDate: "2026-01-01" };
+    await poll(fakePollPool([fakeSalesRow()]), st);
+    assert.equal(printed.length, 0, `${reason} طبع ورقة`);
+    assert.deepEqual(st.printedGuids, {}, `${reason} علّم الفاتورة`);
+  }
+  assert.ok(!calls.includes("accounting_emitter_finish"), "لا تأكيد لأثر لم يبدأ");
+});
+
+await test("watcher.js: البوابة اختيارية — تعذّر تحميل الطبقة لا يوقف المراقب، والافتراضي دفتر مُطفأ", () => {
+  assert.ok(/try \{\s*providerGate = require\("..\/..\/accounting-provider\/lib\/worker-gate"\)/.test(watcherSrc));
+  assert.ok(/ledgerMode: config\.providerLedgerMode \|\| "off"/.test(watcherSrc));
+  assert.ok(/if \(providerGate && !providerGate\.shouldRun\(\)\) return;/.test(watcherSrc));
 });
 
 await test("poll(): استعلام ناجح بلا نتيجة ⇒ يُطبع بـ'غير متاح' حسب العقد الحالي (لا رمي)", async () => {
@@ -854,14 +1006,17 @@ function makeWindowHarness(gate, extras = {}) {
     advanceSrc,
     pruneSrc,
     groupIntoInvoicesSrc,
+    ledgerDocForSrc,
     pollSrc,
     "return { poll, advanceWatchFromDate, localDateStr };",
   ].join("\n");
   const api = new Function(
+    "providerGate",
     "sql", "config", "SALES_QUERY", "printerGate",
     "getCustomerBalance", "printInvoice", "persistState", "Date", "console",
     body
   )(
+    extras.providerGate || null,
     { UniqueIdentifier: "u", NVarChar: "n" },
     { wholesaleTypeGuid: "wt-guid", stateFilePath: extras.stateFilePath || "X" },
     "-- test double --",

@@ -5,6 +5,7 @@ import {
   classifyPushError,
   isAuthorizedRecipient,
   isListedRecipientId,
+  isPushBlockedCaller,
   isStale,
   outboxOutcome,
   PUSH_TTL_SECONDS,
@@ -146,6 +147,9 @@ export default {
       return data.user;
     }
 
+    // رفض صريح للأدوار الخدمية قبل أي قراءة سر أو كتابة اشتراك (PUSH_BLOCKED_ROLES في policy.ts).
+    const forbidden = () => json({ error: "forbidden" }, 403);
+
     async function readSecret(name: string) {
       const { data, error } = await admin.from("app_secrets").select("value").eq("name", name).maybeSingle();
       if (error) throw error;
@@ -155,6 +159,7 @@ export default {
     if (action === "config" || action === "public-key") {
       const user = await requireUser();
       if (!user) return json({ error: "unauthorized" }, 401);
+      if (isPushBlockedCaller(user)) return forbidden();
       const publicKey = await readSecret("web_push_vapid_public_key");
       if (!publicKey) return json({ error: "vapid_not_configured" }, 503);
       return json({ publicKey });
@@ -163,6 +168,7 @@ export default {
     if (action === "subscribe") {
       const user = await requireUser();
       if (!user) return json({ error: "unauthorized" }, 401);
+      if (isPushBlockedCaller(user)) return forbidden();
       const subscription = body.subscription as Record<string, unknown> | undefined;
       const keys = subscription?.keys as Record<string, unknown> | undefined;
       const endpoint = String(subscription?.endpoint || "");
@@ -189,6 +195,7 @@ export default {
     if (action === "unsubscribe") {
       const user = await requireUser();
       if (!user) return json({ error: "unauthorized" }, 401);
+      if (isPushBlockedCaller(user)) return forbidden();
       const endpoint = String(body.endpoint || "");
       if (!endpoint) return json({ error: "endpoint_required" }, 400);
       const { error } = await admin.from("web_push_subscriptions")
@@ -201,6 +208,7 @@ export default {
     if (action === "test") {
       const user = await requireUser();
       if (!user) return json({ error: "unauthorized" }, 401);
+      if (isPushBlockedCaller(user)) return forbidden();
       const { data: subscriptions, error } = await admin.from("web_push_subscriptions")
         .select("id,endpoint,p256dh,auth_key")
         .eq("user_id", user.id)

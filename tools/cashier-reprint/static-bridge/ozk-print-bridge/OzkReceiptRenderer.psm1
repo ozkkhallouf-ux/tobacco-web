@@ -684,6 +684,33 @@ function Draw-OzkFittedNumber($Graphics, [string]$Text, $Font, [float]$X, [float
     }
 }
 
+function Draw-OzkFittedValue($Graphics, [string]$Text, $Font, [float]$X, [float]$Y, [float]$Width, [float]$Height) {
+    # قيم كتلة الإجماليات (صافي الفاتورة، الرصيد...) بمحاذاة اليسار: لا تُقصّ ولا تلتف أبداً. ما يسع العمود
+    # يُرسم بالاستدعاء نفسه الذي كان يرسمه Draw-OzkText (بكسلاً بكسلاً)، وما يطول يُصغَّر خطه وحده درجةً درجة.
+    $format = New-OzkTextFormat "Left" $false
+    try {
+        $probe = New-Object Drawing.SizeF([float]10000, $Height)
+        if ($Graphics.MeasureString($Text, $Font, $probe, $format).Width -le $Width) {
+            $Graphics.DrawString($Text, $Font, [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF($X, $Y, $Width, $Height)), $format)
+            return
+        }
+        $emSize = [float]$Font.Size
+        while ($emSize -gt 12) {
+            $emSize -= 1
+            $candidate = New-Object Drawing.Font($Font.FontFamily, $emSize, $Font.Style, [Drawing.GraphicsUnit]::Pixel)
+            try {
+                if ($Graphics.MeasureString($Text, $candidate, $probe, $format).Width -le $Width) {
+                    $Graphics.DrawString($Text, $candidate, [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF($X, $Y, $Width, $Height)), $format)
+                    return
+                }
+            } finally { $candidate.Dispose() }
+        }
+        $Graphics.DrawString($Text, $Font, [Drawing.Brushes]::Black, (New-Object Drawing.RectangleF($X, $Y, $Width, $Height)), $format)
+    } finally {
+        $format.Dispose()
+    }
+}
+
 function New-OzkReceiptBitmap {
     [CmdletBinding()]
     param(
@@ -699,6 +726,9 @@ function New-OzkReceiptBitmap {
     $logo = $null
     $fonts = New-Object System.Collections.Generic.List[Drawing.Font]
     try {
+        # هاتف الزبون (2026-12-03) بعد «العميل:» فقط حين تحمله البطاقة: التسمية RTL، والرقم LTR في استدعاء منفصل
+        # ملاصقاً لها من اليسار (عرضه مقيس؛ "Right" مع LTR يعني اليسار في New-OzkTextFormat).
+        # (رموز الاتجاه LRE/PDF تُرسم مربعات بخط Tahoma في GDI+).
         $graphics.Clear([Drawing.Color]::White)
         $graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::HighQuality
         $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
@@ -746,6 +776,13 @@ function New-OzkReceiptBitmap {
         $y += 47
         Draw-OzkText $graphics ("العميل:  {0}" -f $Receipt.CustomerName) $bodyFont 20 $y 536 43 "Right" $true
         $y += 43
+        $customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }
+        if ($customerPhone -ne "") {
+            Draw-OzkText $graphics "الهاتف:" $bodyFont 466 $y 90 43 "Right" $true
+            $phoneWidth = [math]::Ceiling($graphics.MeasureString($customerPhone, $bodyFont).Width)
+            Draw-OzkText $graphics $customerPhone $bodyFont (458 - $phoneWidth) $y ($phoneWidth + 8) 43 "Left" $false
+            $y += 43
+        }
         Draw-OzkText $graphics ("البيان:  {0}" -f $Receipt.Description) $bodyFont 20 $y 536 43 "Right" $true
         $y += 49
         Draw-OzkDashedLine $graphics $y
@@ -804,6 +841,13 @@ function New-OzkReceiptBitmap {
         }
         $totals += @{ Label = "عدد البنود:"; Value = $Receipt.ItemCount; Net = $false; Integer = $true }
         $totals += @{ Label = "الكمية:"; Value = $Receipt.TotalQuantity; Net = $false; Quantity = $true }
+        # الكمية لكل وحدة (طلب عمر 2026-12-03): إيصال يخلط كرتونة وعلبة وشرحة لا يجمعها في رقم واحد. الحقل يحمله
+        # إيصال الإداري وحده حين تختلف الوحدات؛ بلا الحقل أو بوحدة واحدة يبقى سطر «الكمية:» كما هو.
+        $quantityByUnit = @(if ($Receipt.PSObject.Properties["QuantityByUnit"]) { $Receipt.QuantityByUnit })
+        if ($quantityByUnit.Count -gt 1) {
+            $totals = @($totals[0..($totals.Count - 2)])
+            foreach ($unitQuantity in $quantityByUnit) { $totals += @{ Label = ("الكمية ({0}):" -f ([string]$unitQuantity.Unit).Trim()); Value = $unitQuantity.Quantity; Net = $false; Quantity = $true } }
+        }
         foreach ($total in $totals) {
             if ($total.Net) {
                 $netPen = New-Object Drawing.Pen([Drawing.Color]::Black, 2)
@@ -814,7 +858,7 @@ function New-OzkReceiptBitmap {
             $isQuantity = $total.ContainsKey("Quantity") -and [bool]$total.Quantity
             $valueText = if ($isInteger) { ([int]$total.Value).ToString($script:Invariant) } elseif ($isQuantity) { Format-OzkQuantity $total.Value } else { Format-OzkAmount $total.Value }
             Draw-OzkText $graphics ([string]$total.Label) $font 300 $y 256 42 "Right" $true
-            Draw-OzkText $graphics $valueText $font 20 $y 260 42 "Left" $false
+            Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42
             $y += 43
             Draw-OzkDashedLine $graphics $y 20 556 ([Drawing.Color]::Gray)
         }

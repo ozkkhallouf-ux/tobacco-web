@@ -161,7 +161,7 @@ function fakeWebpush(responder) {
   };
 }
 
-async function runEdge({ db, usersById, responder = () => 201, missingColumns = false, action = "dispatch", sessionUser = null }) {
+async function runEdge({ db, usersById, responder = () => 201, missingColumns = false, action = "dispatch", sessionUser = null, extraBody = {} }) {
   const admin = fakeAdmin(db, { usersById, missingColumns, sessionUser });
   const push = fakeWebpush(responder);
   const mod = loadTs("supabase/functions/web-push/index.ts", {
@@ -173,7 +173,7 @@ async function runEdge({ db, usersById, responder = () => 201, missingColumns = 
     ? { "x-ozk-push-token": "t".repeat(40) }
     : { authorization: "Bearer session" };
   const res = await mod.default.fetch(new Request("http://local/functions/v1/web-push", {
-    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ action })
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ action, ...extraBody })
   }));
   return { status: res.status, body: await res.json(), sent: push.sent, db, log: admin.log };
 }
@@ -340,6 +340,40 @@ const msg = (id, event_type, extra = {}) => ({ id, event_type, title: `عنوا�
   assert.deepEqual(r.sent.map((s) => s.endpoint), ["https://fcm/mac"]);
   assert.equal(r.sent[0].options.TTL, 300);
   console.log("  ✓ action test: اشتراكات المستدعي وحده، TTL 300");
+}
+{
+  // عامل المحاسبة (accounting_worker) مرفوض على كل واجهات الجلسة، والحسابات الحالية كما هي.
+  const WORKER = "5a5a5a5a-0000-4000-8000-00000000wk01";
+  const COUNTER = "6b6b6b6b-0000-4000-8000-0000000cnt01";
+  const NOROLE = "7c7c7c7c-0000-4000-8000-0000000nor01";
+  const all = {
+    ...users,
+    [WORKER]: { id: WORKER, app_metadata: { role: "accounting_worker" } },
+    [COUNTER]: { id: COUNTER, app_metadata: { role: "inventory_counter" } },
+    [NOROLE]: { id: NOROLE, app_metadata: {} }
+  };
+  const subscription = { endpoint: "https://fcm/new", keys: { p256dh: "k", auth: "a" } };
+  for (const action of ["config", "public-key", "subscribe", "unsubscribe", "test"]) {
+    const db = {
+      app_secrets: secrets.map((x) => ({ ...x })),
+      web_push_subscriptions: [sub(9, WORKER, "https://fcm/worker")],
+      web_push_outbox: []
+    };
+    const before = JSON.stringify(db);
+    const r = await runEdge({ db, usersById: all, action, sessionUser: all[WORKER], extraBody: { subscription, endpoint: "https://fcm/worker" } });
+    assert.equal(r.status, 403, `العامل على ${action} لم يُرفض`);
+    assert.equal(r.body.error, "forbidden");
+    assert.equal(r.sent.length, 0, `العامل أرسل إشعاراً عبر ${action}`);
+    assert.equal(JSON.stringify(db), before, `العامل غيّر البيانات عبر ${action}`);
+  }
+  for (const id of [OWNER, OWNER_ALIAS, EMPLOYEE, COUNTER, NOROLE]) {
+    const db = { app_secrets: secrets.map((x) => ({ ...x })), web_push_subscriptions: [], web_push_outbox: [] };
+    const cfg = await runEdge({ db, usersById: all, action: "config", sessionUser: all[id] });
+    assert.equal(cfg.status, 200, `${all[id].app_metadata.role || "بلا دور"}: config تغيّر`);
+    const subRes = await runEdge({ db, usersById: all, action: "subscribe", sessionUser: all[id], extraBody: { subscription } });
+    assert.equal(subRes.status, 200, `${all[id].app_metadata.role || "بلا دور"}: subscribe تغيّر`);
+  }
+  console.log("  ✓ accounting_worker مرفوض 403 على config/public-key/subscribe/unsubscribe/test بلا أثر، والمالك والموظف وعدّاد الجرد وبلا دور كما هم");
 }
 
 // ── ٣) proposed/23 على PostgreSQL محلي ────────────────────────────────────────────────────

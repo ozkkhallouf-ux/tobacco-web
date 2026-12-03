@@ -6,9 +6,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const dir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { assertReadOnlySql } = require(path.join(dir, "lib", "sql-guard.js"));
 const model = require(path.join(dir, "lib", "invoice-model.js"));
 const { createPrintGuard, REPRINT_COOLDOWN_MS } = require(path.join(dir, "lib", "print-guard.js"));
@@ -21,6 +22,7 @@ const CASHIER = "cc1097b1-662d-4d80-8e4e-3b493249591c";
 const G1 = "11111111-1111-4111-8111-111111111111";
 const G2 = "22222222-2222-4222-8222-222222222222";
 const G3 = "33333333-3333-4333-8333-333333333333";
+const G4 = "44444444-4444-4444-8444-444444444444";
 
 function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), "ozk-manual-")); }
 
@@ -226,6 +228,25 @@ const SEARCH_ROWS = {
     { invoice_guid: G3, invoice_number: 43, invoice_date: "2026-10-26", type_guid: WHOLESALE, type_name: "مبيعات", bill_type: 1, is_posted: 1, customer_name: "زبون تجريبي", total: 3000.98, discount: 0, first_pay: 1000, total_extra: 0.02, currency_val: 1, currency_iso: "USD", line_count: 2 },
   ],
 };
+// فاتورة جملة بالليرة (CurrencyVal = 1/13250): الإجمالي بعملة الأساس كما يرجعه search-query.sql.
+SEARCH_ROWS[44] = [
+  { invoice_guid: G4, invoice_number: 44, invoice_date: "2026-10-27", type_guid: WHOLESALE, type_name: "مبيعات ل.س", bill_type: 1, is_posted: 1, customer_name: "زبون ليرة", total: 20, discount: 0, first_pay: 0, total_extra: 0, currency_val: 0.000075471698, currency_iso: "SYP", line_count: 1 },
+];
+// أسطر بالسعر (priced-lines-query.sql): السعر لوحدة إدخال السطر بعملة الأساس؛ 250 + 3.6×10 = 286.
+const PRICED_LINES = {
+  [G1]: [
+    { item_name: "دخان تجريبي أحمر", input_unit: 2, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 50, price: 250 },
+    { item_name: "دخان تجريبي أزرق", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10, price: 3.6 },
+  ],
+  [G3]: [
+    { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10, price: 300.098 },
+  ],
+  [G4]: [
+    { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 2, price: 10 },
+  ],
+};
+// سعر فاتورة الطريق (مستقل عن الأمين): 1 $ = 14,000 ل.س.
+const ROAD_RATE = JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 14000, setBy: "test", setAt: "2026-12-03T00:00:00Z" });
 const LINES = {
   [G3]: [
     { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10 },
@@ -245,6 +266,7 @@ function fakeAmeen() {
     search: async (n) => { calls.push(["search", n]); return SEARCH_ROWS[n] || []; },
     lines: async (g) => { calls.push(["lines", g]); return LINES[g] || []; },
     balance: async () => 1234.5,
+    pricedLines: async (g) => { calls.push(["pricedLines", g]); return PRICED_LINES[g] || []; },
   };
 }
 
@@ -260,7 +282,9 @@ function findChromium() {
 
 function makeApp(over) {
   const dataDir = tmp();
-  const cfg = { ...server.DEFAULTS, dataDir, browserPath: findChromium(), papers: ["A4", "A5"], ...over };
+  const roadRateFile = path.join(dataDir, "road-invoice-rate.json");
+  fs.writeFileSync(roadRateFile, ROAD_RATE);
+  const cfg = { ...server.DEFAULTS, dataDir, roadRateFile, browserPath: findChromium(), papers: ["A4", "A5"], ...over };
   const log = createPrintLog(path.join(dataDir, "print-log.jsonl"));
   const sent = [];
   const printerState = { value: { state: "ready" } };
@@ -320,7 +344,7 @@ test("PDF حقيقي: خط Cairo مضمَّن، صفحة A4 واحدة، وA5 ب
   }
 });
 
-test("A4 اليدوية: فاتورة بتدوير تُطبع بسطر «تدوير» والصافي والمتبقي كما في قيد الأمين", async () => {
+test("A4 اليدوية (بالليرة): فاتورة بتدوير تُطبع بسطر «تدوير» والصافي بالليرة، بلا مدفوع ولا متبقٍّ", async () => {
   const { app, renderer } = makeApp({ browserPath: "" });
   let html = "";
   const realRender = renderer.render;
@@ -328,8 +352,9 @@ test("A4 اليدوية: فاتورة بتدوير تُطبع بسطر «تدو�
   for (const m of await app.search(43)) app.knownNumbers.set(m.guid, 43);
   await app.preview(G3, "A4");
   const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  assert.match(text, /تدوير \$ 0\.02 الصافي \$ 3,001 المدفوع \$ 1,000 المتبقي من هذه الفاتورة \$ 2,001/);
-  assert.match(text, /إجمالي الفاتورة \$ 3,000\.98/, "إجمالي البضاعة بلا تغيير");
+  assert.match(text, /تدوير 280 ل\.س الصافي 42,014,000 ل\.س/, "0.02 $ و3,001 $ × 14,000");
+  assert.match(text, /إجمالي الفاتورة 42,013,720 ل\.س/, "إجمالي البضاعة = مجموع الأسطر بالليرة");
+  assert.doesNotMatch(text, /المدفوع|المتبقي|\$/);
 });
 
 test("dryRun: لا إرسال للطابعة إطلاقاً ويُسجَّل الحدث", async () => {
@@ -466,4 +491,130 @@ test("HTTP: خطأ مكتبة يحمل status لا يُعامل كـhttpError و
   assert.equal(out.status, 500);
   assert.match(out.body, /خطأ داخلي/);
   assert.doesNotMatch(out.body, /secret-detail|Password|at Object.search/);
+});
+
+// ─── «طباعة بالليرة السورية» (طلب عمر 2026-12-03، سعر الليرة من الأمين) ────────────
+function captureHtml(renderer) {
+  const box = { html: "" };
+  const realRender = renderer.render;
+  renderer.render = async (h, paper, out) => { box.html = h; return realRender(h, paper, out); };
+  return box;
+}
+const MONEY_KEYS = ["total", "discount", "firstPay", "extra", "currencyVal", "currencyIso", "customerBalance"];
+
+test("بالليرة: فاتورة بالدولار تُحوَّل بسعر فاتورة الطريق المستقل، موسومة «مستند غير محاسبي»، بلا دولار ولا سعر صرف ولا رصيد", async () => {
+  const { app, renderer, ameen } = makeApp({ browserPath: "" });
+  const box = captureHtml(renderer);
+  for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+  const p = await app.preview(G1, "A4", "syp");
+  assert.equal(p.mode, "syp");
+  const text = box.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(text, /سعر الوحدة/);
+  assert.match(text, /3,500,000 ل\.س 3,500,000 ل\.س/, "كرتونة: سعر الوحدة وإجمالي السطر بالليرة");
+  assert.match(text, /50,400 ل\.س 504,000 ل\.س/, "10 كروز × 50,400");
+  assert.match(text, /4,004,000 ل\.س/, "إجمالي الفاتورة 286 × 14,000");
+  assert.match(text, /فاتورة طريق/, "العنوان «فاتورة طريق»");
+  assert.match(text, /مستند غير محاسبي/, "موسومة بأنها مستند غير محاسبي");
+  const visible = box.html.replace(/<style[\s\S]*?<\/style>/g, "").replace(/data:[^"')]+/g, "");
+  assert.doesNotMatch(visible, /\$|USD|14,000|0\.0000714|سعر الصرف/, "لا دولار ولا سعر صرف في الفاتورة");
+  assert.doesNotMatch(text, /المدفوع|المتبقي|الرصيد الحالي|غير متاح/, "لا مدفوع ولا متبقٍّ ولا رصيد");
+  assert.ok(!ameen.calls.some(([c]) => c === "lines"), "خيار الليرة يقرأ الأسطر بالسعر وحدها");
+  // الإجمالي = مجموع أسطر الليرة المطبوعة بالضبط، والمبالغ بليرة صحيحة.
+  const lib = require(path.join(dir, "lib", "syp-view.js"));
+  const h = model.headerFromRow({ ...SEARCH_ROWS[42][0], total: 286.003 }, {});
+  const inv = lib.buildSypInvoice(h, PRICED_LINES[G1].map((r, i) => (i ? { ...r, price: 3.6003 } : r)), 12000);
+  assert.equal(inv.total, inv.items.reduce((s, it) => s + it.lineTotal, 0));
+  assert.ok(inv.items.every((it) => Number.isInteger(it.unitPrice) && Number.isInteger(it.lineTotal)));
+  assert.equal("currencyVal" in inv, false);
+  for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `الرد لا يحمل ${k}`);
+  assert.doesNotMatch(JSON.stringify(p), /286|250|3\.6|14000|0\.0000714/);
+});
+
+test("بالليرة: فاتورة بالليرة تُطبع بمبالغها بالليرة كما قيدها الأمين (لا تحويل ثانٍ)", async () => {
+  const { app, renderer } = makeApp({ browserPath: "" });
+  const box = captureHtml(renderer);
+  for (const m of await app.search(44)) app.knownNumbers.set(m.guid, 44);
+  await app.preview(G4, "A4", "syp");
+  const text = box.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(text, /132,500 ل\.س 265,000 ل\.س/);
+  assert.doesNotMatch(text, /\$|المدفوع|الرصيد الحالي/);
+});
+
+test("بالليرة: سعر فاتورة طريق مفقود أو تالف أو خارج المعقول، أو أسطر لا تطابق الإجمالي ⇒ رفض صريح بلا مبالغ", async () => {
+  for (const content of [null, "{bad", JSON.stringify({ schema: "other", sypPerUsd: 14000 }), JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 140 }), JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: "x" })]) {
+    const rateFile = path.join(tmp(), "road-invoice-rate.json");
+    if (content !== null) fs.writeFileSync(rateFile, content);
+    const { app } = makeApp({ browserPath: "", roadRateFile: rateFile });
+    for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+    await assert.rejects(app.preview(G1, "A4", "syp"), (e) => e.status === 409 && /سعر فاتورة الطريق/.test(e.message) && !/\d/.test(e.message));
+  }
+  const saved = PRICED_LINES[G1][1].price;
+  PRICED_LINES[G1][1].price = 3.7;
+  try {
+    const { app } = makeApp({ browserPath: "" });
+    for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+    await assert.rejects(app.preview(G1, "A4", "syp"), (e) => e.status === 409 && /لا يطابق/.test(e.message) && !/\d/.test(e.message));
+  } finally { PRICED_LINES[G1][1].price = saved; }
+  const { app } = makeApp({ browserPath: "" });
+  for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+  await assert.rejects(app.preview(G1, "A4", "usd"), /نوع طباعة غير معروف/);
+});
+
+test("الواجهة لا تستلم مبالغ: البحث والمعاينة بلا إجمالي ولا عملة ولا سعر صرف ولا معرّف زبون", async () => {
+  const { app } = makeApp({ browserPath: "" });
+  const matches = await app.search(42);
+  for (const m of matches) {
+    app.knownNumbers.set(m.guid, 42);
+    for (const k of [...MONEY_KEYS, "customerGuid"]) assert.equal(k in m, false, `البحث لا يحمل ${k}`);
+  }
+  const p = await app.preview(G1, "A4");
+  assert.equal(p.mode, "syp", "الأداة بالليرة وحدها");
+  for (const k of [...MONEY_KEYS, "customerGuid"]) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
+});
+
+test("الأداة فاتورة طريق بالليرة وحدها: «بدون أسعار» (المبالغ بالدولار) لم يعد خياراً", async () => {
+  const { app, ameen } = makeApp({ browserPath: "" });
+  for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+  await assert.rejects(app.preview(G1, "A4", "plain"), /نوع طباعة غير معروف/);
+  assert.ok(!ameen.calls.some(([c]) => c === "lines"));
+});
+
+test("هاتف الزبون من دفتر الإداري تحت الاسم؛ دفتر مفقود أو تالف أو زبون بلا رقم ⇒ لا سطر", async () => {
+  const CUST = "55555555-5555-4555-8555-555555555555";
+  const saved = SEARCH_ROWS[42][0].customer_guid;
+  SEARCH_ROWS[42][0].customer_guid = CUST.toUpperCase();
+  try {
+    const book = path.join(tmp(), "customer-phones.json");
+    const run = async (content) => {
+      if (content === null) { try { fs.unlinkSync(book); } catch {} } else fs.writeFileSync(book, content);
+      const { app, renderer } = makeApp({ browserPath: "", phoneBookFile: book });
+      const box = captureHtml(renderer);
+      for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+      const p = await app.preview(G1, "A4");
+      return { p, html: box.html };
+    };
+    const good = await run(JSON.stringify({ schema: "ozk.customer-phone-book.v1", phones: { [CUST]: "0944123456" } }));
+    assert.match(good.html, /<div class="ph" dir="ltr">0944123456<\/div>/);
+    assert.equal(good.p.invoice.customerPhone, true);
+    assert.doesNotMatch(JSON.stringify(good.p), /0944123456/, "الرقم في PDF وحده لا في الرد");
+    for (const content of [null, "{bad json", JSON.stringify({ schema: "other", phones: { [CUST]: "0944123456" } }), JSON.stringify({ schema: "ozk.customer-phone-book.v1", phones: {} })]) {
+      const r = await run(content);
+      assert.doesNotMatch(r.html, /class="ph"/);
+      assert.equal(r.p.invoice.customerPhone, false);
+    }
+  } finally { SEARCH_ROWS[42][0].customer_guid = saved; }
+});
+
+test("سعر فاتورة الطريق: ملف مستقل يكتبه المدير وحده، ولا استعلام سعر من الأمين", () => {
+  const src = fs.readFileSync(path.join(dir, "server.js"), "utf8") + fs.readFileSync(path.join(dir, "lib", "syp-view.js"), "utf8");
+  assert.doesNotMatch(src, /my000|syp-rate-query|sypRate/, "لا قراءة لسعر الأمين المحاسبي");
+  const ps = fs.readFileSync(path.join(dir, "set-road-invoice-rate.ps1"), "utf8");
+  assert.ok(ps.charCodeAt(0) === 0xFEFF, "BOM كي يقرأ PowerShell 5.1 العربية");
+  assert.match(ps, /^\uFEFF#Requires -RunAsAdministrator/);
+  assert.match(ps, /SetAccessRuleProtection\(\$true, \$false\)/);
+  assert.match(ps, /'BUILTIN\\Users', 'Read', 'Allow'/);
+  assert.doesNotMatch(ps, /Sql|AmnDb|Invoke-Sqlcmd/i, "السكربت لا يتصل بالأمين");
+  const { roadRateFromText } = require(path.join(dir, "lib", "syp-view.js"));
+  assert.equal(roadRateFromText(ROAD_RATE), 14000);
+  assert.equal(roadRateFromText("\uFEFF" + ROAD_RATE), 14000);
 });

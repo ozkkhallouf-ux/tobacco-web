@@ -1,0 +1,132 @@
+"use strict";
+// فاتورة الإداري ← الفاتورة الموحّدة (canonical-invoice v1) للطباعة والأرشفة.
+//
+// المصدر: لقطة الإداري الخام (رؤوس File15n + أسطر file14n المتغيرة) + بيانات مرجعية من آخر
+// لقطة كاملة (File13n للمواد ووحداتها، File11n للحسابات، FileCrMst للعملات). لا اتصال هنا.
+//
+// قاعدة: لا تخمين. كل حقل يغيّر ما يُطبع (الوحدة، العملة، المدفوع، التدوير، اسم الزبون، أساس
+// الكمية) يأتي من قسم print في edari-odbc.mapping.json، وكل قيمة فيه مثبتة بقراءة على OZK2026
+// ومطابقة مع فاتورة مطبوعة من الإداري. قيمة فارغة ⇒ الطباعة مرفوضة بخطأ PRINT_UNMAPPED.
+
+const { toCanonical } = require("../../lib/canonical-invoice");
+const { invoices } = require("./normalize");
+
+// retailSypRate: { pattern, min, max } أو false صراحةً — لا قيمة ضمنية لعملة إيصال المفرق.
+const REQUIRED = Object.freeze(["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]);
+
+function unmapped(missing) {
+  const e = new Error(`edari print: unmapped ${missing.join(", ")} (confirm on OZK2026 before printing)`);
+  e.code = "PRINT_UNMAPPED";
+  e.missing = missing;
+  return e;
+}
+
+function assertPrintMapping(mapping) {
+  const p = (mapping && mapping.print) || {};
+  const missing = REQUIRED.filter((k) => p[k] === null || p[k] === undefined);
+  if (missing.length) throw unmapped(missing);
+  if (!["entry", "base"].includes(p.qtyIn)) throw unmapped(["qtyIn (entry|base)"]);
+  if (!["invoice", "base"].includes(p.amountsIn)) throw unmapped(["amountsIn (invoice|base)"]);
+  if (!["Seq", "Num"].includes(p.partyKey)) throw unmapped(["partyKey (Seq|Num)"]);
+  if (p.retailSypRate !== false) {
+    const r = p.retailSypRate;
+    if (!r || typeof r.pattern !== "string" || !(r.min > 0) || !(r.max > r.min)) throw unmapped(["retailSypRate ({pattern,min,max}|false)"]);
+  }
+  return p;
+}
+
+const str = (v) => (v == null ? "" : String(v).trim());
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const r6 = (x) => Math.round(x * 1e6) / 1e6;
+
+// ref: لقطة كاملة (items_raw, accounts_raw). snap: لقطة الفواتير (كاملة أو تزايدية).
+// هاتف الزبون من بطاقة حسابه في الإداري (طلب عمر 2026-12-03): الحقل File11n.Address (ShortString50)،
+// مثبت قراءةً على OZK2026 (الحساب 22105886: العمود الوحيد الذي تغيّر بإدخال الرقم؛ جداول FileTel* فارغة).
+// نص كما هو كي يبقى الصفر الأول؛ نص ليس رقم هاتف (عنوان مثلاً) ⇒ null فلا يُطبع شيء.
+function cardPhone(value) {
+  const text = String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+  if (!/^[0-9+()\/ -]+$/.test(text) || (text.match(/[0-9]/g) || []).length < 6) return null;
+  return text;
+}
+
+// يرجع { printable: [{ canonical, partyAccount }], refused: [{ docId, number, book, reason }] }
+function buildCanonicalInvoices(snap, ref, mapping) {
+  const p = assertPrintMapping(mapping);
+  const itemsBySeq = new Map((ref.items_raw || []).map((r) => [str(r.Seq), r]));
+  const accounts = new Map((ref.accounts_raw || []).map((r) => [str(r[p.partyKey]), r]));
+  const rawHeads = new Map(((snap.invoice_heads_raw || snap.invoice_heads_changed) || []).map((h) => [str(h.Seq), h]));
+  const { heads, lines } = invoices(snap);
+  const linesByDoc = new Map();
+  for (const l of lines) {
+    if (!linesByDoc.has(l.doc_id)) linesByDoc.set(l.doc_id, []);
+    linesByDoc.get(l.doc_id).push(l);
+  }
+  const printable = [], refused = [];
+  for (const h of heads) {
+    const book = (mapping.books || {})[h.book_code];
+    if (!book) { refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: "BOOK_UNMAPPED" }); continue; }
+    if (book.kind !== "sale" && book.kind !== "sale_return") continue;
+    try {
+      const rh = rawHeads.get(h.doc_id) || {};
+      let currency = p.currencyByCurr[str(rh.curr)];
+      if (!currency) throw new Error(`currency code ${str(rh.curr)} unmapped`);
+      let rate = num(rh.Equa) || 1;
+      let conv = (x) => (p.amountsIn === "base" ? r6(x / rate) : x);
+      // فواتير المفرق في الإداري محفوظة بالدولار (curr=0, Equa=1)، وسعر الليرة الفعلي مكتوب في البيان
+      // وحده («ل.س. سعر 16000»، 6,716 فاتورة، phase N). الإيصال يُطبع بالليرة كما اليوم، فتُحوَّل
+      // المبالغ بالسعر المكتوب. بيان مفرق بلا سعر صالح ⇒ رفض الطباعة بدل طباعة دولار للزبون.
+      if (p.retailSypRate && book.channel === "retail") {
+        const m = new RegExp(p.retailSypRate.pattern).exec(str(rh.remarks));
+        const syp = m ? Number(String(m[1]).replace(/,/g, "")) : NaN;
+        if (!(syp >= p.retailSypRate.min && syp <= p.retailSypRate.max)) throw new Error(`retail invoice without a valid SYP rate in remarks`);
+        currency = "SYP";
+        rate = syp;
+        conv = (x) => r6(x * syp);
+      }
+      const party = accounts.get(str(rh.Two));
+      if (!party) throw new Error(`party account ${str(rh.Two)} not found`);
+      const docLines = (linesByDoc.get(h.doc_id) || []).sort((a, b) => a.line_no - b.line_no);
+      const canonLines = docLines.map((l) => {
+        const item = itemsBySeq.get(l.item_id);
+        if (!item) throw new Error(`item ${l.item_id} not found`);
+        const which = p.unitByOUnt[str(l.unit)];
+        if (which !== "unit1" && which !== "unit2") throw new Error(`OUnt ${l.unit} unmapped`);
+        const factor = which === "unit2" ? num(item.UFactor2) : 1;
+        if (!(factor > 0)) throw new Error(`item ${l.item_id}: unit2 factor missing`);
+        const unitName = str(which === "unit2" ? item.Unt2 : item.Unt1);
+        if (!unitName) throw new Error(`item ${l.item_id}: unit name missing`);
+        // البونص (OBonus) لا مكان له في ورقة الفاتورة الحالية؛ إسقاطه يُخفي كمية مسلّمة، وإضافته
+        // للكمية تكسر «الكمية × السعر = الإجمالي». فالفاتورة ذات البونص تُرفض حتى قرار المالك.
+        if (l.bonus) throw new Error(`line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
+        const qtyEntry = p.qtyIn === "base" ? l.qty / factor : l.qty;
+        const priceEntry = p.qtyIn === "base" ? l.price * factor : l.price;
+        // قرار المالك (2026-12-02): وحدة الإدخال الأصلية إن عُرفت؛ والإداري يحفظ كل أسطر البيع بالوحدة الأولى
+        // (OUnt=0 في 65,575 سطراً، phase N)، فتُعرض بالكرتونة حين تكون الكمية عدداً صحيحاً من الكراتين
+        // حسب عامل المادة نفسها، وإلا بالوحدة الأولى. إجمالي السطر لا يتغيّر (كمية/عامل × سعر×عامل).
+        const cartonF = num(item.UFactor2);
+        const cartons = qtyEntry / cartonF;
+        if (p.displayCarton === true && which === "unit1" && cartonF > 1 && str(item.Unt2) && qtyEntry > 0 && Math.abs(cartons - Math.round(cartons)) < 1e-9) {
+          return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost };
+        }
+        return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost };
+      });
+      const canonical = toCanonical("edari", {
+        docId: h.doc_id, number: h.number, kind: book.kind, channel: book.channel,
+        date: String(h.date || "").slice(0, 10), partyId: str(rh.Two), partyName: str(party.Name1),
+        currency, rate, total: conv(h.total), discount: conv(h.discount),
+        extra: p.extraField === "none" ? 0 : conv(num(rh[p.extraField])),
+        paid: p.paidField === "none" ? 0 : conv(num(rh[p.paidField])),
+        posted: h.posted, createdAt: h.created_at, updatedAt: h.updated_at, lines: canonLines,
+      });
+      // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
+      // التقريب مرة واحدة عند العرض (print-model / receipt-model).
+      const balance = num(party.Tot1) - num(party.Tot2);
+      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance } });
+    } catch (err) {
+      refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message });
+    }
+  }
+  return { printable, refused };
+}
+
+module.exports = { cardPhone, REQUIRED, assertPrintMapping, buildCanonicalInvoices };

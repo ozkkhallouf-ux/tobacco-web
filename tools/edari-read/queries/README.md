@@ -1,0 +1,23 @@
+# استعلامات قراءة الإداري
+
+كل ملف `<name>.sql` هنا استعلام SELECT واحد يعطي أعمدته الأسماء المحايدة التي يطلبها
+`accounting-provider/adapters/edari-odbc/adapter.js` (`QUERY_COLUMNS`). لا يُضاف ملف إلا بعد
+إثبات الجداول والحقول بقراءة على OZK2026 (تقارير phase L)، ومطابقة ناتجه لتقارير واجهة الإداري.
+
+| الملف | الأعمدة |
+|---|---|
+| `items.sql` | item_id, code, name, unit1_name, unit2_name, unit2_factor, unit3_name, unit3_factor |
+| `prices.sql` | item_id, level (1..5), unit1_price, unit2_price, unit3_price |
+| `stock.sql` | item_id, store_id, qty |
+| `balances.sql` | account_id, code, name, balance, currency |
+| `invoices_changed.sql` | doc_id, number, book_code, date, party_id, party_name, store_id, currency, rate, total, discount, extra, paid, posted, created_at, updated_at, cursor |
+| `invoice_lines.sql` | doc_id, line_no, item_id, unit, unit_factor, qty, price, discount, extra, store_id, unit_cost |
+
+الملفات الخام (`*_raw.sql`) تقرأ الجدول كما هو، وتحوّله `normalize.js` إلى الأسماء المحايدة:
+
+| الملف | الجدول | يغذّي |
+|---|---|---|
+| `accounts_raw.sql` | File11n (دليل الحسابات) | balances, parties, accounts |
+| `ledger_raw.sql` | File12n (قيود اليومية) | ledger ← getLedger, getReceiptsChangedSince, getCashMovement، ومصاريف getDailyProfit |
+
+الحارس: `edari-read-lib.ps1` يرفض أي نص ليس SELECT واحداً قبل إرساله.

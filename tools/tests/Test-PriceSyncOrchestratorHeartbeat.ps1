@@ -35,6 +35,7 @@ exit 0
 '@
 Write-Fake "apply-approved-prices-to-ameen.ps1" @'
 param([string]$CsvFile, [string]$EnvFile, [string]$LogFile)
+Add-Content -LiteralPath $env:FAKE_CALLS -Value "apply"
 switch ($env:FAKE_APPLY) {
   "network" { Add-Content -LiteralPath $LogFile -Value "[2026-10-18 10:00:00] AMEEN ERROR: A network-related or instance-specific error occurred"; exit 1 }
   "generic" { Add-Content -LiteralPath $LogFile -Value "[2026-10-18 10:00:00] AMEEN ERROR: Invalid column name 'X'"; exit 1 }
@@ -69,13 +70,29 @@ Write-Output "PRICE-SYNC-HEARTBEAT DRYRUN (attempt outcome=$Outcome)"
 exit 0
 '@
 
+# بوابة الكاتب الواحد (الهجرة 35): FAKE_TARGET يحاكي حالة prices_write.
+# ameen ⇒ القفل يُمنح، legacy ⇒ الدوال غير مطبّقة، edari/off ⇒ رفض، error ⇒ تعذّر.
+Write-Fake "get-prices-write-target.ps1" @'
+param([string]$EnvFile, [string]$Action = 'target', [string]$Token = '')
+$t = if ($env:FAKE_TARGET) { $env:FAKE_TARGET } else { "legacy" }
+if ($Action -eq 'target') { Write-Output "PRICES_WRITE_TARGET=$t"; exit 0 }
+Add-Content -LiteralPath $env:FAKE_CALLS -Value "lease:$Action"
+if ($Action -eq 'release') { Write-Output "PRICES_LEASE=released"; exit 0 }
+switch ($t) {
+  'ameen'  { Write-Output "PRICES_LEASE=granted fence=7" }
+  'legacy' { Write-Output "PRICES_LEASE=legacy rpc_not_deployed" }
+  'error'  { Write-Output "PRICES_LEASE=error rpc_http_500" }
+  default  { Write-Output "PRICES_LEASE=denied not_active_target target=$t" }
+}
+exit 0
+'@
 $env:FAKE_CALLS = $calls
 # على CI هو powershell.exe (5.1)؛ محلياً على macOS لا يوجد إلا pwsh.
 $shellExe = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { "powershell.exe" } else { "pwsh" }
-function Invoke-Scenario([string]$Pull, [string]$ApplyMode, [string]$Verify, [switch]$NoApply) {
+function Invoke-Scenario([string]$Pull, [string]$ApplyMode, [string]$Verify, [switch]$NoApply, [string]$Target = "legacy") {
   if (Test-Path -LiteralPath $calls) { Remove-Item -LiteralPath $calls -Force }
   if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
-  $env:FAKE_PULL = $Pull; $env:FAKE_APPLY = $ApplyMode; $env:FAKE_VERIFY = $Verify
+  $env:FAKE_PULL = $Pull; $env:FAKE_APPLY = $ApplyMode; $env:FAKE_VERIFY = $Verify; $env:FAKE_TARGET = $Target
   $script = Join-Path $tempDir "sync-approved-prices-to-ameen.ps1"
   if ($NoApply) {
     & $shellExe -NoProfile -ExecutionPolicy Bypass -File $script -EnvFile (Join-Path $tempDir "none.env") -CsvFile $csv -LogFile $log *> $null
@@ -117,9 +134,25 @@ try {
   $r = Invoke-Scenario "ok" "ok" "garbage"
   Assert 'فحص غير مقروء: خروج 3 ونبض verify_failed' ($r.Code -eq 3 -and $r.Heartbeats.Count -eq 1 -and $r.Heartbeats[0] -like 'heartbeat:verify_failed|stage=verify|contact=True*')
   Assert 'فحص غير مقروء: status=error وتنبيه price_sync_failure باقيان' (($r.Lines -contains 'status:error') -and ($r.Lines -contains 'telegram:price_sync_failure'))
+
+  # كاتب واحد للأسعار: الأمين يكتب فقط إن كان هو الهدف (أو الدالة غير مطبّقة بعد).
+  $r = Invoke-Scenario "ok" "ok" "ok" -Target "ameen"
+  Assert 'الهدف ameen: يكتب على الأمين كما اليوم' ($r.Code -eq 0 -and ($r.Lines -contains 'apply') -and $r.Heartbeats[0] -like 'heartbeat:applied|*')
+  $seq = @($r.Lines | Where-Object { $_ -in @('lease:acquire', 'apply', 'lease:release') })
+  Assert 'الهدف ameen: حجز القفل ثم التطبيق ثم التحرير' (($seq -join ',') -eq 'lease:acquire,apply,lease:release')
+  $r = Invoke-Scenario "ok" "generic" "ok" -Target "ameen"
+  Assert 'فشل التطبيق والقفل محجوز: يُحرَّر القفل ويبقى الخروج 1' ($r.Code -eq 1 -and ($r.Lines -contains 'lease:release'))
+  $r = Invoke-Scenario "ok" "ok" "ok"
+  Assert 'الدالة غير مطبّقة (legacy): السلوك القديم' ($r.Code -eq 0 -and ($r.Lines -contains 'apply'))
+  Assert 'legacy: لا تحرير لقفل لم يُحجز' (-not ($r.Lines -contains 'lease:release'))
+  foreach ($t in @("edari", "off", "error")) {
+    $r = Invoke-Scenario "ok" "ok" "ok" -Target $t
+    Assert "الهدف $($t): لا كتابة على الأمين، خروج 0 ونبض preview_only" ($r.Code -eq 0 -and -not ($r.Lines -contains 'apply') -and $r.Heartbeats.Count -eq 1 -and $r.Heartbeats[0] -like 'heartbeat:preview_only|stage=apply*')
+    Assert "الهدف $($t): بلا تيليغرام ولا status ولا تحرير" (-not ($r.Lines -like 'telegram:*') -and -not ($r.Lines -like 'status:*') -and -not ($r.Lines -contains 'lease:release'))
+  }
 } finally {
   Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item Env:FAKE_CALLS, Env:FAKE_PULL, Env:FAKE_APPLY, Env:FAKE_VERIFY -ErrorAction SilentlyContinue
+  Remove-Item Env:FAKE_CALLS, Env:FAKE_PULL, Env:FAKE_APPLY, Env:FAKE_VERIFY, Env:FAKE_TARGET -ErrorAction SilentlyContinue
 }
 
 Write-Host ""

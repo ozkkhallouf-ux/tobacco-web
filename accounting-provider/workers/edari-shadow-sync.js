@@ -1,0 +1,131 @@
+"use strict";
+// عامل الظل للإداري: يقرأ لقطة JSON كتبها tools/edari-read/edari-snapshot.ps1، ويقارنها
+// بما يعرفه Supabase عن الأمين اليوم، ثم:
+//   * إن كان المجال في وضع shadow=edari (قرار المالك في accounting_provider_modes):
+//     يسجّل النتيجة عبر accounting_shadow_record_run وحدها.
+//   * وإلا: تشغيل تجريبي محلي (dry_run) يرجع التقرير ولا يتصل بأي شيء.
+// لا يكتب على الأمين ولا على الإداري ولا على جداول الموقع، ولا يغيّر المصدر النشط لأي مجال.
+//
+// المدخلات المحقونة (لا مفاتيح هنا):
+//   snapshotDir  مجلد اللقطة (manifest.json + <query>.json)
+//   ameen        { getItems(), getStock(), getBalances() } بمعرّفات الأمين، من Supabase.
+//                getItems: wholesale/retail = سعر الوحدة الأولى (القطعة) كما في لائحة الأسعار — نفس ما يُكتب
+//                في SellPrN (price-write-plan: unit1 = sale_price). getBalances: أرصدة الأطراف (زبائن/موردون) وحدها.
+//   mapResult    ناتج identity-map.validateMap
+//   modes        أوضاع المجالات (domain-modes)، وedariAccess لـvalidateModes
+//   rpc(name,args) Supabase REST بحساب العامل — يُنادى فقط في وضع shadow
+
+const fs = require("fs");
+const path = require("path");
+const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
+const { runQueryFromRaw } = require("../adapters/edari-odbc/normalize");
+const { validateModes, workerRole } = require("../lib/domain-modes");
+const { resolve } = require("../lib/identity-map");
+const { MONEY_TOLERANCE, QTY_TOLERANCE, FIELDS, compareKeyed, summarize } = require("../lib/comparator");
+
+const SAMPLE_LIMIT = 50;
+const MAX_SNAPSHOT_AGE_MS = 30 * 60 * 1000;
+
+function loadSnapshot(dir, { now = Date.now() } = {}) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
+  if (manifest.schema !== "ozk.edari-snapshot.v1") throw new Error("snapshot: unknown schema");
+  const finished = Date.parse(manifest.finishedAt || "");
+  if (!Number.isFinite(finished)) throw new Error("snapshot: unfinished (no finishedAt)");
+  if (now - finished > MAX_SNAPSHOT_AGE_MS) throw new Error("snapshot: stale");
+  const raw = {};
+  for (const name of Object.keys(manifest.queries || {})) {
+    if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`snapshot: bad query name ${name}`);
+    raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
+  }
+  return { manifest, raw, runQuery: runQueryFromRaw(raw) };
+}
+
+const near = (a, b, tol) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tol;
+
+// أساس المقارنة سعر الوحدة الأولى: SellPrN في الإداري سعر القطعة، وunit2 تُرجعه القراءة null دائماً
+// (normalize.prices)، فالمقارنة بـunit2 كانت تقارن null بـnull وتُسقط الجملة والمفرق كلياً.
+async function edariItemRecords(adapter, levels) {
+  const items = await adapter.getItems();
+  const prices = await adapter.getPrices();
+  const priceAt = (itemId, level) => {
+    if (level === null) return null;
+    const p = prices.find((x) => x.itemId === itemId && x.level === level);
+    return p ? p.unit1 : null;
+  };
+  const m = new Map();
+  for (const it of items) {
+    const u2 = it.units.find((u, i) => i === 1);
+    m.set(it.itemId, { unit2Factor: u2 ? u2.factor : null, wholesale: priceAt(it.itemId, levels.wholesale), retail: priceAt(it.itemId, levels.retail) });
+  }
+  return m;
+}
+
+// المخزون مفتاحه مركّب (مادة|مستودع)، فيُترجم كل جزء عبر identity_map.
+function compareStock(ameenRows, edariRows, mapResult) {
+  const diffs = [];
+  const shadow = new Map(edariRows.map((r) => [`${r.itemId.toLowerCase()}|${r.storeId.toLowerCase()}`, r]));
+  const seen = new Set();
+  for (const r of ameenRows) {
+    let key;
+    try {
+      key = `${resolve(mapResult, "item", r.itemId).toLowerCase()}|${resolve(mapResult, "store", r.storeId).toLowerCase()}`;
+    } catch (err) {
+      diffs.push({ entity: "stock", id: `${r.itemId}|${r.storeId}`, kind: "unmapped", detail: err.code || err.message });
+      continue;
+    }
+    const s = shadow.get(key);
+    if (!s) { if (!near(Number(r.qty), 0, QTY_TOLERANCE)) diffs.push({ entity: "stock", id: `${r.itemId}|${r.storeId}`, shadowId: key, kind: "missing_in_shadow" }); continue; }
+    seen.add(key);
+    if (!near(Number(r.qty), Number(s.qty), QTY_TOLERANCE)) diffs.push({ entity: "stock", id: `${r.itemId}|${r.storeId}`, shadowId: key, kind: "value", field: "qty", primary: r.qty, shadow: s.qty });
+  }
+  for (const [k, s] of shadow) if (!seen.has(k) && !near(Number(s.qty), 0, QTY_TOLERANCE)) diffs.push({ entity: "stock", shadowId: k, kind: "extra_in_shadow" });
+  return diffs;
+}
+
+async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, edariAccess, rpc, now } = {}) {
+  const valid = validateModes(modes, edariAccess);
+  const { manifest, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
+  const adapter = createEdariOdbcAdapter({ runQuery, mapping });
+  const levels = (mapping && mapping.priceLevels) || { wholesale: null, retail: null };
+  const report = { snapshot: { startedAt: manifest.startedAt, finishedAt: manifest.finishedAt }, domains: {} };
+
+  const domains = {
+    items_prices_read: async () => {
+      const primary = new Map((await ameen.getItems()).map((r) => [r.itemId, r]));
+      return compareKeyed({ entity: "item", primary, shadow: await edariItemRecords(adapter, levels), mapResult, primaryIsAmeen: true, fields: FIELDS.item });
+    },
+    stock: async () => compareStock(await ameen.getStock(), await adapter.getStock(), mapResult),
+    receivables: async () => {
+      // الأمين يرجع أرصدة الأطراف وحدها، والإداري يرجع كل الحسابات الورقية (صناديق، مصاريف...):
+      // نحصر جهة الإداري بالأطراف وإلا صار كل حساب غير طرف extra_in_shadow. الطرف غير المربوط يبقى مكشوفاً.
+      const partyIds = new Set((await adapter.getParties()).map((p) => p.partyId));
+      const shadow = new Map((await adapter.getBalances()).filter((r) => partyIds.has(r.accountId)).map((r) => [r.accountId, { balance: r.balance }]));
+      const primary = new Map((await ameen.getBalances()).map((r) => [r.partyId, r]));
+      return compareKeyed({ entity: "party", primary, shadow, mapResult, primaryIsAmeen: true, fields: [{ name: "balance", tol: MONEY_TOLERANCE }] });
+    },
+  };
+
+  for (const [domain, compute] of Object.entries(domains)) {
+    const role = workerRole(valid, domain, "edari");
+    let diffs;
+    try {
+      diffs = await compute();
+    } catch (err) {
+      report.domains[domain] = { role, status: "error", error: err.code || err.message };
+      continue;
+    }
+    const sum = summarize(diffs);
+    const entry = { role, total: sum.total, byKind: sum.byKind, sample: diffs.slice(0, SAMPLE_LIMIT) };
+    if (role === "shadow") {
+      if (typeof rpc !== "function") throw new Error("rpc required in shadow mode");
+      entry.runId = await rpc("accounting_shadow_record_run", { p_domain: domain, p_total: sum.total, p_by_kind: sum.byKind, p_sample: entry.sample });
+      entry.status = "recorded";
+    } else {
+      entry.status = "dry_run";
+    }
+    report.domains[domain] = entry;
+  }
+  return report;
+}
+
+module.exports = { loadSnapshot, compareStock, runEdariShadow, MAX_SNAPSHOT_AGE_MS };
