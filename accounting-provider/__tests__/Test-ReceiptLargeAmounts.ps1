@@ -115,6 +115,12 @@ $withEmpty = $base.PSObject.Copy(); $withEmpty | Add-Member -NotePropertyName Cu
 $withPhone = $base.PSObject.Copy(); $withPhone | Add-Member -NotePropertyName CustomerPhone -NotePropertyValue "0944123456" -Force
 Assert "customer phone: blank phone adds no space" ((Receipt-Height $withEmpty) -eq $hNone)
 Assert "customer phone: one 43 px line when present" ((Receipt-Height $withPhone) -eq ($hNone + 43))
+$oneUnit = $base.PSObject.Copy(); $oneUnit | Add-Member -NotePropertyName QuantityByUnit -NotePropertyValue @([pscustomobject]@{ Unit = "كرتونة"; Quantity = 6 }) -Force
+$twoUnits = $base.PSObject.Copy(); $twoUnits | Add-Member -NotePropertyName QuantityByUnit -NotePropertyValue @([pscustomobject]@{ Unit = "كرتونة"; Quantity = 6 }, [pscustomobject]@{ Unit = "شرحة"; Quantity = 2 }) -Force
+$threeUnits = $base.PSObject.Copy(); $threeUnits | Add-Member -NotePropertyName QuantityByUnit -NotePropertyValue @([pscustomobject]@{ Unit = "كرتونة"; Quantity = 6 }, [pscustomobject]@{ Unit = "شرحة"; Quantity = 2 }, [pscustomobject]@{ Unit = "علبة"; Quantity = 321 }) -Force
+Assert "quantity by unit: a single unit keeps the one «الكمية:» line" ((Receipt-Height $oneUnit) -eq $hNone)
+Assert "quantity by unit: two units replace the line with two 43 px lines" ((Receipt-Height $twoUnits) -eq ($hNone + 43))
+Assert "quantity by unit: three units add two lines" ((Receipt-Height $threeUnits) -eq ($hNone + 86))
 
 $work = if ($OutDir) { $OutDir } else { Join-Path ([IO.Path]::GetTempPath()) ("ozk-receipt-large-" + [guid]::NewGuid().ToString("N")) }
 try {

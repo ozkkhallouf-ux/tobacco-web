@@ -53,6 +53,13 @@ $phoneBlock = ('        $customerPhone = if ($Receipt.PSObject.Properties["Custo
     '            $y += 43' + "`n" + '        }' + "`n")
 Assert "المرشّح: سطر الهاتف موجود مرة واحدة ومشروط" (([regex]::Matches($candDraw, [regex]::Escape($phoneBlock))).Count -eq 1)
 $candDraw = $candDraw.Replace($phoneBlock, "")
+# والكمية لكل وحدة (2026-12-03) تُستبدل بسطر «الكمية:» فقط حين يحمل إيصال الإداري وحدات مختلفة؛ بلا الحقل يبقى الرسم كما هو.
+$qtyStart = $candDraw.IndexOf('        # الكمية لكل وحدة')
+$qtyEnd = $candDraw.IndexOf("        }`n", $candDraw.IndexOf('        if ($quantityByUnit.Count -gt 1) {')) + "        }`n".Length
+$qtyBlock = if ($qtyStart -ge 0 -and $qtyEnd -gt $qtyStart) { $candDraw.Substring($qtyStart, $qtyEnd - $qtyStart) } else { "" }
+$qtyCode = @($qtyBlock -split "`n" | Where-Object { $_.Trim() -ne "" -and -not $_.TrimStart().StartsWith("#") })
+Assert "المرشّح: كتلة الكمية لكل وحدة موجودة ومشروطة بالحقل" ($qtyCode.Count -eq 5 -and $qtyCode[0] -eq '        $quantityByUnit = if ($Receipt.PSObject.Properties["QuantityByUnit"]) { @($Receipt.QuantityByUnit) } else { @() }' -and $qtyCode[1] -eq '        if ($quantityByUnit.Count -gt 1) {' -and $qtyCode[2] -eq '            $totals = @($totals[0..($totals.Count - 2)])' -and $qtyCode[3] -eq '            foreach ($unitQuantity in $quantityByUnit) { $totals += @{ Label = ("الكمية ({0}):" -f ([string]$unitQuantity.Unit).Trim()); Value = $unitQuantity.Quantity; Net = $false; Quantity = $true } }' -and $qtyCode[4] -eq '        }')
+$candDraw = $candDraw.Replace($qtyBlock, "")
 Assert "المرشّح: كود الرسم من المسح حتى التذييل مطابق للحي حرفياً (عدا قيم الإجماليات)" ($refDraw -eq $candDraw)
 
 if ($env:OS -ne "Windows_NT") {

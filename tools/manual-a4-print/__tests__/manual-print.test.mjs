@@ -245,7 +245,8 @@ const PRICED_LINES = {
     { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 2, price: 10 },
   ],
 };
-const SYP_RATE_ROWS = [{ currency_iso: "SYP", currency_val: 0.0000714285714 }]; // 1 $ = 14,000 ل.س
+// سعر فاتورة الطريق (مستقل عن الأمين): 1 $ = 14,000 ل.س.
+const ROAD_RATE = JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 14000, setBy: "test", setAt: "2026-12-03T00:00:00Z" });
 const LINES = {
   [G3]: [
     { item_name: "دخان تجريبي أحمر", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10 },
@@ -266,7 +267,6 @@ function fakeAmeen() {
     lines: async (g) => { calls.push(["lines", g]); return LINES[g] || []; },
     balance: async () => 1234.5,
     pricedLines: async (g) => { calls.push(["pricedLines", g]); return PRICED_LINES[g] || []; },
-    sypRate: async () => { calls.push(["sypRate"]); return fakeAmeen.rateRows || SYP_RATE_ROWS; },
   };
 }
 
@@ -282,7 +282,9 @@ function findChromium() {
 
 function makeApp(over) {
   const dataDir = tmp();
-  const cfg = { ...server.DEFAULTS, dataDir, browserPath: findChromium(), papers: ["A4", "A5"], ...over };
+  const roadRateFile = path.join(dataDir, "road-invoice-rate.json");
+  fs.writeFileSync(roadRateFile, ROAD_RATE);
+  const cfg = { ...server.DEFAULTS, dataDir, roadRateFile, browserPath: findChromium(), papers: ["A4", "A5"], ...over };
   const log = createPrintLog(path.join(dataDir, "print-log.jsonl"));
   const sent = [];
   const printerState = { value: { state: "ready" } };
@@ -518,7 +520,7 @@ test("بالليرة: فاتورة بالدولار تُحوَّل بسعر ال
   // الإجمالي = مجموع أسطر الليرة المطبوعة بالضبط، والمبالغ بليرة صحيحة.
   const lib = require(path.join(dir, "lib", "syp-view.js"));
   const h = model.headerFromRow({ ...SEARCH_ROWS[42][0], total: 286.003 }, {});
-  const inv = lib.buildSypInvoice(h, PRICED_LINES[G1].map((r, i) => (i ? { ...r, price: 3.6003 } : r)), 1 / 12000);
+  const inv = lib.buildSypInvoice(h, PRICED_LINES[G1].map((r, i) => (i ? { ...r, price: 3.6003 } : r)), 12000);
   assert.equal(inv.total, inv.items.reduce((s, it) => s + it.lineTotal, 0));
   assert.ok(inv.items.every((it) => Number.isInteger(it.unitPrice) && Number.isInteger(it.lineTotal)));
   assert.equal("currencyVal" in inv, false);
@@ -536,21 +538,13 @@ test("بالليرة: فاتورة بالليرة تُطبع بمبالغها ب
   assert.doesNotMatch(text, /\$|المدفوع|الرصيد الحالي/);
 });
 
-test("بالليرة: سعر ليرة مفقود أو مكرر، أو أسطر لا تطابق الإجمالي ⇒ رفض صريح بلا مبالغ", async () => {
-  // عملتان SYP بالسعر نفسه (حال AmnDb002) مقبولتان.
-  fakeAmeen.rateRows = [SYP_RATE_ROWS[0], { ...SYP_RATE_ROWS[0] }];
-  try {
-    const { app } = makeApp({ browserPath: "" });
+test("بالليرة: سعر فاتورة طريق مفقود أو تالف أو خارج المعقول، أو أسطر لا تطابق الإجمالي ⇒ رفض صريح بلا مبالغ", async () => {
+  for (const content of [null, "{bad", JSON.stringify({ schema: "other", sypPerUsd: 14000 }), JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 140 }), JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: "x" })]) {
+    const rateFile = path.join(tmp(), "road-invoice-rate.json");
+    if (content !== null) fs.writeFileSync(rateFile, content);
+    const { app } = makeApp({ browserPath: "", roadRateFile: rateFile });
     for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
-    assert.equal((await app.preview(G1, "A4", "syp")).mode, "syp");
-  } finally { fakeAmeen.rateRows = null; }
-  for (const rows of [[], [SYP_RATE_ROWS[0], { currency_iso: "SYP", currency_val: 1 / 15800 }], [{ currency_iso: "SYP", currency_val: 0 }]]) {
-    fakeAmeen.rateRows = rows;
-    try {
-      const { app } = makeApp({ browserPath: "" });
-      for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
-      await assert.rejects(app.preview(G1, "A4", "syp"), (e) => e.status === 409 && /سعر الليرة/.test(e.message) && !/\d/.test(e.message));
-    } finally { fakeAmeen.rateRows = null; }
+    await assert.rejects(app.preview(G1, "A4", "syp"), (e) => e.status === 409 && /سعر فاتورة الطريق/.test(e.message) && !/\d/.test(e.message));
   }
   const saved = PRICED_LINES[G1][1].price;
   PRICED_LINES[G1][1].price = 3.7;
@@ -607,4 +601,18 @@ test("هاتف الزبون من دفتر الإداري تحت الاسم؛ د�
       assert.equal(r.p.invoice.customerPhone, false);
     }
   } finally { SEARCH_ROWS[42][0].customer_guid = saved; }
+});
+
+test("سعر فاتورة الطريق: ملف مستقل يكتبه المدير وحده، ولا استعلام سعر من الأمين", () => {
+  const src = fs.readFileSync(path.join(dir, "server.js"), "utf8") + fs.readFileSync(path.join(dir, "lib", "syp-view.js"), "utf8");
+  assert.doesNotMatch(src, /my000|syp-rate-query|sypRate/, "لا قراءة لسعر الأمين المحاسبي");
+  const ps = fs.readFileSync(path.join(dir, "set-road-invoice-rate.ps1"), "utf8");
+  assert.ok(ps.charCodeAt(0) === 0xFEFF, "BOM كي يقرأ PowerShell 5.1 العربية");
+  assert.match(ps, /^\uFEFF#Requires -RunAsAdministrator/);
+  assert.match(ps, /SetAccessRuleProtection\(\$true, \$false\)/);
+  assert.match(ps, /'BUILTIN\\Users', 'Read', 'Allow'/);
+  assert.doesNotMatch(ps, /Sql|AmnDb|Invoke-Sqlcmd/i, "السكربت لا يتصل بالأمين");
+  const { roadRateFromText } = require(path.join(dir, "lib", "syp-view.js"));
+  assert.equal(roadRateFromText(ROAD_RATE), 14000);
+  assert.equal(roadRateFromText("\uFEFF" + ROAD_RATE), 14000);
 });

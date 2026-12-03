@@ -245,11 +245,13 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true } = {}) 
   .closing-cell .closing { margin:0 -0.5px; }
   /* الخاتمة مضغوطة بلا تصغير خط (طلب عمر 2026-12-03، فاتورة 2917): الختم بجانب ملخص الدفع لا تحته، فيُسترد
      ارتفاع الختم كاملاً (~115px) وتتسع ورقة واحدة لأسطر أكثر. الترتيب البصري: الملخص يميناً والختم يساراً،
-     ثم صفة البيع ثم التذييل بعرض الجدول. لا تغيير في أي نص أو خط أو لون. */
+     والتذييل بعرض الجدول. لا تغيير في أي نص أو خط أو لون. */
   .closing { display:grid; grid-template-columns:1fr auto; column-gap:28px; align-items:center; }
+  /* ترتيب عمر (18:04Z): صفة البيع قبل الختم، والختم في النهاية — تحت ملخص الدفع صفة البيع، والختم في عمود
+     جانبي يمتد بجوارهما وينزل إلى آخرهما. */
   .closing .rows { grid-column:1; grid-row:1; }
-  .closing .stamp-wrap { grid-column:2; grid-row:1; margin:12px 14px 6px 10px; }
-  .closing .sale-desc { grid-column:1 / -1; grid-row:2; }
+  .closing .sale-desc { grid-column:1; grid-row:2; margin:2px 0 4px; padding:6px 8px; }
+  .closing .stamp-wrap { grid-column:2; grid-row:1 / 3; align-self:end; margin:12px 14px 6px 10px; }
   .closing .foot { grid-column:1 / -1; grid-row:3; margin-top:10px; }
   @page { size:A4 portrait; margin:12mm; }
   /* إطار المستند مخفي في الطباعة، فحشوته الرأسية فراغ أبيض يدفع آخر المحتوى إلى

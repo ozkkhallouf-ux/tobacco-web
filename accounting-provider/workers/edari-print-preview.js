@@ -36,12 +36,25 @@ function readSnapshot(dir) {
 
 // الرصيد بعملة الفاتورة: الحساب بالدولار (عملة الإداري الأساسية)؛ «الحالي» = رصيد الحساب الآن،
 // و«السابق» = الحالي − أثر هذه الفاتورة. صحيح للفاتورة الأحدث فقط؛ المعاينة تذكر ذلك.
-function balanceFor(item) {
+// noBalance: مجموعة أرقام Seq لحسابات الزبون النقدي (مثل «زبون سوري»): حسابها مجمّع لكل البيع النقدي فلا يُطبع
+// رصيده على فاتورة أحد (طلب عمر 2026-12-03، الفاتورة 7005). القائمة ملف محلي على الجهاز، لا في Git.
+function balanceFor(item, noBalance = null) {
+  if (noBalance && noBalance.has(String(item.partyAccount.seq).trim())) return { found: false };
   const c = item.canonical;
   const toInv = (usd) => (String(c.currency).toUpperCase() === "USD" ? usd : usd * c.rate);
   const current = toInv(item.partyAccount.balanceBase);
   const effect = (c.total - c.discount + c.extra - c.paid) * (c.kind === "sale_return" ? -1 : 1);
   return { found: true, value: current, current, previous: current - effect };
+}
+
+const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";
+function readNoBalanceParties(file) {
+  if (!file) return null;
+  const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  if (!raw || raw.schema !== NO_BALANCE_SCHEMA || !Array.isArray(raw.parties)) throw new Error(`no-balance parties: ${NO_BALANCE_SCHEMA} with parties[] required`);
+  const seqs = raw.parties.map((x) => String(x).trim());
+  if (seqs.some((x) => !/^\d+$/.test(x))) throw new Error("no-balance parties: Edari Seq numbers only");
+  return new Set(seqs);
 }
 
 function main(argv) {
@@ -51,6 +64,7 @@ function main(argv) {
   const mapping = JSON.parse(fs.readFileSync(arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json")), "utf8"));
   const out = arg("out");
   if (!out) throw new Error("--out required");
+  const noBalance = readNoBalanceParties(arg("no-balance-parties"));
   const cutoverAt = arg("cutover");
   const latest = Number(arg("latest", 0));
   const logFile = arg("state");
@@ -75,7 +89,7 @@ function main(argv) {
     const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, currency: c.currency, emission, print: pd.decision, existedAtBaseline: existed, wouldPrint, issues: consistencyIssues(c) };
     if (wouldPrint) seen.set(c.key, pd.fingerprint);
     if (wouldPrint || sample.has(c.key)) {
-      const bal = balanceFor(item);
+      const bal = balanceFor(item, noBalance);
       const file = `${c.channel}-${c.number}-${c.docId}`;
       fs.writeFileSync(path.join(out, "a4", `${file}.html`), buildInvoiceHtml(toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal })));
       if (c.kind === "sale") fs.writeFileSync(path.join(out, "receipt", `${file}.json`), JSON.stringify(toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal }), null, 1));
@@ -98,4 +112,4 @@ function main(argv) {
 if (require.main === module) {
   try { console.log(JSON.stringify(main(process.argv.slice(2)))); } catch (e) { console.error(e.message); process.exit(2); }
 }
-module.exports = { main, balanceFor, readSnapshot };
+module.exports = { main, balanceFor, readNoBalanceParties, readSnapshot };

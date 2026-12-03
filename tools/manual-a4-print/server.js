@@ -27,7 +27,7 @@ const model = require("./lib/invoice-model");
 const { paperFor, pdfOptions, sumatraSettings, applyPaperCss } = require("./lib/paper");
 const { createPrintLog } = require("./lib/print-log");
 const { createPrintGuard } = require("./lib/print-guard");
-const { sypRateFromRows, buildSypInvoice } = require("./lib/syp-view");
+const { roadRateFromText, buildSypInvoice } = require("./lib/syp-view");
 
 // نوع الطباعة (طلب عمر 2026-12-03): الأداة «فاتورة طريق» بالليرة السورية وحدها، كي لا يرى الموظف الذي
 // يوصل الفاتورة أي سعر بالدولار. لا خيار آخر.
@@ -57,7 +57,6 @@ const VERSION = (() => {
 const SEARCH_SQL = assertReadOnlySql(fs.readFileSync(path.join(APP_DIR, "lib", "search-query.sql"), "utf8"));
 const LINES_SQL = assertReadOnlySql(fs.readFileSync(path.join(APP_DIR, "lib", "lines-query.sql"), "utf8"));
 const PRICED_LINES_SQL = assertReadOnlySql(fs.readFileSync(path.join(APP_DIR, "lib", "priced-lines-query.sql"), "utf8"));
-const SYP_RATE_SQL = assertReadOnlySql(fs.readFileSync(path.join(APP_DIR, "lib", "syp-rate-query.sql"), "utf8"));
 const BALANCE_SQL = assertReadOnlySql(fs.readFileSync(path.join(AUTOPRINT_DIR, "ameen-customer-balance-query.sql"), "utf8"));
 const PING_SQL = assertReadOnlySql("SELECT DB_NAME() AS db, SUSER_SNAME() AS login");
 
@@ -71,6 +70,8 @@ const DEFAULTS = {
   browserPath: "",
   dataDir: path.join(process.env.LOCALAPPDATA || os.homedir(), "OZK", "ManualA4Print"),
   phoneBookFile: path.join(process.env.ProgramData || os.homedir(), "OZK", "ManualA4Print", "customer-phones.json"),
+  // سعر فاتورة الطريق (ليرة لكل دولار)، مستقل عن سعر الأمين المحاسبي؛ يكتبه set-road-invoice-rate.ps1 كمسؤول.
+  roadRateFile: path.join(process.env.ProgramData || os.homedir(), "OZK", "ManualA4Print", "road-invoice-rate.json"),
   dryRun: true,
   maxCopies: 5,
   papers: ["A4"],
@@ -153,7 +154,6 @@ function createAmeenSource(connString) {
     search: (number) => q(SEARCH_SQL, (r, s) => r.input("number", s.Int, number)),
     lines: (guid) => q(LINES_SQL, (r, s) => r.input("invoiceGuid", s.UniqueIdentifier, guid)),
     pricedLines: (guid) => q(PRICED_LINES_SQL, (r, s) => r.input("invoiceGuid", s.UniqueIdentifier, guid)),
-    sypRate: () => q(SYP_RATE_SQL),
     balance: async (guid) => {
       const rows = await q(BALANCE_SQL, (r, s) => r.input("invoiceGuid", s.UniqueIdentifier, guid));
       if (!rows.length || rows[0].document_current === null || rows[0].document_current === undefined) return null;
@@ -446,10 +446,12 @@ function createApp(deps) {
 
   // بالليرة السورية وحدها (lib/syp-view.js)، مع هاتف الزبون من دفتر الإداري إن وُجد.
   async function invoiceFor(header, guid) {
-    const [lines, rateRows] = await Promise.all([ameen.pricedLines(guid), ameen.sypRate()]);
+    const lines = await ameen.pricedLines(guid);
     try {
+      let rateText = "";
+      try { rateText = fs.readFileSync(cfg.roadRateFile, "utf8"); } catch { rateText = ""; }
       const customerPhone = customerPhoneFrom(cfg.phoneBookFile, header.customerGuid);
-      const inv = buildSypInvoice(header, lines, sypRateFromRows(rateRows), { customerPhone });
+      const inv = buildSypInvoice(header, lines, roadRateFromText(rateText), { customerPhone });
       return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false }) };
     } catch (err) {
       if (err && err.code === "SYP_REFUSED") throw httpError(409, err.message);

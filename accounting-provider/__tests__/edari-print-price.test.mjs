@@ -153,6 +153,42 @@ test("print: A4 and 80mm models come from the same canonical invoice with the cu
   assert.throws(() => toReceiptModel({ ...canonical, createdAt: "2026-12-02T09:15:00" }, { itemName }), /explicit offset/);
 });
 
+test("receipt: date and time both come from the entry moment; mixed units get a per-unit quantity", () => {
+  const { canonical } = buildCanonicalInvoices(SNAP, REF, PMAP).printable[0];
+  // فاتورة بتاريخ 12/1 أُدخلت 12/2 الساعة 1:10 بعد منتصف الليل (2926): لا «2026/12/1 1:10 AM».
+  const late = toReceiptModel({ ...canonical, date: "2026-12-01", createdAt: "2026-12-02T01:10:58+03:00" }, { itemName });
+  assert.equal(late.Date, "2026/12/2");
+  assert.equal(late.Time, "1:10 AM");
+  assert.equal("QuantityByUnit" in late, false, "one unit: the single «الكمية:» line stays");
+  const l0 = canonical.lines[0];
+  const mixed = { ...canonical, lines: [l0, { ...l0, unit: "شرحة", unitFactor: 1, qty: 2 }, { ...l0, qty: 4 }, { ...l0, unit: "علبة", unitFactor: 1, qty: 0.5 }] };
+  const r = toReceiptModel(mixed, { itemName });
+  assert.deepEqual(r.QuantityByUnit, [{ Unit: l0.unit, Quantity: l0.qty + 4 }, { Unit: "شرحة", Quantity: 2 }, { Unit: "علبة", Quantity: 0.5 }]);
+  assert.equal(r.TotalQuantity, l0.qty + 2 + 4 + 0.5);
+  assert.equal("QuantityByUnit" in toReceiptModel({ ...mixed, lines: [l0, { ...l0, unit: " ", qty: 1 }] }, { itemName }), false, "a nameless unit is never guessed");
+});
+
+test("cash customer: a listed Edari Seq never prints a balance (A4 or 80mm)", async () => {
+  const { balanceFor, readNoBalanceParties } = require("../workers/edari-print-preview.js");
+  const item = buildCanonicalInvoices(SNAP, REF, PMAP).printable[0];
+  assert.equal(balanceFor(item).found, true);
+  const list = new Set([String(item.partyAccount.seq)]);
+  assert.deepEqual(balanceFor(item, list), { found: false });
+  const r = toReceiptModel(item.canonical, { itemName, balance: balanceFor(item, list) });
+  assert.equal(r.BalanceFound, false);
+  assert.equal(r.PreviousBalance, 0);
+  const fs = await import("node:fs"); const os = await import("node:os"); const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nobal-"));
+  const f = path.join(dir, "p.json");
+  fs.writeFileSync(f, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: [12, "34"] }));
+  assert.deepEqual([...readNoBalanceParties(f)], ["12", "34"]);
+  fs.writeFileSync(f, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: ["زبون سوري"] }));
+  assert.throws(() => readNoBalanceParties(f), /Seq numbers only/);
+  fs.writeFileSync(f, JSON.stringify({ parties: [] }));
+  assert.throws(() => readNoBalanceParties(f), /required/);
+  assert.equal(readNoBalanceParties(null), null);
+});
+
 test("print: historical, pre-cutover, zone-less and duplicate invoices are never printed", () => {
   const { canonical } = buildCanonicalInvoices(SNAP, REF, PMAP).printable[0];
   const ctx = { activeProvider: "edari", cutoverAt: "2026-12-02T06:00:00Z" };
