@@ -540,10 +540,20 @@ test("بالليرة: فاتورة بالليرة تُطبع بمبالغها ب
   assert.doesNotMatch(text, /\$|المدفوع|الرصيد الحالي/);
 });
 
-test("بالليرة: سعر فاتورة طريق مفقود أو تالف أو خارج المعقول، أو أسطر لا تطابق الإجمالي ⇒ رفض صريح بلا مبالغ", async () => {
-  for (const content of [null, "{bad", JSON.stringify({ schema: "other", sypPerUsd: 14000 }), JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 140 }), JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: "x" })]) {
+test("بالليرة: بلا ملف سعر ⇒ السعر الافتراضي 12,000 (قرار المالك)", async () => {
+  const { app, renderer } = makeApp({ browserPath: "", roadRateFile: path.join(tmp(), "missing", "road-invoice-rate.json") });
+  const box = captureHtml(renderer);
+  for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+  await app.preview(G1, "A4", "syp");
+  const text = box.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(text, /3,432,000 ل\.س/, "إجمالي الفاتورة 286 × 12,000");
+  assert.match(text, /مستند غير محاسبي/);
+});
+
+test("بالليرة: ملف سعر طريق تالف أو خارج المعقول، أو أسطر لا تطابق الإجمالي ⇒ رفض صريح بلا مبالغ", async () => {
+  for (const content of ["", "{bad", JSON.stringify({ schema: "other", sypPerUsd: 14000 }), JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 140 }), JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: "x" })]) {
     const rateFile = path.join(tmp(), "road-invoice-rate.json");
-    if (content !== null) fs.writeFileSync(rateFile, content);
+    fs.writeFileSync(rateFile, content);
     const { app } = makeApp({ browserPath: "", roadRateFile: rateFile });
     for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
     await assert.rejects(app.preview(G1, "A4", "syp"), (e) => e.status === 409 && /سعر فاتورة الطريق/.test(e.message) && !/\d/.test(e.message));
@@ -617,4 +627,5 @@ test("سعر فاتورة الطريق: ملف مستقل يكتبه المدي�
   const { roadRateFromText } = require(path.join(dir, "lib", "syp-view.js"));
   assert.equal(roadRateFromText(ROAD_RATE), 14000);
   assert.equal(roadRateFromText("\uFEFF" + ROAD_RATE), 14000);
+  assert.equal(roadRateFromText(null), 12000, "لا ملف ⇒ الافتراضي");
 });

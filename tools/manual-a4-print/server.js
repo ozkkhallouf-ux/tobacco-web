@@ -448,8 +448,11 @@ function createApp(deps) {
   async function invoiceFor(header, guid) {
     const lines = await ameen.pricedLines(guid);
     try {
-      let rateText = "";
-      try { rateText = fs.readFileSync(cfg.roadRateFile, "utf8"); } catch { rateText = ""; }
+      // لا ملف ⇒ السعر الافتراضي 12,000؛ ملف موجود لا يُقرأ أو تالف ⇒ رفض.
+      let rateText = null;
+      if (fs.existsSync(cfg.roadRateFile)) {
+        try { rateText = fs.readFileSync(cfg.roadRateFile, "utf8"); } catch { rateText = ""; }
+      }
       const customerPhone = customerPhoneFrom(cfg.phoneBookFile, header.customerGuid);
       const inv = buildSypInvoice(header, lines, roadRateFromText(rateText), { customerPhone });
       return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false, roadInvoice: true }) };
