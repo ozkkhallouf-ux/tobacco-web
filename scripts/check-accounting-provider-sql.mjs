@@ -29,6 +29,10 @@ const isolation = readFileSync(new URL("../supabase/proposed/33-accounting-worke
 const isolationRollback = readFileSync(new URL("../supabase/proposed/33-accounting-worker-isolation-rollback.sql", import.meta.url), "utf8");
 const registerWorker = readFileSync(new URL("../supabase/proposed/34-accounting-worker-register.sql", import.meta.url), "utf8");
 const registerWorkerRollback = readFileSync(new URL("../supabase/proposed/34-accounting-worker-register-rollback.sql", import.meta.url), "utf8");
+const pricesTarget = readFileSync(new URL("../supabase/proposed/35-prices-write-target.sql", import.meta.url), "utf8");
+const pricesTargetRollback = readFileSync(new URL("../supabase/proposed/35-prices-write-target-rollback.sql", import.meta.url), "utf8");
+const priceFeed = readFileSync(new URL("../supabase/proposed/36-edari-price-feed.sql", import.meta.url), "utf8");
+const priceFeedRollback = readFileSync(new URL("../supabase/proposed/36-edari-price-feed-rollback.sql", import.meta.url), "utf8");
 
 const results = [];
 let failed = 0;
@@ -944,6 +948,112 @@ async function runDbTests() {
       assert.equal(sql("select count(*) from accounting_provider_workers;"), "1", "التطبيق باقٍ");
       assert.match(sqlError(registerWorkerRollback + "\n" + registerWorker) || "", /rollback ran in this same session/);
       assert.equal(sql("select count(*) from accounting_provider_workers;"), "0");
+    });
+
+    // ── الهجرة 35: هدف كتابة الأسعار + قفل دورة كاتب الأمين (منع الكتابة المتزامنة على الأمين والإداري) ──
+    const v35 = () => sql("select count(*) from supabase_migrations.schema_migrations where version = '20261202130000';");
+    const f35 = () => sql("select count(*) from pg_proc where proname in ('accounting_prices_write_target','accounting_prices_ameen_lease_acquire','accounting_prices_ameen_lease_release');");
+    const acq = (tok, ttl = 900) => JSON.parse(asOwner(`select accounting_prices_ameen_lease_acquire('${tok}', ${ttl});`));
+    const relA = (tok) => asOwner(`select accounting_prices_ameen_lease_release('${tok}');`);
+    test("الهجرة 35: الهدف للمالك وحده، والقفل يمنع دورتين متزامنتين ويُحرَّر بالرمز نفسه", () => {
+      sql("delete from accounting_write_leases; delete from accounting_provider_status;");
+      sql(pricesTarget);
+      assert.equal(v35(), "1");
+      assert.equal(f35(), "3");
+      assert.match(sqlError(pricesTarget) || "", /function already exists/, "إعادة التطبيق يرفضها الحارس");
+      assert.equal(asOwner("select accounting_prices_write_target();"), "ameen");
+      for (const err of [asWorkerErr, asStaffErr]) assert.match(err("select accounting_prices_write_target();") || "", /not_allowed/);
+      assert.match(asAnonErr("select accounting_prices_write_target();") || "", /permission denied/);
+      assert.match(asWorkerErr("select accounting_prices_ameen_lease_acquire('token-worker-1');") || "", /not_allowed/);
+      assert.match(asOwnerErr("select accounting_prices_ameen_lease_acquire('short');") || "", /token_required/);
+      assert.match(asOwnerErr("select accounting_prices_ameen_lease_acquire('token-ttl-001', 30);") || "", /invalid_ttl/);
+      assert.equal(acq("token-ameen-001").granted, true);
+      assert.equal(acq("token-ameen-002").reason, "held_by_other_run", "دورة ثانية لا تبدأ والأولى قائمة");
+      assert.equal(relA("token-ameen-999"), "f", "رمز آخر لا يحرر");
+      assert.equal(relA("token-ameen-001"), "t");
+      assert.equal(sql("select end_reason from accounting_write_lease_grants where token = 'token-ameen-001';"), "released");
+      assert.equal(acq("token-ameen-001").reason, "token_reused");
+      // قفل أمين منتهٍ من دورة تعطلت: يحلّ محله الحجز التالي ويُغلق كمكسور.
+      assert.equal(acq("token-ameen-003").granted, true);
+      sql("update accounting_write_leases set expires_at = now() - interval '1 minute' where token = 'token-ameen-003';");
+      assert.equal(acq("token-ameen-004").granted, true);
+      assert.equal(sql("select end_reason from accounting_write_lease_grants where token = 'token-ameen-003';"), "broken");
+      assert.equal(relA("token-ameen-004"), "t");
+      assert.equal(asOwner("select primary_provider from accounting_provider_modes where domain = 'prices_write';"), "ameen", "لا تغيير بالأوضاع");
+    });
+    test("الهجرة 35: قفل الإداري لا يُمسّ، وحين لا يكون الأمين الهدف يرفض الحجز ويعيد الهدف", () => {
+      sql("insert into accounting_write_leases (domain, holder, token, fence, acquired_at, renewed_at, expires_at) values ('prices_write', 'edari', 'token-edari-01', nextval('accounting_write_fence_seq'), now(), now(), now() - interval '1 minute');");
+      assert.equal(acq("token-ameen-005").reason, "held_by_other", "قفل إداري منتهٍ لا يحلّ محله الأمين");
+      assert.equal(sql("select holder from accounting_write_leases where domain = 'prices_write';"), "edari");
+      sql("delete from accounting_write_leases;");
+      // الإطفاء (off) هو الحالة غير الأمين الوحيدة الممكنة بلا تحقق من الإداري؛ المسار نفسه لأي هدف غير الأمين.
+      sql("update accounting_provider_modes set primary_provider = 'off', off_from_provider = 'ameen' where domain = 'prices_write';");
+      assert.equal(asOwner("select accounting_prices_write_target();"), "off");
+      const r = acq("token-ameen-006");
+      assert.equal(r.granted, false);
+      assert.equal(r.reason, "not_active_target");
+      assert.equal(r.target, "off");
+      sql("update accounting_provider_modes set primary_provider = 'ameen', off_from_provider = null where domain = 'prices_write';");
+    });
+    test("الهجرة 35: التراجع يرفض أثناء دورة أمين قائمة وفي جلسة التطبيق، ووحده يحذف الدوال الثلاث والإصدار فقط", () => {
+      assert.equal(acq("token-ameen-007").granted, true);
+      assert.match(sqlError(pricesTargetRollback) || "", /holds the lease/);
+      assert.equal(f35(), "3");
+      sql("update accounting_write_leases set expires_at = now() - interval '1 minute' where token = 'token-ameen-007';");
+      sql(pricesTargetRollback);
+      assert.equal(f35(), "0");
+      assert.equal(v35(), "0");
+      assert.equal(sql("select count(*) from accounting_write_leases;"), "0", "قفل الأمين المتروك أُغلق");
+      assert.equal(sql("select end_reason from accounting_write_lease_grants where token = 'token-ameen-007';"), "broken");
+      assert.equal(sql("select count(*) from accounting_provider_modes where primary_provider = 'ameen';"), "13", "الأوضاع كما هي");
+      assert.match(sqlError(pricesTargetRollback) || "", /migration 35 is not applied/);
+      assert.match(sqlError(pricesTarget + "\n" + pricesTargetRollback) || "", /apply file ran in this same session/);
+      assert.equal(f35(), "3", "التطبيق باقٍ");
+      assert.match(sqlError(pricesTargetRollback + "\n" + pricesTarget) || "", /rollback ran in this same session/);
+      assert.equal(f35(), "0");
+    });
+
+    // ── الهجرة 36: مصدر الأسعار للعامل + مسار واحد زائد في حارس 33 ──
+    const guardPaths = () => sql("select string_agg(m[1], ',' order by n) from pg_proc, regexp_matches(prosrc, '(/rpc/[a-z_]+)', 'g') with ordinality as t(m, n) where proname = 'accounting_worker_request_guard';");
+    test("الهجرة 36: تضيف مساراً واحداً للحارس، وتعيد المواد ذات المعرّف والرقم للعامل والمالك وحدهما", () => {
+      sql(`create table public.approved_price_items (item_key text primary key, item_guid text, item_code text, item_name text, unit1_name text,
+             sale_price numeric, unit2_price numeric, unit2_factor numeric, price_payload jsonb, updated_at timestamptz default now());
+           insert into approved_price_items values
+             ('a', 'g-1', '3001', 'item a', 'u1', 18.3, 915, 50, '{"retail":{"price":920}}'),
+             ('b', 'g-2', null, 'no code', 'u1', 1, 10, 10, null),
+             ('c', null, '9', 'no guid', 'u1', 1, 10, 10, null);`);
+      const before = guardPaths();
+      assert.equal(before.split(",").length, 12);
+      sql(`insert into accounting_provider_workers (user_id, label, added_by) values ('${WORKER_UID}', 'test worker', 'check');`);
+      sql(pricesTarget);
+      sql(priceFeed);
+      assert.equal(sql("select count(*) from supabase_migrations.schema_migrations where version = '20261202140000';"), "1");
+      assert.match(sqlError(priceFeed) || "", /function already exists/);
+      assert.equal(guardPaths(), `${before},/rpc/accounting_edari_price_feed`, "القائمة نفسها حرفياً + المسار الجديد في آخرها");
+      assert.equal(req(WORKER, "POST", "/rpc/accounting_edari_price_feed"), null);
+      for (const p of ["/rpc/accounting_prices_write_target", "/rpc/accounting_prices_ameen_lease_acquire", "/approved_price_items"]) {
+        assert.match(req(WORKER, "POST", p) || "", /accounting_worker_not_allowed/, `العامل لا يصل إلى ${p}`);
+      }
+      assert.equal(asWorker("select item_code || '|' || unit2_factor || '|' || retail_carton_usd from accounting_edari_price_feed();"), "3001|50|920");
+      assert.equal(asOwner("select count(*) from accounting_edari_price_feed();"), "1");
+      assert.match(asStaffErr("select * from accounting_edari_price_feed();") || "", /not_a_worker/);
+      assert.match(asAnonErr("select * from accounting_edari_price_feed();") || "", /permission denied/);
+      assert.equal(sql("select count(*) from accounting_provider_modes where primary_provider = 'ameen';"), "13", "الأوضاع كما هي");
+    });
+    test("الهجرة 36: التراجع يعيد الحارس بقائمته الأصلية ويحذف الدالة والإصدار فقط", () => {
+      const withFeed = guardPaths();
+      assert.match(sqlError(priceFeed + "\n" + priceFeedRollback) || "", /function already exists/);
+      sql(priceFeedRollback);
+      assert.equal(`${guardPaths()},/rpc/accounting_edari_price_feed`, withFeed);
+      assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_edari_price_feed';"), "0");
+      assert.equal(sql("select count(*) from supabase_migrations.schema_migrations where version = '20261202140000';"), "0");
+      assert.match(req(WORKER, "POST", "/rpc/accounting_edari_price_feed") || "", /accounting_worker_not_allowed/);
+      assert.equal(req(WORKER, "POST", "/rpc/accounting_emitter_claim"), null, "مسارات العامل الأصلية باقية");
+      assert.equal(f35(), "3", "تراجع 36 لا يمسّ 35");
+      assert.match(sqlError(priceFeedRollback) || "", /migration 36 is not applied/);
+      assert.match(sqlError(priceFeed + "\n" + priceFeedRollback) || "", /apply file ran in this same session/);
+      assert.match(sqlError(priceFeedRollback + "\n" + priceFeed) || "", /rollback ran in this same session/);
+      assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_edari_price_feed';"), "0");
     });
   } catch (error) {
     failed += 1;
