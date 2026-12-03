@@ -1,0 +1,78 @@
+// صفوف أرصدة الإداري بشكل استعلام الأمين: بيانات وهمية فقط.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const { buildEdariBalanceRows } = require("../lib/edari-balance-rows.js");
+const idmap = require("../lib/identity-map.js");
+
+const ev = [{ kind: "code", ref: "ameen account code = edari account code" }, { kind: "balance_match", ref: "same balance at cut-off" }];
+const row = (ameenId, edariId) => ({ entity: "party", ameenId, edariId, status: "approved", cardinality: "one_to_one", evidence: ev, approvedBy: "owner", approvedAt: "2026-12-02T20:00:00Z" });
+const parties = [
+  { partyId: "8201", code: "1101", name: "زبون أ", kind: "customer" },
+  { partyId: "3101", code: "2201", name: "مورد", kind: "supplier" },
+  { partyId: "8202", code: "1102", name: "زبون قديم", kind: "customer" },
+];
+const balances = [{ accountId: "8201", balance: 450 }, { accountId: "3101", balance: -200 }, { accountId: "8202", balance: 0 }];
+const E = (o) => ({ billKind: 0, contraId: null, remarks: null, voucherNo: o.entryId, ...o });
+const ledger = [
+  E({ entryId: "1", accountId: "8201", date: "2026-12-01", debit: true, amountUsd: 500, billKind: 4, contraId: null }),
+  E({ entryId: "2", accountId: "8201", date: "2026-12-02", debit: false, amountUsd: 40, contraId: "701", remarks: "قبض" }),
+  E({ entryId: "3", accountId: "8201", date: "2026-12-02", debit: false, amountUsd: 10, contraId: "34" }),
+  E({ entryId: "4", accountId: "8201", date: "2026-07-01", debit: false, amountUsd: 5, contraId: "701" }),
+  E({ entryId: "5", accountId: "3101", date: "2026-12-02", debit: true, amountUsd: 70, contraId: "701" }),
+];
+const ameenParties = [
+  { customerGuid: "G-A", customerAccountGuid: "AC-A", name: "زبون أ", creditLimit: 400 },
+  { customerGuid: "g-s", customerAccountGuid: "ac-s", name: "مورد", creditLimit: 0 },
+];
+const base = () => ({ parties, balances, ledger, cashAccountIds: ["701"], ameenParties, mapResult: idmap.validateMap([row("g-a", "8201"), row("g-s", "3101")]), now: Date.parse("2026-12-02T12:00:00Z") });
+
+test("balance rows: Ameen keys kept, official Edari balance, payments only against a cash box, 90-day window", () => {
+  const r = buildEdariBalanceRows(base());
+  assert.equal(r.ok, true, JSON.stringify(r.problems));
+  const a = r.rows.find((x) => x.customer_guid === "g-a");
+  assert.equal(a.customer_name, "زبون أ");
+  assert.equal(a.balance, 450);
+  assert.equal(a.credit_limit, 400);
+  assert.equal(a.remaining_limit, -50);
+  assert.equal(a.last_payment_amount, 40);
+  assert.equal(a.last_payment_date, "2026-12-02");
+  assert.deepEqual(JSON.parse(a.recent_payments_json).map((p) => p.amount), [40, 5]);
+  assert.equal(a.payments_in_window, 1);
+  assert.equal(a.payments_window_start, "2026-09-03");
+  assert.equal(JSON.parse(a.recent_movements_json).length, 4);
+  assert.equal(a.account_code, "1101");
+  assert.equal(a.account_class, "customer");
+  assert.equal(a.balance_account_ccy, null);
+  assert.ok(!("last_sale_invoice_date" in a), "no invoice dates ⇒ lastActivity columns absent");
+  const sup = r.rows.find((x) => x.customer_guid === "g-s");
+  assert.equal(sup.is_supplier, 1);
+  assert.equal(sup.last_payment_amount, 70);
+});
+
+test("balance rows: refused when an Ameen party is unmapped or an Edari balance is unclaimed", () => {
+  const unm = buildEdariBalanceRows({ ...base(), mapResult: idmap.validateMap([row("g-a", "8201")]) });
+  assert.equal(unm.ok, false);
+  assert.ok(unm.problems.some((p) => p.kind === "UNMAPPED" && p.customerGuid === "g-s"));
+  const unclaimed = buildEdariBalanceRows({ ...base(), balances: [...balances.slice(0, 2), { accountId: "8202", balance: 12 }] });
+  assert.equal(unclaimed.ok, false);
+  assert.deepEqual(unclaimed.problems, [{ kind: "EDARI_BALANCE_UNCLAIMED", edariId: "8202", balance: 12 }]);
+  assert.throws(() => buildEdariBalanceRows({ ...base(), cashAccountIds: undefined }), /explicit array/);
+});
+
+test("balance rows: last activity columns present when invoice dates are supplied", () => {
+  const r = buildEdariBalanceRows({ ...base(), lastInvoices: { 8201: { lastSale: "2026-12-01", lastPurchase: null } } });
+  const a = r.rows.find((x) => x.customer_guid === "g-a");
+  assert.equal(a.last_sale_invoice_date, "2026-12-01");
+  assert.equal(a.last_receipt_date, "2026-12-02");
+  assert.equal(r.rows.find((x) => x.customer_guid === "g-s").last_disbursement_date, "2026-12-02");
+});
+
+test("balance rows: a merged Edari account (many_to_one) is refused, never copied to each Ameen party", () => {
+  const merged = (a) => ({ ...row(a, "8201"), cardinality: "many_to_one", evidence: [...ev, { kind: "owner_decision", ref: "merged" }] });
+  const r = buildEdariBalanceRows({ ...base(), ameenParties: [ameenParties[0], { customerGuid: "g-b", name: "زبون ب", creditLimit: 0 }], mapResult: idmap.validateMap([merged("g-a"), merged("g-b")]) });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.problems.filter((p) => p.kind === "MERGED_TARGET").map((p) => p.customerGuid), ["g-a", "g-b"]);
+  assert.deepEqual(r.rows, []);
+});

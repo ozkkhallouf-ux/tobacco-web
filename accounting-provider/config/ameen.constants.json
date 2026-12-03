@@ -1,0 +1,115 @@
+{
+  "_comment": "Ameen (AmnDb002) identifiers that production code currently hard-codes. Single reference copy: no production script reads this file yet (phase 1). scripts/check-accounting-provider.mjs fails if any value here stops matching the literal in every listed file, so this file can never drift from current behaviour. Moving a consumer to read this file is a separate, approved step.",
+  "provider": "ameen",
+  "database": "AmnDb002",
+  "constants": {
+    "bill_type.sales": {
+      "value": "7f5b0921-61f3-4f23-a1f4-fbfae4144bf4",
+      "meaning": "مبيعات (جملة، نشيط)",
+      "usedIn": [
+        "src/app.js",
+        "ozk-print-bridge/ozk-print-bridge.ps1",
+        "tools/ameen-autoprint/watcher.js",
+        "tools/ameen-autoprint/config.js",
+        "tools/manual-a4-print/lib/invoice-model.js",
+        "tools/push-sales-line-items.ps1"
+      ]
+    },
+    "bill_type.sales_syp": {
+      "value": "4a827bee-6ae1-4474-802b-970068872fcc",
+      "meaning": "مبيعات ل.س (جملة، نادر)",
+      "usedIn": [
+        "ozk-print-bridge/ozk-print-bridge.ps1",
+        "tools/ameen-autoprint/watcher.js",
+        "tools/manual-a4-print/lib/invoice-model.js",
+        "tools/push-sales-line-items.ps1"
+      ]
+    },
+    "bill_type.sales_center": {
+      "value": "cc1097b1-662d-4d80-8e4e-3b493249591c",
+      "meaning": "مبيعات مركز (كاشير 80mm)",
+      "usedIn": [
+        "src/app.js",
+        "ozk-print-bridge/ozk-print-bridge.ps1",
+        "tools/cashier-reprint/cashier-reprint-lib.ps1",
+        "tools/ameen-autoprint/watcher.js",
+        "tools/cashier-receipt-watch/cashier-receipt-watch-lib.ps1",
+        "tools/manual-a4-print/lib/invoice-model.js",
+        "tools/push-sales-line-items.ps1"
+      ]
+    },
+    "bill_type.purchase": {
+      "value": "91377a56-ebfc-48c0-b79e-72063e1d7e3a",
+      "meaning": "فاتورة مشتريات",
+      "usedIn": [
+        "tools/ameen-customer-balances-query.sql",
+        "tools/pull-purchase-invoices-from-ameen.ps1",
+        "tools/push-supplier-obligations.ps1"
+      ]
+    },
+    "store.amanat": {
+      "value": "ca3bacbb-87fe-4826-b051-cac335cdb670",
+      "meaning": "مستودع الامانة (مستبعد من تقارير المخزون)",
+      "usedIn": [
+        "src/app.js",
+        "tools/ameen-stock-query.sql",
+        "tools/push-item-details.ps1"
+      ]
+    },
+    "account.cash_root": {
+      "value": "c0dc3c06-b2ac-4e57-beae-19d7da3f514c",
+      "meaning": "جذر شجرة الصناديق",
+      "usedIn": [
+        "tools/drive-invoice-archive/discover-receipts.js",
+        "tools/drive-invoice-archive/lib/receipts-query.sql",
+        "tools/push-daily-movement.ps1",
+        "tools/ameen-daily-summary.ps1",
+        "tools/push-customer-movements.ps1",
+        "tools/ameen-customer-balances-query.sql"
+      ]
+    },
+    "account.cash_difference": {
+      "value": "ef5d9f4c-db3a-4307-a402-4fefe3e4e2b8",
+      "meaning": "فروقات الصندوق (مستثنى من الصناديق)",
+      "usedIn": [
+        "tools/drive-invoice-archive/discover-receipts.js",
+        "tools/drive-invoice-archive/lib/receipts-query.sql",
+        "tools/push-daily-movement.ps1",
+        "tools/ameen-daily-summary.ps1",
+        "tools/push-customer-movements.ps1",
+        "tools/ameen-customer-balances-query.sql"
+      ]
+    },
+    "account.customer_root": {
+      "value": "e30187a7-eccc-4ff8-8a7d-f2df5e660b53",
+      "meaning": "جذر حسابات الزبائن",
+      "usedIn": [
+        "tools/drive-invoice-archive/discover-receipts.js",
+        "tools/drive-invoice-archive/lib/receipts-query.sql",
+        "tools/push-daily-movement.ps1",
+        "tools/ameen-daily-summary.ps1",
+        "tools/push-customer-movements.ps1",
+        "tools/ameen-customer-balances-query.sql"
+      ]
+    },
+    "entry_type.opening": {
+      "value": "ea69ba80-662d-4fa4-90ee-4d2e1988a8ea",
+      "meaning": "قيد الافتتاح",
+      "usedIn": [
+        "tools/drive-invoice-archive/discover-receipts.js",
+        "tools/push-daily-movement.ps1",
+        "tools/ameen-daily-summary.ps1",
+        "tools/push-customer-movements.ps1",
+        "tools/ameen-customer-balances-query.sql"
+      ]
+    },
+    "user.khalil": {
+      "value": "9a5fe33a-720c-493b-8a13-ce33ee5a008e",
+      "meaning": "مستخدم خليل في log000/us000",
+      "usedIn": [
+        "tools/push-khalil-audit-log.ps1",
+        "supabase/migrations/20260830141802_khalil_audit_log.sql"
+      ]
+    }
+  }
+}

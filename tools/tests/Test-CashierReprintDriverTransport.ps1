@@ -53,6 +53,17 @@ try {
     foreach ($l in ($oldText -split "`n")) { $k = $l.Trim(); if ($pool.ContainsKey($k)) { $pool[$k]++ } else { $pool[$k] = 1 } }
     $added = New-Object System.Collections.Generic.List[string]
     foreach ($l in ($outside -split "`n")) { $k = $l.Trim(); if ($pool.ContainsKey($k) -and $pool[$k] -gt 0) { $pool[$k]-- } else { $added.Add($k) } }
+    # قيم كتلة الإجماليات (2026-12-02): السطر الوحيد المستبدَل في رسم الإيصال، ودالته الجديدة كاملة.
+    $fitCallOld = 'Draw-OzkText $graphics $valueText $font 20 $y 260 42 "Left" $false'
+    $fitCallNew = 'Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42'
+    $fitAst = [Management.Automation.Language.Parser]::ParseInput($newText, [ref]$null, [ref]$null)
+    $fitFn = $fitAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "Draw-OzkFittedValue" }, $true) | Select-Object -First 1
+    Assert "Draw-OzkFittedValue موجودة" ($null -ne $fitFn)
+    $fitLines = @(($fitFn.Extent.Text -replace "`r`n", "`n") -split "`n" | ForEach-Object { $_.Trim() })
+    if ($pool.ContainsKey($fitCallOld) -and $pool[$fitCallOld] -gt 0) { $pool[$fitCallOld]-- }
+    $keep = @($added | Where-Object { $_ -ne $fitCallNew -and $fitLines -notcontains $_ })
+    $added = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $keep) { $added.Add($k) }
     $removed = @($pool.Keys | Where-Object { $pool[$_] -gt 0 -and $_ -ne "" })
     $allowedAdded = @(
         '$transport = Get-OzkReceiptTransport',
@@ -60,7 +71,19 @@ try {
         '$jobId = Send-OzkReceiptViaDriver ([OzkRawThermalPrinter]::ToEscPosRaster($bitmap, 190)) $PrinterName',
         '} else {', '}', '',
         'Write-Host ("OzkReceiptTransport: driver (job {0})" -f $jobId)',
-        'return [pscustomobject]@{ Submitted = $true; PrinterName = $PrinterName; JobId = $jobId; Transport = "Windows driver (GDI)"; SubmittedAt = (Get-Date).ToString("o") }')
+        'return [pscustomobject]@{ Submitted = $true; PrinterName = $PrinterName; JobId = $jobId; Transport = "Windows driver (GDI)"; SubmittedAt = (Get-Date).ToString("o") }',
+        # هاتف الزبون تحت اسمه حين تحمله بطاقته فقط (2026-12-03).
+        '$customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }',
+        'if ($customerPhone -ne "") {',
+        'Draw-OzkText $graphics "الهاتف:" $bodyFont 466 $y 90 43 "Right" $true',
+        '$phoneWidth = [math]::Ceiling($graphics.MeasureString($customerPhone, $bodyFont).Width)',
+        'Draw-OzkText $graphics $customerPhone $bodyFont (458 - $phoneWidth) $y ($phoneWidth + 8) 43 "Left" $false',
+        '$y += 43',
+        # الكمية لكل وحدة في إيصال الإداري المختلط الوحدات (2026-12-03).
+        '$quantityByUnit = @(if ($Receipt.PSObject.Properties["QuantityByUnit"]) { $Receipt.QuantityByUnit })',
+        'if ($quantityByUnit.Count -gt 1) {',
+        '$totals = @($totals[0..($totals.Count - 2)])',
+        'foreach ($unitQuantity in $quantityByUnit) { $totals += @{ Label = ("الكمية ({0}):" -f ([string]$unitQuantity.Unit).Trim()); Value = $unitQuantity.Quantity; Net = $false; Quantity = $true } }')
     $unexpected = @($added | Where-Object { -not $_.StartsWith("#") -and $allowedAdded -notcontains $_ })
     foreach ($u in $unexpected) { Write-Host "DIFF+ $u" }
     foreach ($u in $removed) { Write-Host "DIFF- $u" }

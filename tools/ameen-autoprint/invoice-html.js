@@ -119,7 +119,29 @@ function quantityTotalHtml(items) {
   return quantityTotals(items).map((t) => `${money(t.qty)} ${esc(t.unit)}`.trim()).join(" + ");
 }
 
-function buildInvoiceHtml(inv, { linePrices = false } = {}) {
+// فاصل tbody الذيل: ما بعده (آخر سطر من الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
+const TAIL_OPEN = `</tbody><tbody class="tail">`;
+
+// رقم هاتف الزبون من بطاقته (طلب عمر 2026-12-03): نص كما هو بلا تحويل رقمي كي يبقى الصفر الأول، تُطوى
+// المسافات فقط. لا رقم (أو نص بلا أرقام كافية) ⇒ null، فلا يُطبع سطر ولا عبارة ولا فراغ.
+function customerPhoneText(value) {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!/^[0-9+()\/ -]+$/.test(text) || (text.match(/[0-9]/g) || []).length < 6) return null;
+  return text;
+}
+
+// accountRows=false (خيار «بالليرة السورية» في الطباعة اليدوية): لا «المدفوع» ولا «المتبقي» ولا «الرصيد
+// الحالي للزبون» — الفاتورة وحدها. الافتراضي true فيبقى الناتج حرفياً كما هو لكل المسارات الأخرى.
+// وسم فاتورة الطريق يُضاف إلى الناتج حين يُطلب وحده، فيبقى ناتج كل المسارات الأخرى بايتاً ببايت كما كان.
+const ROAD_MARK_CSS = `
+  .road-mark { text-align:center; font-size:12.5px; font-weight:700; color:var(--ink); border:1.5px dashed var(--ink);
+               border-radius:8px; padding:5px 10px; margin:-6px 0 12px; }`;
+const ROAD_MARK_HTML = `
+    <div class="road-mark">مستند غير محاسبي — للتسليم فقط، بسعر صرف تقريبي للعرض، ولا يغني عن الفاتورة الأصلية</div>`;
+// roadInvoice=true (فاتورة الطريق في الأداة اليدوية، قرار المالك 2026-12-03 18:46): العنوان «فاتورة طريق» وسطر
+// «مستند غير محاسبي» تحت السجل التجاري، لأن مبالغها بسعر صرف مستقل للعرض فقط. الافتراضي false: لا تغيير.
+function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInvoice = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const { extra, net, remaining } = invoiceSummary(inv);
   const priced = linePrices === true && pricedItems(items);
@@ -127,15 +149,21 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   // ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» (طلب المالك 2026-11-30، فاتورة 1400).
   const qtyTotal = quantityTotalHtml(items);
   const brand = brandImages();
+  const phone = customerPhoneText(inv.customerPhone);
 
-  const rows = items.length
+  const rowHtml = items.length
     ? items.map((it, i) =>
-        `<tr><td>${i + 1}</td><td>${esc(it.name)}</td>`
+        `<tr${(i + 1) % 2 === 0 ? ` class="z"` : ""}><td>${i + 1}</td><td>${esc(it.name)}</td>`
         + `<td>${money(it.qty)} ${esc(it.unit)}</td>`
         + (priced ? `<td class="num">${amt(inv, it.unitPrice)}</td><td class="num">${amt(inv, it.lineTotal)}</td>` : "")
         + `</tr>`
-      ).join("")
-    : `<tr><td colspan="3" style="color:var(--muted)">لا توجد أصناف</td></tr>`;
+      )
+    : [`<tr><td colspan="3" style="color:var(--muted)">لا توجد أصناف</td></tr>`];
+  // آخر سطر وحده يرافق الخاتمة في tbody.tail (قرار عمر 2026-12-03): الورقة الأولى تمتلئ حتى آخر سطر يتسع.
+  // تناوب الألوان بصنف صريح (z) لا بـnth-child، لأن الفاصل بين tbody يعيد عدّ nth-child.
+  const rows = rowHtml.slice(0, -1).join("") + TAIL_OPEN + rowHtml[rowHtml.length - 1];
+  // سطر الإجمالي يأخذ لون التناوب حين يقع في موضع زوجي من الجدول، كما كان بـnth-child.
+  const totZ = (rowHtml.length + 1) % 2 === 0 ? " z" : "";
 
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -170,7 +198,7 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   .sale-desc { text-align:center; font-size:12.5px; font-weight:700; color:var(--ink);
                background:var(--cream); border:1px solid var(--line); border-radius:8px;
                padding:8px 10px; margin:10px 0; }
-  .title { text-align:left; }
+  .title { text-align:left; }${roadInvoice === true ? ROAD_MARK_CSS : ""}
   .title h1 { margin:0; font-size:19px; color:var(--gold); white-space:nowrap; }
   .title span { font-size:11px; color:var(--muted); }
   .cust { background:var(--cream); border:1px solid var(--line); border-radius:10px;
@@ -178,6 +206,7 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
           align-items:center; gap:10px; margin-bottom:14px; flex-wrap:wrap; }
   .cust .nm { font-weight:900; font-size:16px; }
   .cust .meta { font-size:12px; color:var(--muted); }
+  .cust .ph { font-size:14px; font-weight:700; color:var(--muted); text-align:right; margin-top:2px; }
   .amount-box { text-align:left; }
   .amount-box .lbl { font-size:12px; color:var(--muted); }
   .amount-box .big { font-size:26px; font-weight:900; color:var(--red); direction:ltr; }
@@ -185,7 +214,7 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   th { background:var(--card); padding:8px; text-align:right;
        border:1px solid var(--line); font-size:12px; }
   td { padding:7px 8px; border:1px solid var(--line); }
-  tr:nth-child(even) td { background:var(--cream); }
+  tr.z td { background:var(--cream); }
   .totrow td { background:var(--card); font-weight:900; }
   .totrow .tot-amt { float:left; }
   .rows { margin:10px 0; }
@@ -214,6 +243,24 @@ function buildInvoiceHtml(inv, { linePrices = false } = {}) {
   tr { break-inside:avoid; }
   .row, .sale-desc, .stamp-wrap, .foot { break-inside:avoid; }
   .stamp-wrap { break-after:avoid; }
+  /* الختم والتذييل لا ينتقلان أبداً إلى ورقة بلا أسطر من الجدول (قرار عمر 2026-12-02، الفاتورتان 1415 و2926):
+     آخر سطر من الجدول وسطر الإجمالي والخاتمة كلها في tbody واحد لا يُشطر، فينتقل معاً إن لم يتسع في آخر الورقة،
+     وتمتلئ الورقة قبلها حتى آخر سطر يتسع، بلا أي تصغير للخط (قرار عمر 2026-12-03).
+     قواعد break-after:avoid عبر حدود الجدول لا يطبّقها Chromium. */
+  tbody.tail { break-inside:avoid; }
+  .closing-row .closing-cell { padding:0; border:none; background:transparent; }
+  /* الخلية بلا حدود تفقد نصف بكسل من كل جانب في نموذج الحدود المدمجة: الخاتمة تبقى بعرض الجدول وموضعها السابق. */
+  .closing-cell .closing { margin:0 -0.5px; }
+  /* الخاتمة مضغوطة بلا تصغير خط (طلب عمر 2026-12-03، فاتورة 2917): الختم بجانب ملخص الدفع لا تحته، فيُسترد
+     ارتفاع الختم كاملاً (~115px) وتتسع ورقة واحدة لأسطر أكثر. الترتيب البصري: الملخص يميناً والختم يساراً،
+     والتذييل بعرض الجدول. لا تغيير في أي نص أو خط أو لون. */
+  .closing { display:grid; grid-template-columns:1fr auto; column-gap:28px; align-items:center; }
+  /* ترتيب عمر (18:04Z): صفة البيع قبل الختم، والختم في النهاية — تحت ملخص الدفع صفة البيع، والختم في عمود
+     جانبي يمتد بجوارهما وينزل إلى آخرهما. */
+  .closing .rows { grid-column:1; grid-row:1; }
+  .closing .sale-desc { grid-column:1; grid-row:2; margin:2px 0 4px; padding:6px 8px; }
+  .closing .stamp-wrap { grid-column:2; grid-row:1 / 3; align-self:end; margin:12px 14px 6px 10px; }
+  .closing .foot { grid-column:1 / -1; grid-row:3; margin-top:10px; }
   @page { size:A4 portrait; margin:12mm; }
   /* إطار المستند مخفي في الطباعة، فحشوته الرأسية فراغ أبيض يدفع آخر المحتوى إلى
      صفحة ثانية (فاتورة 11 سطراً). الحشوة الأفقية تبقى كي لا يتغيّر عرض الجدول. */
@@ -234,16 +281,17 @@ ${priced ? PRICE_CSS : ""}</head>
         </div>
       </div>
       <div class="title">
-        <h1>فاتورة</h1>
+        <h1>${roadInvoice === true ? "فاتورة طريق" : "فاتورة"}</h1>
         <span>رقم: ${esc(inv.number)} · ${esc(inv.date)}</span>
       </div>
     </div>
 
-    <div class="reg-line">رقم السجل التجاري: 0310109105</div>
+    <div class="reg-line">رقم السجل التجاري: 0310109105</div>${roadInvoice === true ? ROAD_MARK_HTML : ""}
 
     <div class="cust">
       <div>
-        <div class="nm">${esc(inv.customer || "—")}</div>
+        <div class="nm">${esc(inv.customer || "—")}</div>${phone ? `
+        <div class="ph" dir="ltr">${esc(phone)}</div>` : ""}
       </div>
       <div class="amount-box">
         <div class="lbl">إجمالي الفاتورة</div>
@@ -255,7 +303,7 @@ ${priced ? PRICE_CSS : ""}</head>
       <thead><tr><th>#</th><th>الصنف</th><th>الكمية</th>${priced ? `<th class="num">سعر الوحدة</th><th class="num">الإجمالي</th>` : ""}</tr></thead>
       <tbody>
       ${rows}
-      <tr class="totrow">${priced
+      <tr class="totrow${totZ}">${priced
         ? `
         <td colspan="2">إجمالي الفاتورة</td>
         <td>${qtyTotal}</td>
@@ -265,19 +313,17 @@ ${priced ? PRICE_CSS : ""}</head>
         <td colspan="2">إجمالي الفاتورة${qtyTotal ? `<span class="tot-amt">${qtyTotal}</span>` : ""}</td>
         <td>${amt(inv, inv.total)}</td>`}
       </tr>
-      </tbody>
-    </table>
-
+      <tr class="closing-row"><td colspan="${priced ? 5 : 3}" class="closing-cell">
     <div class="closing">
     <div class="rows">
       ${inv.discount > 0 ? `<div class="row"><span>الحسم</span><b>${amt(inv, inv.discount)}</b></div>` : ""}${extra !== 0 ? `<div class="row"><span>تدوير</span><b>${amt(inv, extra)}</b></div>` : ""}
       ${inv.discount > 0 || extra !== 0 ? `<div class="row"><span>الصافي</span><b>${amt(inv, net)}</b></div>` : ""}
-      <div class="row"><span>المدفوع</span><b>${amt(inv, inv.firstPay)}</b></div>
+      ${accountRows ? `<div class="row"><span>المدفوع</span><b>${amt(inv, inv.firstPay)}</b></div>
       <div class="row"><span>المتبقي من هذه الفاتورة</span><b>${amt(inv, remaining)}</b></div>
-      ${inv.customerBalanceFound
+      ${inv.customerBalanceHidden === true ? "" : inv.customerBalanceFound
         ? `<div class="row"><span>الرصيد الحالي للزبون</span><b>${amt(inv, inv.customerBalance)}</b></div>`
         : `<div class="row"><span>الرصيد الحالي للزبون</span><b style="color:var(--muted)">غير متاح</b></div>`
-      }
+      }` : ""}
     </div>
 
     <div class="sale-desc">صفة البيع: من تاجر جملة الجملة إلى تاجر جملة ومفرق</div>
@@ -297,6 +343,9 @@ ${priced ? PRICE_CSS : ""}</head>
       <span dir="ltr">0985000771 — 0984000662</span>
     </div>
     </div>
+      </td></tr>
+      </tbody>
+    </table>
   </div>
 </div>
 ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
@@ -304,4 +353,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals };
+module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, quantityTotals, customerPhoneText, TAIL_OPEN };

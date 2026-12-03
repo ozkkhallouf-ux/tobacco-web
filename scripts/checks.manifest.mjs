@@ -22,6 +22,9 @@ export const CHECKS = [
   // يبقى الأول دائماً — يفرضه scripts/check-checks-manifest.mjs
   'check.mjs',
   'check-account-class-tree.mjs',
+  'check-accounting-provider-panel.mjs',
+  'check-accounting-provider-sql.mjs',
+  'check-accounting-provider.mjs',
   'check-alert-on-automation-failure.mjs',
   'check-amanat-price-bulletin-isolation.mjs',
   'check-amanat-warehouse-page.mjs',
@@ -44,6 +47,7 @@ export const CHECKS = [
   'check-business-audit-item-identity.mjs',
   'check-cashier-reprint.mjs',
   'check-checks-manifest.mjs',
+  'check-claude-assistant-authorization.mjs',
   'check-codex-review-gate-logic.mjs',
   'check-collection-priority.mjs',
   'check-command-center.mjs',

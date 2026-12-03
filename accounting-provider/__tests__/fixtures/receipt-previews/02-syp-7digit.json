@@ -1,0 +1,68 @@
+{
+ "MerchantName": "مركز أبو زياد",
+ "Subtitle": "لتجارة التبغ الدخان الوطني والمستورد",
+ "CommercialRegister": "0310109105",
+ "Phones": "0984000662 - 0985000771",
+ "CenterPhone": "0994092038",
+ "Address": "دوما / ساحة الغنم",
+ "SaleDescription": "صفة البيع من تاجر جملة الجملة إلى تاجر جملة ومفرق",
+ "InvoiceNumber": 9002,
+ "Date": "2026/12/02",
+ "Time": "11:05 PM",
+ "CustomerName": "زبون اختبار (بيانات وهمية)",
+ "Description": "ل.س. سعر 16000",
+ "Lines": [
+  {
+   "Name": "مادة تجريبية 1",
+   "Quantity": 2,
+   "UnitPrice": 100000,
+   "Total": 200000
+  },
+  {
+   "Name": "مادة تجريبية 2",
+   "Quantity": 2,
+   "UnitPrice": 129000,
+   "Total": 258000
+  },
+  {
+   "Name": "مادة تجريبية 3",
+   "Quantity": 5,
+   "UnitPrice": 84000,
+   "Total": 420000
+  },
+  {
+   "Name": "مادة تجريبية 4",
+   "Quantity": 3,
+   "UnitPrice": 99000,
+   "Total": 297000
+  },
+  {
+   "Name": "مادة B12",
+   "Quantity": 2,
+   "UnitPrice": 45000,
+   "Total": 90000
+  },
+  {
+   "Name": "مادة تجريبية 6",
+   "Quantity": 1,
+   "UnitPrice": 79000,
+   "Total": 79000
+  },
+  {
+   "Name": "مادة تجريبية 7",
+   "Quantity": 2,
+   "UnitPrice": 98000,
+   "Total": 196000
+  }
+ ],
+ "GrossTotal": 1540000,
+ "Discount": 0,
+ "NetTotal": 1540000,
+ "Payment": 0,
+ "PreviousBalance": 0,
+ "CurrentBalance": 0,
+ "BalanceFound": false,
+ "ItemCount": 7,
+ "TotalQuantity": 17,
+ "CurrencyIso": "SYP"
+}

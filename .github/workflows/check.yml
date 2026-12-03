@@ -423,6 +423,12 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-CashierReceiptLongInvoice.ps1
 
+      # مبالغ كبيرة بالدولار والليرة (حالة 6994): كل رقم في الجدول على سطر واحد بخط >= 12، وقيم الإجماليات تسع
+      # عمودها، وسقف -9,999,999,999.99. معاينات الإداري بالرسّام الحي، ملفات PNG فقط بلا طباعة.
+      - name: Cashier receipt 80mm - large USD/SYP amounts on one line (Edari previews)
+        shell: powershell
+        run: .\accounting-provider\__tests__\Test-ReceiptLargeAmounts.ps1
+
       # تقسيم صورة الإيصال إلى أوامر GS v 0 بحِزَم 128 صفاً بدل 512 (مخزن XP-T80Q ‏64 KB): رؤوس الأوامر وطولها،
       # صفوف البيانات بالبايت، لا بايتات زائدة، الدالة متطابقة في الرسّامات الثلاثة، ونموذج طابعة لفقد البايتات
       # والانقطاع، وإيصالات حقيقية من الرسّام المُصلَح. بلا طباعة.

@@ -69,10 +69,28 @@ if (-not $Apply) {
     exit 0
 }
 
+# الخطوة 1.5: كاتب واحد للأسعار (2026-12-02). الأمين يكتب فقط وهو يحمل قفل prices_write (الهجرة 35):
+# الحجز يُرفض إن لم يكن الأمين الهدف، والتبديل يُرفض ما دام القفل قائماً، فلا تتداخل الدورة مع القطع.
+# الدوال غير مطبَّقة بعد (legacy) ⇒ السلوك القديم. رفض أو تعذّر الحجز ⇒ لا كتابة في هذه الدورة.
+$leaseToken = "ameen-price-" + [guid]::NewGuid().ToString('N')
+$leaseLine = [string](@(& "$PSScriptRoot\get-prices-write-target.ps1" -EnvFile $EnvFile -Action acquire -Token $leaseToken) | Where-Object { $_ -match '^PRICES_LEASE=' } | Select-Object -Last 1)
+$leaseState = if ($leaseLine -match '^PRICES_LEASE=(\w+)') { $Matches[1] } else { 'error' }
+if ($leaseState -notin @('granted', 'legacy')) {
+    Write-Host "تخطّي الكتابة على الأمين: قفل كتابة الأسعار غير متاح ($leaseLine)" -ForegroundColor Yellow
+    Send-PriceSyncHeartbeat @{ Outcome = "preview_only"; StageFailed = "apply"; Message = "skipped: prices_write lease $leaseState" }
+    exit 0
+}
+
 # الخطوة 2: تطبيق الأسعار على الأمين
 Write-Host "الخطوة 2: تطبيق الأسعار على الأمين..." -ForegroundColor Cyan
 $applyOutput = @(& "$PSScriptRoot\apply-approved-prices-to-ameen.ps1" -CsvFile $CsvFile -EnvFile $EnvFile -LogFile $LogFile)
 $applyExitCode = $LASTEXITCODE
+# الكتابة انتهت (نجحت أو فشلت): يُحرَّر القفل فوراً كي لا يحجب التبديل. فشل التحرير لا يغيّر النتيجة؛
+# القفل ينتهي وحده بعد مهلته، وحجز الأمين التالي يحلّ محله.
+if ($leaseState -eq 'granted') {
+    $releaseLine = [string](@(& "$PSScriptRoot\get-prices-write-target.ps1" -EnvFile $EnvFile -Action release -Token $leaseToken) | Where-Object { $_ -match '^PRICES_LEASE=' } | Select-Object -Last 1)
+    if ($releaseLine -ne 'PRICES_LEASE=released') { Write-Host "تنبيه: لم يُحرَّر قفل الأسعار ($releaseLine)؛ ينتهي وحده بعد مهلته." -ForegroundColor Yellow }
+}
 $applyOutput | ForEach-Object { Write-Output $_ }
 $applyResult = [regex]::Match(($applyOutput -join "`n"), 'PRICE_APPLY jumla=(\d+) retail=(\d+) skipped=(\d+) notfound=(\d+) conflict=(\d+)')
 if ($applyResult.Success) {

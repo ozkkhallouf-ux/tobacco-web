@@ -1,0 +1,44 @@
+{
+ "MerchantName": "مركز أبو زياد",
+ "Subtitle": "لتجارة التبغ الدخان الوطني والمستورد",
+ "CommercialRegister": "0310109105",
+ "Phones": "0984000662 - 0985000771",
+ "CenterPhone": "0994092038",
+ "Address": "دوما / ساحة الغنم",
+ "SaleDescription": "صفة البيع من تاجر جملة الجملة إلى تاجر جملة ومفرق",
+ "InvoiceNumber": 9004,
+ "Date": "2026/12/02",
+ "Time": "11:05 PM",
+ "CustomerName": "زبون اختبار (بيانات وهمية)",
+ "Description": "-",
+ "Lines": [
+  {
+   "Name": "مادة جملة كبيرة",
+   "Quantity": 400,
+   "UnitPrice": 286,
+   "Total": 114400
+  },
+  {
+   "Name": "مادة ثانية",
+   "Quantity": 1500,
+   "UnitPrice": 77.75,
+   "Total": 116625
+  },
+  {
+   "Name": "مادة ثالثة",
+   "Quantity": 12000,
+   "UnitPrice": 9.85,
+   "Total": 118200
+  }
+ ],
+ "GrossTotal": 349225,
+ "Discount": 125.5,
+ "NetTotal": 349099.5,
+ "Payment": 100000,
+ "PreviousBalance": 987654.21,
+ "CurrentBalance": 1236753.71,
+ "BalanceFound": true,
+ "ItemCount": 3,
+ "TotalQuantity": 13900,
+ "CurrencyIso": "USD"
+}

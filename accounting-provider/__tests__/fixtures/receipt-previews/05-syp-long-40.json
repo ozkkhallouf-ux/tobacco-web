@@ -1,0 +1,266 @@
+{
+ "MerchantName": "مركز أبو زياد",
+ "Subtitle": "لتجارة التبغ الدخان الوطني والمستورد",
+ "CommercialRegister": "0310109105",
+ "Phones": "0984000662 - 0985000771",
+ "CenterPhone": "0994092038",
+ "Address": "دوما / ساحة الغنم",
+ "SaleDescription": "صفة البيع من تاجر جملة الجملة إلى تاجر جملة ومفرق",
+ "InvoiceNumber": 9005,
+ "Date": "2026/12/02",
+ "Time": "11:05 PM",
+ "CustomerName": "زبون اختبار (بيانات وهمية)",
+ "Description": "ل.س. سعر 16000",
+ "Lines": [
+  {
+   "Name": "مادة تجريبية رقم 1",
+   "Quantity": 1,
+   "UnitPrice": 64000,
+   "Total": 64000
+  },
+  {
+   "Name": "مادة تجريبية رقم 2",
+   "Quantity": 2,
+   "UnitPrice": 67500,
+   "Total": 135000
+  },
+  {
+   "Name": "مادة تجريبية رقم 3",
+   "Quantity": 3,
+   "UnitPrice": 71000,
+   "Total": 213000
+  },
+  {
+   "Name": "مادة تجريبية رقم 4",
+   "Quantity": 4,
+   "UnitPrice": 74500,
+   "Total": 298000
+  },
+  {
+   "Name": "مادة تجريبية رقم 5",
+   "Quantity": 1,
+   "UnitPrice": 78000,
+   "Total": 78000
+  },
+  {
+   "Name": "مادة تجريبية رقم 6",
+   "Quantity": 2,
+   "UnitPrice": 81500,
+   "Total": 163000
+  },
+  {
+   "Name": "مادة تجريبية رقم 7",
+   "Quantity": 3,
+   "UnitPrice": 85000,
+   "Total": 255000
+  },
+  {
+   "Name": "مادة تجريبية رقم 8",
+   "Quantity": 4,
+   "UnitPrice": 88500,
+   "Total": 354000
+  },
+  {
+   "Name": "مادة تجريبية رقم 9",
+   "Quantity": 1,
+   "UnitPrice": 92000,
+   "Total": 92000
+  },
+  {
+   "Name": "مادة تجريبية رقم 10",
+   "Quantity": 2,
+   "UnitPrice": 95500,
+   "Total": 191000
+  },
+  {
+   "Name": "مادة تجريبية رقم 11",
+   "Quantity": 3,
+   "UnitPrice": 99000,
+   "Total": 297000
+  },
+  {
+   "Name": "مادة تجريبية رقم 12",
+   "Quantity": 4,
+   "UnitPrice": 102500,
+   "Total": 410000
+  },
+  {
+   "Name": "مادة تجريبية رقم 13",
+   "Quantity": 1,
+   "UnitPrice": 106000,
+   "Total": 106000
+  },
+  {
+   "Name": "مادة تجريبية رقم 14",
+   "Quantity": 2,
+   "UnitPrice": 109500,
+   "Total": 219000
+  },
+  {
+   "Name": "مادة تجريبية رقم 15",
+   "Quantity": 3,
+   "UnitPrice": 113000,
+   "Total": 339000
+  },
+  {
+   "Name": "مادة تجريبية رقم 16",
+   "Quantity": 4,
+   "UnitPrice": 116500,
+   "Total": 466000
+  },
+  {
+   "Name": "مادة تجريبية رقم 17",
+   "Quantity": 1,
+   "UnitPrice": 120000,
+   "Total": 120000
+  },
+  {
+   "Name": "مادة تجريبية رقم 18",
+   "Quantity": 2,
+   "UnitPrice": 123500,
+   "Total": 247000
+  },
+  {
+   "Name": "مادة تجريبية رقم 19",
+   "Quantity": 3,
+   "UnitPrice": 127000,
+   "Total": 381000
+  },
+  {
+   "Name": "مادة تجريبية رقم 20",
+   "Quantity": 4,
+   "UnitPrice": 130500,
+   "Total": 522000
+  },
+  {
+   "Name": "مادة تجريبية رقم 21",
+   "Quantity": 1,
+   "UnitPrice": 134000,
+   "Total": 134000
+  },
+  {
+   "Name": "مادة تجريبية رقم 22",
+   "Quantity": 2,
+   "UnitPrice": 137500,
+   "Total": 275000
+  },
+  {
+   "Name": "مادة تجريبية رقم 23",
+   "Quantity": 3,
+   "UnitPrice": 141000,
+   "Total": 423000
+  },
+  {
+   "Name": "مادة تجريبية رقم 24",
+   "Quantity": 4,
+   "UnitPrice": 144500,
+   "Total": 578000
+  },
+  {
+   "Name": "مادة تجريبية رقم 25",
+   "Quantity": 1,
+   "UnitPrice": 148000,
+   "Total": 148000
+  },
+  {
+   "Name": "مادة تجريبية رقم 26",
+   "Quantity": 2,
+   "UnitPrice": 151500,
+   "Total": 303000
+  },
+  {
+   "Name": "مادة تجريبية رقم 27",
+   "Quantity": 3,
+   "UnitPrice": 155000,
+   "Total": 465000
+  },
+  {
+   "Name": "مادة تجريبية رقم 28",
+   "Quantity": 4,
+   "UnitPrice": 158500,
+   "Total": 634000
+  },
+  {
+   "Name": "مادة تجريبية رقم 29",
+   "Quantity": 1,
+   "UnitPrice": 162000,
+   "Total": 162000
+  },
+  {
+   "Name": "مادة تجريبية رقم 30",
+   "Quantity": 2,
+   "UnitPrice": 165500,
+   "Total": 331000
+  },
+  {
+   "Name": "مادة تجريبية رقم 31",
+   "Quantity": 3,
+   "UnitPrice": 169000,
+   "Total": 507000
+  },
+  {
+   "Name": "مادة تجريبية رقم 32",
+   "Quantity": 4,
+   "UnitPrice": 172500,
+   "Total": 690000
+  },
+  {
+   "Name": "مادة تجريبية رقم 33",
+   "Quantity": 1,
+   "UnitPrice": 176000,
+   "Total": 176000
+  },
+  {
+   "Name": "مادة تجريبية رقم 34",
+   "Quantity": 2,
+   "UnitPrice": 179500,
+   "Total": 359000
+  },
+  {
+   "Name": "مادة تجريبية رقم 35",
+   "Quantity": 3,
+   "UnitPrice": 183000,
+   "Total": 549000
+  },
+  {
+   "Name": "مادة تجريبية رقم 36",
+   "Quantity": 4,
+   "UnitPrice": 186500,
+   "Total": 746000
+  },
+  {
+   "Name": "مادة تجريبية رقم 37",
+   "Quantity": 1,
+   "UnitPrice": 190000,
+   "Total": 190000
+  },
+  {
+   "Name": "مادة تجريبية رقم 38",
+   "Quantity": 2,
+   "UnitPrice": 193500,
+   "Total": 387000
+  },
+  {
+   "Name": "مادة تجريبية رقم 39",
+   "Quantity": 3,
+   "UnitPrice": 197000,
+   "Total": 591000
+  },
+  {
+   "Name": "مادة تجريبية رقم 40",
+   "Quantity": 4,
+   "UnitPrice": 200500,
+   "Total": 802000
+  }
+ ],
+ "GrossTotal": 13400000,
+ "Discount": 15000,
+ "NetTotal": 13385000,
+ "Payment": 2000000,
+ "PreviousBalance": 12500000,
+ "CurrentBalance": 23885000,
+ "BalanceFound": true,
+ "ItemCount": 40,
+ "TotalQuantity": 100,
+ "CurrencyIso": "SYP"
+}
