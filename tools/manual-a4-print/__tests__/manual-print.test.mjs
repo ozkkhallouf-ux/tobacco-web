@@ -502,7 +502,7 @@ function captureHtml(renderer) {
 }
 const MONEY_KEYS = ["total", "discount", "firstPay", "extra", "currencyVal", "currencyIso", "customerBalance"];
 
-test("بالليرة: فاتورة بالدولار تُحوَّل بسعر الليرة في الأمين، بلا دولار ولا سعر صرف ولا رصيد", async () => {
+test("بالليرة: فاتورة بالدولار تُحوَّل بسعر فاتورة الطريق المستقل، موسومة «مستند غير محاسبي»، بلا دولار ولا سعر صرف ولا رصيد", async () => {
   const { app, renderer, ameen } = makeApp({ browserPath: "" });
   const box = captureHtml(renderer);
   for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
@@ -513,6 +513,8 @@ test("بالليرة: فاتورة بالدولار تُحوَّل بسعر ال
   assert.match(text, /3,500,000 ل\.س 3,500,000 ل\.س/, "كرتونة: سعر الوحدة وإجمالي السطر بالليرة");
   assert.match(text, /50,400 ل\.س 504,000 ل\.س/, "10 كروز × 50,400");
   assert.match(text, /4,004,000 ل\.س/, "إجمالي الفاتورة 286 × 14,000");
+  assert.match(text, /فاتورة طريق/, "العنوان «فاتورة طريق»");
+  assert.match(text, /مستند غير محاسبي/, "موسومة بأنها مستند غير محاسبي");
   const visible = box.html.replace(/<style[\s\S]*?<\/style>/g, "").replace(/data:[^"')]+/g, "");
   assert.doesNotMatch(visible, /\$|USD|14,000|0\.0000714|سعر الصرف/, "لا دولار ولا سعر صرف في الفاتورة");
   assert.doesNotMatch(text, /المدفوع|المتبقي|الرصيد الحالي|غير متاح/, "لا مدفوع ولا متبقٍّ ولا رصيد");

@@ -133,7 +133,15 @@ function customerPhoneText(value) {
 
 // accountRows=false (خيار «بالليرة السورية» في الطباعة اليدوية): لا «المدفوع» ولا «المتبقي» ولا «الرصيد
 // الحالي للزبون» — الفاتورة وحدها. الافتراضي true فيبقى الناتج حرفياً كما هو لكل المسارات الأخرى.
-function buildInvoiceHtml(inv, { linePrices = false, accountRows = true } = {}) {
+// وسم فاتورة الطريق يُضاف إلى الناتج حين يُطلب وحده، فيبقى ناتج كل المسارات الأخرى بايتاً ببايت كما كان.
+const ROAD_MARK_CSS = `
+  .road-mark { text-align:center; font-size:12.5px; font-weight:700; color:var(--ink); border:1.5px dashed var(--ink);
+               border-radius:8px; padding:5px 10px; margin:-6px 0 12px; }`;
+const ROAD_MARK_HTML = `
+    <div class="road-mark">مستند غير محاسبي — للتسليم فقط، بسعر صرف تقريبي للعرض، ولا يغني عن الفاتورة الأصلية</div>`;
+// roadInvoice=true (فاتورة الطريق في الأداة اليدوية، قرار المالك 2026-12-03 18:46): العنوان «فاتورة طريق» وسطر
+// «مستند غير محاسبي» تحت السجل التجاري، لأن مبالغها بسعر صرف مستقل للعرض فقط. الافتراضي false: لا تغيير.
+function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInvoice = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const { extra, net, remaining } = invoiceSummary(inv);
   const priced = linePrices === true && pricedItems(items);
@@ -190,7 +198,7 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true } = {}) 
   .sale-desc { text-align:center; font-size:12.5px; font-weight:700; color:var(--ink);
                background:var(--cream); border:1px solid var(--line); border-radius:8px;
                padding:8px 10px; margin:10px 0; }
-  .title { text-align:left; }
+  .title { text-align:left; }${roadInvoice === true ? ROAD_MARK_CSS : ""}
   .title h1 { margin:0; font-size:19px; color:var(--gold); white-space:nowrap; }
   .title span { font-size:11px; color:var(--muted); }
   .cust { background:var(--cream); border:1px solid var(--line); border-radius:10px;
@@ -273,12 +281,12 @@ ${priced ? PRICE_CSS : ""}</head>
         </div>
       </div>
       <div class="title">
-        <h1>فاتورة</h1>
+        <h1>${roadInvoice === true ? "فاتورة طريق" : "فاتورة"}</h1>
         <span>رقم: ${esc(inv.number)} · ${esc(inv.date)}</span>
       </div>
     </div>
 
-    <div class="reg-line">رقم السجل التجاري: 0310109105</div>
+    <div class="reg-line">رقم السجل التجاري: 0310109105</div>${roadInvoice === true ? ROAD_MARK_HTML : ""}
 
     <div class="cust">
       <div>
@@ -312,7 +320,7 @@ ${priced ? PRICE_CSS : ""}</head>
       ${inv.discount > 0 || extra !== 0 ? `<div class="row"><span>الصافي</span><b>${amt(inv, net)}</b></div>` : ""}
       ${accountRows ? `<div class="row"><span>المدفوع</span><b>${amt(inv, inv.firstPay)}</b></div>
       <div class="row"><span>المتبقي من هذه الفاتورة</span><b>${amt(inv, remaining)}</b></div>
-      ${inv.customerBalanceFound
+      ${inv.customerBalanceHidden === true ? "" : inv.customerBalanceFound
         ? `<div class="row"><span>الرصيد الحالي للزبون</span><b>${amt(inv, inv.customerBalance)}</b></div>`
         : `<div class="row"><span>الرصيد الحالي للزبون</span><b style="color:var(--muted)">غير متاح</b></div>`
       }` : ""}

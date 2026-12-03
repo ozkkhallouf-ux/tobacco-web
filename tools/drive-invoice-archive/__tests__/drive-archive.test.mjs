@@ -1187,7 +1187,7 @@ test("القالب المشترك: بلا الخيار الناتج حرفياً
   // اليدوية: «فاتورة طريق» بالليرة وحدها (طلب عمر 2026-12-03)، بالأسعار وبلا أسطر الحساب (المدفوع/المتبقي/الرصيد).
   const manual = fs.readFileSync(path.join(dir, "../manual-a4-print/server.js"), "utf8");
   assert.equal((manual.match(/buildInvoiceHtml\(/g) || []).length, 2, "server.js: فحص الخط في health + فاتورة الليرة فقط");
-  assert.deepEqual(manual.match(/linePrices[^)]*/g), ["linePrices: true, accountRows: false }"], "server.js: الأسعار في خيار الليرة وحده");
+  assert.deepEqual(manual.match(/linePrices[^)]*/g), ["linePrices: true, accountRows: false, roadInvoice: true }"], "server.js: الأسعار في خيار الليرة وحده");
 });
 
 test("القالب بالخيار: عمودا سعر الوحدة والإجمالي بعملة الفاتورة، وسطر الإجمالي: الكميات تحت عمودها وسعر الوحدة فارغ", () => {

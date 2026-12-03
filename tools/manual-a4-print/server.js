@@ -452,7 +452,7 @@ function createApp(deps) {
       try { rateText = fs.readFileSync(cfg.roadRateFile, "utf8"); } catch { rateText = ""; }
       const customerPhone = customerPhoneFrom(cfg.phoneBookFile, header.customerGuid);
       const inv = buildSypInvoice(header, lines, roadRateFromText(rateText), { customerPhone });
-      return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false }) };
+      return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false, roadInvoice: true }) };
     } catch (err) {
       if (err && err.code === "SYP_REFUSED") throw httpError(409, err.message);
       throw err;

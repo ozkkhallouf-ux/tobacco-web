@@ -39,7 +39,7 @@ function readSnapshot(dir) {
 // noBalance: مجموعة أرقام Seq لحسابات الزبون النقدي (مثل «زبون سوري»): حسابها مجمّع لكل البيع النقدي فلا يُطبع
 // رصيده على فاتورة أحد (طلب عمر 2026-12-03، الفاتورة 7005). القائمة ملف محلي على الجهاز، لا في Git.
 function balanceFor(item, noBalance = null) {
-  if (noBalance && noBalance.has(String(item.partyAccount.seq).trim())) return { found: false };
+  if (noBalance && noBalance.has(String(item.partyAccount.seq).trim())) return { found: false, hidden: true };
   const c = item.canonical;
   const toInv = (usd) => (String(c.currency).toUpperCase() === "USD" ? usd : usd * c.rate);
   const current = toInv(item.partyAccount.balanceBase);

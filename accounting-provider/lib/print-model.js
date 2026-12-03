@@ -54,6 +54,8 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
   const found = !!(balance && balance.found === true && Number.isFinite(balance.value));
   model.customerBalanceFound = found;
   model.customerBalance = found ? round2(balance.value) : null;
+  // الحسابات النقدية (قرار المالك 2026-12-03): لا سطر رصيد إطلاقاً، لا «غير متاح».
+  if (balance && balance.hidden === true) model.customerBalanceHidden = true;
   return model;
 }
 

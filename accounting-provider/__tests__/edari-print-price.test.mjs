@@ -173,7 +173,10 @@ test("cash customer: a listed Edari Seq never prints a balance (A4 or 80mm)", as
   const item = buildCanonicalInvoices(SNAP, REF, PMAP).printable[0];
   assert.equal(balanceFor(item).found, true);
   const list = new Set([String(item.partyAccount.seq)]);
-  assert.deepEqual(balanceFor(item, list), { found: false });
+  assert.deepEqual(balanceFor(item, list), { found: false, hidden: true });
+  const a4 = buildInvoiceHtml(toPrintModel(item.canonical, { itemName, balance: balanceFor(item, list) }));
+  assert.doesNotMatch(a4, /الرصيد الحالي للزبون|غير متاح/, "A4: no balance row at all for a cash account");
+  assert.match(buildInvoiceHtml(toPrintModel(item.canonical, { itemName, balance: balanceFor(item) })), /الرصيد الحالي للزبون/);
   const r = toReceiptModel(item.canonical, { itemName, balance: balanceFor(item, list) });
   assert.equal(r.BalanceFound, false);
   assert.equal(r.PreviousBalance, 0);
