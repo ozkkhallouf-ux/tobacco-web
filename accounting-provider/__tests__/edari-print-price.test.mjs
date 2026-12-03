@@ -209,6 +209,22 @@ test("print: historical, pre-cutover, zone-less and duplicate invoices are never
   assert.equal(emissionDecision(sentinel, ctx), "suppress_unknown_created_at");
 });
 
+test("print source: invoices migrated from Ameen (renumbered by Edari) are tagged from the remarks and never emit", () => {
+  const SYP = { ...PMAP, print: { ...PRINT, retailSypRate: { pattern: "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)", min: 5000, max: 50000 } } };
+  const snap = (remarks) => ({ invoice_heads_changed: [head({ Book: 0, Total: 15.6, remarks })], invoice_lines_changed: [line({ Book: 0, Quant: 2, Price: 7.8, OUnt: 0 })] });
+  const migrated = buildCanonicalInvoices(snap("أمين مبيعات مركز 518 | ل.س. سعر 16000 | أمين2 5"), REF, SYP).printable[0];
+  assert.equal(migrated.canonical.migratedFromAmeen, true);
+  assert.equal(migrated.canonical.ameenRef, "ameen:main:مبيعات مركز:518");
+  assert.equal(migrated.canonical.total, 249600, "the SYP rate later in the same remarks still applies");
+  assert.equal(emissionDecision(migrated.canonical, { activeProvider: "edari", cutoverAt: "2026-12-01T00:00:00Z" }), "suppress_migrated");
+  const fresh = buildCanonicalInvoices(snap("ل.س. سعر 16000"), REF, SYP).printable[0];
+  assert.equal(fresh.canonical.migratedFromAmeen, false);
+  assert.equal("review" in fresh, false);
+  const odd = buildCanonicalInvoices(snap("تصحيح أمين 12 ل.س. سعر 16000"), REF, SYP).printable[0];
+  assert.equal(odd.canonical.migratedFromAmeen, false, "a mention outside the tag shape is never claimed");
+  assert.equal(odd.review, "AMEEN_MENTION_UNTAGGED");
+});
+
 test("print source: retail invoices print in SYP at the rate written in the remarks; no valid rate = refused", () => {
   const SYP = { ...PMAP, print: { ...PRINT, retailSypRate: { pattern: "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)", min: 5000, max: 50000 } } };
   const retail = { invoice_heads_changed: [head({ Book: 0, Total: 15.6, remarks: "ل.س. سعر 16000" })], invoice_lines_changed: [line({ Book: 0, Quant: 2, Price: 7.8, OUnt: 0 })] };
