@@ -219,7 +219,7 @@ test("print source: invoices migrated from Ameen (renumbered by Edari) are tagge
   assert.equal(emissionDecision(migrated.canonical, { activeProvider: "edari", cutoverAt: "2026-12-01T00:00:00Z" }), "suppress_migrated");
   const fresh = buildCanonicalInvoices(snap("ل.س. سعر 16000"), REF, SYP).printable[0];
   assert.equal(fresh.canonical.migratedFromAmeen, false);
-  assert.equal("review" in fresh, false);
+  assert.equal(fresh.review, undefined, "no review key in the JSON output");
   const odd = buildCanonicalInvoices(snap("تصحيح أمين 12 ل.س. سعر 16000"), REF, SYP).printable[0];
   assert.equal(odd.canonical.migratedFromAmeen, false, "a mention outside the tag shape is never claimed");
   assert.equal(odd.review, "AMEEN_MENTION_UNTAGGED");

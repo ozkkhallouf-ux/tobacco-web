@@ -86,7 +86,7 @@ function main(argv) {
     const pd = printDecision(seen, c);
     const existed = baseline ? baseline.has(c.docId) : null;
     const wouldPrint = emission === "emit" && pd.decision !== "duplicate" && existed !== true;
-    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, currency: c.currency, emission, print: pd.decision, existedAtBaseline: existed, wouldPrint, issues: consistencyIssues(c), ...(c.ameenRef ? { ameenRef: c.ameenRef } : {}), ...(item.review ? { review: item.review } : {}) };
+    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, currency: c.currency, emission, print: pd.decision, existedAtBaseline: existed, wouldPrint, issues: consistencyIssues(c), ameenRef: c.ameenRef, review: item.review };
     if (wouldPrint) seen.set(c.key, pd.fingerprint);
     if (wouldPrint || sample.has(c.key)) {
       const bal = balanceFor(item, noBalance);
