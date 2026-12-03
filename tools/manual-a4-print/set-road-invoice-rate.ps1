@@ -1,6 +1,6 @@
 ﻿#Requires -RunAsAdministrator
 # سعر صرف «فاتورة الطريق» (ليرة سورية لكل دولار) لأداة A4 اليدوية — قرار عمر 2026-12-03:
-# سعر مستقل يحدده المدير وحده، ولا يمسّ سعر الصرف المحاسبي في الأمين (لا اتصال بالأمين هنا إطلاقاً).
+# سعر مستقل يحدده المدير وحده (الافتراضي بلا ملف 12,000 بقرار عمر 2026-12-03)، ولا يمسّ سعر الصرف المحاسبي في الأمين (لا اتصال بالأمين هنا إطلاقاً).
 #
 #   powershell -ExecutionPolicy Bypass -File set-road-invoice-rate.ps1 -SypPerUsd 14050
 #   powershell -ExecutionPolicy Bypass -File set-road-invoice-rate.ps1 -Show
@@ -17,7 +17,7 @@ $dir = Join-Path $env:ProgramData 'OZK\ManualA4Print'
 $file = Join-Path $dir 'road-invoice-rate.json'
 
 if ($Show) {
-    if (-not (Test-Path -LiteralPath $file)) { 'ROAD_RATE: none'; exit 0 }
+    if (-not (Test-Path -LiteralPath $file)) { 'ROAD_RATE: 12000 (default, no file)'; exit 0 }
     $doc = [IO.File]::ReadAllText($file) | ConvertFrom-Json
     "ROAD_RATE: $($doc.sypPerUsd) (setBy=$($doc.setBy); setAt=$($doc.setAt))"
     exit 0

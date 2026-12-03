@@ -30,13 +30,18 @@ const ROAD_RATE_SCHEMA = "ozk.road-invoice-rate.v1";
 const ROAD_RATE_MIN = 1000;
 const ROAD_RATE_MAX = 1000000;
 
-// نص ملف سعر فاتورة الطريق ⇒ ليرة لكل دولار، أو رفض.
+// السعر الافتراضي (قرار المالك 2026-12-03 19:52): 12,000 ل.س للدولار، سعر عرض لمستند غير محاسبي. يعدّله المدير
+// بملف road-invoice-rate.json (set-road-invoice-rate.ps1)؛ غياب الملف ⇒ الافتراضي، وملف تالف ⇒ رفض لا تخمين.
+const ROAD_RATE_DEFAULT = 12000;
+
+// نص ملف سعر فاتورة الطريق ⇒ ليرة لكل دولار، أو رفض. null (لا ملف) ⇒ السعر الافتراضي.
 function roadRateFromText(text) {
+  if (text === null || text === undefined) return ROAD_RATE_DEFAULT;
   let doc;
   try { doc = JSON.parse(String(text).replace(/^\uFEFF/, "")); } catch { doc = null; }
   const rate = doc && doc.schema === ROAD_RATE_SCHEMA ? Number(doc.sypPerUsd) : NaN;
   if (!Number.isFinite(rate) || rate < ROAD_RATE_MIN || rate > ROAD_RATE_MAX) {
-    throw sypError("سعر فاتورة الطريق غير محدد — يحدده المدير على هذا الجهاز قبل الطباعة.");
+    throw sypError("ملف سعر فاتورة الطريق غير صالح — يصححه المدير على هذا الجهاز قبل الطباعة.");
   }
   return rate;
 }
@@ -82,4 +87,4 @@ function buildSypInvoice(header, pricedLineRows, sypPerUsd, { customerPhone = nu
   };
 }
 
-module.exports = { ROAD_RATE_SCHEMA, roadRateFromText, buildSypInvoice };
+module.exports = { ROAD_RATE_SCHEMA, ROAD_RATE_DEFAULT, roadRateFromText, buildSypInvoice };
