@@ -23,11 +23,14 @@ function sypError(message) {
   return e;
 }
 
-// صفوف syp-rate-query.sql ⇒ CurrencyVal الليرة (دولار لكل ليرة). صف واحد موجب أصغر من 1، وإلا رفض.
+// صفوف syp-rate-query.sql ⇒ CurrencyVal الليرة (دولار لكل ليرة)، موجب أصغر من 1، وإلا رفض.
+// في AmnDb002 عملتان بالرمز SYP («ليرة سورية» و«ل.س جديدة»، مثبت قراءةً 2026-12-03)؛ تُقبلان ما دامتا
+// بالسعر نفسه، وإن اختلفتا يُرفض الخيار ولا يُختار سعر بالتخمين.
 function sypRateFromRows(rows) {
   const list = (rows || []).filter((r) => String(r.currency_iso || "").trim().toUpperCase() === "SYP");
-  if (list.length !== 1) throw sypError("سعر الليرة غير محدد في الأمين — لا يمكن الطباعة بالليرة.");
-  const cv = Number(list[0].currency_val);
+  const values = [...new Set(list.map((r) => Number(r.currency_val)))];
+  if (list.length === 0 || values.length !== 1) throw sypError("سعر الليرة غير محدد في الأمين — لا يمكن الطباعة بالليرة.");
+  const cv = values[0];
   if (!Number.isFinite(cv) || cv <= 0 || cv >= 1) throw sypError("سعر الليرة في الأمين غير صالح — لا يمكن الطباعة بالليرة.");
   return cv;
 }

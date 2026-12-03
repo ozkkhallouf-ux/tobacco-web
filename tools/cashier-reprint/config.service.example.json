@@ -2,7 +2,7 @@
   "mode": "local",
   "bridgeScriptPath": "C:\\ProgramData\\OZK\\CashierReprint\\bridge\\ozk-print-bridge.ps1",
   "expectedBridgeSha256": "53e14662264520e931000d8732905c2f38a2fe1a31cd3c64596ef6227d3ff65d",
-  "expectedRendererSha256": "e5d78fb2cb9d9e0638fbdcc5b3303cc77adb028dfdcf49fdda373e4218c09c58",
+  "expectedRendererSha256": "c59b8c803988c5a7637228fad45602e0ea849cb9aac39f9409d53288cec5e7e6",
   "printerName": "XPRINTER XP-T80Q 80MM",
   "bridgeSqlSource": "tool-secret",
   "enforceProtectedPaths": true,

@@ -74,7 +74,7 @@ Assert "Draw-OzkFittedValue في الرسّام الحي المُصلَح" ($fit
 Assert "Draw-OzkFittedValue متطابقة حرفياً حيث وُجدت" (@($fitTexts | Select-Object -Unique).Count -eq 1)
 $fitLines = @($fitTexts[0] -split "`n")
 $functionLines += $fitLines
-$phoneDraw = '            Draw-OzkText $graphics ("الهاتف:  {0}" -f $customerPhone) $bodyFont 20 $y 536 43 "Right" $true'
+$phoneDraw = '            Draw-OzkText $graphics ("الهاتف:  {0}" -f ([string][char]0x202A + $customerPhone + [char]0x202C)) $bodyFont 20 $y 536 43 "Right" $true'
 $allowedAdded = @('$script:ReceiptBandRows = 128', '$script:ReceiptMaxCanvasHeight = 15000', '    $canvasHeight = $script:ReceiptMaxCanvasHeight',
     '        if ([math]::Ceiling($y) -gt $canvasHeight) {', '        }',
     '            throw (New-Object InvalidOperationException(("Receipt layout needs {0} px which exceeds the {1} px safety limit; refusing to print a truncated receipt." -f [math]::Ceiling($y), $canvasHeight)))',

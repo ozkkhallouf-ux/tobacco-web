@@ -533,7 +533,14 @@ test("بالليرة: فاتورة بالليرة تُطبع بمبالغها ب
 });
 
 test("بالليرة: سعر ليرة مفقود أو مكرر، أو أسطر لا تطابق الإجمالي ⇒ رفض صريح بلا مبالغ", async () => {
-  for (const rows of [[], [SYP_RATE_ROWS[0], SYP_RATE_ROWS[0]], [{ currency_iso: "SYP", currency_val: 0 }]]) {
+  // عملتان SYP بالسعر نفسه (حال AmnDb002) مقبولتان.
+  fakeAmeen.rateRows = [SYP_RATE_ROWS[0], { ...SYP_RATE_ROWS[0] }];
+  try {
+    const { app } = makeApp({ browserPath: "" });
+    for (const m of await app.search(42)) app.knownNumbers.set(m.guid, 42);
+    assert.equal((await app.preview(G1, "A4", "syp")).mode, "syp");
+  } finally { fakeAmeen.rateRows = null; }
+  for (const rows of [[], [SYP_RATE_ROWS[0], { currency_iso: "SYP", currency_val: 1 / 15800 }], [{ currency_iso: "SYP", currency_val: 0 }]]) {
     fakeAmeen.rateRows = rows;
     try {
       const { app } = makeApp({ browserPath: "" });
