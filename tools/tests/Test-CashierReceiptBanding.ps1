@@ -74,7 +74,7 @@ Assert "Draw-OzkFittedValue في الرسّام الحي المُصلَح" ($fit
 Assert "Draw-OzkFittedValue متطابقة حرفياً حيث وُجدت" (@($fitTexts | Select-Object -Unique).Count -eq 1)
 $fitLines = @($fitTexts[0] -split "`n")
 $functionLines += $fitLines
-$phoneDraw = '            Draw-OzkText $graphics ("الهاتف:  {0}" -f ([string][char]0x202A + $customerPhone + [char]0x202C)) $bodyFont 20 $y 536 43 "Right" $true'
+$phoneDraw = @('            Draw-OzkText $graphics "الهاتف:" $bodyFont 466 $y 90 43 "Right" $true', '            Draw-OzkText $graphics $customerPhone $bodyFont 20 $y 440 43 "Right" $false')
 $allowedAdded = @('$script:ReceiptBandRows = 128', '$script:ReceiptMaxCanvasHeight = 15000', '    $canvasHeight = $script:ReceiptMaxCanvasHeight',
     '        if ([math]::Ceiling($y) -gt $canvasHeight) {', '        }',
     '            throw (New-Object InvalidOperationException(("Receipt layout needs {0} px which exceeds the {1} px safety limit; refusing to print a truncated receipt." -f [math]::Ceiling($y), $canvasHeight)))',
@@ -83,14 +83,14 @@ $allowedAdded = @('$script:ReceiptBandRows = 128', '$script:ReceiptMaxCanvasHeig
     # هاتف الزبون تحت اسمه حين تحمله بطاقته فقط (طلب عمر 2026-12-03)؛ بلا هاتف لا سطر ولا مسافة.
     '        $customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }',
     '        if ($customerPhone -ne "") {',
-    $phoneDraw, '            $y += 43')
+    $phoneDraw[0], $phoneDraw[1], '            $y += 43')
 $unexpectedAdded = @($added | Where-Object { $_.Trim() -ne "" -and -not $_.TrimStart().StartsWith("#") -and $functionLines -notcontains $_ -and $allowedAdded -notcontains $_ })
 $unexpectedRemoved = @($removed | Where-Object { $allowedRemoved -notcontains $_ })
 foreach ($u in $unexpectedAdded) { Write-Host "DIFF+ $u" }
 foreach ($u in $unexpectedRemoved) { Write-Host "DIFF- $u" }
 Assert "لا تغيير غير مقصود: حُذفت الأسطر الثلاثة المستبدَلة فقط ($($removed.Count))" ($unexpectedRemoved.Count -eq 0 -and $removed.Count -eq 3)
 Assert "لا تغيير غير مقصود: كل سطر مضاف من الإضافات المعدودة ($($added.Count) سطراً)" ($unexpectedAdded.Count -eq 0 -and $added.Count -gt 0)
-Assert "لا تغيير غير مقصود: دوال التنسيق والرسم (Format-OzkAmount، Format-OzkQuantity، New-OzkReceiptBitmap) لم تُمسّ" (@($added | Where-Object { $_ -match 'Format-Ozk|DrawString|Draw-Ozk|GrossTotal|NetTotal|Discount|UnitPrice' -and $functionLines -notcontains $_ -and $_ -ne '            Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42' -and $_ -ne $phoneDraw }).Count -eq 0)
+Assert "لا تغيير غير مقصود: دوال التنسيق والرسم (Format-OzkAmount، Format-OzkQuantity، New-OzkReceiptBitmap) لم تُمسّ" (@($added | Where-Object { $_ -match 'Format-Ozk|DrawString|Draw-Ozk|GrossTotal|NetTotal|Discount|UnitPrice' -and $functionLines -notcontains $_ -and $_ -ne '            Draw-OzkFittedValue $graphics $valueText $font 20 $y 260 42' -and $phoneDraw -notcontains $_ }).Count -eq 0)
 
 # ── مُرمِّز مرجعي بحِزَم 512 (نفس صيغة ToEscPosRaster) وفاكّ ──────────────────
 $W = 72

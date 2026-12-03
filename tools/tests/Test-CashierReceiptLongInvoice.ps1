@@ -47,7 +47,8 @@ $candDraw = $candDraw.Replace('Draw-OzkFittedValue $graphics $valueText $font 20
 # وسطر هاتف الزبون (2026-12-03) يُرسم فقط حين تحمل البطاقة هاتفاً؛ بلا هاتف يبقى الرسم كما هو.
 $phoneBlock = ('        $customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }' + "`n" +
     '        if ($customerPhone -ne "") {' + "`n" +
-    '            Draw-OzkText $graphics ("الهاتف:  {0}" -f ([string][char]0x202A + $customerPhone + [char]0x202C)) $bodyFont 20 $y 536 43 "Right" $true' + "`n" +
+    '            Draw-OzkText $graphics "الهاتف:" $bodyFont 466 $y 90 43 "Right" $true' + "`n" +
+    '            Draw-OzkText $graphics $customerPhone $bodyFont 20 $y 440 43 "Right" $false' + "`n" +
     '            $y += 43' + "`n" + '        }' + "`n")
 Assert "المرشّح: سطر الهاتف موجود مرة واحدة ومشروط" (([regex]::Matches($candDraw, [regex]::Escape($phoneBlock))).Count -eq 1)
 $candDraw = $candDraw.Replace($phoneBlock, "")

@@ -75,7 +75,8 @@ try {
         # هاتف الزبون تحت اسمه حين تحمله بطاقته فقط (2026-12-03).
         '$customerPhone = if ($Receipt.PSObject.Properties["CustomerPhone"]) { ([string]$Receipt.CustomerPhone).Trim() } else { "" }',
         'if ($customerPhone -ne "") {',
-        'Draw-OzkText $graphics ("الهاتف:  {0}" -f ([string][char]0x202A + $customerPhone + [char]0x202C)) $bodyFont 20 $y 536 43 "Right" $true',
+        'Draw-OzkText $graphics "الهاتف:" $bodyFont 466 $y 90 43 "Right" $true',
+        'Draw-OzkText $graphics $customerPhone $bodyFont 20 $y 440 43 "Right" $false',
         '$y += 43')
     $unexpected = @($added | Where-Object { -not $_.StartsWith("#") -and $allowedAdded -notcontains $_ })
     foreach ($u in $unexpected) { Write-Host "DIFF+ $u" }
