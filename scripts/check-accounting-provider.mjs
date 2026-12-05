@@ -100,7 +100,10 @@ for (const r of prodRoots) {
 // التحميل لا يوقف عامل الأمين. أي مستهلك جديد يُضاف هنا صراحة وبمراجعة.
 const ALLOWED_CONSUMERS = ["tools/ameen-autoprint/watcher.js", "tools/drive-invoice-archive/worker.js"].map((p) => p.split("/").join(path.sep));
 // مشغّلات Windows: لا تستورد شيئاً، بل تشغّل عامل إداري واحداً بعملية node مستقلة (لا تأثير على عمال الأمين).
-const ALLOWED_LAUNCHERS = { "tools/edari-write/run-edari-price-worker.ps1": "accounting-provider/workers/edari-price-live.js" };
+const ALLOWED_LAUNCHERS = {
+  "tools/edari-write/run-edari-price-worker.ps1": "accounting-provider/workers/edari-price-live.js",
+  "tools/edari-read/run-edari-autoprint.ps1": "accounting-provider/workers/edari-autoprint.js",
+};
 for (const [rel, target] of Object.entries(ALLOWED_LAUNCHERS)) {
   const text = read(rel);
   const refs = [...text.matchAll(/accounting-provider[\\/][^'"\s)]*/g)].map((m) => m[0].replace(/\\/g, "/"));

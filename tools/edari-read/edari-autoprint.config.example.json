@@ -1,0 +1,15 @@
+{
+  "_comment": "Example only. Copy to C:\\ProgramData\\OZK-TOBACCO\\EdariAutoPrint\\config.json on OZK2026 after the owner's approval. targets: channel -> a4 | receipt | none. ledgerMode must be 'enforce' before any paper prints (the Supabase emitter ledger checks the Supabase modes and duplicates). retailSypRateFallback stays null unless the owner decides a fallback policy; when set ({\"source\":\"file\",\"path\":\"...road-invoice-rate.json\"}) it is used only for NEW USD retail invoices whose remarks carry no valid rate, and the 80mm receipt says so in its «البيان» line.",
+  "alias": "edari2026",
+  "ledgerMode": "off",
+  "targets": { "wholesale": "a4", "retail": "receipt" },
+  "fullPassMinutes": 10,
+  "a4": {
+    "printerName": "Canon G3410 WiFi",
+    "sumatraPath": "C:\\Users\\LOQ\\Documents\\OZK-TOBACCO\\tobacco-web\\tools\\ameen-autoprint\\bin\\SumatraPDF.exe",
+    "browserPath": ""
+  },
+  "receipt": { "printerName": "XPRINTER XP-T80Q 80MM" },
+  "noBalancePartiesFile": null,
+  "retailSypRateFallback": null
+}

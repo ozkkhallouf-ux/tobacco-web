@@ -1,0 +1,345 @@
+// عامل الطباعة الآلية للإداري: بيانات وهمية فقط، بلا طابعة وبلا شبكة وبلا قاعدة بيانات.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES } = require("../workers/edari-autoprint.js");
+const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source.js");
+const { renderDocuments } = require("../workers/edari-print-preview.js");
+const modesLib = require("../lib/domain-modes.js");
+const mappingFile = require("../config/edari-odbc.mapping.json");
+
+// المرشّح من الجهاز (phase P) للاختبار وحده؛ ملف المستودع يبقى فارغاً.
+const PRINT = {
+  unitByOUnt: { 0: "unit1", 1: "unit1", 2: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 0: "USD", 2: "SYP" },
+  amountsIn: "invoice", paidField: "none", extraField: "none",
+  retailSypRate: { pattern: "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)", min: 5000, max: 50000 }, displayCarton: true,
+};
+const MAPPING = { books: mappingFile.books, print: PRINT };
+const CUTOVER = "2026-12-05T06:00:00Z";
+const REF = {
+  items_raw: [{ Seq: 10, Num: "0005", Name1: "صنف تجريبي", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 }],
+  accounts_raw: [{ Seq: 700, Num: "1", Name1: "زبون وهمي", Tot1: 100, Tot2: 0 }],
+};
+const head = (o) => ({ Seq: 1, Num: 101, Kind: 4, Book: 1, Date: "2026-12-05T00:00:00+03:00", Two: 700, curr: 0, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 20, UnPosted: false, remarks: "", ...o });
+const line = (o) => ({ Seq: 1, BillSeq: 1, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 10, OUnt: 0, OCurAvrg: 8, DtCreated: "2026-12-05T10:00:00+03:00", DtModified: null, Version: 1, ...o });
+
+// خط أساس (مرور كامل) بفاتورة تاريخية واحدة، ثم لقطات تزايدية.
+const baselineRaw = (heads = [head({ Seq: 1, Num: 1 })]) => ({
+  lines_watermark: [{ MaxCreated: "2026-12-05T08:00:00+03:00", MaxModified: null }],
+  invoice_heads_raw: heads,
+  invoice_fingerprint: heads.map((h) => ({ BillSeq: h.Seq, NLines: 1, Amt: h.Total, Qty: 2, MaxVer: 1 })),
+});
+function incRaw(pairs, mark = "2026-12-05T10:05:00+03:00") {
+  return {
+    ...REF,
+    lines_watermark: [{ MaxCreated: mark, MaxModified: null }],
+    invoice_heads_changed: pairs.map(([h]) => h),
+    invoice_lines_changed: pairs.flatMap(([, ls]) => ls),
+  };
+}
+const sale = (seq, o = {}, l = {}) => [head({ Seq: seq, Num: 100 + seq, ...o }), [line({ Seq: seq * 10, BillSeq: seq, Book: o.Book ?? 1, ...l })]];
+
+const ACCESS = { read: { verified: true, method: "test-only", evidence: "fixture" } };
+function modes({ printAuto = "edari" } = {}) {
+  const m = modesLib.defaultModes();
+  const ed = { primary: "edari", shadow: null, cutoverAt: CUTOVER, approvedBy: "o", approvedAt: "2026-12-04T00:00:00Z" };
+  if (printAuto === "edari") {
+    m.domains.invoices = ed;
+    m.domains.print_auto = ed;
+    for (const d of ["print_manual", "reprint", "archive"]) m.domains[d] = { primary: "off", shadow: null };
+  }
+  return { state: "ok", modes: modesLib.validateModes(m, ACCESS) };
+}
+
+// دفتر مُصدِرات في الذاكرة بنفس قواعد الهجرة: claim ← begin_effect ← finish، وأوضاع Supabase منفصلة عن الملف المحلي.
+function memLedger({ supabasePrintAuto = "edari" } = {}) {
+  const rows = new Map();
+  const calls = [];
+  const rpc = async (name, a) => {
+    calls.push(name);
+    const k = `${a.p_emitter}|${a.p_provider}|${a.p_doc_type}|${a.p_doc_id}`;
+    if (name === "accounting_emitter_claim") {
+      if (supabasePrintAuto !== a.p_provider) return { emit: false, reason: "suppress_inactive_provider" };
+      if (a.p_migrated !== false) return { emit: false, reason: "suppress_migrated" };
+      const r = rows.get(k);
+      if (r) return { emit: false, reason: r.confirmed ? "already_emitted" : r.started ? "in_doubt" : "in_progress" };
+      rows.set(k, { token: a.p_token, started: false, confirmed: false });
+      return { emit: true, reason: "claimed" };
+    }
+    if (name === "accounting_emitter_begin_effect") { const r = rows.get(k); r.started = true; return { go: true, reason: "effect_started" }; }
+    if (name === "accounting_emitter_finish") {
+      const r = rows.get(k);
+      if (a.p_success) { r.confirmed = true; return "confirmed"; }
+      rows.delete(k);
+      return "released";
+    }
+    throw new Error(`unexpected rpc ${name}`);
+  };
+  return { rpc, rows, calls };
+}
+
+function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoaded = modes(), ledger = memLedger(), snaps = [], failTimes = 0, fallback = null } = {}) {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-"));
+  if (flag) fs.writeFileSync(path.join(stateDir, FLAG_NAME), "");
+  const printed = [];
+  let fails = failTimes;
+  const queue = [...snaps];
+  const snapshotCalls = [];
+  const deps = {
+    mapping: MAPPING, modesLoaded, edariAccess: ACCESS, stateDir, printRequested: print, ledgerMode, rpc: ledger.rpc,
+    retailSypRateFallback: fallback,
+    takeSnapshot: async (req) => { snapshotCalls.push(req); const raw = queue.shift(); assert.ok(raw, "unexpected snapshot"); return { raw, ref: { ...REF, ...raw } }; },
+    dispatch: {
+      a4: async (artifact) => { if (fails-- > 0) throw new Error("printer offline"); printed.push(["a4", path.basename(artifact)]); return { job: printed.length }; },
+      receipt: async (artifact) => { if (fails-- > 0) throw new Error("printer offline"); printed.push(["receipt", path.basename(artifact)]); return { job: printed.length }; },
+    },
+    now: () => new Date("2026-12-05T07:10:00Z"),
+  };
+  return { deps, stateDir, printed, ledger, snapshotCalls, push: (...r) => queue.push(...r), cycle: () => runCycle(deps) };
+}
+
+test("autoprint: the committed mapping stays unproven ⇒ PRINT_UNMAPPED before any snapshot or lock", async () => {
+  const h = harness({ snaps: [] });
+  const r = await runCycle({ ...h.deps, mapping: mappingFile });
+  assert.equal(r.status, "refused_print_unmapped");
+  assert.ok(r.missing.includes("currencyByCurr"));
+  assert.equal(h.snapshotCalls.length, 0);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-main-"));
+  const m = await main(["--state-dir", dir]);
+  assert.equal(m.status, "refused_print_unmapped");
+  assert.deepEqual(fs.readdirSync(dir), [], "no lock, no state, no files while unmapped");
+});
+
+test("autoprint: print_auto primary = ameen (repository default) ⇒ idle without any Edari snapshot", async () => {
+  const h = harness({ modesLoaded: { state: "ok", modes: modesLib.validateModes(modesLib.defaultModes(), ACCESS) } });
+  assert.equal((await h.cycle()).status, "idle");
+  const missing = harness({ modesLoaded: { state: "missing", modes: null } });
+  assert.equal((await missing.cycle()).status, "idle");
+  assert.equal(h.snapshotCalls.length + missing.snapshotCalls.length, 0);
+});
+
+test("autoprint: history never prints — baseline, migrated and pre-cutover invoices are suppressed", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  const b = await h.cycle();
+  assert.equal(b.status, "baseline");
+  assert.equal(b.historical, 1);
+  assert.deepEqual(h.snapshotCalls[0], { baseline: true, cursor: null, fullPass: true });
+  h.push(incRaw([
+    sale(2, { remarks: "أمين مبيعات 518" }),
+    sale(3, {}, { DtCreated: "2026-12-05T08:30:00+03:00" }), // 05:30Z قبل التحويل 06:00Z
+  ]));
+  const r = await h.cycle();
+  assert.equal(r.status, "ok");
+  assert.equal(r.added, 2);
+  assert.deepEqual(r.suppressed, { suppress_migrated: 1, suppress_before_cutover: 1 });
+  assert.deepEqual(h.printed, []);
+  assert.deepEqual(h.ledger.calls, [], "suppressed history never reaches the ledger");
+});
+
+test("autoprint: a new wholesale invoice prints once on A4; the next cycles never print it again", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  const snap = incRaw([sale(2)]);
+  h.push(snap);
+  const r = await h.cycle();
+  assert.equal(r.printMode, "print");
+  assert.deepEqual(r.printed.map((p) => [p.number, p.target]), [["102", "a4"]]);
+  assert.deepEqual(h.printed, [["a4", "wholesale-102-2.html"]]);
+  assert.deepEqual(h.ledger.calls, ["accounting_emitter_claim", "accounting_emitter_begin_effect", "accounting_emitter_finish"]);
+  assert.equal([...h.ledger.rows.values()][0].confirmed, true);
+  h.push(snap, incRaw([sale(2)], "2026-12-05T10:06:00+03:00"));
+  await h.cycle();
+  await h.cycle();
+  assert.equal(h.printed.length, 1);
+});
+
+test("autoprint: a crash during dispatch or before the sync state is saved never prints twice", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  const syncFile = path.join(h.stateDir, "sync-state.json");
+  const before = fs.readFileSync(syncFile, "utf8");
+  h.push(incRaw([sale(2)]));
+  await h.cycle();
+  assert.equal(h.printed.length, 1);
+  // (أ) الانقطاع بعد سجل «printed» وقبل حفظ حالة المزامنة: الفاتورة تعود «مضافة»، والسجل يمنعها.
+  fs.writeFileSync(syncFile, before);
+  h.push(incRaw([sale(2)]));
+  const again = await h.cycle();
+  assert.equal(again.duplicate, 1);
+  assert.equal(h.printed.length, 1);
+  // (ب) الانقطاع بين «dispatching» و«printed» (الورق ربما خرج): in_doubt، لا إعادة، والدفتر يقول in_doubt أيضاً.
+  const logFile = path.join(h.stateDir, "print-log.json");
+  const log = JSON.parse(fs.readFileSync(logFile, "utf8"));
+  log.entries["edari:2"].state = "dispatching";
+  fs.writeFileSync(logFile, JSON.stringify(log));
+  fs.writeFileSync(syncFile, before);
+  for (const r of h.ledger.rows.values()) r.confirmed = false;
+  h.push(incRaw([sale(2)]));
+  const crashed = await h.cycle();
+  assert.deepEqual(crashed.inDoubt.map((x) => x.key), ["edari:2"]);
+  assert.equal(h.printed.length, 1);
+  // حتى لو ضاع سجل الطباعة المحلي كلياً، الدفتر (enforce) يرفض: in_doubt لا ورق.
+  fs.rmSync(logFile);
+  fs.writeFileSync(syncFile, before);
+  h.push(incRaw([sale(2)]));
+  const noLog = await h.cycle();
+  assert.equal(h.printed.length, 1);
+  assert.deepEqual(noLog.inDoubt.map((x) => x.key), ["edari:2"]);
+});
+
+test("autoprint: a failed dispatch is released in the ledger and retried once from the rendered file", async () => {
+  const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  const r1 = await h.cycle();
+  assert.equal(r1.failed.length, 1);
+  assert.equal(h.ledger.rows.size, 0, "failed effect released");
+  h.push(incRaw([], "2026-12-05T10:06:00+03:00"));
+  const r2 = await h.cycle();
+  assert.equal(r2.retried, 1);
+  assert.equal(h.printed.length, 1);
+  h.push(incRaw([], "2026-12-05T10:07:00+03:00"));
+  await h.cycle();
+  assert.equal(h.printed.length, 1);
+});
+
+test("autoprint: changed invoices never auto-print; deleted ones are only logged", async () => {
+  const h = harness({ snaps: [baselineRaw([head({ Seq: 1, Num: 1 }), head({ Seq: 5, Num: 5 })])] });
+  await h.cycle();
+  const full = { ...REF, ...baselineRaw([head({ Seq: 1, Num: 1, Total: 99 })]), invoice_lines_changed: [line({ BillSeq: 1, Price: 49.5 })] };
+  h.push(full);
+  const r = await h.cycle();
+  assert.deepEqual(r.changed, [{ docId: "1", action: "manual_reprint_only" }]);
+  assert.deepEqual(r.deleted, [{ docId: "5", action: "logged_only" }]);
+  assert.equal(r.added, 0);
+  assert.deepEqual(h.printed, []);
+});
+
+test("autoprint: flag absent, no --print, or ledger not enforced ⇒ dry run: rendered files only, no ledger, no printer", async () => {
+  for (const opts of [{ flag: false }, { print: false }, { ledgerMode: "off" }]) {
+    const h = harness({ ...opts, snaps: [baselineRaw()] });
+    await h.cycle();
+    h.push(incRaw([sale(2), sale(3, { Book: 0, remarks: "ل.س. سعر 15000" })]));
+    const r = await h.cycle();
+    assert.equal(r.printMode, "dry_run");
+    assert.equal(r.dryRun.length, 2);
+    for (const d of r.dryRun) assert.ok(fs.existsSync(d.artifact));
+    assert.deepEqual(r.dryRun.map((d) => d.target), ["a4", "receipt"]);
+    assert.deepEqual(h.printed, []);
+    assert.deepEqual(h.ledger.calls, []);
+  }
+});
+
+test("autoprint: Supabase modes not on Edari ⇒ the ledger refuses and nothing prints", async () => {
+  const h = harness({ snaps: [baselineRaw()], ledger: memLedger({ supabasePrintAuto: "ameen" }) });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  const r = await h.cycle();
+  assert.deepEqual(r.skipped, { suppress_inactive_provider: 1 });
+  assert.deepEqual(h.printed, []);
+});
+
+test("autoprint: retail prints on 80mm; migrated retail without a rate is suppressed, new retail without a rate refused, bonus refused", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  h.push(incRaw([
+    sale(2, { Book: 0, remarks: "ل.س. سعر 15000" }),
+    sale(3, { Book: 0, remarks: "أمين مبيعات مركز 77" }),
+    sale(4, { Book: 0, remarks: "" }),
+    sale(6, {}, { OBonus: 1 }),
+  ]));
+  const r = await h.cycle();
+  assert.deepEqual(h.printed, [["receipt", "retail-102-2.json"]]);
+  assert.deepEqual(r.suppressed, { suppress_migrated: 1 });
+  assert.deepEqual(r.refused, { RETAIL_SYP_RATE_MISSING: 1, BONUS_UNSUPPORTED: 1 });
+  const receipt = JSON.parse(fs.readFileSync(path.join(h.stateDir, "out", "2026-12-05", "receipt", "retail-102-2.json"), "utf8"));
+  assert.equal(receipt.CurrencyIso, "SYP");
+  assert.equal(receipt.NetTotal, 300000);
+  assert.equal(receipt.Description, "-");
+});
+
+test("print source: migrated retail without a rate is suppressed (not refused); a new one stays refused", () => {
+  const snap = (remarks) => incRaw([sale(2, { Book: 0, remarks })]);
+  const m = buildCanonicalInvoices(snap("أمين مبيعات مركز 518"), REF, MAPPING);
+  assert.deepEqual(m.refused, []);
+  assert.deepEqual(m.suppressed.map((s) => [s.reason, s.code, s.ameenRef]), [["suppress_migrated", "RETAIL_SYP_RATE_MISSING", "ameen:main:مبيعات مركز:518"]]);
+  const n = buildCanonicalInvoices(snap(""), REF, MAPPING);
+  assert.deepEqual(n.suppressed, []);
+  assert.equal(n.refused[0].code, "RETAIL_SYP_RATE_MISSING");
+  assert.match(n.refused[0].reason, /SYP rate/);
+});
+
+test("print source: a retail invoice entered in Edari's SYP currency prints in SYP from its head, no remark needed", () => {
+  const syp = buildCanonicalInvoices(incRaw([sale(2, { Book: 0, curr: 2, Equa: 15000, Total: 300000, remarks: "" }, { Price: 150000 })]), REF, MAPPING);
+  assert.deepEqual(syp.refused, []);
+  const c = syp.printable[0].canonical;
+  assert.equal(c.currency, "SYP");
+  assert.equal(c.rate, 15000);
+  assert.equal(c.total, 300000);
+  assert.equal(syp.printable[0].sypRate, undefined, "no remark rule for a SYP-currency invoice");
+  // amounts follow amountsIn: base ⇒ the same head converts with Equa
+  const base = buildCanonicalInvoices(incRaw([sale(2, { Book: 0, curr: 2, Equa: 0.0001, Total: 30, remarks: "" }, { Price: 15 })]), REF, { ...MAPPING, print: { ...PRINT, amountsIn: "base" } });
+  assert.equal(base.printable[0].canonical.total, 300000);
+});
+
+test("print source: the optional fallback rate file is off by default, used only for a new USD retail invoice, and noted on the receipt", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-rate-"));
+  const file = path.join(dir, "road-invoice-rate.json");
+  fs.writeFileSync(file, "﻿" + JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 14000, setAt: "2026-12-05T05:00:00Z" }));
+  const snap = incRaw([sale(2, { Book: 0, remarks: "" })]);
+  assert.equal(buildCanonicalInvoices(snap, REF, MAPPING).refused.length, 1, "off unless configured");
+  const fb = { source: "file", path: file };
+  const built = buildCanonicalInvoices(snap, REF, MAPPING, { retailSypRateFallback: fb });
+  assert.deepEqual(built.refused, []);
+  const item = built.printable[0];
+  assert.equal(item.canonical.total, 280000);
+  assert.equal(item.sypRate.source, "fallback");
+  const itemName = () => "صنف تجريبي";
+  assert.match(renderDocuments(item, { itemName }).receipt.Description, /14000 من الملف الاحتياطي/);
+  // the remark stays primary, and a migrated invoice never uses the fallback
+  assert.equal(buildCanonicalInvoices(incRaw([sale(2, { Book: 0, remarks: "ل.س. سعر 16000" })]), REF, MAPPING, { retailSypRateFallback: fb }).printable[0].sypRate.source, "remarks");
+  assert.equal(buildCanonicalInvoices(incRaw([sale(2, { Book: 0, remarks: "أمين مبيعات مركز 5" })]), REF, MAPPING, { retailSypRateFallback: fb }).suppressed.length, 1);
+  // a bad or out-of-range file is no fallback: refused as before, wholesale untouched
+  fs.writeFileSync(file, JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 99 }));
+  const bad = buildCanonicalInvoices(incRaw([sale(2, { Book: 0, remarks: "" }), sale(3)]), REF, MAPPING, { retailSypRateFallback: fb });
+  assert.match(bad.refused[0].reason, /fallback invalid/);
+  assert.equal(bad.printable.length, 1);
+  // through the worker: the fallback-rated receipt prints with its note
+  fs.writeFileSync(file, JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 14000 }));
+  const h = harness({ snaps: [baselineRaw()], fallback: fb });
+  await h.cycle();
+  h.push(snap);
+  const r = await h.cycle();
+  assert.equal(r.printed.length, 1);
+});
+
+test("autoprint: snapshot query sets — baseline is a full pass without lines; cycles read lines, items and accounts", () => {
+  assert.ok(BASELINE_QUERIES.includes("invoice_heads_raw") && !BASELINE_QUERIES.includes("invoice_lines_changed"));
+  for (const q of [INCREMENTAL_QUERIES, FULL_QUERIES]) for (const n of ["invoice_lines_changed", "items_raw", "accounts_raw", "lines_watermark"]) assert.ok(q.includes(n), n);
+  assert.ok(FULL_QUERIES.includes("invoice_heads_raw") && !INCREMENTAL_QUERIES.includes("invoice_heads_raw"));
+});
+
+test("autoprint: launchers and print helper never print by themselves and stay PS 5.1 friendly", () => {
+  const root = new URL("../../", import.meta.url);
+  const read = (p) => fs.readFileSync(new URL(p, root), "utf8");
+  const run = read("tools/edari-read/run-edari-autoprint.ps1");
+  assert.match(run, /\$doPrint = \[bool\]\(\$Print -and \(Test-Path -LiteralPath \$flag -PathType Leaf\)\)/);
+  assert.match(run, /if \(\$WhatIf\)/);
+  const rec = read("tools/edari-read/print-edari-receipt.ps1");
+  assert.match(rec, /Send-OzkReceiptToPrinter -Receipt \$receipt -LogoPath \$logoPath -PrinterName \$PrinterName -ConfirmPhysicalPrint/);
+  assert.match(rec, /if \(-not \$ConfirmPhysicalPrint\)/);
+  assert.match(read("tools/register-edari-autoprint-task.ps1"), /if \(\$WhatIf\) \{[\s\S]{0,200}exit 0/);
+  for (const f of ["tools/edari-read/run-edari-autoprint.ps1", "tools/edari-read/print-edari-receipt.ps1", "tools/register-edari-autoprint-task.ps1"]) {
+    const t = read(f);
+    assert.ok(/^[\x00-\x7F]*$/.test(t), `${f}: ASCII only`);
+    assert.doesNotMatch(t, /function\s+Git\b/i);
+  }
+  const gate = JSON.parse(read("tools/deploy-gate/gate-config.example.json"));
+  assert.ok(gate.pauseTasks.includes("TOBACCO Edari AutoPrint"));
+  for (const w of ["tools/edari-read/run-edari-autoprint.ps1", "tools/edari-read/print-edari-receipt.ps1", "accounting-provider/workers/edari-autoprint.js"]) assert.ok(gate.writerScripts.includes(w), w);
+});

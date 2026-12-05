@@ -37,7 +37,9 @@ $profiles = @{
   balances    = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
   ledger      = @('accounts_raw', 'ledger_raw')
 }
-if (-not $Query) { $Query = $profiles[$Profile] }
+# -File passes '-Query a,b,c' as one string: split on commas (callers such as the Edari autoprint worker).
+$Query = @($Query | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($Query.Count -eq 0) { $Query = $profiles[$Profile] }
 if ($Profile -eq 'incremental' -and $Since -le [datetime]'1900-01-02') { throw "incremental needs -Since (the previous watermark)" }
 
 # Edari stores local wall-clock time without a zone. Each value is written with the UTC offset this

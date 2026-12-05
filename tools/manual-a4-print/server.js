@@ -829,6 +829,8 @@ async function main() {
 module.exports = {
   createApp, classifyPrinter, printerProbeScript, parseProbeLine, wsdVerdict, createHttpHandler, SESSION_COOKIE, parseSqlConnStr, countPdfPages, loadConfig, DEFAULTS,
   SEARCH_SQL, LINES_SQL, BALANCE_SQL, createRenderer,
+  // عامل الطباعة الآلية للإداري يعيد استعمال نفس الطابعة (فحص الجاهزية + SumatraPDF) بلا نسخة ثانية من كودها.
+  createPrinter,
 };
 
 if (require.main === module) {

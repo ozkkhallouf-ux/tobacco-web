@@ -3,7 +3,7 @@
 //
 //   node accounting-provider/workers/edari-print-preview.js --ref <full snapshot dir> --snap <snapshot dir>
 //        --out <folder> [--mapping <json>] [--cutover <ISO>] [--latest N] [--state <print-log.json>]
-//        [--baseline <edari sync-state.json>]
+//        [--baseline <edari sync-state.json>] [--retail-syp-rate-file <road-invoice-rate.json>]
 //
 // لكل فاتورة بيع في --snap:
 //   * قرار الإصدار كما سيتخذه العامل الحقيقي: emissionDecision (المزوّد النشط = الإداري افتراضاً،
@@ -47,6 +47,21 @@ function balanceFor(item, noBalance = null) {
   return { found: true, value: current, current, previous: current - effect };
 }
 
+// رسم المستندين من فاتورة موحّدة واحدة، مشترك بين المعاينة والعامل الآلي (edari-autoprint.js) كي يخرج
+// الورق الآلي حرفياً كما في المعاينة: A4 بقالب invoice-html.js، وإيصال 80mm (للبيع وحده) بحقول الرسّام الحي.
+// سعر ليرة من المصدر الاحتياطي (لا من البيان) يُذكر في «البيان:» على الإيصال، فلا يُخفى مصدره عن الزبون والمراجع.
+function renderDocuments(item, { itemName, noBalance = null } = {}) {
+  const c = item.canonical;
+  const bal = balanceFor(item, noBalance);
+  const a4Html = buildInvoiceHtml(toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal }));
+  let receipt = null;
+  if (c.kind === "sale") {
+    receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal });
+    if (item.sypRate && item.sypRate.source === "fallback") receipt.Description = `سعر الليرة ${item.sypRate.value} من الملف الاحتياطي`;
+  }
+  return { a4Html, receipt, fileBase: `${c.channel}-${c.number}-${c.docId}` };
+}
+
 const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";
 function readNoBalanceParties(file) {
   if (!file) return null;
@@ -72,7 +87,8 @@ function main(argv) {
   const baseline = baselineFile ? new Set(Object.keys(JSON.parse(fs.readFileSync(baselineFile, "utf8")).fingerprints || {})) : null;
   const seen = new Map(logFile && fs.existsSync(logFile) ? Object.entries(JSON.parse(fs.readFileSync(logFile, "utf8"))) : []);
 
-  const { printable, refused } = buildCanonicalInvoices(snap, ref, mapping);
+  const fallbackFile = arg("retail-syp-rate-file");
+  const { printable, refused, suppressed } = buildCanonicalInvoices(snap, ref, mapping, fallbackFile ? { retailSypRateFallback: { source: "file", path: fallbackFile } } : {});
   const itemNames = new Map((ref.items_raw || []).map((r) => [String(r.Seq).trim().toLowerCase(), String(r.Name1 || "").trim()]));
   const itemName = (id) => itemNames.get(id);
   const byCreated = [...printable].sort((a, b) => Date.parse(b.canonical.createdAt || 0) - Date.parse(a.canonical.createdAt || 0));
@@ -86,32 +102,34 @@ function main(argv) {
     const pd = printDecision(seen, c);
     const existed = baseline ? baseline.has(c.docId) : null;
     const wouldPrint = emission === "emit" && pd.decision !== "duplicate" && existed !== true;
-    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, currency: c.currency, emission, print: pd.decision, existedAtBaseline: existed, wouldPrint, issues: consistencyIssues(c), ameenRef: c.ameenRef, review: item.review };
+    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, currency: c.currency, sypRateSource: item.sypRate ? item.sypRate.source : undefined, emission, print: pd.decision, existedAtBaseline: existed, wouldPrint, issues: consistencyIssues(c), ameenRef: c.ameenRef, review: item.review };
     if (wouldPrint) seen.set(c.key, pd.fingerprint);
     if (wouldPrint || sample.has(c.key)) {
-      const bal = balanceFor(item, noBalance);
-      const file = `${c.channel}-${c.number}-${c.docId}`;
-      fs.writeFileSync(path.join(out, "a4", `${file}.html`), buildInvoiceHtml(toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal })));
-      if (c.kind === "sale") fs.writeFileSync(path.join(out, "receipt", `${file}.json`), JSON.stringify(toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal }), null, 1));
+      const docs = renderDocuments(item, { itemName, noBalance });
+      const file = docs.fileBase;
+      fs.writeFileSync(path.join(out, "a4", `${file}.html`), docs.a4Html);
+      if (docs.receipt) fs.writeFileSync(path.join(out, "receipt", `${file}.json`), JSON.stringify(docs.receipt, null, 1));
       row.rendered = file;
     }
     decisions.push(row);
   }
   if (logFile) fs.writeFileSync(logFile, JSON.stringify(Object.fromEntries(seen)));
   const summary = {
-    sales: printable.length, refused: refused.length,
+    sales: printable.length, refused: refused.length, suppressedMigratedUnbuildable: suppressed.length,
     wouldPrint: decisions.filter((d) => d.wouldPrint).length,
     suppressedExisting: decisions.filter((d) => d.existedAtBaseline === true && d.emission === "emit").length,
     byEmission: decisions.reduce((m, d) => ((m[d.emission] = (m[d.emission] || 0) + 1), m), {}),
     rendered: decisions.filter((d) => d.rendered).length,
-    migratedFromAmeen: decisions.filter((d) => d.emission === "suppress_migrated").length,
+    // يشمل المنقول الذي تعذّر بناؤه (مفرق بلا سعر في البيان): مكتوم لا مرفوض.
+    migratedFromAmeen: decisions.filter((d) => d.emission === "suppress_migrated").length + suppressed.length,
+    refusedByCode: refused.reduce((m, r) => ((m[r.code || "OTHER"] = (m[r.code || "OTHER"] || 0) + 1), m), {}),
     reviewAmeenMention: decisions.filter((d) => d.review === "AMEEN_MENTION_UNTAGGED").length,
   };
-  fs.writeFileSync(path.join(out, "decisions.json"), JSON.stringify({ summary, cutoverAt, decisions, refused }, null, 1));
+  fs.writeFileSync(path.join(out, "decisions.json"), JSON.stringify({ summary, cutoverAt, decisions, refused, suppressed }, null, 1));
   return summary;
 }
 
 if (require.main === module) {
   try { console.log(JSON.stringify(main(process.argv.slice(2)))); } catch (e) { console.error(e.message); process.exit(2); }
 }
-module.exports = { main, balanceFor, readNoBalanceParties, readSnapshot };
+module.exports = { main, balanceFor, renderDocuments, readNoBalanceParties, readSnapshot };
