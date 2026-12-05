@@ -996,10 +996,21 @@ async function runDbTests() {
       sql("update accounting_provider_modes set primary_provider = 'ameen', off_from_provider = null where domain = 'prices_write';");
     });
     test("الهجرة 35: التراجع يرفض أثناء دورة أمين قائمة وفي جلسة التطبيق، ووحده يحذف الدوال الثلاث والإصدار فقط", () => {
+      sql("update accounting_provider_modes set primary_provider = 'off', off_from_provider = 'ameen' where domain = 'prices_write';");
+      assert.match(sqlError(pricesTargetRollback) || "", /prices_write target is off \(must be ameen\)/, "لا تراجع والأمين ليس الهدف");
+      assert.equal(f35(), "3");
+      assert.equal(v35(), "1");
+      sql("update accounting_provider_modes set primary_provider = 'ameen', off_from_provider = null where domain = 'prices_write';");
       assert.equal(acq("token-ameen-007").granted, true);
-      assert.match(sqlError(pricesTargetRollback) || "", /holds the lease/);
+      assert.match(sqlError(pricesTargetRollback) || "", /lease row exists/, "قفل ساري: لا تراجع");
       assert.equal(f35(), "3");
       sql("update accounting_write_leases set expires_at = now() - interval '1 minute' where token = 'token-ameen-007';");
+      assert.match(sqlError(pricesTargetRollback) || "", /lease row exists/, "قفل منتهٍ: لا يُحذف بلا دليل");
+      assert.equal(sql("select count(*) from accounting_write_leases;"), "1");
+      assert.equal(asOwner("select accounting_provider_break_write_lease('prices_write','token-ameen-007','دورة الأسعار متوقفة والمهمة معطّلة مؤقتاً للتراجع');"), "broken");
+      assert.match(sqlError(pricesTargetRollback) || "", /granted the lease in the last 10 minutes/, "منح حديث: المهمة لم تتوقف بعد");
+      assert.equal(f35(), "3");
+      sql("update accounting_write_lease_grants set granted_at = now() - interval '11 minutes' where holder = 'ameen' and domain = 'prices_write';");
       sql(pricesTargetRollback);
       assert.equal(f35(), "0");
       assert.equal(v35(), "0");

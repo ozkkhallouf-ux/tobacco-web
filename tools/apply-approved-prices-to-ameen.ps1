@@ -10,8 +10,18 @@
 param(
     [string]$CsvFile = "$PSScriptRoot\..\reports\prices\tobacco-approved-prices.csv",
     [string]$EnvFile = "$PSScriptRoot\.env",
-    [string]$LogFile = "$PSScriptRoot\logs\approved-prices-sync.log"
+    [string]$LogFile = "$PSScriptRoot\logs\approved-prices-sync.log",
+    # مهلة كلية للكتابة (ثوانٍ، 0 = بلا مهلة). المنادي يمرّرها وهو يحمل قفل prices_write (الهجرة 35) كي
+    # تتوقف الكتابة قبل انتهاء مهلة القفل (900 ث) ومهلة المهمة بكثير؛ لا كتابة جديدة بعد بلوغها.
+    [int]$DeadlineSeconds = 0
 )
+
+$applyClock = [Diagnostics.Stopwatch]::StartNew()
+function Assert-ApplyDeadline {
+    if ($DeadlineSeconds -gt 0 -and $applyClock.Elapsed.TotalSeconds -ge $DeadlineSeconds) {
+        throw "apply deadline ${DeadlineSeconds}s reached; stopped before the next write (prices_write lease safety)"
+    }
+}
 
 # قراءة الإعدادات
 if (Test-Path $EnvFile) {
@@ -268,6 +278,7 @@ try {
     # التعارض البطاقة نفسها، واسم الكتابة هو Name الخام في الأمين (قد ينتهي بنقطة).
     $ameenWriteName = @{}
     foreach ($name in $distinctNames) {
+        Assert-ApplyDeadline
         if ($guidByName.ContainsKey([string]$name)) { continue }
         $card = Find-UniqueNormalizedAmeenCard $conn $name
         if (-not $card) { continue }
@@ -288,6 +299,7 @@ try {
     $notFound = @()
 
     foreach ($price in $prices) {
+        Assert-ApplyDeadline
         $itemName = $price.item_name
         if (-not $itemName) { $skipped++; continue }
         $ameenItemName = Resolve-AmeenItemName $itemName
