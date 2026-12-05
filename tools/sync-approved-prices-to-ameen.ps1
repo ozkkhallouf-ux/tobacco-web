@@ -83,7 +83,10 @@ if ($leaseState -notin @('granted', 'legacy')) {
 
 # الخطوة 2: تطبيق الأسعار على الأمين
 Write-Host "الخطوة 2: تطبيق الأسعار على الأمين..." -ForegroundColor Cyan
-$applyOutput = @(& "$PSScriptRoot\apply-approved-prices-to-ameen.ps1" -CsvFile $CsvFile -EnvFile $EnvFile -LogFile $LogFile)
+# بالقفل: مهلة كتابة 120 ث، أقل بكثير من مهلة القفل (900 ث) ومن مهلة المهمة؛ القفل لا يُجدَّد، فلا تبقى
+# كتابة جارية بعد انتهائه حتى لو تعلّق الأمين أو بقيت العملية يتيمة. (legacy بلا مهلة كالسابق.)
+$applyDeadline = if ($leaseState -eq 'granted') { 120 } else { 0 }
+$applyOutput = @(& "$PSScriptRoot\apply-approved-prices-to-ameen.ps1" -CsvFile $CsvFile -EnvFile $EnvFile -LogFile $LogFile -DeadlineSeconds $applyDeadline)
 $applyExitCode = $LASTEXITCODE
 # الكتابة انتهت (نجحت أو فشلت): يُحرَّر القفل فوراً كي لا يحجب التبديل. فشل التحرير لا يغيّر النتيجة؛
 # القفل ينتهي وحده بعد مهلته، وحجز الأمين التالي يحلّ محله.

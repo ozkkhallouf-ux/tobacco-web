@@ -400,7 +400,7 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 
 `tools/get-prices-write-target.ps1 -Action acquire|release` من `sync-approved-prices-to-ameen.ps1`:
 رفض أو تعذّر ⇒ لا كتابة (نبض `preview_only`). قبل التطبيق (الدوال غائبة) يبقى السلوك القديم.
-التراجع: `35-prices-write-target-rollback.sql` (يرفض العمل أثناء دورة أمين حيّة، ويغلق قفل أمين منتهٍ).
+التراجع: `35-prices-write-target-rollback.sql`. يرفض العمل إن لم يكن الأمين هدف `prices_write`، أو وُجد أي سطر قفل للأسعار (ساري أو منتهٍ؛ المنتهي يُكسر أولاً بدليل عبر `accounting_provider_break_write_lease`)، أو مُنح قفل أمين خلال آخر 10 دقائق. قبل التشغيل عطّل مهمة «TOBACCO Approved Prices Pull» وانتظر 10 دقائق، ثم أعد تفعيلها بعد التراجع. كاتب الأمين يمرّر بالقفل مهلة كتابة 120 ث (`-DeadlineSeconds`) أقل بكثير من مهلة القفل 900 ث.
 
 ## 36: مصدر أسعار عامل الإداري الآلي (2026-12-02) — غير مطبَّقة
 

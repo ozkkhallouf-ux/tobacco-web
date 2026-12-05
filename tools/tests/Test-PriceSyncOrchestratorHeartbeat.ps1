@@ -34,8 +34,9 @@ if ($env:FAKE_PULL -eq "fail") { exit 1 }
 exit 0
 '@
 Write-Fake "apply-approved-prices-to-ameen.ps1" @'
-param([string]$CsvFile, [string]$EnvFile, [string]$LogFile)
+param([string]$CsvFile, [string]$EnvFile, [string]$LogFile, [int]$DeadlineSeconds = -1)
 Add-Content -LiteralPath $env:FAKE_CALLS -Value "apply"
+Add-Content -LiteralPath $env:FAKE_CALLS -Value "deadline:$DeadlineSeconds"
 switch ($env:FAKE_APPLY) {
   "network" { Add-Content -LiteralPath $LogFile -Value "[2026-10-18 10:00:00] AMEEN ERROR: A network-related or instance-specific error occurred"; exit 1 }
   "generic" { Add-Content -LiteralPath $LogFile -Value "[2026-10-18 10:00:00] AMEEN ERROR: Invalid column name 'X'"; exit 1 }
@@ -140,11 +141,13 @@ try {
   Assert 'الهدف ameen: يكتب على الأمين كما اليوم' ($r.Code -eq 0 -and ($r.Lines -contains 'apply') -and $r.Heartbeats[0] -like 'heartbeat:applied|*')
   $seq = @($r.Lines | Where-Object { $_ -in @('lease:acquire', 'apply', 'lease:release') })
   Assert 'الهدف ameen: حجز القفل ثم التطبيق ثم التحرير' (($seq -join ',') -eq 'lease:acquire,apply,lease:release')
+  Assert 'الهدف ameen: مهلة كتابة 120 ث أقل من مهلة القفل 900 ث' ($r.Lines -contains 'deadline:120')
   $r = Invoke-Scenario "ok" "generic" "ok" -Target "ameen"
   Assert 'فشل التطبيق والقفل محجوز: يُحرَّر القفل ويبقى الخروج 1' ($r.Code -eq 1 -and ($r.Lines -contains 'lease:release'))
   $r = Invoke-Scenario "ok" "ok" "ok"
   Assert 'الدالة غير مطبّقة (legacy): السلوك القديم' ($r.Code -eq 0 -and ($r.Lines -contains 'apply'))
   Assert 'legacy: لا تحرير لقفل لم يُحجز' (-not ($r.Lines -contains 'lease:release'))
+  Assert 'legacy: بلا مهلة كالسابق' ($r.Lines -contains 'deadline:0')
   foreach ($t in @("edari", "off", "error")) {
     $r = Invoke-Scenario "ok" "ok" "ok" -Target $t
     Assert "الهدف $($t): لا كتابة على الأمين، خروج 0 ونبض preview_only" ($r.Code -eq 0 -and -not ($r.Lines -contains 'apply') -and $r.Heartbeats.Count -eq 1 -and $r.Heartbeats[0] -like 'heartbeat:preview_only|stage=apply*')
