@@ -321,6 +321,12 @@ jobs:
       # والحالة النهائية المُتحقَّقة (كل الموردين سدّدوا) تُنشر بدل أن تُجهض.
       # السيناريوهات الثلاثة تُنفَّذ على الدوال المستخرجة من الملف الإنتاجي نفسه،
       # وفخّ تفكيك المصفوفة أحادية العنصر لا يظهر إلا على 5.1.
+      # المرحلة A (2026-12-05): بوابة مجالات المحاسبة لسكربتات رفع الأمين. أوضاع وهمية بلا شبكة:
+      # ameen ⇒ رفع، edari ⇒ خمول، تعذّر بلا ذاكرة ⇒ رفع، تعذّر وذاكرة edari ⇒ خمول؛ والوصل بالمجال الصحيح.
+      - name: Accounting domain gate - Ameen pushers idle only off Ameen
+        shell: powershell
+        run: .\tools\tests\Test-AccountingDomainGate.ps1
+
       - name: Supplier obligations - atomic replacement scenarios
         shell: powershell
         run: .\tools\tests\Test-SupplierObligationsReplacement.ps1

@@ -155,6 +155,11 @@ SELECT CONVERT(char(10), MIN(d), 23) FROM (
     }
     if ($DryRun) { Write-Log "DRY RUN: no Supabase write."; exit 0 }
 
+    # Accounting domain gate: once reports_profit is no longer on Ameen, Ameen must not
+    # overwrite the days the new provider publishes. Unreadable modes and no cache = push as today.
+    . "$PSScriptRoot\lib\accounting-domain-gate.ps1"
+    if (-not (Test-OzkAmeenDomainActive -Domain "reports_profit" -LogPath $LogFile)) { Write-Log "SKIP: reports_profit is not on Ameen."; exit 0 }
+
     $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"
     if (-not $supabaseUrl) { $supabaseUrl = "https://dyxbirfpxeocqffnfdeb.supabase.co" }
     $supabaseUrl = $supabaseUrl.TrimEnd("/")

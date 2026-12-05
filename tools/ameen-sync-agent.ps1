@@ -15,6 +15,10 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 [Net.ServicePointManager]::Expect100Continue = $false
 
+# بوابة مجالات المحاسبة: المخزون (stock) والأرصدة (receivables) يخملان هنا فقط إن صار مزوّدهما الأساسي
+# غير الأمين في accounting_provider_modes. اليوم كل المجالات على الأمين فلا يتغيّر شيء.
+. (Join-Path $PSScriptRoot "lib\accounting-domain-gate.ps1")
+
 function Require-Env($Name) {
   $value = [Environment]::GetEnvironmentVariable($Name, "User")
   if (-not $value) {
@@ -593,19 +597,28 @@ function Sync-Once {
   $syncEmail = Require-Env "TOBACCO_SYNC_EMAIL"
   $syncPassword = Require-Env "TOBACCO_SYNC_PASSWORD"
 
-  if (-not (Test-Path -LiteralPath $StockQueryPath)) {
-    throw "Stock query file not found: $StockQueryPath"
+  $stockActive = Test-OzkAmeenDomainActive -Domain "stock" -LogPath $LogPath
+  $receivablesActive = Test-OzkAmeenDomainActive -Domain "receivables" -LogPath $LogPath
+
+  $report = $null
+  if ($stockActive) {
+    if (-not (Test-Path -LiteralPath $StockQueryPath)) {
+      throw "Stock query file not found: $StockQueryPath"
+    }
+
+    $query = Get-Content -Raw -LiteralPath $StockQueryPath
+    $rows = Invoke-SqlRows -ConnectionString $connectionString -Query $query
+    $report = Build-InventoryReport -Rows $rows -LowThreshold $LowThreshold
+  }
+  $session = Get-SupabaseSession -Url $supabaseUrl -ApiKey $supabaseKey -Email $syncEmail -Password $syncPassword
+  $priceListStockChanges = 0
+  if ($stockActive) {
+    Send-InventoryReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
+    $priceListStockChanges = Sync-PriceListStockOnFullUnitChange -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
   }
 
-  $query = Get-Content -Raw -LiteralPath $StockQueryPath
-  $rows = Invoke-SqlRows -ConnectionString $connectionString -Query $query
-  $report = Build-InventoryReport -Rows $rows -LowThreshold $LowThreshold
-  $session = Get-SupabaseSession -Url $supabaseUrl -ApiKey $supabaseKey -Email $syncEmail -Password $syncPassword
-  Send-InventoryReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
-  $priceListStockChanges = Sync-PriceListStockOnFullUnitChange -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
-
   $customerCount = 0
-  if (-not $SkipCustomerBalances) {
+  if (-not $SkipCustomerBalances -and $receivablesActive) {
     if (-not (Test-Path -LiteralPath $CustomerBalancesQueryPath)) {
       throw "Customer balances query file not found: $CustomerBalancesQueryPath"
     }
@@ -617,7 +630,11 @@ function Sync-Once {
     $customerCount = $customerReport.Items.Count
   }
 
-  Write-AgentLog ("Synced {0} items. PriceListFullUnitChanges={1}, Low={2}, Out={3}, Customers={4}" -f $report.Items.Count, $priceListStockChanges, $report.Summary.lowStockItems, $report.Summary.outOfStockItems, $customerCount)
+  if ($stockActive) {
+    Write-AgentLog ("Synced {0} items. PriceListFullUnitChanges={1}, Low={2}, Out={3}, Customers={4}" -f $report.Items.Count, $priceListStockChanges, $report.Summary.lowStockItems, $report.Summary.outOfStockItems, $customerCount)
+  } else {
+    Write-AgentLog ("Stock not pushed (accounting gate). Customers={0}" -f $customerCount)
+  }
 
   # حدّث تقرير الربح من نفس دورة الأمين الجارية. يبقى مستقلاً عن تقرير
   # المخزون، وفشله لا يلغي مزامنة المخزون التي اكتملت بالفعل.
