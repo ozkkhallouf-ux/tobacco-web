@@ -4,11 +4,14 @@
 #
 # Dot-source after setting $script:FsCs (ODBC connection string) and $script:FsStatsUrl.
 
+# The driver is chosen in one place (edari-connection.ps1; ODBC by default).
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'edari-read\edari-connection.ps1')
+
 $script:Inv = [Globalization.CultureInfo]::InvariantCulture
 
 function FS-ConnString([string]$Alias, [string]$Server = '127.0.0.1', [int]$Port = 16000) {
   if ($Alias -notmatch '^[0-9A-Za-z_-]{1,40}$') { throw "bad alias '$Alias'" }
-  "Driver={Devart ODBC Driver for NexusDB};Server=$Server;Port=$Port;Database=$Alias"
+  New-EdariConnString -ServerHost $Server -Port $Port -Alias $Alias
 }
 
 function FS-Same([double]$a, [double]$b) { [math]::Abs($a - $b) -lt 0.00005 }
@@ -28,8 +31,7 @@ function Invoke-ChildScript([string]$Path, [hashtable]$Params) {
 }
 
 function FS-Open {
-  $c = New-Object System.Data.Odbc.OdbcConnection $script:FsCs
-  $c.ConnectionTimeout = 15; $c.Open(); $c
+  New-EdariDbConnection -ConnectionString $script:FsCs -TimeoutSeconds 15
 }
 
 # Every File13n row, every column (strings CAST to NVARCHAR, blobs base64), keyed by Num.

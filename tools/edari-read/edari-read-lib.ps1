@@ -12,6 +12,9 @@
 
 Set-StrictMode -Version 2.0
 
+# The driver itself (ODBC today) is chosen in one place: edari-connection.ps1.
+. (Join-Path $PSScriptRoot 'edari-connection.ps1')
+
 $EdariForbiddenWords = @(
   'insert', 'update', 'delete', 'merge', 'upsert', 'replace', 'create', 'alter', 'drop', 'truncate',
   'rename', 'restructure', 'pack', 'reindex', 'grant', 'revoke', 'exec', 'execute', 'call', 'into',
@@ -72,22 +75,20 @@ function New-EdariConnectionString {
   if ($Port -lt 1 -or $Port -gt 65535) { throw "edari read: bad port" }
   if ($Alias -notmatch '^[A-Za-z0-9_]{1,64}$') { throw "edari read: alias must be a server alias name, not a path" }
   if ($Driver -notmatch '^[A-Za-z0-9 ._-]{1,80}$') { throw "edari read: bad driver name" }
-  return "DRIVER={$Driver};Server=$ServerHost;Port=$Port;Database=$Alias"
+  if ((Get-EdariConnectionConfig).provider -eq 'odbc') { return "DRIVER={$Driver};Server=$ServerHost;Port=$Port;Database=$Alias" }
+  return New-EdariConnString -ServerHost $ServerHost -Port $Port -Alias $Alias
 }
 
 function Open-EdariConnection {
   param([Parameter(Mandatory)][string]$Alias, [int]$Port = 16000)
   $cs = New-EdariConnectionString -Alias $Alias -Port $Port
-  $conn = New-Object System.Data.Odbc.OdbcConnection($cs)
-  $conn.ConnectionTimeout = 15
-  $conn.Open()
-  return $conn
+  return New-EdariDbConnection -ConnectionString $cs -TimeoutSeconds 15
 }
 
 # Runs one guarded SELECT and returns rows as ordered hashtables. Never opens a transaction.
 function Invoke-EdariSelect {
   param(
-    [Parameter(Mandatory)][System.Data.Odbc.OdbcConnection]$Connection,
+    [Parameter(Mandatory)][System.Data.Common.DbConnection]$Connection,
     [Parameter(Mandatory)][string]$Sql,
     [int]$TimeoutSeconds = 60,
     [int]$MaxRows = 500000,
@@ -99,9 +100,9 @@ function Invoke-EdariSelect {
   if ($marks -ne $Parameters.Count) { throw "edari read: query has $marks parameter(s), got $($Parameters.Count)" }
   $cmd = $Connection.CreateCommand()
   try {
-    $cmd.CommandText = $Sql
+    $cmd.CommandText = Convert-EdariSqlParameters -Sql $Sql
     $cmd.CommandTimeout = $TimeoutSeconds
-    foreach ($p in $Parameters) { [void]$cmd.Parameters.AddWithValue('?', $p) }
+    foreach ($p in $Parameters) { Add-EdariDbParameter -Command $cmd -Value $p }
     $reader = $cmd.ExecuteReader([System.Data.CommandBehavior]::SequentialAccess)
     try {
       $rows = New-Object System.Collections.Generic.List[object]
@@ -163,7 +164,7 @@ public static class OzkEdariFastReader {
 
 function Invoke-EdariSelectJson {
   param(
-    [Parameter(Mandatory)][System.Data.Odbc.OdbcConnection]$Connection,
+    [Parameter(Mandatory)][System.Data.Common.DbConnection]$Connection,
     [Parameter(Mandatory)][string]$Sql,
     [int]$TimeoutSeconds = 60,
     [int]$MaxRows = 500000,
@@ -174,9 +175,9 @@ function Invoke-EdariSelectJson {
   if ($marks -ne $Parameters.Count) { throw "edari read: query has $marks parameter(s), got $($Parameters.Count)" }
   $cmd = $Connection.CreateCommand()
   try {
-    $cmd.CommandText = $Sql
+    $cmd.CommandText = Convert-EdariSqlParameters -Sql $Sql
     $cmd.CommandTimeout = $TimeoutSeconds
-    foreach ($p in $Parameters) { [void]$cmd.Parameters.AddWithValue('?', $p) }
+    foreach ($p in $Parameters) { Add-EdariDbParameter -Command $cmd -Value $p }
     $reader = $cmd.ExecuteReader([System.Data.CommandBehavior]::SequentialAccess)
     try { return , ([OzkEdariFastReader]::Read($reader, $MaxRows)) } finally { $reader.Close() }
   } finally { $cmd.Dispose() }
