@@ -1,4 +1,4 @@
-# Edari driver lab isolation guards under Windows PowerShell 5.1 (ASCII only).
+﻿# Edari driver lab isolation guards under Windows PowerShell 5.1 (ASCII only).
 # No NexusDB, no driver, no network: connection strings are only built (never opened), configs and backups are
 # temporary files. Proves:
 #   * without OZK_EDARI_LAB the connection layer behaves exactly as before (16000/edari2026 still built);
@@ -8,6 +8,8 @@
 #     and strip secrets from child processes.
 
 $ErrorActionPreference = 'Stop'
+# Expected-failure child runs write to stderr; PS 5.1 turns 2>&1 stderr into a terminating error under 'Stop',
+# so those calls run in a child scope with 'Continue' (exit code still checked via $LASTEXITCODE).
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $conn = Join-Path $repoRoot 'tools\edari-read\edari-connection.ps1'
 $readLib = Join-Path $repoRoot 'tools\edari-read\edari-read-lib.ps1'
@@ -167,7 +169,7 @@ try {
   Write-Text (Join-Path $bk 'File13n.nx1') 'items changed'
   $v = Test-EdariLabBackupManifest -BackupPath $bk -ManifestPath $man
   Assert 'manifest: changed file refused' (-not $v.ok -and (@($v.problems) -join ';') -match 'sha256 mismatch')
-  & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'prepare-sandbox.ps1') -ConfigPath $labCfg -VerifyOnly -AllowOtherHost 2>&1 | Out-Null
+  & { $ErrorActionPreference = 'Continue'; & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'prepare-sandbox.ps1') -ConfigPath $labCfg -VerifyOnly -AllowOtherHost 2>&1 | Out-Null }
   Assert 'prepare: tampered backup refused' ($LASTEXITCODE -ne 0)
   Remove-Item -LiteralPath (Join-Path $bk 'File11n.nx1')
   $v = Test-EdariLabBackupManifest -BackupPath $bk -ManifestPath $man
@@ -179,16 +181,16 @@ try {
   $plan = ($out -join "`n") | ConvertFrom-Json
   Assert 'runner: plan lists odbc only until adonet is configured' ((@($plan.providers) -join ',') -eq 'odbc' -and -not $plan.adonetReady)
   Assert 'runner: connection-layer self-test ran' (@($plan.guardSelfTest).Count -eq 4)
-  & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'Invoke-EdariLab.ps1') -ConfigPath (Test-Config ($base -replace '"port": 16100', '"port": 16000')) -DryRun -AllowOtherHost 2>&1 | Out-Null
+  & { $ErrorActionPreference = 'Continue'; & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'Invoke-EdariLab.ps1') -ConfigPath (Test-Config ($base -replace '"port": 16100', '"port": 16000')) -DryRun -AllowOtherHost 2>&1 | Out-Null }
   Assert 'runner: port 16000 config refused' ($LASTEXITCODE -ne 0)
-  & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'Invoke-EdariLab.ps1') -ConfigPath (Test-Config ($base -replace '"alias": "ozk_sandbox_lab"', '"alias": "edari2026"')) -DryRun -AllowOtherHost 2>&1 | Out-Null
+  & { $ErrorActionPreference = 'Continue'; & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'Invoke-EdariLab.ps1') -ConfigPath (Test-Config ($base -replace '"alias": "ozk_sandbox_lab"', '"alias": "edari2026"')) -DryRun -AllowOtherHost 2>&1 | Out-Null }
   Assert 'runner: edari2026 config refused' ($LASTEXITCODE -ne 0)
   $env:TELEGRAM_CHAT_ID = 'x'
-  & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'Invoke-EdariLab.ps1') -ConfigPath (Join-Path $labDir 'lab.config.example.json') -DryRun -AllowOtherHost 2>&1 | Out-Null
+  & { $ErrorActionPreference = 'Continue'; & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'Invoke-EdariLab.ps1') -ConfigPath (Join-Path $labDir 'lab.config.example.json') -DryRun -AllowOtherHost 2>&1 | Out-Null }
   Assert 'runner: refused with TELEGRAM_* in the environment' ($LASTEXITCODE -ne 0)
   Remove-Item Env:TELEGRAM_CHAT_ID
   if ($env:COMPUTERNAME -ne 'OZK2026') {
-    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'Invoke-EdariLab.ps1') -ConfigPath (Join-Path $labDir 'lab.config.example.json') -DryRun 2>&1 | Out-Null
+    & { $ErrorActionPreference = 'Continue'; & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $labDir 'Invoke-EdariLab.ps1') -ConfigPath (Join-Path $labDir 'lab.config.example.json') -DryRun 2>&1 | Out-Null }
     Assert 'runner: other host refused without -AllowOtherHost' ($LASTEXITCODE -ne 0)
   }
 
