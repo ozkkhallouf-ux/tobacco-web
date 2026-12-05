@@ -203,7 +203,10 @@ test("الإداري: «فاتورة طريق» بالليرة بالقالب ن
   assert.match(text, /74,400 ل\.س 744,000 ل\.س/, "10 كروز × 6.2 $ × 12,000");
   assert.match(text, /8,184,000 ل\.س/, "الإجمالي = مجموع أسطر الليرة");
   assert.match(box.html, /<div class="ph" dir="ltr">0944 123 456<\/div>/);
-  const visible = box.html.replace(/<style[\s\S]*?<\/style>/g, "").replace(/data:[^"')]+/g, "");
+  // للفحص فقط (ليس تعقيماً): نزع وسوم style حتى الاستقرار كي لا يبقى «<style» من تداخلٍ ما.
+  let visible = box.html;
+  for (let prev = ""; prev !== visible; ) { prev = visible; visible = visible.replace(/<style[\s\S]*?<\/style>/g, ""); }
+  visible = visible.replace(/data:[^"')]+/g, "");
   assert.doesNotMatch(visible, /\$|USD|سعر الصرف|12,000/);
   assert.doesNotMatch(text, /المدفوع|المتبقي|الرصيد الحالي|غير متاح/);
   for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
