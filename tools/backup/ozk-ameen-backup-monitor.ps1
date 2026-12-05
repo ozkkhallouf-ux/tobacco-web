@@ -32,7 +32,7 @@ param(
     [string]$ScheduleTime = '23:00',
     [int]$GraceMinutes = 90,
     [int]$MaxAgeHours = 26,
-    [string]$ExpectedDriveSerial = '34AD-2E92',
+    [string]$ExpectedDriveSerial = '1234-5678',
     [int]$FailFreeGB = 20,
     [int]$WarnFreeGB = 40,
     [int]$RepeatHours = 12,
@@ -56,7 +56,7 @@ $script:TaskInfoReader = {
     return [pscustomobject]@{ State = [string]$t.State; LastRunTime = $i.LastRunTime; LastTaskResult = [int64]$i.LastTaskResult }
 }
 
-# رقم وحدة القرص (مثل 34AD-2E92) لجذر مسار، أو '' إن لم يكن موجوداً.
+# رقم وحدة القرص (مثل 1234-5678) لجذر مسار، أو '' إن لم يكن موجوداً.
 $script:VolumeSerialReader = {
     param([string]$Root)
     $letter = $Root.Substring(0, 2)
@@ -411,7 +411,7 @@ function Invoke-OzkBackupMonitor {
         [string]$ScheduleTime = '23:00',
         [int]$GraceMinutes = 90,
         [int]$MaxAgeHours = 26,
-        [string]$ExpectedDriveSerial = '34AD-2E92',
+        [string]$ExpectedDriveSerial = '1234-5678',
         [int]$FailFreeGB = 20,
         [int]$WarnFreeGB = 40,
         [int]$RepeatHours = 12,
