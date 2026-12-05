@@ -35,6 +35,10 @@ const priceFeed = readFileSync(new URL("../supabase/proposed/36-edari-price-feed
 const priceFeedRollback = readFileSync(new URL("../supabase/proposed/36-edari-price-feed-rollback.sql", import.meta.url), "utf8");
 const reportPublish = readFileSync(new URL("../supabase/proposed/37-edari-report-publish.sql", import.meta.url), "utf8");
 const reportPublishRollback = readFileSync(new URL("../supabase/proposed/37-edari-report-publish-rollback.sql", import.meta.url), "utf8");
+// ملفات لصق الظل الرسمي لمجالات القراءة (ليست هجرات): بدء، إيقاف، جاهزية.
+const shadowStart = readFileSync(new URL("../supabase/proposed/shadow-start-read-domains.sql", import.meta.url), "utf8");
+const shadowStop = readFileSync(new URL("../supabase/proposed/shadow-stop-read-domains.sql", import.meta.url), "utf8");
+const shadowReadiness = readFileSync(new URL("../supabase/proposed/shadow-readiness-check.sql", import.meta.url), "utf8");
 
 const results = [];
 let failed = 0;
@@ -138,6 +142,19 @@ test("الهجرة 37: قائمة الحارس = قائمة 36 حرفياً + م
   const code = reportPublish.replace(/^\s*--.*$/gm, "");
   assert.doesNotMatch(code, /\b(revoke|grant)\b[^;]*\bon\s+(table|all\s+tables)/i, "لا تغيير لصلاحيات الجداول القائمة");
   assert.doesNotMatch(code, /update\s+public\.accounting_provider_(modes|edari_access)/i, "لا تغيير للأوضاع ولا لوسيلة الإداري");
+});
+
+test("ملفات الظل الرسمي: ليست هجرات، لا تغيّر المخطط ولا الصلاحيات، ولا تنتحل حساب العامل", () => {
+  for (const [name, text] of [["start", shadowStart], ["stop", shadowStop], ["readiness", shadowReadiness]]) {
+    const code = text.replace(/^\s*--.*$/gm, "");
+    assert.doesNotMatch(code, /\b(create|alter|drop|grant|revoke|truncate)\s/i, `${name}: تغيير مخطط أو صلاحيات`);
+    assert.doesNotMatch(code, /schema_migrations|accounting_worker'|accounting_provider_resolve_switch\(/i, `${name}: تسجيل هجرة أو انتحال العامل أو حسم`);
+    assert.doesNotMatch(code, /\b(insert\s+into|update\s+public\.|delete\s+from)\b/i, `${name}: كتابة مباشرة على جدول`);
+  }
+  assert.match(shadowStart, /accounting_provider_request_switch\(d, 'ameen', 'edari', null,/, "البدء طلب ظل إداري والأساسي الأمين");
+  assert.doesNotMatch(shadowStart, /'invoices'/, "الفواتير بلا مقارِن ظل فلا تُطلب");
+  assert.match(shadowStop, /accounting_provider_emergency_off\(d,/);
+  assert.doesNotMatch(shadowReadiness.replace(/^\s*--.*$/gm, ""), /\b(begin|commit|perform|set_config)\b/i, "الجاهزية قراءة فقط");
 });
 
 function candidateDirs() {
@@ -1198,6 +1215,119 @@ async function runDbTests() {
       assert.match(sqlError(reportPublishRollback + "\n" + reportPublish) || "", /rollback ran in this same session/);
       assert.equal(f37(), "0");
       assert.equal(sql("select count(*) from accounting_provider_modes where primary_provider = 'ameen';"), "13");
+    });
+    // ── الظل الرسمي لمجالات القراءة: ملفات اللصق نفسها فوق 32–36 (حساب المالك من auth.users الاختباري) ──
+    const READ3 = ["items_prices_read", "receivables", "stock"];
+    const OWNER_EMAIL_IN_FILES = "ozkkhallouf@gmail.com";
+    const startSql = shadowStart.split(OWNER_EMAIL_IN_FILES).join("owner@test.invalid");
+    const stopSql = shadowStop.split(OWNER_EMAIL_IN_FILES).join("owner@test.invalid");
+    const modes3 = () => READ3.map((d) => sql(`select primary_provider || '/' || coalesce(shadow_provider, '-') from accounting_provider_modes where domain = '${d}';`)).join(",");
+    const pending3 = () => sql("select count(*) from accounting_provider_switch_requests where status = 'pending' and domain in ('items_prices_read','stock','receivables');");
+    const readiness = () => Object.fromEntries(JSON.parse(sql(`select json_agg(q) from (${shadowReadiness.trim().replace(/;$/, "")}\n) q;`)).map((r) => [r.domain, r]));
+    const recordRun = (d, total = 0, byKind = "{}") => asWorker(`select accounting_shadow_record_run('${d}', ${total}, '${byKind}', '[]');`);
+    test("ملف بدء الظل: يرفض بلا تحقق القراءة الرسمية ولا يكتب شيئاً", () => {
+      assert.equal(startSql.split("owner@test.invalid").length - 1, 1, "بريد المالك مرة واحدة في الملف");
+      // 32–36 كلها مطبّقة: 36 أُعيدت بعد اختبار تراجعها (في كتلة الهجرة 37 إن سبقت هذه الكتلة).
+      if (sql("select count(*) from pg_proc where proname = 'accounting_edari_price_feed';") === "0") sql(priceFeed);
+      sql("update accounting_provider_switch_requests set status = 'cancelled' where status = 'pending'; delete from accounting_write_leases;");
+      sql("update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
+      assert.equal(modes3(), "ameen/-,ameen/-,ameen/-");
+      assert.equal(sql("select count(*) from accounting_provider_workers;"), "1", "العامل مسجّل");
+      assert.match(sqlError(startSql) || "", /Edari official read access is not verified/);
+      assert.equal(pending3(), "0");
+      assert.equal(modes3(), "ameen/-,ameen/-,ameen/-");
+    });
+    test("ملف بدء الظل: حراس الأساسي والقفل والطلب المعلّق وحساب المالك", () => {
+      sql("update accounting_provider_edari_access set read_verified = true, read_method = 'test-only method', read_evidence = 'fixture evidence';");
+      sql("update accounting_provider_modes set primary_provider = 'off', off_from_provider = 'ameen' where domain = 'stock';");
+      assert.match(sqlError(startSql) || "", /stock primary is off \(must stay ameen\)/);
+      sql("update accounting_provider_modes set primary_provider = 'ameen', off_from_provider = null where domain = 'stock';");
+      sql("insert into accounting_write_leases (domain, holder, token, fence, acquired_at, renewed_at, expires_at) values ('stock', 'ameen', 'token-shadow-1', nextval('accounting_write_fence_seq'), now(), now(), now() + interval '5 minutes');");
+      assert.match(sqlError(startSql) || "", /write lease is held/);
+      sql("delete from accounting_write_leases;");
+      const other = request("'receivables','off'");
+      assert.match(sqlError(startSql) || "", /already pending/);
+      asOwner(`select accounting_provider_cancel_switch(${other});`);
+      sql("update auth.users set email = 'owner2@test.invalid' where email = 'owner@test.invalid';");
+      assert.match(sqlError(startSql) || "", /exactly one owner account, found 0/);
+      sql("update auth.users set email = 'owner@test.invalid' where email = 'owner2@test.invalid';");
+      assert.equal(pending3(), "0", "لا طلب من أي محاولة مرفوضة");
+      assert.equal(modes3(), "ameen/-,ameen/-,ameen/-");
+    });
+    let shadowIds = [];
+    test("ملف بدء الظل مع قراءة متحقق منها: طلبات المالك فقط، والعامل يحسم، والأساسي يبقى الأمين", () => {
+      const out = sql(startSql).split("\n").filter(Boolean);
+      assert.equal(out.length, 3, out.join("\n"));
+      shadowIds = out.map((l) => Number(l.split("|")[0]));
+      assert.match(out[0], new RegExp(`-ResolveSwitchRequestIds ${shadowIds.join(",")}$`), "أمر الجهاز بأرقام الطلبات");
+      assert.equal(asOwner(`select string_agg(domain || ':' || to_primary || '/' || to_shadow || ':' || requested_by_email, ',' order by domain) from accounting_provider_switch_requests where id in (${shadowIds.join(",")});`),
+        "items_prices_read:ameen/edari:owner@test.invalid,receivables:ameen/edari:owner@test.invalid,stock:ameen/edari:owner@test.invalid");
+      assert.equal(modes3(), "ameen/-,ameen/-,ameen/-", "الطلب لا يبدّل شيئاً");
+      assert.match(asWorkerErr("select accounting_shadow_record_run('stock', 0, '{}', '[]');") || "", /domain_has_no_shadow/, "قبل الحسم لا تسجيل");
+      assert.equal(sql("select current_setting('request.jwt.claims', true);"), "", "هوية المالك لا تبقى بعد المعاملة");
+      for (const id of shadowIds) assert.match(resolve(id), /"status": "applied"/);
+      assert.equal(modes3(), "ameen/edari,ameen/edari,ameen/edari");
+      assert.equal(sql("select count(*) from accounting_provider_modes where domain in ('items_prices_read','stock','receivables') and primary_provider = 'ameen' and shadow_since is not null and cutover_at is null;"), "3");
+      assert.equal(sql(`select count(*) from accounting_provider_modes_audit where request_id in (${shadowIds.join(",")});`), "3");
+      assert.equal(sql("select count(*) from accounting_provider_modes where domain not in ('items_prices_read','stock','receivables') and shadow_provider is not null;"), "0", "لا مجال آخر تغيّر");
+      assert.match(sqlError(startSql) || "", /already has shadow edari/, "اللصق الثاني يرفض");
+    });
+    test("العامل: تسجيل الظل مقبول في المجالات الثلاثة وحدها، والبلاغ بالحالة", () => {
+      for (const d of READ3) assert.match(recordRun(d), /^\d+$/, d);
+      assert.match(asWorkerErr("select accounting_shadow_record_run('invoices', 0, '{}', '[]');") || "", /domain_has_no_shadow/);
+      assert.match(asWorkerErr("select accounting_shadow_record_run('prices_write', 0, '{}', '[]');") || "", /domain_has_no_shadow/);
+      asWorker("select accounting_provider_report_status('stock','edari','ok', now(), null, null, null, 0);");
+      assert.equal(asOwner("select count(*) from accounting_shadow_compare_runs s join accounting_provider_modes m on m.domain = s.domain and m.shadow_since = s.shadow_since where s.domain in ('items_prices_read','stock','receivables');"), "3");
+    });
+    test("ملف الجاهزية: قراءة فقط، ويحسب شرط الأيام السبعة كما يحسبه الحسم", () => {
+      const before = sql("select count(*) from accounting_shadow_compare_runs;");
+      let r = readiness();
+      assert.deepEqual(Object.keys(r).sort(), ["invoices", "items_prices_read", "receivables", "stock"]);
+      assert.equal(r.stock.edari_read_verified, true);
+      assert.equal(r.stock.edari_connection, "ok");
+      assert.equal(r.stock.runs_7d, 1);
+      assert.equal(r.stock.switch_criterion_met, false);
+      assert.ok(r.stock.not_met_reasons.includes("shadow_younger_than_7_days"));
+      assert.ok(r.invoices.not_met_reasons.includes("no_edari_shadow"));
+      // فترة ظل عمرها 8 أيام بنتيجة نظيفة كل يوم ⇒ الشرط متحقق، ويتطابق مع حكم الحسم نفسه.
+      sql("update accounting_provider_modes set shadow_since = now() - interval '8 days' where domain = 'stock';");
+      sql("update accounting_shadow_compare_runs s set shadow_since = m.shadow_since from accounting_provider_modes m where m.domain = s.domain and s.domain = 'stock';");
+      sql("insert into accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, shadow_since, total_diffs, run_at) select 'stock','ameen','edari', (select shadow_since from accounting_provider_modes where domain = 'stock'), 0, now() - k * interval '1 day' - interval '1 hour' from generate_series(1, 6) k;");
+      r = readiness();
+      assert.equal(r.stock.clean_days_7d, 7);
+      assert.equal(r.stock.switch_criterion_met, true, JSON.stringify(r.stock.not_met_reasons));
+      assert.equal(r.stock.identity_clean_7d, true);
+      assert.match(resolve(request("'stock','edari',null, now() + interval '1 hour'")), /cutover_not_reached/, "الحسم يوافق: الشروط مستوفاة");
+      asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
+      // فرق هوية واحد يكسر الشرطين.
+      recordRun("stock", 2, '{"stock:unmapped":1,"stock:value":1}');
+      r = readiness();
+      assert.equal(r.stock.identity_diffs_7d, 1);
+      assert.equal(r.stock.identity_clean_7d, false);
+      assert.deepEqual(r.stock.diffs_by_kind_7d, { "stock:unmapped": 1, "stock:value": 1 });
+      assert.equal(r.stock.switch_criterion_met, false);
+      assert.ok(r.stock.not_met_reasons.includes("identity_diffs_in_last_7_days"));
+      assert.match(resolve(request("'stock','edari',null, now() + interval '1 hour'")), /unexplained_diffs/, "والحسم يرفض بالسبب نفسه");
+      assert.equal(sql("select count(*) from accounting_shadow_compare_runs;"), String(Number(before) + 7), "الجاهزية لم تكتب شيئاً");
+      assert.equal(modes3(), "ameen/edari,ameen/edari,ameen/edari");
+    });
+    test("ملف إيقاف الظل: يعيد المجالات الثلاثة بلا ظل فوراً، والأساسي الأمين، وبعده لا تسجيل", () => {
+      const out = sql(stopSql).split("\n");
+      assert.deepEqual(out.map((l) => l.split("|").slice(0, 4).join("|")), READ3.map((d) => `${d}|ameen||`), "النتيجة: على الأمين بلا ظل ولا shadow_since");
+      assert.equal(modes3(), "ameen/-,ameen/-,ameen/-");
+      assert.equal(sql("select count(*) from accounting_provider_modes where domain in ('items_prices_read','stock','receivables') and shadow_since is null and primary_provider = 'ameen' and off_from_provider is null;"), "3");
+      for (const d of READ3) assert.match(asWorkerErr(`select accounting_shadow_record_run('${d}', 0, '{}', '[]');`) || "", /domain_has_no_shadow/, d);
+      assert.equal(sql("select count(*) from accounting_provider_modes_audit where note like 'emergency_off: owner stopped the official Edari read shadow%';"), "3");
+      assert.equal(sql("select current_setting('request.jwt.claims', true);"), "");
+      sql(stopSql); // مرة ثانية: not_on_edari بلا أثر
+      assert.equal(sql("select count(*) from accounting_provider_modes_audit where note like 'emergency_off: owner stopped the official Edari read shadow%';"), "3");
+      // مجال مصدره الإداري: الملف يرفض (الإيقاف الطارئ هناك يُطفئ المجال، وليس غرض الملف).
+      sql("update accounting_provider_modes set primary_provider = 'edari', cutover_at = now(), approved_by_email = 'owner@test.invalid', approved_at = now() where domain = 'stock';");
+      assert.match(sqlError(stopSql) || "", /already on edari as primary/);
+      assert.equal(sql("select primary_provider from accounting_provider_modes where domain = 'stock';"), "edari", "لا أثر");
+      sql("update accounting_provider_modes set primary_provider = 'ameen', cutover_at = null, approved_by_email = null, approved_at = null where domain = 'stock';");
+      sql("update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
+      assert.equal(sql("select count(*) from accounting_provider_modes where primary_provider = 'ameen' and shadow_provider is null;"), "13");
     });
   } catch (error) {
     failed += 1;

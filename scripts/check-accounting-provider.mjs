@@ -105,6 +105,7 @@ const ALLOWED_LAUNCHERS = {
   "tools/edari-write/run-edari-price-worker.ps1": ["accounting-provider/workers/edari-price-live.js"],
   "tools/edari-read/run-edari-report-publisher.ps1": ["accounting-provider/workers/edari-report-producer.js", "accounting-provider/workers/edari-report-publisher.js"],
   "tools/edari-read/run-edari-autoprint.ps1": ["accounting-provider/workers/edari-autoprint.js"],
+  "tools/edari-read/run-edari-shadow.ps1": ["accounting-provider/workers/edari-shadow-run.js"],
 };
 for (const [rel, targets] of Object.entries(ALLOWED_LAUNCHERS)) {
   const text = read(rel);
