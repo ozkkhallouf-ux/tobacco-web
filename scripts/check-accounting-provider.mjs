@@ -114,7 +114,29 @@ for (const [rel, targets] of Object.entries(ALLOWED_LAUNCHERS)) {
   assert.doesNotMatch(text, /require\(|import /, `${rel}: مشغّل لا يستورد`);
 }
 const launcherPaths = Object.keys(ALLOWED_LAUNCHERS).map((p) => p.split("/").join(path.sep));
-assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
+// المرحلة A: مصدر الإداري لأداة A4 اليدوية. مستهلك واحد بقائمة استيراد مغلقة (قراءة ونموذج فقط، لا كتابة ولا
+// دفتر ولا شبكة)، والخادم يحمّله داخل try فتعذّره لا يوقف مسار الأمين.
+const MANUAL_EDARI = "tools/manual-a4-print/lib/edari-source.js";
+const MANUAL_EDARI_IMPORTS = [
+  "../../../accounting-provider/lib/local-modes",
+  "../../../accounting-provider/lib/worker-gate",
+  "../../../accounting-provider/adapters/edari-odbc/print-source",
+  "../../../accounting-provider/adapters/edari-odbc/normalize",
+  "../../../accounting-provider/lib/canonical-invoice",
+  "../../../accounting-provider/lib/print-model",
+  "../../../accounting-provider/lib/ameen-migration-tag",
+  "../../../accounting-provider/config/edari-odbc.mapping.json",
+];
+{
+  const text = read(MANUAL_EDARI);
+  const uses = [...text.matchAll(/require\(["']([^"']*accounting-provider[^"']*)["']\)/g)].map((m) => m[1]);
+  assert.deepEqual(uses, MANUAL_EDARI_IMPORTS, `${MANUAL_EDARI}: استيراد غير مصرّح من accounting-provider`);
+  const srv = read("tools/manual-a4-print/server.js");
+  assert.match(srv, /try \{\s*edariLib = require\("\.\/lib\/edari-source"\);/, "server.js: وحدة الإداري تُحمَّل داخل try");
+  assert.doesNotMatch(srv, /accounting-provider[\\/]/, "server.js لا يستورد accounting-provider مباشرة");
+}
+const manualPaths = [MANUAL_EDARI].map((p) => p.split("/").join(path.sep));
+assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f) && !manualPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
 for (const rel of ALLOWED_CONSUMERS) {
   const text = read(rel.split(path.sep).join("/"));
   const uses = [...text.matchAll(/require\(["']([^"']*accounting-provider[^"']*)["']\)/g)].map((m) => m[1]);
@@ -139,4 +161,4 @@ if (run.status !== 0) {
 }
 assert.equal(run.status, 0, "اختبارات accounting-provider فشلت");
 const passed = /# pass (\d+)/.exec(run.stdout || "");
-console.log(`✓ accounting-provider: ${Object.keys(ameen.constants).length} ثابتاً مطابقاً للكود، ثوابت الإداري فارغة، مستهلكان مصرّح بهما فقط، ${passed ? passed[1] : "?"} اختباراً ناجحاً`);
+console.log(`✓ accounting-provider: ${Object.keys(ameen.constants).length} ثابتاً مطابقاً للكود، ثوابت الإداري فارغة، مستهلكان مصرّح بهما ومصدر الإداري لأداة A4 فقط، ${passed ? passed[1] : "?"} اختباراً ناجحاً`);

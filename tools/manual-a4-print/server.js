@@ -13,6 +13,10 @@
 //   node server.js                 تشغيل الخادم (يفتحه launch.ps1)
 //   node server.js --health        فحص الجاهزية وطباعة النتيجة JSON ثم خروج
 //   node server.js --selftest N    بحث + معاينة PDF للفاتورة N بلا طباعة ثم خروج
+//
+// مصدر الفواتير (المرحلة A من تبديل المزوّد): ملف أوضاع المزوّد المحلي، مجال print_manual
+// (lib/edari-source.js). بلا ملف ⇒ الأمين تماماً كما كان. على الإداري ⇒ لقطة موجّهة برقم الفاتورة
+// (قراءة فقط) بالقالب نفسه و«فاتورة الطريق» نفسها، ولا تُطبع أبداً فاتورة منقولة من الأمين أو سابقة للتحويل.
 // ============================================================================
 
 const fs = require("fs");
@@ -28,6 +32,15 @@ const { paperFor, pdfOptions, sumatraSettings, applyPaperCss } = require("./lib/
 const { createPrintLog } = require("./lib/print-log");
 const { createPrintGuard } = require("./lib/print-guard");
 const { roadRateFromText, buildSypInvoice } = require("./lib/syp-view");
+
+// وحدة مصدر الإداري تُحمَّل داخل try: تعذّر تحميلها لا يوقف مسار الأمين (انظر sourceResolver).
+let edariLib = null;
+let edariLibError = null;
+try {
+  edariLib = require("./lib/edari-source");
+} catch (err) {
+  edariLibError = err;
+}
 
 // نوع الطباعة (طلب عمر 2026-12-03): الأداة «فاتورة طريق» بالليرة السورية وحدها، كي لا يرى الموظف الذي
 // يوصل الفاتورة أي سعر بالدولار. لا خيار آخر.
@@ -80,7 +93,31 @@ const DEFAULTS = {
   autoPrintStatePath: "",
   autoPrintTaskName: "",
   idleExitMinutes: 120,
+  // ملف أوضاع المزوّد (local-modes). غيابه ⇒ الأمين كما اليوم.
+  modesFile: path.join(process.env.ProgramData || "C:\\ProgramData", "OZK-TOBACCO", "AccountingProvider", "modes.json"),
+  edariAlias: "edari2026",
+  edariPort: 16000,
+  edariSnapshotScript: path.join(APP_DIR, "..", "edari-read", "edari-snapshot.ps1"),
+  edariLookupTimeoutMs: 120_000,
 };
+
+const AMEEN_SOURCE = Object.freeze({ source: "ameen", state: "missing", warning: null });
+
+// أي مصدر للطباعة الآن؟ يُقرأ الملف عند كل بحث/معاينة كي يتبع التبديل بلا إعادة تشغيل.
+// تعذّر تحميل وحدة الإداري: بلا ملف ⇒ الأمين؛ مع ملف ⇒ off (لا نعرف ما يقوله، فلا نطبع من مصدر خاطئ).
+function sourceResolver(cfg) {
+  return () => {
+    if (edariLib) return edariLib.resolvePrintSource(cfg.modesFile);
+    if (!fs.existsSync(cfg.modesFile)) return AMEEN_SOURCE;
+    return { source: "off", state: "unreadable", warning: `edari-source: ${edariLibError && edariLibError.message}` };
+  };
+}
+
+// بديل مصدر الأمين حين لا يوجد اتصال SQL (الطباعة على الإداري): أي استعمال يُرفض برسالة واضحة.
+function unavailableAmeen() {
+  const fail = async () => { throw httpError(503, "لا يوجد اتصال SQL بالأمين على هذا الجهاز"); };
+  return { describe: () => ({ server: "", instance: "", database: "", user: "" }), ping: fail, search: fail, lines: fail, pricedLines: fail, balance: fail, close: async () => {} };
+}
 
 function loadConfig() {
   const file = process.env.OZK_MANUAL_PRINT_CONFIG || path.join(APP_DIR, "config.json");
@@ -398,6 +435,13 @@ function autoPrintTaskState(cfg) {
 // ─── التطبيق ────────────────────────────────────────────────────────────────
 function createApp(deps) {
   const { cfg, ameen, renderer, printer, log, guard } = deps;
+  // بلا resolveSource (الاختبارات القائمة) ⇒ الأمين دائماً، كما كانت الأداة.
+  const resolveSource = deps.resolveSource || (() => AMEEN_SOURCE);
+  const edari = deps.edari || null;
+  function currentSource() {
+    const s = resolveSource();
+    return s && s.source ? s : AMEEN_SOURCE;
+  }
   const { buildInvoiceHtml } = deps.template || require(path.join(AUTOPRINT_DIR, "invoice-html.js"));
   const previewDir = path.join(cfg.dataDir, "previews");
   fs.mkdirSync(previewDir, { recursive: true });
@@ -417,12 +461,21 @@ function createApp(deps) {
       logFile: log.filePath,
     };
     h.printer = printer.probe();
-    try {
-      const p = await ameen.ping();
-      h.sql = { ok: true, ...ameen.describe(), db: p.db, login: p.login };
-    } catch (err) {
-      console.error(`SQL health: ${err && err.stack || err}`);
-      h.sql = { ok: false, ...ameen.describe(), error: sqlErrorLabel(err) };
+    const src = currentSource();
+    if (src.source !== "ameen") {
+      h.printSource = src.source;
+      if (src.source === "edari") {
+        h.edari = { alias: cfg.edariAlias, snapshotScript: fs.existsSync(cfg.edariSnapshotScript), mappingReady: Boolean(edari && edari.mappingReady()), cutoverAt: src.cutoverAt || null };
+      }
+    } else {
+      if (src.warning) h.printSourceWarning = src.warning;
+      try {
+        const p = await ameen.ping();
+        h.sql = { ok: true, ...ameen.describe(), db: p.db, login: p.login };
+      } catch (err) {
+        console.error(`SQL health: ${err && err.stack || err}`);
+        h.sql = { ok: false, ...ameen.describe(), error: sqlErrorLabel(err) };
+      }
     }
     h.autoPrintTask = autoPrintTaskState(cfg);
     const sample = buildInvoiceHtml({ number: 0, date: "", customer: "", total: 0, discount: 0, firstPay: 0, items: [] });
@@ -437,7 +490,35 @@ function createApp(deps) {
     return { guid, number, date, typeName, isPosted, customer, lineCount, printable, blockReason };
   }
 
+  // ─── مصدر الإداري ───
+  function edariFlow(src) {
+    if (src.source === "off") throw httpError(409, "الطباعة اليدوية A4 متوقفة في ملف أوضاع المزوّد على هذا الجهاز.");
+    if (!edari) throw httpError(503, "مصدر الإداري غير متاح في هذه النسخة من الأداة.");
+    return edari;
+  }
+
+  async function edariLookup(number, src) {
+    const flow = edariFlow(src);
+    try {
+      return await flow.search(number, { cutoverAt: src.cutoverAt || null });
+    } catch (err) {
+      if (err && typeof err[HTTP_PUBLIC] === "string") throw err;
+      console.error(`Edari lookup: ${err && err.stack || err}`);
+      throw httpError(503, "تعذّرت القراءة من الإداري — تأكد أن خادم الإداري يعمل ثم أعد المحاولة.");
+    }
+  }
+
+  async function searchEdari(number, src) {
+    const headers = await edariLookup(number, src);
+    for (const h of headers) if (h.refusedReason) console.error(`Edari ${h.guid}: ${h.refusedReason}`);
+    const matches = headers.map(publicHeader);
+    log.append({ event: "search", number, matches: matches.length, source: src.source });
+    return matches;
+  }
+
   async function search(number) {
+    const src = currentSource();
+    if (src.source !== "ameen") return searchEdari(number, src);
     const rows = await ameen.search(number);
     const matches = rows.map((r) => publicHeader(model.headerFromRow(r, cfg)));
     log.append({ event: "search", number, matches: matches.length });
@@ -445,16 +526,20 @@ function createApp(deps) {
   }
 
   // بالليرة السورية وحدها (lib/syp-view.js)، مع هاتف الزبون من دفتر الإداري إن وُجد.
-  async function invoiceFor(header, guid) {
-    const lines = await ameen.pricedLines(guid);
+  // لا ملف ⇒ السعر الافتراضي 12,000؛ ملف موجود لا يُقرأ أو تالف ⇒ رفض (SYP_REFUSED).
+  function roadRate() {
+    let rateText = null;
+    if (fs.existsSync(cfg.roadRateFile)) {
+      try { rateText = fs.readFileSync(cfg.roadRateFile, "utf8"); } catch { rateText = ""; }
+    }
+    return roadRateFromText(rateText);
+  }
+
+  // «فاتورة طريق» للمصدرين بالقالب والخيارات نفسها: build(سعر الطريق) يُرجع كائن القالب بالليرة،
+  // ورفض SYP_REFUSED ⇒ 409 برسالته العربية (بلا مبالغ).
+  function roadInvoice(build) {
     try {
-      // لا ملف ⇒ السعر الافتراضي 12,000؛ ملف موجود لا يُقرأ أو تالف ⇒ رفض.
-      let rateText = null;
-      if (fs.existsSync(cfg.roadRateFile)) {
-        try { rateText = fs.readFileSync(cfg.roadRateFile, "utf8"); } catch { rateText = ""; }
-      }
-      const customerPhone = customerPhoneFrom(cfg.phoneBookFile, header.customerGuid);
-      const inv = buildSypInvoice(header, lines, roadRateFromText(rateText), { customerPhone });
+      const inv = build(roadRate());
       return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false, roadInvoice: true }) };
     } catch (err) {
       if (err && err.code === "SYP_REFUSED") throw httpError(409, err.message);
@@ -462,14 +547,38 @@ function createApp(deps) {
     }
   }
 
+  async function invoiceFor(header, guid) {
+    const lines = await ameen.pricedLines(guid);
+    return roadInvoice((rate) => buildSypInvoice(header, lines, rate, { customerPhone: customerPhoneFrom(cfg.phoneBookFile, header.customerGuid) }));
+  }
+
+  // فاتورة الإداري: هاتف الزبون من بطاقته في الإداري نفسها (File11n.Address، مصدر دفتر الهواتف ذاته)،
+  // بلا رصيد ولا مدفوع.
+  function edariInvoiceFor(header) {
+    return roadInvoice((rate) => edari.roadInvoice(header, rate));
+  }
+
+  async function edariHeaderByGuid(guid, src) {
+    const number = knownNumbers.get(guid);
+    if (number === undefined) return null;
+    const headers = await edariLookup(number, src);
+    return headers.find((h) => h.guid === guid) || null;
+  }
+
   async function preview(guid, paperName, modeName = "syp") {
     const paper = paperFor(paperName, cfg);
     const mode = PRINT_MODES[modeName];
     if (!mode) throw httpError(400, "نوع طباعة غير معروف");
-    const header = await headerByGuid(guid);
+    const src = currentSource();
+    const fromEdari = src.source !== "ameen";
+    if (fromEdari) edariFlow(src);
+    // معرّف من مصدر آخر (بحث قبل التبديل) ⇒ «غير موجودة»، لا قراءة من مصدر خاطئ.
+    const header = fromEdari
+      ? (edari.isDocId(guid) ? await edariHeaderByGuid(guid, src) : null)
+      : (model.isGuid(guid) ? await headerByGuid(guid) : null);
     if (!header) throw httpError(404, "الفاتورة غير موجودة");
     if (!header.printable) throw httpError(409, header.blockReason);
-    const { inv, html } = await invoiceFor(header, guid);
+    const { inv, html } = fromEdari ? edariInvoiceFor(header) : await invoiceFor(header, guid);
     const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
     const token = guard.issue(guid, { paper: paper.label, number: header.number, mode: modeName });
     const pdfPath = path.join(previewDir, `${token}.pdf`);
@@ -477,7 +586,7 @@ function createApp(deps) {
     const fontOk = fontEmbedded && result.fontOk;
     guard.lookup(token).pdfPath = pdfPath;
     guard.lookup(token).fontOk = fontOk;
-    log.append({ event: "preview", guid, number: header.number, type: header.typeName, paper: paper.label, mode: modeName, pages: result.pages, fontOk });
+    log.append({ event: "preview", guid, number: header.number, type: header.typeName, paper: paper.label, mode: modeName, pages: result.pages, fontOk, ...(fromEdari ? { source: src.source } : {}) });
     return {
       token,
       pdfUrl: `/preview/${token}.pdf`,
@@ -562,7 +671,13 @@ function createApp(deps) {
     }
   }
 
-  return { health, search, preview, print, knownNumbers, previewDir };
+  // معرّف الفاتورة المقبول في الطلب: GUID الأمين، أو edari:<Seq> حين يكون المصدر الإداري.
+  function isDocId(id) {
+    if (model.isGuid(id)) return true;
+    return Boolean(edari && currentSource().source === "edari" && edari.isDocId(id));
+  }
+
+  return { health, search, preview, print, knownNumbers, previewDir, isDocId };
 }
 
 // تصنيف خطأ SQL لعرضه بلا نصّ الاستثناء نفسه.
@@ -661,7 +776,7 @@ function createHttpHandler(app, cfg, sessionKey) {
     "POST /api/preview": async (req) => {
       const body = await readJson(req);
       const guid = model.normGuid(body.guid);
-      if (!model.isGuid(guid)) throw httpError(400, "معرّف فاتورة غير صالح");
+      if (!(app.isDocId ? app.isDocId(guid) : model.isGuid(guid))) throw httpError(400, "معرّف فاتورة غير صالح");
       return [200, await app.preview(guid, body.paper || "A4", body.mode || "syp")];
     },
     "POST /api/print": async (req) => {
@@ -748,14 +863,23 @@ function connectionString() {
 
 function buildRealApp(cfg) {
   const cs = connectionString();
-  if (!cs) throw new Error("لا يوجد اتصال SQL: OZK_MANUAL_PRINT_SQL أو AMEEN_SQL_CONNECTION_STRING");
+  const resolveSource = sourceResolver(cfg);
+  // مصدر الأمين (ملف الأوضاع غائب): بلا اتصال SQL لا تعمل الأداة، كما كانت.
+  if (!cs && resolveSource().source === "ameen") throw new Error("لا يوجد اتصال SQL: OZK_MANUAL_PRINT_SQL أو AMEEN_SQL_CONNECTION_STRING");
   const log = createPrintLog(path.join(cfg.dataDir, "print-log.jsonl"));
   const deps = {
     cfg,
-    ameen: createAmeenSource(cs),
+    ameen: cs ? createAmeenSource(cs) : unavailableAmeen(),
     renderer: createRenderer(cfg),
     printer: createPrinter(cfg),
     log,
+    resolveSource,
+    edari: edariLib ? edariLib.createEdariFlow({
+      lookup: edariLib.createSnapshotLookup({
+        script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort,
+        outRoot: path.join(cfg.dataDir, "edari-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+      }),
+    }) : null,
   };
   deps.guard = createPrintGuard({ log });
   return { app: createApp(deps), deps };
@@ -828,7 +952,7 @@ async function main() {
 
 module.exports = {
   createApp, classifyPrinter, printerProbeScript, parseProbeLine, wsdVerdict, createHttpHandler, SESSION_COOKIE, parseSqlConnStr, countPdfPages, loadConfig, DEFAULTS,
-  SEARCH_SQL, LINES_SQL, BALANCE_SQL, createRenderer,
+  SEARCH_SQL, LINES_SQL, BALANCE_SQL, createRenderer, sourceResolver, AMEEN_SOURCE,
   // عامل الطباعة الآلية للإداري يعيد استعمال نفس الطابعة (فحص الجاهزية + SumatraPDF) بلا نسخة ثانية من كودها.
   createPrinter,
 };
