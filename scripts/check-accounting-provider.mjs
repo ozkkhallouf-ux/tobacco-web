@@ -106,6 +106,8 @@ const ALLOWED_LAUNCHERS = {
   "tools/edari-read/run-edari-report-publisher.ps1": ["accounting-provider/workers/edari-report-producer.js", "accounting-provider/workers/edari-report-publisher.js"],
   "tools/edari-read/run-edari-autoprint.ps1": ["accounting-provider/workers/edari-autoprint.js"],
   "tools/edari-read/run-edari-shadow.ps1": ["accounting-provider/workers/edari-shadow-run.js"],
+  // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.
+  "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js"],
 };
 for (const [rel, targets] of Object.entries(ALLOWED_LAUNCHERS)) {
   const text = read(rel);
