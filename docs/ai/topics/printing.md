@@ -616,3 +616,20 @@ mutex. كل تصميم «اقرأ ثم قرّر ثم اكتب» يترك فجو�
   بلا بيان. `retailSypRateFallback` ({source:"file", path} بمخطط `ozk.road-invoice-rate.v1`) مطفأ افتراضياً؛ إن ضُبط ورد في
   «البيان:» على الإيصال. البونص مرفوض صراحةً بالرمز `BONUS_UNSUPPORTED` ويُعدّ في تقرير الدورة.
 - الاختبار: `node --test accounting-provider/__tests__/edari-autoprint.test.mjs` (بيانات وهمية).
+
+## أداة A4 اليدوية من الإداري + أداة التثبيت/التحديث (2026-12-05، المرحلة A، فرع مسودة غير منشور)
+
+- **المصدر بملف الأوضاع المحلي** (`local-modes`، مجال `print_manual`): غائب ⇒ الأمين بايتاً ببايت (اختبار يقارن HTML
+  والسجل وفحص الجاهزية بنسخة الأداة بلا مصدر الإداري)؛ تالف أو بلا إثبات وصول رسمي ⇒ الأمين مع تحذير؛ `edari` ⇒
+  `tools/manual-a4-print/lib/edari-source.js`؛ `off` ⇒ رفض البحث.
+- **قراءة موجّهة:** `edari-snapshot.ps1 -Profile by_number -Number N` (استعلاما `invoice_heads_by_number`
+  و`invoice_lines_by_number` + `items_raw` و`accounts_raw`)، عبر حارس SELECT نفسه. لم يُجرَّب على الجهاز بعد (نوع
+  `File15n.Num`).
+- **لا طباعة للمنقول من الأمين** ولا لما قبل التحويل: الوسم يُفحص من البيان الخام أولاً (مستقلاً عن ترتيب الرفض داخل
+  `print-source.js`)، ثم `emissionDecision` وتاريخ يوم دمشق. ربط `print` غير المثبت في المستودع ⇒ لا شيء يُطبع.
+- **«فاتورة الطريق» نفسها:** `sypFromPricedItems` مستخرجة من `buildSypInvoice` بلا تغيير في ناتج الأمين؛ مجموع
+  الأسطر = إجمالي الفاتورة شرط، والهاتف من بطاقة الإداري.
+- **`install-or-update.ps1`:** التثبيت القائم على OZK2026 قديم (server.js 2026-11-26، بلا syp-view). كان التحديث يدوياً
+  بنسخ حزمة `build-manual-a4-print-bundle.mjs`؛ الآن قائمة واحدة `bundle-files.json` للحزمة والتحديث، ونسخة احتياطية
+  مؤرّخة وSHA256 و`-Rollback` و`-DryRun/-WhatIf`، ويرفض والخادم يعمل إلا بـ`-StopServer`. الحزمة كانت تُسقط
+  `set-road-invoice-rate.ps1` — صارت ضمن القائمة.

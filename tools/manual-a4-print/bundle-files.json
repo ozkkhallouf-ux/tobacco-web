@@ -1,0 +1,40 @@
+{
+  "_comment": "قائمة ملفات حزمة أداة A4 اليدوية، بمسارات المستودع نفسها (التخطيط النسبي نفسه، فيجد invoice-html.js الخط والشعار، وتجد lib/edari-source.js وحدة المزوّد). مصدر واحد لـscripts/build-manual-a4-print-bundle.mjs ولـinstall-or-update.ps1. مسار ينتهي بـ/ مجلد يُنسخ بكل ملفاته. preserve: ما على الجهاز ولا يُنسخ فوقه أبداً (إعداد محلي، اعتماديات npm، SumatraPDF، Node). ملفات البيانات (sql.secret وroad-invoice-rate.json وcustomer-phones.json) خارج مجلد app أصلاً، وسجل الطباعة في LOCALAPPDATA.",
+  "schema": "ozk.manual-a4-print.bundle.v1",
+  "files": [
+    "src/ozk-font.js",
+    "public/fonts/cairo/",
+    "public/icons/ozk-logo-2026-lockup.png",
+    "public/icons/ozk-watermark-2026.png",
+    "tools/ameen-autoprint/invoice-html.js",
+    "tools/ameen-autoprint/ameen-customer-balance-query.sql",
+    "tools/manual-a4-print/server.js",
+    "tools/manual-a4-print/lib/",
+    "tools/manual-a4-print/ui/",
+    "tools/manual-a4-print/launch.ps1",
+    "tools/manual-a4-print/install.ps1",
+    "tools/manual-a4-print/install-or-update.ps1",
+    "tools/manual-a4-print/set-sql-secret.ps1",
+    "tools/manual-a4-print/set-road-invoice-rate.ps1",
+    "tools/manual-a4-print/autoprint-mode.ps1",
+    "tools/manual-a4-print/package.json",
+    "tools/manual-a4-print/package-lock.json",
+    "tools/manual-a4-print/config.example.json",
+    "tools/manual-a4-print/bundle-files.json",
+    "tools/manual-a4-print/README.md",
+    "tools/edari-read/edari-snapshot.ps1",
+    "tools/edari-read/edari-read-lib.ps1",
+    "tools/edari-read/queries/",
+    "accounting-provider/package.json",
+    "accounting-provider/lib/",
+    "accounting-provider/adapters/",
+    "accounting-provider/config/"
+  ],
+  "preserve": [
+    "tools/manual-a4-print/config.json",
+    "tools/manual-a4-print/node_modules/",
+    "tools/manual-a4-print/bin/",
+    "runtime/"
+  ],
+  "dependencyLock": "tools/manual-a4-print/package-lock.json"
+}

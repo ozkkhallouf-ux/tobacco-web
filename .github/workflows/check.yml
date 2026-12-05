@@ -238,6 +238,12 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-RunRepoTask.ps1
 
+      # أداة A4 اليدوية (المرحلة A): تثبيت/تحديث من المستودع إلى ProgramData بنسخة احتياطية
+      # وتحقق SHA256 واسترجاع، وحفظ config.json وملفات البيانات — في مجلد مؤقت على 5.1 تحديداً.
+      - name: Manual A4 install/update - PowerShell 5.1 behavioural test
+        shell: powershell
+        run: .\tools\tests\Test-ManualA4InstallOrUpdate.ps1
+
       # الدفعة د0: صلاحيات سجل المشغّل. حساب محلي مؤقت غير مدير يكتب السجل الشهري
       # عبر المشغّل الحقيقي، ويُرفض حذفه وإعادة تسميته وتغيير صلاحياته والكتابة على
       # ملفات البوابة. كل شيء في مجلد مؤقت، والحساب يُحذف في النهاية.
