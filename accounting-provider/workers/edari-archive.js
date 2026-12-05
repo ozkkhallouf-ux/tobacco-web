@@ -107,7 +107,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   const ledger = createEmitterLedger({ mode: cfg.ledgerMode, rpc, log: (e) => emit("ledger", e) });
 
   function emit(event, data) {
-    log({ at: new Date(now()).toISOString(), event, provider: "edari", ...(data || {}) });
+    log({ at: new Date(now()).toISOString(), event, provider: "edari", ...data });
   }
 
   function edState() {

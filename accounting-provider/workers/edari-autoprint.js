@@ -58,7 +58,7 @@ function loadPrintLog(file) {
 function bump(map, key) { map[key] = (map[key] || 0) + 1; }
 
 function validateTargets(t) {
-  const targets = { ...DEFAULT_TARGETS, ...(t || {}) };
+  const targets = { ...DEFAULT_TARGETS, ...t };
   for (const [k, v] of Object.entries(targets)) if (!TARGETS.includes(v)) throw new Error(`targets.${k} must be one of ${TARGETS}`);
   return targets;
 }
