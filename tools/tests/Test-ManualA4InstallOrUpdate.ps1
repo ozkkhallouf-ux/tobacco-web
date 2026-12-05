@@ -24,7 +24,7 @@ function Assert-True([bool]$Condition, [string]$Message) {
     if ($Condition) { $script:pass++; Write-Host "  ok  : $Message" }
     else { $script:fail++; Write-Host "  FAIL: $Message" -ForegroundColor Red }
 }
-function P([string]$Root, [string]$Rel) { [IO.Path]::Combine(@($Root) + ($Rel -split '/')) }
+function P([string]$Root, [string]$Rel) { [IO.Path]::Combine([string[]](@($Root) + $Rel.Split('/'))) }
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 function Put([string]$Path, [string]$Text) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
