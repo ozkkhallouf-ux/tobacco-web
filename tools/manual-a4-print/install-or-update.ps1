@@ -44,6 +44,9 @@ $SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 $AppRoot = Join-Path $InstallRoot 'app'
 $BackupRoot = Join-Path $InstallRoot 'backups'
 $Preview = [bool]$DryRun -or [bool]$WhatIfPreference
+# -WhatIf = -DryRun بالضبط: الخطة يقرّرها $Preview وحده. نُطفئ WhatIfPreference بعد قراءته كي لا تتصرّف
+# الأوامر الداخلية (القراءة والبصمات) بطريقة ShouldProcess مختلفة على PS 5.1 فيختلف ناتج الخطة عن -DryRun.
+$WhatIfPreference = $false
 $ToolRel = 'tools/manual-a4-print'
 # ملفات البيانات خارج app\: تُراقب بصمتها فقط، ولا تُكتب.
 $DataFiles = @('sql.secret', 'road-invoice-rate.json', 'customer-phones.json')
