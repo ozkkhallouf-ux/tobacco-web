@@ -3610,6 +3610,30 @@ details[open]>.acc-summary::after{transform:rotate(180deg)}
 .dm-table th{color:var(--muted);font-weight:700;font-size:0.8rem}
 .dm-cred{color:#1f9d57;font-weight:700;direction:ltr;text-align:right}
 .dm-total td{font-weight:800;border-top:2px solid var(--line);border-bottom:0}
+/* الملخص اليومي (للمالك): نفس بطاقات وجداول ملخص الحركة، بأقسام ثلاثة مرتّبة */
+.daily-summary-page{display:grid;gap:14px}
+.ds-head{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;flex-wrap:wrap}
+.ds-head .dm-controls{margin-bottom:0}
+.ds-section{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:12px 14px;min-width:0}
+.ds-title{margin:0 0 10px;font-size:1.02rem;color:var(--ink)}
+.ds-cards .dm-card{min-width:120px}
+.ds-cards .dm-v{font-size:1.35rem;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ds-card-sub{font-size:.7rem;color:var(--muted);margin-top:3px}
+.ds-note{font-size:.76rem;margin:6px 0 0}
+.ds-table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.ds-badge{display:inline-block;font-size:.74rem;font-weight:700;color:var(--muted);border:1px dashed var(--line);border-radius:999px;padding:2px 10px;margin-bottom:8px}
+.ds-liq-group{margin-top:10px}
+.ds-liq-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.ds-liq-head .dm-sec{margin:6px 0 4px}
+.ds-eq{font-size:.74rem;font-weight:400}
+.ds-liq-sum,.ds-total{font-weight:800;font-variant-numeric:tabular-nums;color:var(--ink)}
+.ds-amt{text-align:left;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ds-liq-stale{border-color:#d9a400;background:rgba(217,164,0,.1)}
+@media (max-width:640px){
+  .ds-section{padding:10px}
+  .ds-cards .dm-card{min-width:calc(50% - 5px);flex:1 1 calc(50% - 5px)}
+  .ds-cards .dm-v{font-size:1.15rem}
+}
 
 .currency-toggle{display:flex;margin:10px 0 6px;border:1px solid var(--line);border-radius:9px;overflow:hidden;width:fit-content}
 .currency-toggle .ctgl{padding:9px 18px;border:0;background:var(--surface);color:var(--ink);cursor:pointer;font-weight:800;font-size:0.85rem}

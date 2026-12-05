@@ -185,7 +185,7 @@ function syncFreshnessLabel(value) {
   return `قبل ${Math.round(minutes / 60)} ساعة`;
 }
 
-const allowedRoutes = new Set(["overview", "login", "requests", "ameen", "balances", "pricing", "remote", "monitoring", "payments", "purchases", "sales", "warehouses", "inventoryRecon", "smartInventory", "staff", "search", "ai", "dashboard"]);
+const allowedRoutes = new Set(["overview", "login", "requests", "ameen", "balances", "pricing", "remote", "monitoring", "payments", "purchases", "sales", "warehouses", "inventoryRecon", "smartInventory", "staff", "search", "ai", "dashboard", "dailySummary"]);
 
 const customerPriceContacts = [
   { label: "هاتف المبيعات", value: "0985000771" },
@@ -253,6 +253,12 @@ const state = {
   dailyMovementLoading: false,
   dailyMovementError: null,
   dmFetchedFor: null,
+  // «السيولة الحالية» في الملخص اليومي: أحدث تقرير حركة (لا يتبع التاريخ المختار).
+  // يبقى آخر تقرير ناجح عند فشل التحديث — الفشل لا يصير رصيداً صفرياً.
+  liquidityReport: null,
+  liquidityLoading: false,
+  liquidityError: null,
+  liquidityCheckedAt: 0,
   // رسم «حركة المبيعات اليومية» (src/daily-sales-chart.js): شهر معروض + ذاكرة لكل شهر.
   salesChartMonth: "",
   salesChartCache: {},
@@ -1039,8 +1045,22 @@ async function loadWarehouseDashboard() {
   state.warehouseLoading = false;
 }
 
-async function loadDailyMovement(date) {
+async function loadDailyMovement(date, { quiet = false } = {}) {
   const target = date || state.dailyMovementDate || todayIsoDate();
+  if (quiet) {
+    // تحديث دوري صامت للملخص اليومي: لا «جاري التحميل» ولا مسح للمعروض، ورسم فقط إن
+    // وصل تقرير أحدث. الفشل يُبقي آخر تقرير ظاهراً كما هو.
+    if (state.dailyMovementLoading || target !== state.dailyMovementDate) return;
+    try {
+      const rep = dataStore.getDailyMovementReport ? await dataStore.getDailyMovementReport(target) : null;
+      if (rep && target === state.dailyMovementDate && rep.id !== state.dailyMovement?.id) {
+        state.dailyMovement = rep;
+        state.dailyMovementError = null;
+        renderAfterPeriodicRefresh();
+      }
+    } catch {}
+    return;
+  }
   state.dailyMovementDate = target;
   state.dailyMovementLoading = true;
   state.dailyMovementError = null;
@@ -1163,7 +1183,7 @@ function dailySalesChartSection() {
 
 // التكلفة للمدير فقط — تُجلب من جدول item_costs المحمي (RLS = is_owner)
 const OWNER_EMAILS = ["ozkkhallouf@gmail.com", "ozkkhalouf@gmail.com"];
-const OWNER_ONLY_ROUTES = new Set(["decision", "command", "customerIntel"]);
+const OWNER_ONLY_ROUTES = new Set(["decision", "command", "customerIntel", "dailySummary"]);
 const SMART_INVENTORY_ROLES = new Set(["owner", "inventory_counter"]);
 function isOwner() {
   const email = String(state.session?.email || "").trim().toLowerCase();
@@ -5260,6 +5280,7 @@ function shell(content) {
         <nav>
           ${navButton("overview", "🏠 الرئيسية")}
           ${state.session ? navButton("dashboard", "📑 التقارير") : ""}
+          ${isOwner() ? navButton("dailySummary", "🗓️ الملخص اليومي") : ""}
           ${navButton("login", "🔑 تسجيل الدخول")}
           ${navButton("ameen", "📦 الأمين")}
           ${state.session ? navButton("balances", "💳 أرصدة الزبائن") : ""}
@@ -5343,7 +5364,8 @@ function loadingPanel() {
 const NAV_HINTS = {
   overview: "لوحة المعلومات والبدء السريع",
   decision: "ملخص تنفيذي للتحصيل والموردين",
-  dashboard: "حركة مبيعات وأرصدة اليوم",
+  dashboard: "الذمم وكشوف الحساب والمخزون",
+  dailySummary: "مبيعات اليوم ودفعاته وسيولة الصناديق",
   login: "دخول الموظفين والإدارة",
   ameen: "مخزون وتقارير من نظام الأمين",
   balances: "أرصدة وحدود ائتمانية للزبائن",
@@ -5384,6 +5406,7 @@ function pageTitle() {
     inventoryRecon: "الجرد الشهري",
     smartInventory: "الجرد الذكي",
     dashboard: "التقارير",
+    dailySummary: "الملخص اليومي",
     staff: "إدارة الموظفين",
     search: `نتائج: ${escapeHtml(state.globalSearch)}`
   }[state.route];
@@ -5402,9 +5425,10 @@ function overview() {
   const quickActions = state.session
     ? [
         ...(isOwner() ? [{ route: "decision", label: "📌 قرار اليوم", hint: "ملخص تنفيذي للتحصيل والموردين" }] : []),
+        ...(isOwner() ? [{ route: "dailySummary", label: "🗓️ الملخص اليومي", hint: "مبيعات ودفعات وسيولة" }] : []),
         { route: "pricing", label: "📋 نشرة الأسعار", hint: "تسعير ونشر للزبائن" },
         { route: "ameen", label: "📦 الأمين", hint: "مخزون وتقارير" },
-        { route: "dashboard", label: "📑 التقارير", hint: "حركة اليوم" }
+        { route: "dashboard", label: "📑 التقارير", hint: "الذمم وكشوف الحساب" }
       ]
     : [
         { route: "login", label: "🔑 تسجيل الدخول", hint: "ابدأ من هنا" },
@@ -9867,59 +9891,311 @@ function remote() {
   `);
 }
 
-function dailyMovementSection() {
+// ── الملخص اليومي (للمالك وحده) ────────────────────────────────────────────
+// نُقل إليه رسم المبيعات وملخص الحركة اليومية من صفحة التقارير كما هما: نفس
+// المصدر (daily_movement_reports وameen_daily_profit) ونفس المعادلات، بلا نسخة ثانية.
+
+// إجماليات تقرير الحركة اليومية لتاريخه. المعادلات منقولة حرفياً من العرض السابق:
+// الكمية = units (الكمية ÷ معامل الوحدة الثانية من الأمين)، والمرتجع (billClass=3)
+// يُطرح من البطاقات، والجدول التفصيلي يجمع كل نوع فاتورة كما هو.
+const DAILY_MOVEMENT_UNITS = ["كرتونة", "طرد", "شرحة"];
+
+function dailyMovementTotals(p) {
+  const sales = Array.isArray(p?.sales) ? p.sales : [];
+  const net = (unit) => sales.reduce((a, r) => a + (r.unit === unit ? (Number(r.billClass) === 3 ? -1 : 1) * Number(r.units || 0) : 0), 0);
+  const units = {};
+  for (const u of DAILY_MOVEMENT_UNITS) units[u] = net(u);
+  // الوحدات الثانية الأخرى (كف، علبة…) لا تدخل البطاقات الثلاث؛ تُذكر في تنبيه كي لا تسقط بصمت.
+  const otherUnits = [...new Set(sales.map((r) => r.unit).filter((u) => !DAILY_MOVEMENT_UNITS.includes(u)))]
+    .map((u) => ({ unit: u || "بلا وحدة", units: net(u) }))
+    .filter((x) => x.units !== 0);
+  const pays = Array.isArray(p?.usdPayments) ? p.usdPayments : [];
+  const cash = p?.usdCash || { total: 0, bills: 0 };
+  const paymentsSum = pays.reduce((a, x) => a + Number(x.paid || 0), 0);
+  // «دفعات الزبائن» = الدفعات وحدها (paymentSummary من نفس السكربت)، بلا مبيعات الكاش بلا اسم.
+  // التقارير الأقدم بلا paymentSummary تُقرأ من usdPayments — نفس الدفعات مجمّعة بالزبون.
+  const summaryTotal = Number(p?.paymentSummary?.totalUsd);
+  const customerPayments = Number.isFinite(summaryTotal) && p?.paymentSummary ? summaryTotal : paymentsSum;
+  const boxTotal = paymentsSum + Number(cash.total || 0);
+  return { sales, units, otherUnits, pays, cash, customerPayments, boxTotal };
+}
+
+function dailyMovementFmt(n) {
+  return (Math.round(Number(n || 0) * 100) / 100).toLocaleString("en-US");
+}
+
+// مبلغ بالدولار: إشارة الدولار قبل الرقم والسالب قبله: -$1,234.56
+function dailySummaryUsd(n) {
+  const v = Math.round(Number(n || 0) * 100) / 100;
+  const abs = Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${v < 0 ? "-" : ""}$${abs}`;
+}
+
+// مبلغ بعملته: الدولار بصيغة -$1,234.56 والليرة بصيغة -1,234 ل.س، بأرقام إنجليزية.
+function dailySummaryMoney(n, currency) {
+  if (String(currency || "").toUpperCase() === "USD" || currency === "$") return dailySummaryUsd(n);
+  const v = Math.round(Number(n || 0));
+  return `${v < 0 ? "-" : ""}${Math.abs(v).toLocaleString("en-US")} ل.س`;
+}
+
+function dailyMovementControls() {
   const date = state.dailyMovementDate || todayIsoDate();
-  const head = `
+  return `
     <div class="dm-controls">
       <label class="report-field">التاريخ
         <input type="date" data-daily-date value="${escapeHtml(date)}" max="${escapeHtml(todayIsoDate())}">
       </label>
       <button class="button secondary" type="button" data-action="daily-refresh">🔄 تحديث</button>
     </div>`;
-  if (state.dailyMovementLoading) return head + `<p class="muted">جاري تحميل تقرير اليوم…</p>`;
-  if (state.dailyMovementError) return head + `<div class="report-status">تعذّر التحميل: ${escapeHtml(state.dailyMovementError)}</div>`;
-
-  const rep = state.dailyMovement;
-  if (!rep || !rep.payload) {
-    return head + `<div class="report-status">لا يوجد تقرير لهذا اليوم بعد. يُنشأ تلقائياً من «الأمين»، أو شغّل الوكيل على لابتوب الأمين.</div>`;
 }
 
-  const p = rep.payload;
-  const sales = Array.isArray(p.sales) ? p.sales : [];
-  const UNITS = ["كرتونة", "طرد", "شرحة"];
-  const fmt = (n) => (Math.round(Number(n || 0) * 100) / 100).toLocaleString("en-US");
-  const net = (unit) => sales.reduce((a, r) => a + (r.unit === unit ? (Number(r.billClass) === 3 ? -1 : 1) * Number(r.units || 0) : 0), 0);
-  const cards = UNITS.map((u) => `<div class="dm-card"><div class="dm-v">${escapeHtml(fmt(net(u)))}</div><div class="dm-l">${u}</div></div>`).join("");
+// حالة تقرير الحركة لليوم المختار: نص بديل للتحميل/الخطأ/الغياب، أو null حين يتوفر.
+function dailyMovementStatusMarkup() {
+  if (state.dailyMovementLoading) return `<p class="muted">جاري تحميل تقرير اليوم…</p>`;
+  if (state.dailyMovementError) return `<div class="report-status">تعذّر التحميل: ${escapeHtml(state.dailyMovementError)}</div>`;
+  const rep = state.dailyMovement;
+  if (!rep || !rep.payload) {
+    return `<div class="report-status">لا يوجد تقرير لهذا اليوم بعد. يُنشأ تلقائياً من «الأمين»، أو شغّل الوكيل على لابتوب الأمين.</div>`;
+  }
+  return null;
+}
 
-  const types = [...new Set(sales.map((r) => r.billType))];
+// قيمة صافي المبيعات لليوم المختار من نفس صف ameen_daily_profit الذي يرسمه الرسم.
+// يوم بلا صف = «لا بيانات» (ليس صفراً).
+function dailySalesValueFor(date) {
+  const chart = window.ozkDailySalesChart;
+  if (!chart) return { state: "missing" };
+  const monthKey = chart.monthKeyOf(date);
+  const cached = state.salesChartCache[monthKey];
+  if (!cached) {
+    const failed = state.salesChartError?.month === monthKey;
+    return { state: failed ? "error" : "loading", monthKey };
+  }
+  const row = (cached.rows || []).find((r) => String(r.report_date || "").slice(0, 10) === date);
+  const value = row ? Number(row.net_sales) : NaN;
+  return Number.isFinite(value) ? { state: "ok", value } : { state: "missing", monthKey };
+}
+
+function dailySummaryCard(value, label, sub = "") {
+  return `<div class="dm-card"><div class="dm-v">${escapeHtml(value)}</div><div class="dm-l">${escapeHtml(label)}</div>${sub ? `<div class="ds-card-sub">${escapeHtml(sub)}</div>` : ""}</div>`;
+}
+
+function dailySalesSummarySection(date) {
+  const status = dailyMovementStatusMarkup();
+  const sales = dailySalesValueFor(date);
+  const salesCard = sales.state === "ok"
+    ? dailySummaryCard(dailySummaryUsd(sales.value), "قيمة المبيعات", "صافي: مبيعات − حسومات − مرتجعات")
+    : dailySummaryCard(sales.state === "loading" ? "…" : "—", "قيمة المبيعات", sales.state === "loading" ? "جاري التحميل" : sales.state === "error" ? "تعذّر التحميل" : "لا بيانات لهذا اليوم (ليست صفراً)");
+  if (status) {
+    return `<div class="dm-cards ds-cards">${salesCard}</div>${status}`;
+  }
+  const t = dailyMovementTotals(state.dailyMovement.payload);
+  const cards = [
+    salesCard,
+    dailySummaryCard(dailySummaryUsd(t.customerPayments), "دفعات الزبائن", "بدون مبيعات الكاش بلا اسم"),
+    ...DAILY_MOVEMENT_UNITS.map((u) => dailySummaryCard(dailyMovementFmt(t.units[u]), u))
+  ].join("");
+  const others = t.otherUnits.length
+    ? `<p class="muted ds-note">وحدات أخرى غير داخلة في البطاقات: ${t.otherUnits.map((x) => `${escapeHtml(dailyMovementFmt(x.units))} ${escapeHtml(x.unit)}`).join("، ")}</p>`
+    : "";
+  return `<div class="dm-cards ds-cards">${cards}</div>${others}`;
+}
+
+function dailyMovementDetailsSection() {
+  const status = dailyMovementStatusMarkup();
+  if (status) return status;
+  const rep = state.dailyMovement;
+  const p = rep.payload;
+  const t = dailyMovementTotals(p);
+  const types = [...new Set(t.sales.map((r) => r.billType))];
   const breakdown = types.length
-    ? types.map((t) => {
-        const cells = UNITS.map((u) => {
-          const v = sales.filter((r) => r.billType === t && r.unit === u).reduce((a, r) => a + Number(r.units || 0), 0);
-          return `<td>${v ? escapeHtml(fmt(v)) : "—"}</td>`;
-    }).join("");
-        return `<tr><td>${escapeHtml(t)}</td>${cells}</tr>`;
+    ? types.map((ty) => {
+        const cells = DAILY_MOVEMENT_UNITS.map((u) => {
+          const v = t.sales.filter((r) => r.billType === ty && r.unit === u).reduce((a, r) => a + Number(r.units || 0), 0);
+          return `<td>${v ? escapeHtml(dailyMovementFmt(v)) : "—"}</td>`;
+        }).join("");
+        return `<tr><td>${escapeHtml(ty)}</td>${cells}</tr>`;
       }).join("")
     : `<tr><td colspan="4" class="muted">لا مبيعات في هذا اليوم</td></tr>`;
 
-  const pays = Array.isArray(p.usdPayments) ? p.usdPayments : [];
-  const cash = p.usdCash || { total: 0, bills: 0 };
-  const payRows = pays.map((x) => `<tr><td>${escapeHtml(x.customer || "")}</td><td class="dm-cred">$${escapeHtml(fmt(x.paid))}</td></tr>`).join("");
-  const cashRow = (Number(cash.total) || Number(cash.bills))
-    ? `<tr><td>زبون الكاش (بدون اسم) — ${escapeHtml(cash.bills || 0)} فاتورة</td><td class="dm-cred">$${escapeHtml(fmt(cash.total))}</td></tr>`
+  const payRows = t.pays.map((x) => `<tr><td>${escapeHtml(x.customer || "")}</td><td class="dm-cred">$${escapeHtml(dailyMovementFmt(x.paid))}</td></tr>`).join("");
+  const cashRow = (Number(t.cash.total) || Number(t.cash.bills))
+    ? `<tr><td>زبون الكاش (بدون اسم) — ${escapeHtml(t.cash.bills || 0)} فاتورة</td><td class="dm-cred">$${escapeHtml(dailyMovementFmt(t.cash.total))}</td></tr>`
     : "";
-  const boxTotal = pays.reduce((a, x) => a + Number(x.paid || 0), 0) + Number(cash.total || 0);
   const emptyBox = (!payRows && !cashRow) ? '<tr><td colspan="2" class="muted">لا دفعات دولار في هذا اليوم</td></tr>' : "";
 
-  return head + `
-    <div class="dm-cards">${cards}</div>
+  return `
     <div class="dm-sec">تفصيل المبيعات حسب نوع الفاتورة</div>
-    <table class="dm-table"><thead><tr><th>نوع الفاتورة</th><th>كرتونة</th><th>طرد</th><th>شرحة</th></tr></thead><tbody>${breakdown}</tbody></table>
+    <div class="ds-table-wrap"><table class="dm-table"><thead><tr><th>نوع الفاتورة</th><th>كرتونة</th><th>طرد</th><th>شرحة</th></tr></thead><tbody>${breakdown}</tbody></table></div>
     <div class="dm-sec">حركة صندوق الدولار 💵 — الدفعات الواردة</div>
-    <table class="dm-table"><thead><tr><th>الزبون</th><th>المبلغ</th></tr></thead><tbody>${payRows}${cashRow}${emptyBox}<tr class="dm-total"><td>الإجمالي</td><td class="dm-cred">$${escapeHtml(fmt(boxTotal))}</td></tr></tbody></table>
+    <div class="ds-table-wrap"><table class="dm-table"><thead><tr><th>الزبون</th><th>المبلغ</th></tr></thead><tbody>${payRows}${cashRow}${emptyBox}<tr class="dm-total"><td>الإجمالي</td><td class="dm-cred">$${escapeHtml(dailyMovementFmt(t.boxTotal))}</td></tr></tbody></table></div>
     <p class="muted" style="font-size:.74rem;margin-top:8px">آخر تحديث: ${escapeHtml(String(p.generatedAt || rep.created_at || "").slice(0, 16))} — الكميات = الكمية ÷ معامل الوحدة (مبيعات ناقص مرتجعات).</p>
   `;
+}
+
+// ── السيولة الحالية ─────────────────────────────────────────────────────────
+// المصدر: أحدث تقرير حركة يحمل التقسيم المعتمد (cashboxGroups + liquidity)، وهو ما
+// يُنتجه مزوّد الإداري. حمولة الأمين الحالية لا تحمل التقسيم ولا صندوقي عمر، فلا
+// يُخمَّن تصنيفها هنا: يظهر القسم بانتظار التقرير المعتمد بدل أرقام ناقصة.
+// قواعد ثابتة: كل صندوق يُحسب مرة واحدة، ولا جمع بين عملتي مبالغ مختلفتين، والمستبعد
+// (فروقات الصندوق) خارج الإجماليات، والفشل لا يمحو آخر أرصدة مؤكدة.
+const LIQUIDITY_STALE_MINUTES = 15;
+const LIQUIDITY_REFRESH_MS = 60 * 1000;
+
+function liquidityModel(payload) {
+  if (!payload || !Array.isArray(payload.cashboxGroups) || !Array.isArray(payload.cashboxes)) return null;
+  const excluded = new Set((payload.liquidity?.excludedCodes || []).map(String));
+  const byCode = new Map(payload.cashboxes.map((b) => [String(b.code), b]));
+  const seen = new Set();
+  const groups = payload.cashboxGroups.map((g) => {
+    const boxes = [];
+    for (const code of (g.codes || []).map(String)) {
+      // صندوق مكرر في مجموعتين أو مستبعد لا يُعرض مرة ثانية ولا يدخل أي إجمالي.
+      if (excluded.has(code) || seen.has(code) || !byCode.has(code)) continue;
+      seen.add(code);
+      const b = byCode.get(code);
+      // null/غياب ≠ صفر: Number(null) يساوي 0، فيُفحص الغياب صراحة.
+      const closing = b.closing === null || b.closing === undefined || b.closing === "" ? NaN : Number(b.closing);
+      boxes.push({
+        code,
+        name: String(b.name || code),
+        cardCurrency: String(b.currency || ""),
+        amountCurrency: String(b.amountCurrency || b.currency || ""),
+        closing: Number.isFinite(closing) ? closing : null
+      });
+    }
+    return { key: String(g.key || ""), label: String(g.label || g.key || ""), boxes, totals: liquidityTotals(boxes) };
+  });
+  return { groups, totals: liquidityTotals(groups.flatMap((g) => g.boxes)), excluded: [...excluded] };
+}
+
+// إجمالي لكل عملة مبالغ على حدة؛ صندوق بلا رصيد مقروء يُعلَّم ناقصاً ولا يُحسب صفراً.
+function liquidityTotals(boxes) {
+  const map = new Map();
+  for (const b of boxes) {
+    const cur = b.amountCurrency || "?";
+    const entry = map.get(cur) || { currency: cur, closing: 0, incomplete: false };
+    if (b.closing === null) entry.incomplete = true; else entry.closing += b.closing;
+    map.set(cur, entry);
   }
+  return [...map.values()];
+}
+
+function liquidityAgeMinutes(rep) {
+  const at = Date.parse(rep?.created_at || "");
+  return Number.isFinite(at) ? Math.max(0, Math.round((Date.now() - at) / 60000)) : null;
+}
+
+function liquidityDuration(minutes) {
+  if (minutes === null) return "غير معروفة";
+  if (minutes < 60) return `${minutes} دقيقة`;
+  const h = Math.floor(minutes / 60);
+  return h < 48 ? `${h} ساعة${minutes % 60 ? ` و${minutes % 60} دقيقة` : ""}` : `${Math.round(h / 24)} يوم`;
+}
+
+function liquidityTotalsMarkup(totals) {
+  return totals.map((x) => `<span class="ds-total" dir="ltr">${escapeHtml(dailySummaryMoney(x.closing, x.currency))}${x.incomplete ? " +؟" : ""}</span>`).join(" · ");
+}
+
+function liquiditySection() {
+  const rep = state.liquidityReport;
+  const model = liquidityModel(rep?.payload);
+  const age = liquidityAgeMinutes(rep);
+  const stale = !!model && (age === null || age > LIQUIDITY_STALE_MINUTES);
+  const failed = !!state.liquidityError;
+  const badge = `<span class="ds-badge">رصيد حالي — لا يتبع التاريخ المختار</span>`;
+
+  if (!model) {
+    const why = state.liquidityLoading && !rep
+      ? "جاري التحميل…"
+      : failed && !rep
+        ? `تعذّر التحميل: ${escapeHtml(state.liquidityError)}`
+        : "بانتظار تقرير الصناديق بالتقسيم المعتمد (الدولار، السوري، الشام كاش). لا تُعرض أرقام ناقصة أو مخمّنة.";
+    return `${badge}<div class="report-status ds-liq-wait">${why}</div>`;
+  }
+
+  const lastSync = formatDateTime(rep.created_at);
+  const statusLine = stale || failed
+    ? `<div class="report-status ds-liq-stale">⚠ البيانات غير محدثة. آخر مزامنة ناجحة: ${escapeHtml(lastSync)} — منذ ${escapeHtml(liquidityDuration(age))}.${failed ? " فشلت آخر محاولة تحديث، والأرصدة المعروضة هي آخر أرصدة مؤكدة." : ""}</div>`
+    : `<p class="muted ds-note">🟢 متصل — آخر مزامنة ناجحة: ${escapeHtml(lastSync)}</p>`;
+
+  const groupsMarkup = model.groups.map((g) => {
+    const rows = g.boxes.length
+      ? g.boxes.map((b) => `<tr><td>${escapeHtml(b.name)} <span class="muted">(${escapeHtml(b.code)})</span></td><td class="ds-amt" dir="ltr">${b.closing === null ? "غير مقروء" : escapeHtml(dailySummaryMoney(b.closing, b.amountCurrency))}</td></tr>`).join("")
+      : `<tr><td colspan="2" class="muted">لا صناديق في هذه المجموعة</td></tr>`;
+    // صندوق عملته ليرة ومبالغه بمعادل الدولار (الإداري يسجّل حركات الصناديق السورية
+    // بالدولار): يُقال ذلك صراحة كي لا يُقرأ الرقم ليرةً.
+    const equivalent = g.boxes.some((b) => b.cardCurrency && b.amountCurrency && b.cardCurrency !== b.amountCurrency)
+      ? ` <span class="muted ds-eq">(بمعادل ${g.boxes[0]?.amountCurrency === "USD" ? "الدولار" : escapeHtml(g.boxes[0]?.amountCurrency || "")})</span>`
+      : "";
+    return `
+      <div class="ds-liq-group">
+        <div class="ds-liq-head"><span class="dm-sec">${escapeHtml(g.label)}${equivalent}</span><span class="ds-liq-sum">${liquidityTotalsMarkup(g.totals)}</span></div>
+        <div class="ds-table-wrap"><table class="dm-table"><thead><tr><th>الصندوق</th><th>الرصيد</th></tr></thead><tbody>${rows}</tbody></table></div>
+      </div>`;
+  }).join("");
+
+  const excludedNote = model.excluded.length
+    ? ` · مستبعد من السيولة: ${model.excluded.map((c) => escapeHtml(c)).join("، ")} (فروقات الصناديق)`
+    : "";
+  return `
+    ${badge}
+    ${statusLine}
+    <div class="dm-cards ds-cards">${model.totals.map((x) => dailySummaryCard(`${dailySummaryMoney(x.closing, x.currency)}${x.incomplete ? " +؟" : ""}`, `إجمالي السيولة (${x.currency === "USD" ? "بالدولار" : x.currency === "SYP" ? "بالليرة" : x.currency})`)).join("")}</div>
+    ${groupsMarkup}
+    <p class="muted ds-note">الأرصدة تراكمية حتى آخر مزامنة، وكل صندوق يُحسب مرة واحدة، ولا تُجمع العملات المختلفة${excludedNote}.</p>`;
+}
+
+async function loadLiquidity({ quiet = false } = {}) {
+  if (!isOwner() || !dataStore.getDailyMovementReport || state.liquidityLoading) return;
+  state.liquidityLoading = true;
+  state.liquidityCheckedAt = Date.now();
+  if (!quiet) render();
+  const before = state.liquidityReport?.id || null;
+  try {
+    // بلا تاريخ: أحدث تقرير على الإطلاق — السيولة حالية لا تتبع التاريخ المختار.
+    const rep = await dataStore.getDailyMovementReport(null);
+    if (rep) state.liquidityReport = rep;
+    state.liquidityError = null;
+  } catch (error) {
+    // نحتفظ بآخر تقرير ناجح؛ الخطأ يظهر تحذيراً فقط.
+    state.liquidityError = safeErrorMessage(error);
+  } finally {
+    state.liquidityLoading = false;
+    if (!quiet || (state.liquidityReport?.id || null) !== before || state.liquidityError) renderAfterPeriodicRefresh();
+  }
+}
+
+function dailySummaryPage() {
+  if (!state.session || !isOwner()) {
+    return shell(`<section class="panel"><p class="muted">الملخص اليومي متاح لحساب المالك فقط.</p></section>`);
+  }
+  const date = state.dailyMovementDate || todayIsoDate();
+  return shell(`
+    <section class="panel wide daily-summary-page">
+      <div class="ds-head">
+        <p class="muted" style="margin:0">المبيعات والكميات ودفعات الزبائن حسب التاريخ المختار، والسيولة رصيد حالي للصناديق.</p>
+        ${dailyMovementControls()}
+      </div>
+
+      <section class="ds-section" aria-labelledby="ds-sales-title">
+        <h3 class="ds-title" id="ds-sales-title">📊 ملخص المبيعات اليومية</h3>
+        ${dailySalesSummarySection(date)}
+        ${dailySalesChartSection()}
+      </section>
+
+      <section class="ds-section" aria-labelledby="ds-liq-title">
+        <h3 class="ds-title" id="ds-liq-title">💰 السيولة الحالية</h3>
+        ${liquiditySection()}
+      </section>
+
+      <section class="ds-section" aria-labelledby="ds-details-title">
+        <h3 class="ds-title" id="ds-details-title">📋 تفاصيل الحركة اليومية</h3>
+        ${dailyMovementDetailsSection()}
+      </section>
+    </section>
+  `);
+}
 
 function reportsPage() {
   if (!state.session) {
@@ -9966,17 +10242,7 @@ function reportsPage() {
 
   return shell(`
     <section class="panel wide reports-page">
-      <p class="muted" style="margin:0 0 16px">كل التقارير في مكان واحد. اضغط على عنوان أي تقرير ليفتح للأسفل.</p>
-
-      ${dailySalesChartSection()}
-
-      <details class="acc-group" open>
-        <summary class="acc-summary"><span class="acc-title">📊 ملخص الحركة اليومية</span><span class="acc-count">جديد</span></summary>
-        <div class="acc-body report-card">
-          <p class="muted">مبيعات اليوم بالكميات (كم كرتونة / طرد / شرحة) + حركة صندوق الدولار: الدفعات الواردة بأسماء الزبائن، والكاش (فواتير بدون اسم) باسم «زبون الكاش».</p>
-          ${dailyMovementSection()}
-    </div>
-      </details>
+      <p class="muted" style="margin:0 0 16px">كل التقارير في مكان واحد. اضغط على عنوان أي تقرير ليفتح للأسفل.${isOwner() ? ' حركة اليوم (المبيعات والدفعات والكميات) انتقلت إلى <a href="#" data-route="dailySummary">🗓️ الملخص اليومي</a>.' : ""}</p>
 
       <details class="acc-group">
         <summary class="acc-summary"><span class="acc-title">📊 تقرير الذمم (أرصدة الزبائن)</span><span class="acc-count">PDF</span></summary>
@@ -14406,6 +14672,7 @@ function render() {
     inventoryRecon,
     smartInventory: smartInventoryPage,
     dashboard: reportsPage,
+    dailySummary: dailySummaryPage,
     staff: staffPage,
     search: searchPage,
     ai: aiAssistant
@@ -15222,7 +15489,15 @@ function render() {
     exportCustomerStatementPdf();
   });
   app.querySelector("[data-daily-date]")?.addEventListener("change", (event) => {
-    loadDailyMovement(event.target.value || todayIsoDate());
+    const chosen = event.target.value || todayIsoDate();
+    // قيمة المبيعات لليوم المختار تُقرأ من نفس شهر الرسم، فالرسم ينتقل إلى شهر التاريخ.
+    const chart = window.ozkDailySalesChart;
+    if (chart && isOwner()) {
+      const key = chart.monthKeyOf(chosen);
+      if (key && key <= salesChartCurrentMonth()) state.salesChartMonth = key;
+    }
+    loadDailyMovement(chosen);
+    if (chart && isOwner()) loadSalesChartMonth(state.salesChartMonth || salesChartCurrentMonth());
   });
   app.querySelector("[data-action='daily-refresh']")?.addEventListener("click", () => {
     loadDailyMovement(state.dailyMovementDate || todayIsoDate());
@@ -15239,9 +15514,11 @@ function render() {
   });
   app.querySelector("[data-action='sales-chart-today']")?.addEventListener("click", () => salesChartGo(salesChartCurrentMonth()));
   app.querySelector("[data-action='daily-refresh']")?.addEventListener("click", () => {
-    if (isOwner()) loadSalesChartMonth(salesChartCurrentMonth(), { force: true });
+    if (!isOwner()) return;
+    loadSalesChartMonth(state.salesChartMonth || salesChartCurrentMonth(), { force: true });
+    loadLiquidity();
   });
-  if (state.route === "dashboard" && state.session && isOwner() && window.ozkDailySalesChart) {
+  if (state.route === "dailySummary" && state.session && isOwner() && window.ozkDailySalesChart) {
     const host = app.querySelector("[data-dsc-host]");
     const shownKey = state.salesChartMonth || salesChartCurrentMonth();
     const cached = state.salesChartCache[shownKey];
@@ -15251,10 +15528,13 @@ function render() {
     loadSalesChartMonth(shownKey);
   }
 
-  // تحميل تقرير الحركة اليومية تلقائياً عند فتح صفحة التقارير
-  if (state.route === "dashboard" && state.session && !state.dailyMovementLoading) {
+  // تحميل تقرير الحركة اليومية والسيولة تلقائياً عند فتح الملخص اليومي (للمالك وحده)
+  if (state.route === "dailySummary" && state.session && isOwner() && !state.dailyMovementLoading) {
     const want = state.dailyMovementDate || todayIsoDate();
     if (state.dmFetchedFor !== want) loadDailyMovement(want);
+  }
+  if (state.route === "dailySummary" && state.session && isOwner() && !state.liquidityLoading && !state.liquidityCheckedAt) {
+    loadLiquidity();
   }
 
   app.querySelector("[data-action='print-overdue']")?.addEventListener("click", printOverdueReport);
@@ -15438,6 +15718,16 @@ setInterval(() => {
       .catch(() => {});
   }
 }, 60000);
+
+// الملخص اليومي: تحديث صامت كل دقيقة للسيولة ولتقرير اليوم المعروض. تقرير الحركة
+// يتجدد على الأمين كل ~5–6 دقائق، فالدقيقة تكفي وتبقى القراءة خفيفة (صف واحد).
+setInterval(() => {
+  // لا نقاطع المالك أثناء الكتابة في حقل (منتقي التاريخ مثلاً).
+  if (document.hidden || state.route !== "dailySummary" || !state.session || !isOwner() || isEditingFormField()) return;
+  if (Date.now() - state.liquidityCheckedAt >= LIQUIDITY_REFRESH_MS - 1000) loadLiquidity({ quiet: true });
+  if ((state.dailyMovementDate || todayIsoDate()) === todayIsoDate()) loadDailyMovement(todayIsoDate(), { quiet: true });
+  if (window.ozkDailySalesChart) loadSalesChartMonth(salesChartCurrentMonth());
+}, LIQUIDITY_REFRESH_MS);
 
 // الفواتير الفورية: قراءة خفيفة كل 10 ثوانٍ (صفوف ما بعد لقطة التقرير فقط)، وإعادة
 // رسم فقط حين يتغيّر شيء فعلاً، وبلا مقاطعة كتابة في نموذج.
