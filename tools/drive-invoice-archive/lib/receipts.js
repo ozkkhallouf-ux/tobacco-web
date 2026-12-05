@@ -188,9 +188,28 @@ function createReceiptArchiver({ cfg, store, ameen, renderer, template, paper, e
     const s = st();
     const serverNow = await ameen.serverNow();
     const resumed = Boolean(s.resume);
-    const window = detectWindow(serverNow, Boolean(s.watermark) && now() - (s.lastReconcileAt || 0) >= cfg.reconcileMinutes * 60_000);
-    const reconcile = Boolean(window.reconcile);
-    const { rows, complete, cursor } = await fetchChanged(window);
+    const reconcileDue = Boolean(s.watermark)
+      && now() - (s.lastReconcileAt || 0) >= cfg.reconcileMinutes * 60_000
+      && now() >= (Number(s.reconcileRetryAt) || 0);
+    let window = detectWindow(serverNow, reconcileDue);
+    let reconcile = Boolean(window.reconcile);
+    let fetched;
+    try {
+      fetched = await fetchChanged(window);
+    } catch (err) {
+      // حادثة 2026-12-05: المطابقة (نافذة lookbackDays كاملة) تجاوزت مهلة SQL، ولأن lastReconcileAt
+      // لا يتقدّم إلا بنجاحها كانت كل دورة تعيد المحاولة فتفشل، فتوقّف الرصد التزايدي كله ولم يصل
+      // أي سند جديد. الآن: فشل المطابقة يؤجّلها reconcileMinutes، والدورة نفسها ترصد تزايدياً.
+      if (!reconcile) throw err;
+      s.reconcileRetryAt = now() + cfg.reconcileMinutes * 60_000;
+      s.resume = null; // مطابقة مستأنفة فشلت تُعاد كاملة لاحقاً؛ لا تحجب الرصد التزايدي
+      store.saveState();
+      emit("receipts_reconcile_failed", { code: err && err.code, message: err && err.message });
+      window = detectWindow(serverNow, false);
+      reconcile = false;
+      fetched = await fetchChanged(window);
+    }
+    const { rows, complete, cursor } = fetched;
     const rowsBy = new Map();
     for (const r of rows) {
       const g = lower(r.receipt_guid);
