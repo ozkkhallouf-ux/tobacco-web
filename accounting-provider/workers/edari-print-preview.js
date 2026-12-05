@@ -86,7 +86,7 @@ function main(argv) {
     const pd = printDecision(seen, c);
     const existed = baseline ? baseline.has(c.docId) : null;
     const wouldPrint = emission === "emit" && pd.decision !== "duplicate" && existed !== true;
-    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, currency: c.currency, emission, print: pd.decision, existedAtBaseline: existed, wouldPrint, issues: consistencyIssues(c) };
+    const row = { key: c.key, number: c.number, channel: c.channel, kind: c.kind, createdAt: c.createdAt, currency: c.currency, emission, print: pd.decision, existedAtBaseline: existed, wouldPrint, issues: consistencyIssues(c), ameenRef: c.ameenRef, review: item.review };
     if (wouldPrint) seen.set(c.key, pd.fingerprint);
     if (wouldPrint || sample.has(c.key)) {
       const bal = balanceFor(item, noBalance);
@@ -104,6 +104,8 @@ function main(argv) {
     suppressedExisting: decisions.filter((d) => d.existedAtBaseline === true && d.emission === "emit").length,
     byEmission: decisions.reduce((m, d) => ((m[d.emission] = (m[d.emission] || 0) + 1), m), {}),
     rendered: decisions.filter((d) => d.rendered).length,
+    migratedFromAmeen: decisions.filter((d) => d.emission === "suppress_migrated").length,
+    reviewAmeenMention: decisions.filter((d) => d.review === "AMEEN_MENTION_UNTAGGED").length,
   };
   fs.writeFileSync(path.join(out, "decisions.json"), JSON.stringify({ summary, cutoverAt, decisions, refused }, null, 1));
   return summary;

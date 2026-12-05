@@ -10,6 +10,7 @@
 
 const { toCanonical } = require("../../lib/canonical-invoice");
 const { invoices } = require("./normalize");
+const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
 
 // retailSypRate: { pattern, min, max } أو false صراحةً — لا قيمة ضمنية لعملة إيصال المفرق.
 const REQUIRED = Object.freeze(["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]);
@@ -49,6 +50,16 @@ function cardPhone(value) {
   return text;
 }
 
+// الإداري أعاد ترقيم المنقول من الأمين، فالرقم لا يكشفه؛ الوسم في أول البيان وحده يكشفه.
+// ذكرٌ لـ«أمين» بلا وسم صالح لا يُدّعى منقولاً، بل يُعلَّم للمراجعة.
+function ameenMigration(remarks) {
+  const tag = parseAmeenMigrationTag(remarks);
+  return {
+    fields: { migratedFromAmeen: tag !== null, ameenRef: tag && tag.ref },
+    review: mentionsAmeenUntagged(remarks) ? "AMEEN_MENTION_UNTAGGED" : undefined,
+  };
+}
+
 // يرجع { printable: [{ canonical, partyAccount }], refused: [{ docId, number, book, reason }] }
 function buildCanonicalInvoices(snap, ref, mapping) {
   const p = assertPrintMapping(mapping);
@@ -68,6 +79,7 @@ function buildCanonicalInvoices(snap, ref, mapping) {
     if (book.kind !== "sale" && book.kind !== "sale_return") continue;
     try {
       const rh = rawHeads.get(h.doc_id) || {};
+      const migration = ameenMigration(rh.remarks);
       let currency = p.currencyByCurr[str(rh.curr)];
       if (!currency) throw new Error(`currency code ${str(rh.curr)} unmapped`);
       let rate = num(rh.Equa) || 1;
@@ -117,11 +129,12 @@ function buildCanonicalInvoices(snap, ref, mapping) {
         extra: p.extraField === "none" ? 0 : conv(num(rh[p.extraField])),
         paid: p.paidField === "none" ? 0 : conv(num(rh[p.paidField])),
         posted: h.posted, createdAt: h.created_at, updatedAt: h.updated_at, lines: canonLines,
+        ...migration.fields,
       });
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);
-      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance } });
+      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance }, review: migration.review });
     } catch (err) {
       refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message });
     }

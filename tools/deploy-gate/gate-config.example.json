@@ -41,7 +41,6 @@
   "pauseTasks": [
     "TOBACCO Ameen Sync",
     "TOBACCO Customer Movements Push",
-    "TOBACCO Customer Invoice Watcher",
     "TOBACCO Invoice Series Push",
     "TOBACCO Item Costs Push",
     "TOBACCO Item Details Push",
