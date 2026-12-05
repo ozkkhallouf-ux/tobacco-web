@@ -39,6 +39,7 @@ const VERSION = (() => {
 })();
 const AUTOPRINT_DIR = path.join(__dirname, "..", "ameen-autoprint");
 const MANUAL_DIR = path.join(__dirname, "..", "manual-a4-print");
+const SLOW_REQUEST_TIMEOUT_MS = 240_000;
 
 const CHANGED_SQL = assertReadOnlySql(fs.readFileSync(path.join(__dirname, "lib", "changed-invoices-query.sql"), "utf8"));
 const LINES_SQL = assertReadOnlySql(fs.readFileSync(path.join(__dirname, "lib", "archive-lines-query.sql"), "utf8"));
@@ -68,8 +69,17 @@ function createAmeen(connString, typeGuids, receiptTypeGuid = RECEIPT_TYPE_GUID)
     if (!poolPromise) poolPromise = new sql.ConnectionPool(cfg).connect().catch((e) => { poolPromise = null; throw e; });
     return poolPromise;
   };
-  async function q(text, bind) {
-    const req = (await pool()).request();
+  // مطابقة سندات القبض (نافذة lookbackDays كاملة، since = 1900) تستغرق ~50 ثانية على AmnDb002
+  // (قياس 2026-12-05) والمهلة العامة 30 ثانية. مجمّع مستقل بمهلة أطول لهذا الاستعلام وحده،
+  // داخل مهلة الدورة (run-scheduled.ps1: 600 ثانية). الرصد التزايدي يبقى على المهلة القصيرة.
+  const slowCfg = { ...cfg, requestTimeout: SLOW_REQUEST_TIMEOUT_MS, pool: { max: 1, min: 0, idleTimeoutMillis: 60_000 } };
+  let slowPoolPromise = null;
+  const slowPool = () => {
+    if (!slowPoolPromise) slowPoolPromise = new sql.ConnectionPool(slowCfg).connect().catch((e) => { slowPoolPromise = null; throw e; });
+    return slowPoolPromise;
+  };
+  async function q(text, bind, { slow = false } = {}) {
+    const req = (await (slow ? slowPool() : pool())).request();
     if (bind) bind(req, sql);
     return (await req.query(assertReadOnlySql(text))).recordset;
   }
@@ -103,7 +113,7 @@ function createAmeen(connString, typeGuids, receiptTypeGuid = RECEIPT_TYPE_GUID)
       .input("since", s.DateTime2(3), naiveDate(since))
       .input("sinceGuid", s.UniqueIdentifier, sinceGuid || ZERO_GUID)
       .input("onlyGuid", s.UniqueIdentifier, onlyGuid || null)
-      .input("createdFrom", s.DateTime2(3), createdFrom ? naiveDate(createdFrom) : null)),
+      .input("createdFrom", s.DateTime2(3), createdFrom ? naiveDate(createdFrom) : null), { slow: String(since).startsWith("1900-") }),
     receiptBaseline: () => q(RECEIPT_BASELINE_SQL, (r, s) => r.input("receiptType", s.UniqueIdentifier, receiptTypeGuid)),
     receiptBalance: async (entryGuid, accountGuid) => {
       const rows = await q(RECEIPT_BALANCE_SQL, (r, s) => r
@@ -114,7 +124,10 @@ function createAmeen(connString, typeGuids, receiptTypeGuid = RECEIPT_TYPE_GUID)
       const current = Number(rows[0].document_current);
       return Number.isFinite(previous) && Number.isFinite(current) && rows[0].document_current !== null ? { previous, current } : null;
     },
-    close: async () => { if (poolPromise) (await poolPromise).close(); },
+    close: async () => {
+      if (poolPromise) (await poolPromise).close();
+      if (slowPoolPromise) (await slowPoolPromise).close();
+    },
   };
 }
 
