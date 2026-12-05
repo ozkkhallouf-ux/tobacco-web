@@ -100,14 +100,16 @@ for (const r of prodRoots) {
 // التحميل لا يوقف عامل الأمين. أي مستهلك جديد يُضاف هنا صراحة وبمراجعة.
 const ALLOWED_CONSUMERS = ["tools/ameen-autoprint/watcher.js", "tools/drive-invoice-archive/worker.js"].map((p) => p.split("/").join(path.sep));
 // مشغّلات Windows: لا تستورد شيئاً، بل تشغّل عامل إداري واحداً بعملية node مستقلة (لا تأثير على عمال الأمين).
+// ناشر التقارير (المرحلة A): المنتِج (ملفات فقط) ثم الناشر، كلٌّ بعملية node مستقلة.
 const ALLOWED_LAUNCHERS = {
-  "tools/edari-write/run-edari-price-worker.ps1": "accounting-provider/workers/edari-price-live.js",
-  "tools/edari-read/run-edari-autoprint.ps1": "accounting-provider/workers/edari-autoprint.js",
+  "tools/edari-write/run-edari-price-worker.ps1": ["accounting-provider/workers/edari-price-live.js"],
+  "tools/edari-read/run-edari-report-publisher.ps1": ["accounting-provider/workers/edari-report-producer.js", "accounting-provider/workers/edari-report-publisher.js"],
+  "tools/edari-read/run-edari-autoprint.ps1": ["accounting-provider/workers/edari-autoprint.js"],
 };
-for (const [rel, target] of Object.entries(ALLOWED_LAUNCHERS)) {
+for (const [rel, targets] of Object.entries(ALLOWED_LAUNCHERS)) {
   const text = read(rel);
   const refs = [...text.matchAll(/accounting-provider[\\/][^'"\s)]*/g)].map((m) => m[0].replace(/\\/g, "/"));
-  assert.deepEqual([...new Set(refs)], [target], `${rel}: يشير إلى غير العامل المصرّح`);
+  assert.deepEqual([...new Set(refs)].sort(), [...targets].sort(), `${rel}: يشير إلى غير العامل المصرّح`);
   assert.doesNotMatch(text, /require\(|import /, `${rel}: مشغّل لا يستورد`);
 }
 const launcherPaths = Object.keys(ALLOWED_LAUNCHERS).map((p) => p.split("/").join(path.sep));
