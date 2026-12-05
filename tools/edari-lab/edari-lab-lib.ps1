@@ -29,7 +29,7 @@ function Get-EdariLabSecretEnvNames {
 # Entry guard of every lab script: no production secrets in the process, the lab host only.
 function Assert-EdariLabEnvironment {
   param([switch]$AllowOtherHost)
-  $names = Get-EdariLabSecretEnvNames
+  $names = @(Get-EdariLabSecretEnvNames)
   if ($names.Count -gt 0) { throw ("edari lab: refused, production secrets are set in this process: " + ($names -join ', ') + ". Start the lab from a clean shell.") }
   if (-not $AllowOtherHost -and [string]$env:COMPUTERNAME -ne $script:EdariLabExpectedHost) {
     throw ("edari lab: refused on host '" + [string]$env:COMPUTERNAME + "' (lab host is " + $script:EdariLabExpectedHost + "; -AllowOtherHost for CI dry runs)")
