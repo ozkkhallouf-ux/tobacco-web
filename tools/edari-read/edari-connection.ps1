@@ -23,8 +23,53 @@ Set-StrictMode -Version 2.0
 $script:EdariConnectionConfigPath = 'C:\ProgramData\OZK-TOBACCO\edari-connection.json'
 $script:EdariConnectionConfig = $null
 
+# ---- driver lab isolation (tools/edari-lab) ------------------------------------------------------
+# OZK_EDARI_LAB=1 is set ONLY by the lab runner (tools/edari-lab/Invoke-EdariLab.ps1) for itself and its
+# child processes. Under it every connection string built here is limited to an isolated sandbox:
+#   * never port 16000 (the live Edari server) and never the live alias edari2026;
+#   * server aliases must match ^ozk_sandbox_[a-z0-9_]{1,40}$ ;
+#   * embedded data paths must be sandbox copies under C:\OZK-MIG\...\sandbox... ;
+#   * OZK_EDARI_LAB_CONNECTION_CONFIG (or Use-EdariConnectionConfig -ConfigPath) selects the provider
+#     config of this run, so the owner's C:\ProgramData file is never read nor changed by the lab.
+# Without OZK_EDARI_LAB the behaviour is exactly the one before this block (the guard returns at once).
+function Test-EdariLabMode { return ([string]$env:OZK_EDARI_LAB -eq '1') }
+
+function Assert-EdariLabTarget {
+  param([int]$Port = 0, [string]$Alias, [string]$DataPath, [string]$ConnectionString)
+  if (-not (Test-EdariLabMode)) { return }
+  if ($DataPath) {
+    $full = [IO.Path]::GetFullPath($DataPath).TrimEnd('\')
+    if ($full -notmatch '^(?i)C:\\OZK-MIG\\' -or $full -notmatch '(?i)\\sandbox') { throw "edari lab: data path must be a sandbox copy under C:\OZK-MIG (got $full)" }
+    if ($full -match '(?i)\\Edari429(\\|$)|\\idari|edari2026') { throw 'edari lab: live Edari folders (and any path naming edari2026) are refused' }
+  }
+  if ($Port -eq 16000) { throw 'edari lab: port 16000 (live Edari server) is refused' }
+  if ($Alias) {
+    if ($Alias -match '(?i)^edari2026$') { throw 'edari lab: live alias edari2026 is refused' }
+    if ($Alias -cnotmatch '^ozk_sandbox_[a-z0-9_]{1,40}$') { throw "edari lab: alias must match ozk_sandbox_* (got '$Alias')" }
+  }
+  if ($ConnectionString) {
+    if ($ConnectionString -match '(?i)edari2026') { throw 'edari lab: connection string names the live alias' }
+    if ($ConnectionString -match '(?<![0-9])16000(?![0-9])') { throw 'edari lab: connection string names port 16000' }
+  }
+}
+
+if ((Test-EdariLabMode) -and $env:OZK_EDARI_LAB_CONNECTION_CONFIG) {
+  $script:EdariConnectionConfigPath = [string]$env:OZK_EDARI_LAB_CONNECTION_CONFIG
+}
+
+# Lab only: choose the provider config file for this process (odbc or adonet per run).
+function Use-EdariConnectionConfig {
+  param([Parameter(Mandatory)][string]$ConfigPath)
+  if (-not (Test-EdariLabMode)) { throw 'edari connection: -ConfigPath override is only allowed under OZK_EDARI_LAB=1' }
+  if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "edari connection: lab config not found: $ConfigPath" }
+  $script:EdariConnectionConfigPath = $ConfigPath
+  $script:EdariConnectionConfig = $null
+  return (Get-EdariConnectionConfig)
+}
+
 function Get-EdariConnectionConfig {
   param([string]$Path = $script:EdariConnectionConfigPath)
+  if ((Test-EdariLabMode) -and $Path -eq 'C:\ProgramData\OZK-TOBACCO\edari-connection.json') { throw 'edari lab: the owner connection config is never used by the lab; set OZK_EDARI_LAB_CONNECTION_CONFIG' }
   if ($null -ne $script:EdariConnectionConfig -and $script:EdariConnectionConfig.path -eq $Path) { return $script:EdariConnectionConfig }
   $cfg = @{ path = $Path; provider = 'odbc'; odbcDriver = 'Devart ODBC Driver for NexusDB'; adonet = $null }
   if ($Path -and (Test-Path -LiteralPath $Path -PathType Leaf)) {
@@ -62,6 +107,7 @@ function New-EdariConnString {
   )
   $cfg = Get-EdariConnectionConfig
   if ($DataPath) {
+    Assert-EdariLabTarget -DataPath $DataPath
     if ($Alias) { throw 'edari connection: use either -Alias or -DataPath' }
     if ($cfg.provider -ne 'odbc') { throw 'edari connection: embedded sandbox mode is only supported by the odbc provider' }
     return "DRIVER={$($cfg.odbcDriver)};Database=$DataPath"
@@ -69,6 +115,7 @@ function New-EdariConnString {
   if ($ServerHost -notin @('127.0.0.1', 'localhost')) { throw 'edari connection: server must be loopback' }
   if ($Port -lt 1 -or $Port -gt 65535) { throw 'edari connection: bad port' }
   if ($Alias -notmatch '^[A-Za-z0-9_-]{1,64}$') { throw 'edari connection: alias must be a server alias name, not a path' }
+  Assert-EdariLabTarget -Port $Port -Alias $Alias
   if ($cfg.provider -eq 'odbc') { return "DRIVER={$($cfg.odbcDriver)};Server=$ServerHost;Port=$Port;Database=$Alias" }
   return $cfg.adonet.connectionTemplate.Replace('{server}', $ServerHost).Replace('{port}', [string]$Port).Replace('{alias}', $Alias)
 }
@@ -76,6 +123,7 @@ function New-EdariConnString {
 function New-EdariDbConnection {
   param([Parameter(Mandatory)][string]$ConnectionString, [int]$TimeoutSeconds = 15, [switch]$NoOpen)
   $cfg = Get-EdariConnectionConfig
+  Assert-EdariLabTarget -ConnectionString $ConnectionString
   if ($cfg.provider -eq 'odbc') {
     $c = New-Object System.Data.Odbc.OdbcConnection($ConnectionString)
     $c.ConnectionTimeout = $TimeoutSeconds

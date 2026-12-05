@@ -75,6 +75,8 @@ function New-EdariConnectionString {
   if ($Port -lt 1 -or $Port -gt 65535) { throw "edari read: bad port" }
   if ($Alias -notmatch '^[A-Za-z0-9_]{1,64}$') { throw "edari read: alias must be a server alias name, not a path" }
   if ($Driver -notmatch '^[A-Za-z0-9 ._-]{1,80}$') { throw "edari read: bad driver name" }
+  # Driver lab (OZK_EDARI_LAB=1 only): sandbox ports/aliases only; a no-op otherwise (edari-connection.ps1).
+  Assert-EdariLabTarget -Port $Port -Alias $Alias
   if ((Get-EdariConnectionConfig).provider -eq 'odbc') { return "DRIVER={$Driver};Server=$ServerHost;Port=$Port;Database=$Alias" }
   return New-EdariConnString -ServerHost $ServerHost -Port $Port -Alias $Alias
 }

@@ -443,6 +443,14 @@ jobs:
 
       # مبالغ كبيرة بالدولار والليرة (حالة 6994): كل رقم في الجدول على سطر واحد بخط >= 12، وقيم الإجماليات تسع
       # عمودها، وسقف -9,999,999,999.99. معاينات الإداري بالرسّام الحي، ملفات PNG فقط بلا طباعة.
+      # مختبر مشغّلات الإداري (tools/edari-lab): في وضع المختبر OZK_EDARI_LAB=1 ترفض طبقة الاتصال المنفذ 16000
+      # والاسم edari2026 وأي اسم غير ozk_sandbox_* ومسارات خارج نسخ C:\OZK-MIG\...\sandbox وملف المالك في
+      # ProgramData، وبدونه يبقى السلوك كما كان حرفياً. ونقاط الدخول ترفض أسرار الإنتاج والجهاز الآخر والنسخة غير
+      # المتحقق منها، وتنزع الأسرار من العمليات الفرعية. بلا NexusDB ولا مشغّل ولا شبكة.
+      - name: Edari driver lab - isolation guards (no live server, no secrets)
+        shell: powershell
+        run: .\tools\tests\Test-EdariLabGuards.ps1
+
       - name: Cashier receipt 80mm - large USD/SYP amounts on one line (Edari previews)
         shell: powershell
         run: .\accounting-provider\__tests__\Test-ReceiptLargeAmounts.ps1

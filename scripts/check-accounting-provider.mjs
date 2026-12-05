@@ -108,6 +108,8 @@ const ALLOWED_LAUNCHERS = {
   "tools/edari-read/run-edari-shadow.ps1": ["accounting-provider/workers/edari-shadow-run.js"],
   // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.
   "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js"],
+  // مختبر المشغّلات (المرحلة A، مسودة): نسخة معزولة فقط، ملفات فقط، بلا Supabase ولا تيليغرام ولا طباعة.
+  "tools/edari-lab/Invoke-EdariLab.ps1": ["accounting-provider/workers/edari-lab-business.js"],
 };
 for (const [rel, targets] of Object.entries(ALLOWED_LAUNCHERS)) {
   const text = read(rel);
