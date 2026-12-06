@@ -20,7 +20,7 @@ param(
   [Parameter(Mandatory)][string]$OutDir,
   [string]$ConnectionType,
   [string]$ConnectionTemplate,
-  [ValidateSet('', '@', ':', '?')][string]$ParameterPrefix = '',
+  [string]$ParameterPrefix = '',
   [string]$ServerServiceName = 'EdariNXServer',
   [string]$ServerExePath
 )
@@ -57,6 +57,7 @@ if (-not (Test-Path -LiteralPath $AssemblyPath -PathType Leaf)) { throw "inspect
 if ([IO.Path]::GetExtension($AssemblyPath) -ne '.dll') { throw 'inspect: -AssemblyPath must be a .dll' }
 $outFull = [IO.Path]::GetFullPath($OutDir)
 if ($outFull -like 'C:\ProgramData\OZK-TOBACCO*') { throw 'inspect: -OutDir must not be the production config folder (C:\ProgramData\OZK-TOBACCO)' }
+if ($ParameterPrefix -and $ParameterPrefix -notin @('@', ':', '?')) { throw 'inspect: -ParameterPrefix must be @, : or ?' }
 if ($ConnectionType -and $ConnectionType -notmatch '^[A-Za-z_][A-Za-z0-9_.]{1,200}$') { throw 'inspect: -ConnectionType invalid' }
 if ($ConnectionTemplate -and $ConnectionTemplate -notmatch '\{alias\}') { throw 'inspect: -ConnectionTemplate must contain {alias}' }
 if ($ConnectionTemplate -and $ConnectionTemplate -match '(?i)(password|pwd)\s*=\s*[^;{]') { throw 'inspect: -ConnectionTemplate must not carry a password' }

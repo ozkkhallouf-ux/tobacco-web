@@ -195,7 +195,7 @@ try {
   }
 
   # 11) Lab scripts reference only lab, read and write tools (no printer, Telegram or Supabase scripts).
-  $allowed = @('edari-lab-lib.ps1', 'edari-connection.ps1', 'edari-read-lib.ps1', 'edari-snapshot.ps1', 'edari-price-write.ps1', 'lab-soak-worker.ps1', 'prepare-sandbox.ps1', 'Invoke-EdariLab.ps1')
+  $allowed = @('edari-lab-lib.ps1', 'edari-connection.ps1', 'edari-read-lib.ps1', 'edari-snapshot.ps1', 'edari-price-write.ps1', 'lab-soak-worker.ps1', 'prepare-sandbox.ps1', 'Invoke-EdariLab.ps1', 'inspect-adonet-provider.ps1')
   foreach ($f in @(Get-ChildItem -LiteralPath $labDir -Filter '*.ps1')) {
     $text = [IO.File]::ReadAllText($f.FullName)
     $refs = @([regex]::Matches($text, '[A-Za-z0-9_.-]+\.ps1') | ForEach-Object { $_.Value } | Sort-Object -Unique)
