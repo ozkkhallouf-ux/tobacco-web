@@ -299,6 +299,16 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
         outcomes[o] = (outcomes[o] || 0) + 1;
       }
     }
+    // فاتورة حُذفت من الإداري قبل أرشفتها: تخرج من الانتظار فلا تُرسم ولا تُرفع ولا يُرسل عنها شيء.
+    for (const raw of adv.deleted) {
+      const id = String(raw).toLowerCase();
+      const ed = edState();
+      if (ed.pending[id]) {
+        delete ed.pending[id];
+        emit("edari_invoice_deleted_pending", { docId: id });
+        outcomes.deleted_pending = (outcomes.deleted_pending || 0) + 1;
+      }
+    }
     const created = await processPending();
     store.saveState();
     syncState.saveState(syncFile, adv.state); // آخر خطوة: انقطاع قبلها يعيد الفرق نفسه، والبصمة تمنع أي تكرار

@@ -262,6 +262,21 @@ test("unposted invoice waits; posting it later archives it once", async () => {
   assert.equal(t.edgeFake.state.sent.length, 1);
 });
 
+test("an invoice deleted while waiting for stability is never archived or sent", async () => {
+  const t = await setup({ ledgerMode: "off" });
+  t.baseline(full([HIST]));
+  const r1 = await t.cycle(full([HIST, W]));
+  assert.equal(t.store.jobs().length, 0, "still waiting for stability");
+  const r2 = await t.cycle(full([HIST]));
+  assert.equal(r2.detect.outcomes.deleted_pending, 1);
+  t.advance(300);
+  await t.cycle(full([HIST]));
+  assert.equal(t.store.jobs().length, 0);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  assert.equal(t.drive.pdfFiles().length, 0);
+  assert.ok(r1);
+});
+
 test("config: approved Google account only, live needs edgeUrl, unknown ledger mode refused", () => {
   assert.throws(() => EA.edariConfig({ expectedAccountEmail: "other@gmail.com" }), /الحساب المعتمد/);
   assert.throws(() => EA.edariConfig({ mode: "live" }), /edgeUrl/);

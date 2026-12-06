@@ -158,6 +158,60 @@ test("autoprint: a new wholesale invoice prints once on A4; the next cycles neve
   assert.equal(h.printed.length, 1);
 });
 
+test("autoprint: an unposted invoice never prints; it waits and prints once after posting, read from its first cursor", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  const [uh, ul] = sale(2, { UnPosted: true });
+  h.push(incRaw([[uh, ul]]));
+  const r1 = await h.cycle();
+  assert.equal(r1.skipped.awaiting_post, 1);
+  assert.deepEqual(h.printed, []);
+  assert.deepEqual(h.ledger.calls, [], "unposted never reaches the ledger");
+  const cursorAtFirstSight = h.snapshotCalls[1].cursor;
+  // دورة لا تحمل الفاتورة: ما زالت تنتظر، والقراءة تبدأ من مؤشر أول ظهورها.
+  h.push(incRaw([], "2026-12-05T10:20:00+03:00"));
+  await h.cycle();
+  assert.equal(h.snapshotCalls[2].cursor, cursorAtFirstSight);
+  assert.deepEqual(h.printed, []);
+  // الترحيل يغيّر البصمة ⇒ «changed» ⇒ تُطبع مرة واحدة.
+  const [ph, pl] = sale(2, { UnPosted: false });
+  h.push(incRaw([[ph, pl]], "2026-12-05T10:25:00+03:00"));
+  const r3 = await h.cycle();
+  assert.deepEqual(r3.printed.map((p) => p.number), ["102"]);
+  h.push(incRaw([[ph, pl]], "2026-12-05T10:30:00+03:00"));
+  await h.cycle();
+  assert.equal(h.printed.length, 1);
+  const log = JSON.parse(fs.readFileSync(path.join(h.stateDir, "print-log.json"), "utf8"));
+  assert.deepEqual(log.awaitingPost, {});
+});
+
+test("autoprint: an unposted invoice deleted or left unposted too long is dropped, never printed", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  const [uh, ul] = sale(2, { UnPosted: true });
+  h.push(incRaw([[uh, ul]]));
+  await h.cycle();
+  const logFile = path.join(h.stateDir, "print-log.json");
+  const log = JSON.parse(fs.readFileSync(logFile, "utf8"));
+  log.awaitingPost[Object.keys(log.awaitingPost)[0]].firstSeenAt = "2026-11-30T00:00:00Z";
+  fs.writeFileSync(logFile, JSON.stringify(log));
+  h.push(incRaw([], "2026-12-05T10:20:00+03:00"));
+  const r = await h.cycle();
+  assert.deepEqual(r.abandoned.map((a) => a.reason), ["unposted_too_long_manual_print_needed"]);
+  assert.deepEqual(h.printed, []);
+  // حذف قبل الترحيل (مرور كامل بلا الفاتورة).
+  const d = harness({ snaps: [baselineRaw()] });
+  await d.cycle();
+  d.push(incRaw([[uh, ul]]));
+  await d.cycle();
+  const fullWithout = { ...REF, ...baselineRaw(), invoice_lines_changed: [] };
+  d.deps.fullPassMinutes = 0;
+  d.push(fullWithout);
+  const rd = await d.cycle();
+  assert.equal(rd.skipped.deleted_while_unposted, 1);
+  assert.deepEqual(d.printed, []);
+});
+
 test("autoprint: a crash during dispatch or before the sync state is saved never prints twice", async () => {
   const h = harness({ snaps: [baselineRaw()] });
   await h.cycle();

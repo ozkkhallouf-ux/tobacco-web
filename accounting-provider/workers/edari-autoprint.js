@@ -70,7 +70,7 @@ function validateTargets(t) {
 async function runCycle(deps) {
   const {
     mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", rpc = null,
-    dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120,
+    dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
     now = () => new Date(), log = () => {},
   } = deps;
   const report = { status: null, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], retried: 0, skipped: {} };
@@ -164,7 +164,21 @@ async function runCycle(deps) {
   const sync = loadState(syncFile);
   const lastFull = Date.parse(printLog.lastFullPassAt || 0);
   const fullPass = !sync.baselinedAt || !(now().getTime() - lastFull < fullPassMinutes * 60000);
-  const snapshot = await takeSnapshot({ baseline: !sync.baselinedAt, cursor: sync.cursor, fullPass });
+  // فاتورة تنتظر الترحيل: أسطرها أقدم من المؤشر الحالي، فتُقرأ الأسطر من مؤشر أول ظهورها كي تُبنى حين تُرحَّل.
+  // انتظار أطول من awaitingPostDays ⇒ تُترك للطباعة اليدوية (لا قراءة موسّعة بلا نهاية).
+  const awaitingNow = printLog.awaitingPost || {};
+  for (const [id, w] of Object.entries(awaitingNow)) {
+    if (!(now().getTime() - Date.parse(w.firstSeenAt || 0) <= awaitingPostDays * 86400000)) {
+      delete awaitingNow[id];
+      report.abandoned.push({ key: id, number: w.number, reason: "unposted_too_long_manual_print_needed" });
+      persistLog();
+    }
+  }
+  let readCursor = sync.cursor;
+  for (const w of Object.values(awaitingNow)) {
+    if (w.sinceCursor && readCursor && Date.parse(w.sinceCursor) < Date.parse(readCursor)) readCursor = w.sinceCursor;
+  }
+  const snapshot = await takeSnapshot({ baseline: !sync.baselinedAt, cursor: readCursor, fullPass });
   try {
     const adv = advance(sync, snapshot.raw, { now: now().toISOString() });
     if (adv.baseline) {
@@ -176,14 +190,21 @@ async function runCycle(deps) {
     report.added = adv.added.length;
     report.changed = adv.changed.map((docId) => ({ docId, action: "manual_reprint_only" }));
     report.deleted = adv.deleted.map((docId) => ({ docId, action: "logged_only" }));
-    if (adv.added.length) {
+    // فاتورة غير مرحّلة تنتظر هنا ولا تُطبع؛ ترحيلها يغيّر بصمتها فتعود في «changed» وتُطبع حينها مرة واحدة.
+    const awaiting = printLog.awaitingPost || (printLog.awaitingPost = {});
+    for (const rawId of adv.deleted) {
+      const id = String(rawId).trim().toLowerCase();
+      if (awaiting[id]) { delete awaiting[id]; bump(report.skipped, "deleted_while_unposted"); }
+    }
+    const candidates = [...adv.added, ...adv.changed.filter((rawId) => awaiting[String(rawId).trim().toLowerCase()])];
+    if (candidates.length) {
       const built = buildCanonicalInvoices(snapshot.raw, snapshot.ref || snapshot.raw, mapping, { retailSypRateFallback });
       const byDoc = new Map(built.printable.map((x) => [x.canonical.docId, x]));
       const refusedByDoc = new Map(built.refused.map((r) => [String(r.docId).toLowerCase(), r]));
       const suppressedByDoc = new Map(built.suppressed.map((r) => [String(r.docId).toLowerCase(), r]));
       const itemNames = new Map(((snapshot.ref || snapshot.raw).items_raw || []).map((r) => [String(r.Seq).trim().toLowerCase(), String(r.Name1 || "").trim()]));
       const itemName = (id) => itemNames.get(id);
-      for (const rawId of adv.added) {
+      for (const rawId of candidates) {
         const docId = String(rawId).trim().toLowerCase();
         if (suppressedByDoc.has(docId)) { bump(report.suppressed, suppressedByDoc.get(docId).reason); continue; }
         if (refusedByDoc.has(docId)) {
@@ -197,7 +218,13 @@ async function runCycle(deps) {
         const c = item.canonical;
         if (c.kind !== "sale") { bump(report.skipped, `${c.kind}_not_auto_printed`); continue; }
         const emission = emissionDecision(c, { activeProvider: "edari", cutoverAt });
-        if (emission !== "emit") { bump(report.suppressed, emission); continue; }
+        if (emission !== "emit") { delete awaiting[docId]; bump(report.suppressed, emission); continue; }
+        if (!c.posted) {
+          if (!awaiting[docId]) awaiting[docId] = { number: c.number, firstSeenAt: now().toISOString(), sinceCursor: sync.cursor };
+          bump(report.skipped, "awaiting_post");
+          continue;
+        }
+        delete awaiting[docId];
         const target = targets[c.channel] || "none";
         if (target === "none") { bump(report.skipped, `no_target_${c.channel}`); continue; }
         if (printLog.entries[c.key]) { report.duplicate++; continue; }
