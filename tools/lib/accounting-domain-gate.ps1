@@ -99,6 +99,38 @@ function Write-OzkDomainGateCache([string]$Path, [hashtable]$Modes) {
     } catch { }
 }
 
+# المزوّد الأساسي للمجال كما تراه البوابة: @{ Primary = 'ameen'|'edari'|'off'|...; From = 'cache'|'live'|'last-known' }،
+# أو $null إن تعذّر التحديد (لا قراءة ولا ذاكرة). لا يرمي.
+function Resolve-OzkDomainPrimary {
+    param(
+        [Parameter(Mandatory = $true)][string]$Domain,
+        [string]$CachePath = '',
+        [int]$FreshSeconds = 50,
+        [scriptblock]$ModesReader = $null
+    )
+    try {
+        if (-not $CachePath) { $CachePath = Get-OzkDomainGateDefaultCachePath }
+        $cache = Read-OzkDomainGateCache $CachePath
+        if ($null -ne $cache -and $FreshSeconds -gt 0 -and $cache.Modes.ContainsKey($Domain)) {
+            $age = ((Get-Date).ToUniversalTime() - $cache.FetchedAt).TotalSeconds
+            if ($age -ge 0 -and $age -lt $FreshSeconds) { return @{ Primary = [string]$cache.Modes[$Domain]; From = 'cache' } }
+        }
+        $live = $null
+        try {
+            if ($ModesReader) { $live = ConvertTo-OzkDomainModes (& $ModesReader) }
+            else { $live = ConvertTo-OzkDomainModes (Read-OzkAccountingModesLive) }
+        } catch { $live = $null }
+        if ($null -ne $live -and $live.ContainsKey($Domain)) {
+            Write-OzkDomainGateCache $CachePath $live
+            return @{ Primary = [string]$live[$Domain]; From = 'live' }
+        }
+        if ($null -ne $cache -and $cache.Modes.ContainsKey($Domain)) { return @{ Primary = [string]$cache.Modes[$Domain]; From = 'last-known' } }
+        return $null
+    } catch {
+        return $null
+    }
+}
+
 function Test-OzkAmeenDomainActive {
     param(
         [Parameter(Mandatory = $true)][string]$Domain,
@@ -110,35 +142,11 @@ function Test-OzkAmeenDomainActive {
     )
     try {
         if ($script:OzkDomainGateDomains -notcontains $Domain) { return $true }
-        if (-not $CachePath) { $CachePath = Get-OzkDomainGateDefaultCachePath }
-
-        $cache = Read-OzkDomainGateCache $CachePath
-        $modes = $null
-        $from = ''
-        if ($null -ne $cache -and $FreshSeconds -gt 0 -and $cache.Modes.ContainsKey($Domain)) {
-            $age = ((Get-Date).ToUniversalTime() - $cache.FetchedAt).TotalSeconds
-            if ($age -ge 0 -and $age -lt $FreshSeconds) { $modes = $cache.Modes; $from = 'cache' }
-        }
-        if ($null -eq $modes) {
-            $live = $null
-            try {
-                if ($ModesReader) { $live = ConvertTo-OzkDomainModes (& $ModesReader) }
-                else { $live = ConvertTo-OzkDomainModes (Read-OzkAccountingModesLive) }
-            } catch { $live = $null }
-            if ($null -ne $live -and $live.ContainsKey($Domain)) {
-                Write-OzkDomainGateCache $CachePath $live
-                $modes = $live
-                $from = 'live'
-            } elseif ($null -ne $cache -and $cache.Modes.ContainsKey($Domain)) {
-                $modes = $cache.Modes
-                $from = 'last-known'
-            } else {
-                # لا قراءة ولا ذاكرة: سلوك اليوم.
-                return $true
-            }
-        }
-
-        $primary = [string]$modes[$Domain]
+        $r = Resolve-OzkDomainPrimary -Domain $Domain -CachePath $CachePath -FreshSeconds $FreshSeconds -ModesReader $ModesReader
+        # لا قراءة ولا ذاكرة: سلوك اليوم.
+        if ($null -eq $r) { return $true }
+        $primary = $r.Primary
+        $from = $r.From
         if ($primary -eq 'ameen') { return $true }
         $line = 'ACCOUNTING-GATE idle: domain={0} primary={1} source={2}; Ameen push skipped (exit 0).' -f $Domain, $primary, $from
         Write-Host $line
@@ -153,4 +161,19 @@ function Test-OzkAmeenDomainActive {
     } catch {
         return $true
     }
+}
+
+# العكس الصارم (fail closed): $true فقط إذا كان المزوّد الأساسي للمجال هو الإداري بقراءة حيّة أو محفوظة.
+# تعذّر التحديد أو أي قيمة أخرى ⇒ $false. تستعمله مهام الموقع التي تكمل عملاً كان مربوطاً بمسار الأمين
+# (مثل مخزون النشرة) كي لا تتصرّف على افتراض أن الإداري نشط.
+function Test-OzkEdariDomainActive {
+    param(
+        [Parameter(Mandatory = $true)][string]$Domain,
+        [string]$CachePath = '',
+        [int]$FreshSeconds = 50,
+        [scriptblock]$ModesReader = $null
+    )
+    if ($script:OzkDomainGateDomains -notcontains $Domain) { return $false }
+    $r = Resolve-OzkDomainPrimary -Domain $Domain -CachePath $CachePath -FreshSeconds $FreshSeconds -ModesReader $ModesReader
+    return ($null -ne $r -and $r.Primary -eq 'edari')
 }

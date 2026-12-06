@@ -155,7 +155,10 @@ function Invoke-LabCompare {
   $r = Invoke-LabNode -ArgumentList (@($compareScript, $Kind, '--a', $A, '--b', $B, '--out', $Out) + $Extra) -LogDir $LogDir -Name ('compare-' + $Kind)
   if ($r.exitCode -eq 1 -or -not (Test-Path -LiteralPath $Out)) { return [ordered]@{ ok = $false; error = (Get-EdariLabLastLine $r.stderr) } }
   $res = [IO.File]::ReadAllText($Out, [Text.Encoding]::UTF8) | ConvertFrom-Json
-  return [ordered]@{ ok = [bool]$res.ok; file = $Out; result = $res }
+  $ok = [bool]$res.ok
+  # business: an identical failure on both sides is a diagnosis, never a pass (passed = equal AND all succeeded).
+  if (@($res.PSObject.Properties.Name) -contains 'passed') { $ok = [bool]$res.passed }
+  return [ordered]@{ ok = $ok; file = $Out; result = $res }
 }
 
 function Get-LabLaterIso {

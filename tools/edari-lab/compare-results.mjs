@@ -14,7 +14,7 @@
 //   node tools/edari-lab/compare-results.mjs business --a <ملف> --b <ملف> --out <ملف>
 //   node tools/edari-lab/compare-results.mjs write    --a <ملف> --b <ملف> --out <ملف>
 //   node tools/edari-lab/compare-results.mjs perf     --a <ملف> --b <ملف> [--max-slowdown 1.5] --out <ملف>
-// رمز الخروج: 0 تطابق تام، 3 فروقات، 1 خطأ في المدخلات.
+// رمز الخروج: 0 تطابق تام (وفي business: نجاح كل الدوال لدى الطرفين أيضاً)، 3 غير ذلك، 1 خطأ في المدخلات.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -249,11 +249,15 @@ export function compareBusiness(viewA, viewB) {
   if (viewA.print || viewB.print) section("print", viewA.print, viewB.print);
   // تطابق فشلين ليس نجاحاً: الدالة يجب أن تنجح في الطرفين وتعطي النتيجة نفسها.
   const failedBoth = Object.entries(sections).filter(([, s]) => !s.okA && !s.okB).map(([n]) => n);
+  const ok = Object.values(sections).every((s) => s.equal);
+  const allSucceeded = failedBoth.length === 0 && Object.values(sections).every((s) => s.okA && s.okB);
   return {
     schema: "ozk.edari-lab.business-parity.v1",
     ignoredKeys: VOLATILE_KEYS,
-    ok: Object.values(sections).every((s) => s.equal),
-    allSucceeded: failedBoth.length === 0 && Object.values(sections).every((s) => s.okA && s.okB),
+    ok,
+    allSucceeded,
+    // اجتياز المختبر = تطابق **و**نجاح كل دالة لدى الطرفين؛ فشلٌ متطابق للتشخيص فقط لا يُجتاز به.
+    passed: ok && allSucceeded,
     failedBoth,
     sections,
   };
@@ -361,8 +365,9 @@ export function runCli(argv) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const r = runCli(process.argv.slice(2));
-    process.stdout.write(JSON.stringify({ ok: r.ok, schema: r.schema }) + "\n");
-    process.exit(r.ok ? 0 : 3);
+    const passed = r.passed ?? r.ok;
+    process.stdout.write(JSON.stringify({ ok: r.ok, passed, schema: r.schema }) + "\n");
+    process.exit(passed ? 0 : 3);
   } catch (err) {
     process.stderr.write(`compare-results: ${err.message}\n`);
     process.exit(1);

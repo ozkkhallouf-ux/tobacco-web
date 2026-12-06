@@ -136,6 +136,14 @@ test("business view: same snapshot data through both providers => identical; a s
   const failBoth = cmp.compareBusiness({ business: { x: { ok: false, code: "BOOK_UNMAPPED", message: "m" } } }, { business: { x: { ok: false, code: "BOOK_UNMAPPED", message: "m" } } });
   assert.equal(failBoth.ok, true);
   assert.equal(failBoth.allSucceeded, false);
+  assert.equal(failBoth.passed, false, "an identical failure on both sides never passes the lab");
+  assert.equal(same.passed, true);
+  const fbDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-lab-fb-"));
+  const fbView = { business: { stock: { ok: false, code: "E", message: "m" } } };
+  fs.writeFileSync(path.join(fbDir, "a.json"), JSON.stringify(fbView));
+  fs.writeFileSync(path.join(fbDir, "b.json"), JSON.stringify(fbView));
+  const cli = spawnSync(process.execPath, [comparePath, "business", "--a", path.join(fbDir, "a.json"), "--b", path.join(fbDir, "b.json"), "--out", path.join(fbDir, "o.json")], { encoding: "utf8" });
+  assert.equal(cli.status, 3, "CLI: identical failure on both sides => exit 3, not 0");
   assert.deepEqual(failBoth.failedBoth, ["x"]);
 });
 

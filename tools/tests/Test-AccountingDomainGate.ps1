@@ -90,6 +90,43 @@ try {
     $text = [IO.File]::ReadAllText((Join-Path $repoRoot $w[0]), [Text.Encoding]::UTF8)
     Assert ("موصول: {0} ← {1}" -f $w[0], $w[1]) (($text -match 'lib\\accounting-domain-gate\.ps1') -and ($text -match ('Test-OzkAmeenDomainActive -Domain "' + $w[1] + '"')))
   }
+
+  # ٩) العكس الصارم Test-OzkEdariDomainActive: true فقط لـedari مثبت (حيّ أو محفوظ)؛ أي شك ⇒ false.
+  Reset-Cache
+  Assert 'edari-active: edari حيّ' ((Test-OzkEdariDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader { With 'stock' 'edari' }) -eq $true)
+  Assert 'edari-active: ameen' ((Test-OzkEdariDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader { All-Ameen }) -eq $false)
+  Assert 'edari-active: off' ((Test-OzkEdariDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader { With 'stock' 'off' }) -eq $false)
+  Reset-Cache
+  Assert 'edari-active: تعذّر بلا ذاكرة' ((Test-OzkEdariDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader $unreadable) -eq $false)
+  $null = Test-OzkEdariDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader { With 'stock' 'edari' }
+  Assert 'edari-active: تعذّر مع ذاكرة edari' ((Test-OzkEdariDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader $unreadable) -eq $true)
+  Assert 'edari-active: مجال مجهول' ((Test-OzkEdariDomainActive -Domain nonsense -CachePath $cache -FreshSeconds 0 -ModesReader { With 'stock' 'edari' }) -eq $false)
+
+  # ١٠) مخزون النشرة بعد تحويل المخزون إلى الإداري (ameen-sync-agent.ps1): اختيار التقرير بلا شبكة.
+  # الدالة تُحمَّل من السكربت بالمحلّل (السكربت نفسه حلقة مزامنة لا يُستورد).
+  $agentPath = Join-Path $repoRoot 'tools\ameen-sync-agent.ps1'
+  $tokens = $null; $errs = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseFile($agentPath, [ref]$tokens, [ref]$errs)
+  $fn = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Select-EdariStockReport' }, $true) | Select-Object -First 1
+  Assert 'agent: Select-EdariStockReport موجودة' ($null -ne $fn)
+  . ([scriptblock]::Create($fn.Extent.Text))
+  $now = [datetime]::Parse('2026-12-06T16:00:00Z', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal)
+  function Row([string]$Provider, [string]$Created, $Items) {
+    $summary = [pscustomobject]@{ source = 'ameen_sql_agent' }
+    if ($Provider) { $summary | Add-Member -NotePropertyName provider -NotePropertyValue $Provider }
+    return [pscustomobject]@{ created_at = $Created; summary = $summary; items = $Items }
+  }
+  $item = [pscustomobject]@{ key = 'k'; name = 'x'; stockQty = 10; unit2Factor = 10; status = 'active'; unit1Name = 'a'; unit2Name = 'b' }
+  $ok = Select-EdariStockReport -Rows @((Row 'edari' '2026-12-06T15:50:00.123+00:00' @($item))) -NowUtc $now
+  Assert 'stock(edari): تقرير إداري حديث يُعتمد' ($null -ne $ok.Report -and @($ok.Report.Items).Count -eq 1)
+  Assert 'stock(edari): تقرير الأمين (بلا provider) يُرفض' ($null -eq (Select-EdariStockReport -Rows @((Row '' '2026-12-06T15:59:00+00:00' @($item))) -NowUtc $now).Report)
+  Assert 'stock(edari): أقدم من 30 دقيقة يُرفض' ($null -eq (Select-EdariStockReport -Rows @((Row 'edari' '2026-12-06T15:20:00+00:00' @($item))) -NowUtc $now).Report)
+  Assert 'stock(edari): بلا أصناف يُرفض' ($null -eq (Select-EdariStockReport -Rows @((Row 'edari' '2026-12-06T15:59:00+00:00' @())) -NowUtc $now).Report)
+  Assert 'stock(edari): لا صفوف' ($null -eq (Select-EdariStockReport -Rows @() -NowUtc $now).Report)
+  Assert 'stock(edari): الأحدث وحده (الأول) لا يُتخطّى إلى أقدم' ($null -eq (Select-EdariStockReport -Rows @((Row '' '2026-12-06T15:59:00+00:00' @($item)), (Row 'edari' '2026-12-06T15:58:00+00:00' @($item))) -NowUtc $now).Report)
+
+  $agentText = [IO.File]::ReadAllText($agentPath, [Text.Encoding]::UTF8)
+  Assert 'agent: مخزون النشرة من الإداري موصول ببوابة صارمة' (($agentText -match 'elseif \(Test-OzkEdariDomainActive -Domain "stock"\)') -and ($agentText -match 'Get-LatestEdariStockReport -SupabaseUrl'))
 } finally {
   Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
 }

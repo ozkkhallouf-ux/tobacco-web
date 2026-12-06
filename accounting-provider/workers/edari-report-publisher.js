@@ -13,6 +13,9 @@
 // stock-report.json وbalance-report.json يبنيهما المشغّل (run-edari-report-publisher.ps1) من صفوف المنتِج
 // بدالتي الأمين نفسيهما Build-InventoryReport وBuild-CustomerBalanceReport، فلا تنجرف قاعدة «قارب النفاد»
 // ولا شكل البطاقة عن الأمين.
+// مخزون النشرة (approved_price_items.stock_qty) لا يكتبه هذا الناشر: العامل معزول عن جداول الموقع. بعد تحويل
+// مجال stock يأخذه tools/ameen-sync-agent.ps1 من أحدث تقرير إداري منشور هنا (summary.provider = "edari") ويطبّق
+// عليه Sync-PriceListStockOnFullUnitChange نفسها، فلا تتجمّد النشرة على كميات ما قبل التحويل.
 // لماذا فواتير الزبائن على receivables لا invoices: الموقع يطابق تقرير الفواتير مع دفتر الحركات والأرصدة
 // (كشف الحساب وزر PDF)، فيجب أن يأتي من مزوّد الذمم نفسه؛ ومجال invoices تتبعه مُصدِرات الطباعة والأرشفة، وربط
 // تقرير الموقع به يجعل تحويل الكشف مشروطاً بتحويل الطباعة.

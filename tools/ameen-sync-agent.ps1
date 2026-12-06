@@ -586,6 +586,40 @@ function Sync-PriceListStockOnFullUnitChange($SupabaseUrl, $ApiKey, $Session, $R
   return $changed
 }
 
+# بعد تحويل مجال المخزون إلى الإداري: تقرير الإداري يصل inventory_reports عبر الهجرة 37 (summary.provider = "edari"
+# تفرضه الدالة على الخادم، فلا يكتبه غير عامل المحاسبة)، لكنه لا يحدّث مخزون النشرة approved_price_items.stock_qty.
+# فيأخذ هذا السكربت أحدث تقرير إداري حديث ويمرّره إلى Sync-PriceListStockOnFullUnitChange نفسها، فتبقى قاعدة النشرة
+# (المطابقة بالاسم المطبّع، حدود الوحدة الكاملة، التوافر) واحدة للمزوّدين. تقرير غائب أو قديم أو ليس من الإداري ⇒ لا شيء.
+function Get-LatestEdariStockReport($SupabaseUrl, $ApiKey, $Session, [int]$MaxAgeMinutes = 30) {
+  $headers = @{
+    apikey = $ApiKey
+    Authorization = "Bearer $($Session.access_token)"
+    Accept = "application/json"
+    "Accept-Profile" = "public"
+  }
+  $uri = "$SupabaseUrl/rest/v1/inventory_reports?source=eq.ameen_sql_agent&select=created_at,summary,items&order=created_at.desc&limit=1"
+  $rows = @(Invoke-RestMethodWithRetry -Method Get -Uri $uri -Headers $headers)
+  return (Select-EdariStockReport -Rows $rows -MaxAgeMinutes $MaxAgeMinutes)
+}
+
+# الحكم وحده (بلا شبكة، يختبره Test-PriceListStockEdari.ps1): أحدث صف فقط، ومن الإداري، وحديث، وبأصناف.
+function Select-EdariStockReport($Rows, [int]$MaxAgeMinutes = 30, [datetime]$NowUtc = (Get-Date).ToUniversalTime()) {
+  $row = @($Rows | Where-Object { $null -ne $_ }) | Select-Object -First 1
+  if ($null -eq $row) { return @{ Report = $null; Reason = "no stock report" } }
+  $provider = ""
+  if ($row.summary -and ($row.summary.PSObject.Properties.Name -contains "provider")) { $provider = [string]$row.summary.provider }
+  if ($provider -ne "edari") { return @{ Report = $null; Reason = "latest stock report is not from Edari" } }
+  $created = [datetime]::MinValue
+  if (-not [datetime]::TryParse([string]$row.created_at, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$created)) {
+    return @{ Report = $null; Reason = "bad created_at" }
+  }
+  $ageMin = ($NowUtc - $created).TotalMinutes
+  if ($ageMin -gt $MaxAgeMinutes -or $ageMin -lt -5) { return @{ Report = $null; Reason = ("Edari stock report is {0:N0} min old" -f $ageMin) } }
+  $items = @($row.items | Where-Object { $null -ne $_ })
+  if (-not $items.Count) { return @{ Report = $null; Reason = "Edari stock report has no items" } }
+  return @{ Report = @{ Summary = $row.summary; Items = $items }; Reason = "" }
+}
+
 function Send-CustomerBalanceReport($SupabaseUrl, $ApiKey, $Session, $Report) {
   Send-Report -SupabaseUrl $SupabaseUrl -ApiKey $ApiKey -Session $Session -Report $Report -Source "ameen_customer_balances"
 }
@@ -615,6 +649,14 @@ function Sync-Once {
   if ($stockActive) {
     Send-InventoryReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
     $priceListStockChanges = Sync-PriceListStockOnFullUnitChange -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
+  } elseif (Test-OzkEdariDomainActive -Domain "stock") {
+    # المخزون على الإداري: مخزون النشرة من آخر تقرير إداري منشور (لا من الأمين).
+    $edari = Get-LatestEdariStockReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session
+    if ($edari.Report) {
+      $priceListStockChanges = Sync-PriceListStockOnFullUnitChange -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $edari.Report
+    } else {
+      Write-AgentLog ("Price-list stock (Edari): skipped - " + $edari.Reason)
+    }
   }
 
   $customerCount = 0
