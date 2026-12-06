@@ -451,6 +451,12 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-EdariLabGuards.ps1
 
+      # فاحص مزوّد ADO.NET قبل أي اتصال (للموصل الرسمي لـNexusDB حين يصل): يكتشف الأنواع ومفاتيح الاتصال والإصدار
+      # ويقارن خط الإصدار مع ملف خادم الإداري، ويقترح إعداد مختبر لا يخمّن فيه شيئاً. System.Data.dll بديلاً عن المزوّد.
+      - name: Edari ADO.NET provider inspector (no connection, no secrets)
+        shell: powershell
+        run: .\tools\tests\Test-EdariAdonetInspect.ps1
+
       - name: Cashier receipt 80mm - large USD/SYP amounts on one line (Edari previews)
         shell: powershell
         run: .\accounting-provider\__tests__\Test-ReceiptLargeAmounts.ps1

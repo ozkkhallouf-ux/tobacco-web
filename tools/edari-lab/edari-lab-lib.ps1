@@ -136,6 +136,13 @@ function Read-EdariLabConfig {
   $given = @($bf.Values | Where-Object { $_ }).Count
   if ($given -ne 0 -and $given -ne 3) { throw 'edari lab: business.ameenStock, ameenBalances and identity go together (or none)' }
   $cfg.business = @{ date = $bdate; producer = ($given -eq 3); ameenStock = $bf.ameenStock; ameenBalances = $bf.ameenBalances; identity = $bf.identity }
+  # Print parity (optional): a PROVEN print mapping file from the device (the repo mapping keeps print = null).
+  $pm = [string](Get-EdariLabProp $biz 'printMapping' '')
+  $pr = [string](Get-EdariLabProp $biz 'retailSypRateFile' '')
+  $pn = [string](Get-EdariLabProp $biz 'noBalanceParties' '')
+  if (-not $pm -and ($pr -or $pn)) { throw 'edari lab: business.retailSypRateFile / noBalanceParties need business.printMapping' }
+  foreach ($f in @($pm, $pr, $pn)) { if ($f -and -not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "edari lab: business print file not found: $f" } }
+  $cfg.business.printMapping = $pm; $cfg.business.retailSypRateFile = $pr; $cfg.business.noBalanceParties = $pn
 
   $w = Get-EdariLabProp $j 'write'
   $items = @(Get-EdariLabProp $w 'items' @())

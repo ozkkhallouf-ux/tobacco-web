@@ -10,11 +10,19 @@
 //
 //   node accounting-provider/workers/edari-lab-business.js --snapshot <مجلد لقطة> --date YYYY-MM-DD --out <ملف JSON>
 //     [--now <ISO>] [--ameen-stock f --ameen-balances f --identity f]   (الثلاثة معاً: تمرير المنتِج أيضاً)
+//     [--print-mapping <mapping.json> [--retail-syp-rate-file f] [--no-balance-parties f]]
+//
+// المزامنة (business.sync): خط أساس edari-sync-state.advance على اللقطة (بصمة كل فاتورة + cursor)، أي ما يكتشف
+// به العامل الآلي الجديد والمعدّل والمحذوف. فرق بصمة واحد بين المزوّدين = فاتورة تُطبع/تُؤرشف مرتين أو لا تُطبع.
+// الطباعة (print، اختياري): ملف تعيين طباعة مُثبت (المستودع يبقى print = null عمداً) ⇒ لكل فاتورة بيع: الفاتورة
+// الموحّدة، ورقة A4 (بصمة sha256 للـHTML الناتج) وحقول إيصال 80mm، بالرسّام نفسه الذي يستعمله العامل الآلي
+// (edari-print-preview.renderDocuments)، والمرفوض/المكتوم برموزه. لا طابعة ولا ملف HTML يُكتب: مقارنة فقط.
 
 const fs = require("fs");
 const path = require("path");
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
+const { EMPTY: EMPTY_SYNC, advance } = require("./edari-sync-state");
 
 const MAPPING = require("../config/edari-odbc.mapping.json");
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -30,6 +38,7 @@ function args(argv) {
   if (!DAY.test(out.date)) throw new Error("--date must be YYYY-MM-DD");
   const prod = ["ameen-stock", "ameen-balances", "identity"].filter((k) => out[k]);
   if (prod.length !== 0 && prod.length !== 3) throw new Error("--ameen-stock, --ameen-balances and --identity go together");
+  if (!out["print-mapping"] && (out["retail-syp-rate-file"] || out["no-balance-parties"])) throw new Error("--retail-syp-rate-file and --no-balance-parties need --print-mapping");
   return out;
 }
 
@@ -42,7 +51,38 @@ async function capture(fn) {
   }
 }
 
-async function businessView({ snapshotDir, date, mapping = MAPPING, producerInputs = null, now = null } = {}) {
+// خط أساس المزامنة كما يبنيه العامل الآلي في أول دورة: «الآن» ثابت كي لا يختلف إلا ما يأتي من اللقطة.
+function syncBaseline(raw) {
+  const r = advance({ ...EMPTY_SYNC, fingerprints: {} }, raw, { now: "1970-01-01T00:00:00.000Z" });
+  return { historical: r.historical, cursor: r.state.cursor, fingerprints: r.state.fingerprints };
+}
+
+// الطباعة من اللقطة نفسها (مرجعاً ولقطة معاً، كما في edari-print-preview دون --snap).
+function printView(raw, { mapping, retailSypRateFile = null, noBalanceFile = null }) {
+  const crypto = require("crypto");
+  const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
+  const { renderDocuments, readNoBalanceParties } = require("./edari-print-preview");
+  const opts = retailSypRateFile ? { retailSypRateFallback: { source: "file", path: retailSypRateFile } } : {};
+  const { printable, refused, suppressed } = buildCanonicalInvoices(raw, raw, mapping, opts);
+  const noBalance = readNoBalanceParties(noBalanceFile);
+  const names = new Map((raw.items_raw || []).map((r) => [String(r.Seq).trim().toLowerCase(), String(r.Name1 || "").trim()]));
+  const itemName = (id) => names.get(id);
+  const docs = printable.map((item) => {
+    const d = renderDocuments(item, { itemName, noBalance });
+    return {
+      docId: item.canonical.docId,
+      file: d.fileBase,
+      canonical: item.canonical,
+      sypRate: item.sypRate || null,
+      a4Sha256: crypto.createHash("sha256").update(d.a4Html, "utf8").digest("hex"),
+      receipt: d.receipt,
+    };
+  });
+  const brief = (r) => ({ docId: r.docId, number: r.number, code: r.code || r.reason || "OTHER" });
+  return { printable: docs.length, docs, refused: refused.map(brief), suppressed: suppressed.map(brief) };
+}
+
+async function businessView({ snapshotDir, date, mapping = MAPPING, producerInputs = null, printInputs = null, now = null } = {}) {
   const manifest = JSON.parse(fs.readFileSync(path.join(snapshotDir, "manifest.json"), "utf8").replace(/^﻿/, ""));
   const finished = Date.parse(manifest.finishedAt || "");
   // حداثة اللقطة ليست موضوع المختبر: تُحمَّل بوقت انتهائها هي.
@@ -59,6 +99,7 @@ async function businessView({ snapshotDir, date, mapping = MAPPING, producerInpu
     receipts: () => adapter.getReceiptsChangedSince(null),
     cashMovement: () => adapter.getCashMovement(date),
     dailyProfit: () => adapter.getDailyProfit(date),
+    sync: () => syncBaseline(raw),
   };
   const business = {};
   for (const [name, fn] of Object.entries(getters)) business[name] = await capture(fn);
@@ -83,12 +124,21 @@ async function businessView({ snapshotDir, date, mapping = MAPPING, producerInpu
     } else producer = res;
   }
 
+  let print = null;
+  if (printInputs) {
+    const j = JSON.parse(fs.readFileSync(printInputs.mapping, "utf8").replace(/^\uFEFF/, ""));
+    // ملف تعيين كامل (books + print) أو قسم الطباعة وحده فوق تعيين المستودع.
+    const printMapping = j && j.books ? j : { ...mapping, print: (j && j.print) || j };
+    print = await capture(() => printView(raw, { mapping: printMapping, retailSypRateFile: printInputs.retailSypRateFile, noBalanceFile: printInputs.noBalanceFile }));
+  }
+
   return {
     schema: "ozk.edari-lab-business.v1",
     date,
     snapshot: { profile: manifest.profile || null, queries: Object.keys(raw).sort() },
     business,
     producer,
+    print,
   };
 }
 
@@ -101,13 +151,14 @@ async function main(argv) {
     date: a.date,
     now,
     producerInputs: a.identity ? { ameenStock: a["ameen-stock"], ameenBalances: a["ameen-balances"], identity: a.identity } : null,
+    printInputs: a["print-mapping"] ? { mapping: a["print-mapping"], retailSypRateFile: a["retail-syp-rate-file"] || null, noBalanceFile: a["no-balance-parties"] || null } : null,
   });
   fs.mkdirSync(path.dirname(path.resolve(a.out)), { recursive: true });
   fs.writeFileSync(a.out, JSON.stringify(view, null, 2), "utf8");
   const brief = Object.fromEntries(Object.entries(view.business).map(([k, v]) => [k, v.ok ? "ok" : v.code]));
-  process.stdout.write(JSON.stringify({ out: a.out, business: brief, producer: view.producer ? view.producer.ok : null }) + "\n");
+  process.stdout.write(JSON.stringify({ out: a.out, business: brief, producer: view.producer ? view.producer.ok : null, print: view.print ? (view.print.ok ? view.print.value.printable : view.print.code) : null }) + "\n");
 }
 
-module.exports = { businessView };
+module.exports = { businessView, syncBaseline, printView };
 
 if (require.main === module) main(process.argv.slice(2)).catch((err) => { process.stderr.write(`edari-lab-business: ${err.message}\n`); process.exit(1); });

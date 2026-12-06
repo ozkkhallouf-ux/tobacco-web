@@ -10,6 +10,7 @@
 #
 # Suites (each writes JSON under <outputDir>\<run>\<suite>\):
 #   parity      same read queries through A and B -> raw row-by-row keyed diff + business-level diff
+#               (business includes the sync fingerprints and, with business.printMapping, A4/80mm print output)
 #   write       price write/transaction behaviour on the sandbox (dry run rollback, conflict, mid-batch error,
 #               commit with read-back, restore) through tools\edari-write\edari-price-write.ps1, A vs B
 #   performance timing per query and per snapshot, rows/sec, working set and CPU of the reader process
@@ -140,6 +141,11 @@ function Invoke-LabBusiness {
   param([string]$SnapshotDir, [string]$Out, [string]$NowIso, [string]$LogDir, [string]$Name)
   $a = @($businessScript, '--snapshot', $SnapshotDir, '--date', $lab.business.date, '--out', $Out, '--now', $NowIso)
   if ($lab.business.producer) { $a += @('--ameen-stock', $lab.business.ameenStock, '--ameen-balances', $lab.business.ameenBalances, '--identity', $lab.business.identity) }
+  if ($lab.business.printMapping) {
+    $a += @('--print-mapping', $lab.business.printMapping)
+    if ($lab.business.retailSypRateFile) { $a += @('--retail-syp-rate-file', $lab.business.retailSypRateFile) }
+    if ($lab.business.noBalanceParties) { $a += @('--no-balance-parties', $lab.business.noBalanceParties) }
+  }
   $r = Invoke-LabNode -ArgumentList $a -LogDir $LogDir -Name $Name
   return ($r.exitCode -eq 0 -and (Test-Path -LiteralPath $Out))
 }

@@ -139,6 +139,63 @@ test("business view: same snapshot data through both providers => identical; a s
   assert.deepEqual(failBoth.failedBoth, ["x"]);
 });
 
+// فواتير بيع وهمية بتعيين الطباعة المرشّح (كما في edari-autoprint.test.mjs؛ تعيين المستودع يبقى print = null).
+const PRINT_MAP = {
+  unitByOUnt: { 0: "unit1", 1: "unit1", 2: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 0: "USD", 2: "SYP" },
+  amountsIn: "invoice", paidField: "none", extraField: "none",
+  retailSypRate: { pattern: "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)", min: 5000, max: 50000 }, displayCarton: true,
+};
+function salesRaw() {
+  const raw = fakeRaw();
+  const head = (o) => ({ Seq: 1, Num: 101, Kind: 4, Book: 1, Date: "2026-12-02T00:00:00+03:00", Two: 8201, curr: 0, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 20, UnPosted: false, remarks: "", ...o });
+  const line = (o) => ({ Seq: 1, BillSeq: 1, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 10, OUnt: 0, OCurAvrg: 8, DtCreated: "2026-12-02T10:00:00+03:00", DtModified: null, Version: 1, ...o });
+  raw.invoice_heads_raw = [head({ Seq: 1, Num: 101 }), head({ Seq: 2, Num: 102, Total: 12.5 })];
+  raw.invoice_lines_changed = [line({ Seq: 10, BillSeq: 1 }), line({ Seq: 20, BillSeq: 2, Mat: 11, Quant: 10, Price: 1.25 })];
+  raw.invoice_fingerprint = [{ BillSeq: 1, NLines: 1, Amt: 20, Qty: 2, MaxVer: 1 }, { BillSeq: 2, NLines: 1, Amt: 12.5, Qty: 10, MaxVer: 1 }];
+  return raw;
+}
+
+test("sync + print parity: same invoices => identical fingerprints and A4/80mm output; a line or posting change is caught", async () => {
+  const require2 = createRequire(import.meta.url);
+  const mapping = require2("../config/edari-odbc.mapping.json");
+  const mapFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "edari-lab-map-")), "print-mapping.json");
+  fs.writeFileSync(mapFile, JSON.stringify({ books: mapping.books, print: PRINT_MAP }));
+  const view = (raw) => businessView({ snapshotDir: writeSnapshot(raw), date: "2026-12-02", printInputs: { mapping: mapFile } });
+
+  const vA = await view(salesRaw());
+  assert.equal(vA.business.sync.ok, true);
+  assert.equal(Object.keys(vA.business.sync.value.fingerprints).length, 2);
+  assert.equal(vA.print.ok, true, JSON.stringify(vA.print));
+  assert.equal(vA.print.value.printable, 2);
+  assert.match(vA.print.value.docs[0].a4Sha256, /^[0-9a-f]{64}$/);
+  assert.ok(vA.print.value.docs[0].receipt, "sale => 80mm receipt fields");
+
+  const rawB = salesRaw();
+  rawB.invoice_heads_raw.reverse(); rawB.invoice_lines_changed.reverse(); rawB.invoice_fingerprint.reverse();
+  const same = cmp.compareBusiness(vA, await view(rawB));
+  assert.equal(same.ok, true, JSON.stringify(same.sections, null, 1).slice(0, 2000));
+  assert.equal(same.sections.print.equal, true);
+  assert.equal(same.sections.sync.equal, true);
+
+  const rawC = salesRaw();
+  rawC.invoice_lines_changed[1].Price = 1.3; // ADO.NET يقرأ سعراً مختلفاً
+  const c = cmp.compareBusiness(vA, await view(rawC));
+  assert.equal(c.sections.print.equal, false, "printed paper differs");
+
+  const rawD = salesRaw();
+  rawD.invoice_heads_raw[0].UnPosted = true; // حالة الترحيل تُقرأ مختلفة
+  const d = cmp.compareBusiness(vA, await view(rawD));
+  assert.equal(d.sections.sync.equal, false, "fingerprint differs => the worker would see a changed invoice");
+
+  // بلا --print-mapping لا قسم طباعة؛ وتعيين المستودع (print = null) يُرفض صراحةً لا يُخمَّن.
+  const noPrint = await businessView({ snapshotDir: writeSnapshot(salesRaw()), date: "2026-12-02" });
+  assert.equal(noPrint.print, null);
+  const nullMap = path.join(path.dirname(mapFile), "null-mapping.json");
+  fs.writeFileSync(nullMap, JSON.stringify(mapping));
+  const refused = await businessView({ snapshotDir: writeSnapshot(salesRaw()), date: "2026-12-02", printInputs: { mapping: nullMap } });
+  assert.equal(refused.print.ok, false);
+});
+
 test("write outcomes: identical steps that held => ok; a different status or a step that did not hold => not ok", () => {
   const steps = [
     { step: "dry_run", status: "dry_run_rolled_back", exitCode: 0, errorClass: null, allVerified: true, expectedHeld: true, valuesAfter: { "0005|1": 5.76 }, wallMs: 900 },
@@ -187,7 +244,7 @@ test("isolation guards (text): connection layer, lab scripts, config example, CI
 
   const labDir = path.join(root, "tools", "edari-lab");
   const ps = fs.readdirSync(labDir).filter((f) => f.endsWith(".ps1"));
-  assert.deepEqual(ps.sort(), ["Invoke-EdariLab.ps1", "edari-lab-lib.ps1", "lab-soak-worker.ps1", "prepare-sandbox.ps1"]);
+  assert.deepEqual(ps.sort(), ["Invoke-EdariLab.ps1", "edari-lab-lib.ps1", "inspect-adonet-provider.ps1", "lab-soak-worker.ps1", "prepare-sandbox.ps1"]);
   for (const f of ps) {
     const src = fs.readFileSync(path.join(labDir, f), "utf8");
     assert.ok(/^[\x00-\x7F]*$/.test(src), `${f}: ASCII only`);
@@ -195,7 +252,7 @@ test("isolation guards (text): connection layer, lab scripts, config example, CI
     assert.doesNotMatch(src, /\$\w+\s*=\s*if\s*\(/, `${f}: no '$x = if (...)'`);
     assert.doesNotMatch(src, /send-telegram|telegram-notification|print-edari|cashier|ameen-autoprint|supabase-client|Invoke-RestMethod|Invoke-WebRequest|Net\.WebClient|HttpClient/i, `${f}: no Telegram, printing, Supabase or HTTP`);
     const refs = [...new Set([...src.matchAll(/[A-Za-z0-9_.-]+\.ps1/g)].map((m) => m[0]))];
-    for (const r of refs) assert.ok(["edari-lab-lib.ps1", "edari-connection.ps1", "edari-read-lib.ps1", "edari-snapshot.ps1", "edari-price-write.ps1", "lab-soak-worker.ps1", "prepare-sandbox.ps1", "Invoke-EdariLab.ps1"].includes(r), `${f}: references ${r}`);
+    for (const r of refs) assert.ok(["edari-lab-lib.ps1", "edari-connection.ps1", "edari-read-lib.ps1", "edari-snapshot.ps1", "edari-price-write.ps1", "lab-soak-worker.ps1", "prepare-sandbox.ps1", "Invoke-EdariLab.ps1", "inspect-adonet-provider.ps1"].includes(r), `${f}: references ${r}`);
   }
   const lib = fs.readFileSync(path.join(labDir, "edari-lab-lib.ps1"), "utf8");
   assert.match(lib, /\$script:EdariLabSecretPattern = '\(\?i\)\(\^\|_\)\(SUPABASE\|TELEGRAM\|ACCOUNTING_WORKER\)'/);
@@ -223,4 +280,13 @@ test("isolation guards (text): connection layer, lab scripts, config example, CI
 
   const ci = read(".github/workflows/check.yml");
   assert.match(ci, /shell: powershell\s+run: \.\\tools\\tests\\Test-EdariLabGuards\.ps1/);
+  assert.match(ci, /shell: powershell\s+run: \.\\tools\\tests\\Test-EdariAdonetInspect\.ps1/);
+  assert.equal(ex.business.printMapping, null, "print parity off until a proven print mapping is given");
+
+  // فاحص المزوّد: لا يفتح اتصالاً، لا يقرأ أسراراً، لا يكتب في ملف إعداد الإنتاج.
+  const insp = read("tools/edari-lab/inspect-adonet-provider.ps1");
+  assert.doesNotMatch(insp, /\.Open\(/);
+  assert.doesNotMatch(insp, /\.env\b/);
+  assert.match(insp, /C:\\ProgramData\\OZK-TOBACCO\*'\) \{ throw/);
+  assert.doesNotMatch(insp, /[^\x00-\x7F]/, "ASCII only for Windows PowerShell 5.1");
 });

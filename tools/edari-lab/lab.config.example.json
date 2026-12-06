@@ -43,7 +43,10 @@
     "date": "2026-12-01",
     "ameenStock": null,
     "ameenBalances": null,
-    "identity": null
+    "identity": null,
+    "printMapping": null,
+    "retailSypRateFile": null,
+    "noBalanceParties": null
   },
   "write": {
     "items": [],

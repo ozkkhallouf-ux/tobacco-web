@@ -5,7 +5,8 @@
 //   raw      لقطتا edari-snapshot.ps1: كل جدول صفاً بصف بمفتاح (Seq افتراضياً)، بعد توحيد الأنواع
 //            (أرقام، تواريخ مع حارس 1899-12-30، نصوص مقصوصة، ثنائيات base64). اختلاف النوع وحده يُعدّ فرقاً
 //            ويُصنَّف «type» كي يُرى أثره، ثم تحكم المقارنة التجارية هل يغيّر شيئاً.
-//   business ناتجا عامل النتائج التجارية للمختبر edari-lab-business.js (المواد، الأسعار، المخزون، الأرصدة، الفواتير...).
+//   business ناتجا عامل النتائج التجارية للمختبر edari-lab-business.js (المواد، الأسعار، المخزون، الأرصدة، الفواتير،
+//            بصمات المزامنة، وإن طُلب: الطباعة A4/80mm لكل فاتورة بيع).
 //   write    نتائج مراحل الكتابة/التراجع لكل مزوّد (حالة، رمز خروج، صنف الخطأ، القيم بعدها).
 //   perf     أزمنة وموارد لكل مزوّد: وسيط، p95، صفوف/ثانية، ذاكرة وCPU، ونسبة B إلى A.
 //
@@ -244,6 +245,8 @@ export function compareBusiness(viewA, viewB) {
   const A = viewA.business || {}, B = viewB.business || {};
   for (const name of [...new Set([...Object.keys(A), ...Object.keys(B)])].sort()) section(name, A[name], B[name]);
   if (viewA.producer || viewB.producer) section("producer", viewA.producer, viewB.producer);
+  // الطباعة: الفاتورة الموحّدة، بصمة ورقة A4، حقول إيصال 80mm، والمرفوض/المكتوم — لكل فاتورة بيع.
+  if (viewA.print || viewB.print) section("print", viewA.print, viewB.print);
   // تطابق فشلين ليس نجاحاً: الدالة يجب أن تنجح في الطرفين وتعطي النتيجة نفسها.
   const failedBoth = Object.entries(sections).filter(([, s]) => !s.okA && !s.okB).map(([n]) => n);
   return {
