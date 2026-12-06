@@ -194,6 +194,18 @@ try {
     Assert 'runner: other host refused without -AllowOtherHost' ($LASTEXITCODE -ne 0)
   }
 
+  # 10b) PS 5.1 pitfalls in the lab helpers (found running the write suite on OZK2026, 2026-12-06).
+  $jf = Join-Path $tmp 'rewrite.json'
+  Write-EdariLabJson -Path $jf -Object ([ordered]@{ n = 1 })
+  Assert 'json: second write over an existing file (File.Replace with a real null)' (-not (Throws { Write-EdariLabJson -Path $jf -Object ([ordered]@{ n = 2 }) }))
+  Assert 'json: rewritten content' (([IO.File]::ReadAllText($jf) | ConvertFrom-Json).n -eq 2)
+  Assert 'json: no temp file left' (-not (Test-Path -LiteralPath ($jf + '.tmp')))
+  Assert 'json array: [] has no elements' (@(ConvertFrom-EdariLabJsonArray '[]').Count -eq 0)
+  Assert 'json array: one card' (@(ConvertFrom-EdariLabJsonArray '[{"Num":"0005"}]').Count -eq 1)
+  Assert 'json array: two cards' (@(ConvertFrom-EdariLabJsonArray '[{"Num":"1"},{"Num":"2"}]').Count -eq 2)
+  Assert 'json array: element fields' ((@(ConvertFrom-EdariLabJsonArray '[{"Num":"0005"}]')[0]).Num -eq '0005')
+  Assert 'runner: Read-LabCards uses the array helper' ([IO.File]::ReadAllText((Join-Path $labDir 'Invoke-EdariLab.ps1')) -match 'return @\(ConvertFrom-EdariLabJsonArray')
+
   # 11) Lab scripts reference only lab, read and write tools (no printer, Telegram or Supabase scripts).
   $allowed = @('edari-lab-lib.ps1', 'edari-connection.ps1', 'edari-read-lib.ps1', 'edari-snapshot.ps1', 'edari-price-write.ps1', 'lab-soak-worker.ps1', 'prepare-sandbox.ps1', 'Invoke-EdariLab.ps1', 'inspect-adonet-provider.ps1')
   foreach ($f in @(Get-ChildItem -LiteralPath $labDir -Filter '*.ps1')) {

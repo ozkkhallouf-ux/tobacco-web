@@ -251,7 +251,7 @@ function Read-LabCards {
   $r = Invoke-EdariLabPowerShell -Script $writeScript -ArgumentList ((Get-LabWriteTargetArgs) + @('-ReadNumsFile', $f)) -ProviderConfig $provCfg[$Provider]
   Write-LabChildLog -Dir $Dir -Name $Name -Result $r
   if ($r.exitCode -ne 0) { throw "edari lab: card read through $Provider failed (see $Dir\$Name.stderr.txt)" }
-  return @(ConvertFrom-Json (Get-EdariLabLastLine $r.stdout))
+  return @(ConvertFrom-EdariLabJsonArray (Get-EdariLabLastLine $r.stdout))
 }
 
 function Get-LabValues {

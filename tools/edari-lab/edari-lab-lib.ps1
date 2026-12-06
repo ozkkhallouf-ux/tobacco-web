@@ -324,13 +324,23 @@ function Get-EdariLabLastLine {
   return $lines[$lines.Count - 1].Trim()
 }
 
+# JSON array text -> its elements. PS 5.1 ConvertFrom-Json emits a JSON array as ONE pipeline object, so
+# @(ConvertFrom-Json '[]') has Count 1 (an empty array inside); enumerating it gives the real elements.
+function ConvertFrom-EdariLabJsonArray {
+  param([AllowEmptyString()][string]$Text)
+  $j = ConvertFrom-Json $Text
+  return @($j | ForEach-Object { $_ })
+}
+
 function Write-EdariLabJson {
   param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Object)
   $dir = Split-Path -Parent $Path
   if ($dir) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
   $tmp = $Path + '.tmp'
   [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $Object -Depth 12), (New-Object System.Text.UTF8Encoding($false)))
-  if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($tmp, $Path, $null) } else { [IO.File]::Move($tmp, $Path) }
+  # PS 5.1 turns $null into '' for a string argument, and File.Replace('') throws 'path is not of a legal form':
+  # [NullString]::Value passes a real null (no backup file).
+  if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
 }
 
 # Backup manifest (schema ozk.edari-backup-manifest.v1): { "files": [ { "path": "File13n.nx1", "sha256": "...", "bytes": 123 } ] }
