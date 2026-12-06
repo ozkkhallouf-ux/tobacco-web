@@ -57,6 +57,15 @@ for (const f of ["tools/manual-a4-print/set-road-invoice-rate.ps1", "tools/manua
   assert.ok(bundleFiles.files.includes(f), `الحزمة تشمل ${f}`);
 }
 for (const f of bundleFiles.files) assert.ok(fs.existsSync(path.join(root, f)), `ملف الحزمة غير موجود: ${f}`);
+// كل سكربت PowerShell يستورده سكربت محزوم بـ`. (Join-Path $PSScriptRoot 'x.ps1')` يجب أن يكون في الحزمة أيضاً،
+// وإلا فشل البحث في التثبيت المستقل (edari-read-lib.ps1 يستورد edari-connection.ps1).
+for (const f of bundleFiles.files.filter((x) => x.endsWith(".ps1"))) {
+  const src = fs.readFileSync(path.join(root, f), "utf8");
+  for (const m of src.matchAll(/^\s*\.\s+\(Join-Path \$PSScriptRoot '([A-Za-z0-9_.-]+\.ps1)'\)/gm)) {
+    const dep = path.posix.join(path.posix.dirname(f), m[1]);
+    assert.ok(bundleFiles.files.includes(dep), `الحزمة تشمل ${dep} (يستورده ${f})`);
+  }
+}
 
 // اختبارات الوحدة: كل ملف في __tests__.
 const testFiles = fs.readdirSync(path.join(dir, "__tests__")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => path.join(dir, "__tests__", f));
