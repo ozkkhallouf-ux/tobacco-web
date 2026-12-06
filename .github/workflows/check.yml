@@ -238,6 +238,12 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-RunRepoTask.ps1
 
+      # أداة A4 اليدوية (المرحلة A): تثبيت/تحديث من المستودع إلى ProgramData بنسخة احتياطية
+      # وتحقق SHA256 واسترجاع، وحفظ config.json وملفات البيانات — في مجلد مؤقت على 5.1 تحديداً.
+      - name: Manual A4 install/update - PowerShell 5.1 behavioural test
+        shell: powershell
+        run: .\tools\tests\Test-ManualA4InstallOrUpdate.ps1
+
       # الدفعة د0: صلاحيات سجل المشغّل. حساب محلي مؤقت غير مدير يكتب السجل الشهري
       # عبر المشغّل الحقيقي، ويُرفض حذفه وإعادة تسميته وتغيير صلاحياته والكتابة على
       # ملفات البوابة. كل شيء في مجلد مؤقت، والحساب يُحذف في النهاية.
@@ -321,6 +327,12 @@ jobs:
       # والحالة النهائية المُتحقَّقة (كل الموردين سدّدوا) تُنشر بدل أن تُجهض.
       # السيناريوهات الثلاثة تُنفَّذ على الدوال المستخرجة من الملف الإنتاجي نفسه،
       # وفخّ تفكيك المصفوفة أحادية العنصر لا يظهر إلا على 5.1.
+      # المرحلة A (2026-12-05): بوابة مجالات المحاسبة لسكربتات رفع الأمين. أوضاع وهمية بلا شبكة:
+      # ameen ⇒ رفع، edari ⇒ خمول، تعذّر بلا ذاكرة ⇒ رفع، تعذّر وذاكرة edari ⇒ خمول؛ والوصل بالمجال الصحيح.
+      - name: Accounting domain gate - Ameen pushers idle only off Ameen
+        shell: powershell
+        run: .\tools\tests\Test-AccountingDomainGate.ps1
+
       - name: Supplier obligations - atomic replacement scenarios
         shell: powershell
         run: .\tools\tests\Test-SupplierObligationsReplacement.ps1
@@ -387,6 +399,12 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-CashierReprintAgent.ps1
 
+      # إعادة طباعة الكاشير من الإداري (cashier-reprint-edari.ps1): ملف أوضاع غائب ⇒ مسار الأمين بلا أي تشغيل،
+      # والتوجيه والرفض والسجل ومنع التكرار. عامل node واللقطة والطباعة كلها وهمية.
+      - name: Cashier reprint - Edari route, refusals and duplicate guard test
+        shell: powershell
+        run: .\tools\tests\Test-CashierReprintEdari.ps1
+
       # أرشيف إيصالات الكاشير الثابت (ozk-print-bridge/OzkReceiptArchive.psm1): JSON قانوني ثابت البايتات،
       # نسخة لا تُستبدل، مراحل التسليم دون استنتاج ورقي، سلسلة بصمات تكشف العبث، وكتّاب متزامنون. بيانات وهمية.
       - name: Cashier receipt archive - immutable copy, stages and tamper evidence test
@@ -425,6 +443,20 @@ jobs:
 
       # مبالغ كبيرة بالدولار والليرة (حالة 6994): كل رقم في الجدول على سطر واحد بخط >= 12، وقيم الإجماليات تسع
       # عمودها، وسقف -9,999,999,999.99. معاينات الإداري بالرسّام الحي، ملفات PNG فقط بلا طباعة.
+      # مختبر مشغّلات الإداري (tools/edari-lab): في وضع المختبر OZK_EDARI_LAB=1 ترفض طبقة الاتصال المنفذ 16000
+      # والاسم edari2026 وأي اسم غير ozk_sandbox_* ومسارات خارج نسخ C:\OZK-MIG\...\sandbox وملف المالك في
+      # ProgramData، وبدونه يبقى السلوك كما كان حرفياً. ونقاط الدخول ترفض أسرار الإنتاج والجهاز الآخر والنسخة غير
+      # المتحقق منها، وتنزع الأسرار من العمليات الفرعية. بلا NexusDB ولا مشغّل ولا شبكة.
+      - name: Edari driver lab - isolation guards (no live server, no secrets)
+        shell: powershell
+        run: .\tools\tests\Test-EdariLabGuards.ps1
+
+      # فاحص مزوّد ADO.NET قبل أي اتصال (للموصل الرسمي لـNexusDB حين يصل): يكتشف الأنواع ومفاتيح الاتصال والإصدار
+      # ويقارن خط الإصدار مع ملف خادم الإداري، ويقترح إعداد مختبر لا يخمّن فيه شيئاً. System.Data.dll بديلاً عن المزوّد.
+      - name: Edari ADO.NET provider inspector (no connection, no secrets)
+        shell: powershell
+        run: .\tools\tests\Test-EdariAdonetInspect.ps1
+
       - name: Cashier receipt 80mm - large USD/SYP amounts on one line (Edari previews)
         shell: powershell
         run: .\accounting-provider\__tests__\Test-ReceiptLargeAmounts.ps1

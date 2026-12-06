@@ -151,4 +151,4 @@ async function main(argv) {
 if (require.main === module) {
   main(process.argv.slice(2)).then((s) => console.log(JSON.stringify(s)), (e) => { console.error(e.message); process.exit(2); });
 }
-module.exports = { createLivePsIo, prepareRows, runCycle, main };
+module.exports = { createLivePsIo, prepareRows, runCycle, main, supabaseRpcFromEnv };

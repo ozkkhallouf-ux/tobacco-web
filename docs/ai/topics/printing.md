@@ -593,3 +593,43 @@ mutex. كل تصميم «اقرأ ثم قرّر ثم اكتب» يترك فجو�
   المحاسبي. القائمة بأرقام Seq في ملف `no-balance-parties.json` على الجهاز.
 - **الأداة اليدوية = فاتورة طريق بالليرة وحدها** (لا خيار «بدون أسعار» بعد الآن)، مع هاتف الزبون من دفتر
   `edari-phone-book.js`. راجع `tools/manual-a4-print/README.md`. الواجهة لا تستلم أي مبلغ أو عملة.
+
+## عامل الطباعة الآلية للإداري — A4 + 80mm (2026-12-05، المرحلة A، Draft غير منشور)
+
+`accounting-provider/workers/edari-autoprint.js` (+ `tools/edari-read/run-edari-autoprint.ps1` و`tools/register-edari-autoprint-task.ps1`،
+كلاهما غير مشغَّل). لا شيء يُطبع قبل موافقة المالك:
+- **PRINT_UNMAPPED:** قسم `print` في `edari-odbc.mapping.json` يبقى فارغاً حتى اختبار ورقي؛ العامل يتوقف قبل أي لقطة أو قفل.
+  `--mapping <ملف مرشّح>` للمعاينة والاختبار فقط.
+- **الدورة:** أوضاع محلية (print_auto = edari وإلا idle بلا اتصال بالإداري) ← لقطة (`edari-snapshot.ps1`: تزايدية كل دورة،
+  ومرور كامل كل `fullPassMinutes` يكشف الحذف) ← `edari-sync-state` (أول تشغيل خط أساس فقط) ← لكل فاتورة بيع مضافة:
+  `emissionDecision` ← الرسم بـ`renderDocuments` المشتركة مع المعاينة ← هدف القناة (جملة A4، مفرق 80mm).
+- **الورق الفعلي** يحتاج معاً: `--print` + `print-enabled.flag` + دفتر المُصدِرات `enforce` (الطريق الوحيد الذي يفحص أوضاع
+  Supabase). وإلا تشغيل جاف: ملفات مرسومة في `out` فقط، بلا دفتر وبلا طابعة. تعذّر الدفتر ⇒ تأجيل لا طباعة (fail closed).
+- **منع التكرار:** claim ← سطر «dispatching» ذرّي ← الطابعة ← «printed»/«failed» ← finish، ثم حفظ حالة المزامنة أخيراً.
+  «dispatching» بلا نهاية بعد انقطاع = `in_doubt` لا يُعاد آلياً أبداً. الفشل الصريح يُعاد من الملف المرسوم (3 محاولات، ساعتان)،
+  ثم «abandoned» للطباعة اليدوية. المعدّلة لا تُطبع آلياً، والمحذوفة تُسجَّل فقط.
+- **الطابعات:** A4 بمحوّل وطابعة أداة A4 اليدوية (`createRenderer`/`createPrinter` من `tools/manual-a4-print/server.js`: فحص الجاهزية
+  وSumatraPDF)، و80mm بـ`Send-OzkReceiptToPrinter` من الرسّام الحي عبر `tools/edari-read/print-edari-receipt.ps1`. مراقب الأمين
+  `watcher.js` لم يُلمس (دواله غير مصدَّرة، وحارس regression يثبّت نصّها فيه).
+- **print-source:** الوسم قبل رفض سعر الليرة: مفرق منقول بلا سعر ⇒ `suppressed` (suppress_migrated) لا `refused` (321 على الجهاز).
+  قاعدة «ل.س سعر N» للمفرق المحفوظ بالدولار وحده؛ فاتورة مفرق بعملة الليرة في الإداري (currencyByCurr ⇒ SYP، السعر Equa) تُطبع
+  بلا بيان. `retailSypRateFallback` ({source:"file", path} بمخطط `ozk.road-invoice-rate.v1`) مطفأ افتراضياً؛ إن ضُبط ورد في
+  «البيان:» على الإيصال. البونص مرفوض صراحةً بالرمز `BONUS_UNSUPPORTED` ويُعدّ في تقرير الدورة.
+- الاختبار: `node --test accounting-provider/__tests__/edari-autoprint.test.mjs` (بيانات وهمية).
+
+## أداة A4 اليدوية من الإداري + أداة التثبيت/التحديث (2026-12-05، المرحلة A، فرع مسودة غير منشور)
+
+- **المصدر بملف الأوضاع المحلي** (`local-modes`، مجال `print_manual`): غائب ⇒ الأمين بايتاً ببايت (اختبار يقارن HTML
+  والسجل وفحص الجاهزية بنسخة الأداة بلا مصدر الإداري)؛ تالف أو بلا إثبات وصول رسمي ⇒ الأمين مع تحذير؛ `edari` ⇒
+  `tools/manual-a4-print/lib/edari-source.js`؛ `off` ⇒ رفض البحث.
+- **قراءة موجّهة:** `edari-snapshot.ps1 -Profile by_number -Number N` (استعلاما `invoice_heads_by_number`
+  و`invoice_lines_by_number` + `items_raw` و`accounts_raw`)، عبر حارس SELECT نفسه. لم يُجرَّب على الجهاز بعد (نوع
+  `File15n.Num`).
+- **لا طباعة للمنقول من الأمين** ولا لما قبل التحويل: الوسم يُفحص من البيان الخام أولاً (مستقلاً عن ترتيب الرفض داخل
+  `print-source.js`)، ثم `emissionDecision` وتاريخ يوم دمشق. ربط `print` غير المثبت في المستودع ⇒ لا شيء يُطبع.
+- **«فاتورة الطريق» نفسها:** `sypFromPricedItems` مستخرجة من `buildSypInvoice` بلا تغيير في ناتج الأمين؛ مجموع
+  الأسطر = إجمالي الفاتورة شرط، والهاتف من بطاقة الإداري.
+- **`install-or-update.ps1`:** التثبيت القائم على OZK2026 قديم (server.js 2026-11-26، بلا syp-view). كان التحديث يدوياً
+  بنسخ حزمة `build-manual-a4-print-bundle.mjs`؛ الآن قائمة واحدة `bundle-files.json` للحزمة والتحديث، ونسخة احتياطية
+  مؤرّخة وSHA256 و`-Rollback` و`-DryRun/-WhatIf`، ويرفض والخادم يعمل إلا بـ`-StopServer`. الحزمة كانت تُسقط
+  `set-road-invoice-rate.ps1` — صارت ضمن القائمة.

@@ -1,0 +1,334 @@
+// أداة A4 اليدوية — مصدر الإداري (المرحلة A) ببيانات وهمية فقط: بلا ODBC وبلا SQL وبلا طابعة.
+// مسار الأمين بلا ملف أوضاع يبقى كما هو بايتاً ببايت؛ مسار الإداري يرسم «فاتورة الطريق» نفسها؛
+// المنقولة من الأمين وما قبل التحويل لا تُطبع؛ الرقم المكرر يعرض كل السجلات للاختيار.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const server = require(path.join(dir, "server.js"));
+const edariLib = require(path.join(dir, "lib", "edari-source.js"));
+const { createPrintGuard } = require(path.join(dir, "lib", "print-guard.js"));
+const { createPrintLog } = require(path.join(dir, "lib", "print-log.js"));
+const mappingFile = require(path.join(dir, "..", "..", "accounting-provider", "config", "edari-odbc.mapping.json"));
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "ozk-manual-edari-"));
+const textOf = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const MONEY_KEYS = ["total", "discount", "firstPay", "extra", "currencyVal", "currencyIso", "customerBalance", "customerGuid", "edari", "refusedReason"];
+
+// ─── لقطة by_number وهمية بأسماء الإداري ─────────────────────────────────────
+const PRINT = { unitByOUnt: { 0: "unit1", 1: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 1: "USD", 2: "SYP" }, amountsIn: "invoice", paidField: "none", extraField: "none", retailSypRate: false, displayCarton: true };
+const PMAP = { books: mappingFile.books, print: PRINT };
+const CUTOVER = "2026-12-05T03:00:00Z"; // 06:00 بتوقيت دمشق
+
+const ITEMS = [
+  { Seq: 10, Num: "0005", Name1: "دخان تجريبي أزرق", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 },
+  { Seq: 11, Num: "0004", Name1: "دخان تجريبي أحمر", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 },
+];
+const ACCOUNTS = [{ Seq: 700, Num: "2210258", Name1: "زبون تجريبي", SubCount: 0, Tot1: 1500, Tot2: 1000, Address: "0944 123 456" }];
+const head = (o) => ({ Seq: 11, Num: 500, Kind: 4, Book: 1, Date: "2026-12-05T00:00:00+03:00", Two: 700, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 682, UnPosted: false, remarks: "", ...o });
+const line = (o) => ({ Seq: 1, BillSeq: 11, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 310, OUnt: 1, OCurAvrg: 290, DtCreated: "2026-12-05T09:15:00+03:00", DtModified: null, Version: 1, ...o });
+
+function baseSnapshot() {
+  return {
+    invoice_heads_by_number: [
+      head({}),
+      // منقولة من الأمين: أُعيد إنشاء أسطرها بعد التحويل (DtCreated حديث) — الوسم وحده يكشفها.
+      head({ Seq: 12, remarks: "أمين مبيعات 9876 | تعديل", Total: 620 }),
+      head({ Seq: 13, Book: 0, Total: 620 }), // مبيعات مركز ⇒ الكاشير
+      head({ Seq: 14, Date: "2026-12-04T00:00:00+03:00", Total: 620 }), // قبل التحويل
+      head({ Seq: 15, Num: 501, Total: 620 }), // رقم آخر لا يخص البحث
+    ],
+    invoice_lines_by_number: [
+      line({}),
+      line({ Seq: 2, Mat: 11, Quant: 10, OUnt: 0, Price: 6.2 }),
+      line({ Seq: 3, BillSeq: 12 }),
+      line({ Seq: 4, BillSeq: 13, Book: 0 }),
+      line({ Seq: 5, BillSeq: 14, DtCreated: "2026-12-04T20:00:00+03:00" }),
+      line({ Seq: 6, BillSeq: 15 }),
+    ],
+    items_raw: ITEMS,
+    accounts_raw: ACCOUNTS,
+  };
+}
+
+// lookup وهمي: يعيد ما يعيده SELECT ... WHERE Num = ? (رؤوس الرقم وأسطرها وحدها).
+function fakeLookup(snapFn = baseSnapshot) {
+  const calls = [];
+  const lookup = async (number) => {
+    calls.push(number);
+    const s = snapFn();
+    const heads = s.invoice_heads_by_number.filter((h) => String(h.Num) === String(number));
+    const seqs = new Set(heads.map((h) => String(h.Seq)));
+    return { ...s, invoice_heads_by_number: heads, invoice_lines_by_number: s.invoice_lines_by_number.filter((l) => seqs.has(String(l.BillSeq))) };
+  };
+  return { lookup, calls };
+}
+
+function fakeAmeenThatMustNotBeUsed() {
+  const fail = async () => { throw new Error("Ameen must not be read on the Edari path"); };
+  return { describe: () => ({}), ping: fail, search: fail, lines: fail, pricedLines: fail, balance: fail, close: async () => {} };
+}
+
+function makeEdariApp({ source = { source: "edari", state: "ok", cutoverAt: CUTOVER }, snapFn, mapping = PMAP, lookup: customLookup, over = {} } = {}) {
+  const dataDir = tmp();
+  const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", roadRateFile: path.join(dataDir, "no-rate", "road-invoice-rate.json"), phoneBookFile: path.join(dataDir, "none.json"), ...over };
+  const log = createPrintLog(path.join(dataDir, "print-log.jsonl"));
+  const box = { html: "" };
+  const renderer = {
+    browserPath: () => "",
+    render: async (html, _paper, out) => { box.html = html; fs.writeFileSync(out, "%PDF-1.4 /Type /Page"); return { fontOk: true, pages: 1, bytes: 10 }; },
+    close: async () => {},
+  };
+  const sent = [];
+  const printer = { probe: () => ({ state: "ready" }), send: (pdf, paper, copies) => sent.push({ paper: paper.label, copies }) };
+  const fl = fakeLookup(snapFn);
+  const edari = edariLib.createEdariFlow({ lookup: customLookup || fl.lookup, mapping });
+  const app = server.createApp({ cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer, printer, log, guard: createPrintGuard({ log }), resolveSource: () => source, edari });
+  return { app, cfg, log, box, sent, calls: fl.calls };
+}
+
+async function searchAndRemember(app, number) {
+  const matches = await app.search(number);
+  for (const m of matches) app.knownNumbers.set(m.guid, number);
+  return matches;
+}
+
+// ─── اختيار المصدر من ملف الأوضاع ───────────────────────────────────────────
+const ACCESS = { read: { verified: true, method: "devart-odbc-nexusdb:server=127.0.0.1:16000;alias=edari2026", evidence: { summary: "test" } }, write: { verified: false } };
+function modesWith(printManual) {
+  const domains = {};
+  const ameenAll = ["items_prices_read", "prices_write", "stock", "receivables", "supabase_sync", "reports_profit", "telegram", "site"];
+  for (const d of ameenAll) domains[d] = { primary: "ameen", shadow: null };
+  const edari = { primary: "edari", shadow: null, cutoverAt: CUTOVER, approvedBy: "owner-test", approvedAt: "2026-12-04T20:00:00Z" };
+  domains.invoices = edari;
+  domains.print_auto = { primary: "off", shadow: null };
+  domains.reprint = { primary: "off", shadow: null };
+  domains.archive = { primary: "off", shadow: null };
+  domains.print_manual = printManual === "edari" ? edari : { primary: printManual, shadow: null };
+  return { version: 2, domains };
+}
+
+test("مصدر الطباعة: لا ملف ⇒ الأمين؛ ملف صالح ⇒ الإداري بوقت التحويل؛ off ⇒ متوقفة؛ تالف أو بلا إثبات وصول ⇒ الأمين مع تحذير", () => {
+  const d = tmp();
+  const f = path.join(d, "modes.json");
+  assert.deepEqual(edariLib.resolvePrintSource(f, { edariAccess: ACCESS }), { source: "ameen", state: "missing", warning: null });
+  fs.writeFileSync(f, "\uFEFF" + JSON.stringify(modesWith("edari")));
+  assert.deepEqual(edariLib.resolvePrintSource(f, { edariAccess: ACCESS }), { source: "edari", state: "ok", cutoverAt: CUTOVER, warning: null });
+  // إثبات الوصول في المستودع غير متحقق: الملف نفسه مرفوض، فيبقى الأمين.
+  const unverified = edariLib.resolvePrintSource(f);
+  assert.equal(unverified.source, "ameen");
+  assert.ok(unverified.warning);
+  fs.writeFileSync(f, JSON.stringify(modesWith("off")));
+  assert.equal(edariLib.resolvePrintSource(f, { edariAccess: ACCESS }).source, "off");
+  fs.writeFileSync(f, "{bad");
+  const bad = edariLib.resolvePrintSource(f, { edariAccess: ACCESS });
+  assert.equal(bad.source, "ameen");
+  assert.match(bad.warning, /invalid/);
+  // محلّل الخادم الافتراضي: الملف غائب ⇒ الأمين.
+  assert.equal(server.sourceResolver({ modesFile: path.join(d, "absent.json") })().source, "ameen");
+});
+
+// ─── مسار الأمين بلا ملف أوضاع: نفس المخرجات بايتاً ببايت ─────────────────────
+test("الأمين بلا ملف أوضاع: البحث والسجل وHTML المعاينة مطابقة لنسخة الأداة بلا مصدر الإداري", async () => {
+  const G = "11111111-1111-4111-8111-111111111111";
+  const ameen = {
+    describe: () => ({ server: "fake" }),
+    ping: async () => ({ db: "AmnDb002", login: "r" }),
+    search: async (n) => (n === 42 ? [{ invoice_guid: G.toUpperCase(), invoice_number: 42, invoice_date: "2026-11-20", type_guid: "7F5B0921-61F3-4F23-A1F4-FBFAE4144BF4", type_name: "مبيعات", bill_type: 1, is_posted: 1, customer_name: "زبون", customer_guid: "", total: 286, discount: 0, first_pay: 0, total_extra: 0, currency_val: 1, currency_iso: "USD", line_count: 2 }] : []),
+    pricedLines: async () => [
+      { item_name: "أحمر", input_unit: 2, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 50, price: 250 },
+      { item_name: "أزرق", input_unit: 1, unit1_name: "كروز", unit2_name: "كرتونة", unit3_name: "", unit2_fact: 50, unit3_fact: 0, qty: 10, price: 3.6 },
+    ],
+    lines: async () => [], balance: async () => null, close: async () => {},
+  };
+  const run = async (withResolver) => {
+    const dataDir = tmp();
+    const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", modesFile: path.join(dataDir, "absent", "modes.json"), roadRateFile: path.join(dataDir, "x.json"), phoneBookFile: path.join(dataDir, "p.json") };
+    const log = createPrintLog(path.join(dataDir, "print-log.jsonl"));
+    let html = "";
+    const renderer = { browserPath: () => "", render: async (h, _p, out) => { html = h; fs.writeFileSync(out, "%PDF"); return { fontOk: true, pages: 1, bytes: 4 }; }, close: async () => {} };
+    const deps = { cfg, ameen, renderer, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log, guard: createPrintGuard({ log }) };
+    if (withResolver) Object.assign(deps, { resolveSource: server.sourceResolver(cfg), edari: edariLib.createEdariFlow({ lookup: async () => { throw new Error("no Edari read on the Ameen path"); } }) });
+    const app = server.createApp(deps);
+    const matches = await searchAndRemember(app, 42);
+    const p = await app.preview(G, "A4");
+    const events = log.readAll().map(({ at, ...e }) => e);
+    const health = await app.health();
+    delete health.logFile;
+    return { matches, html, events, invoice: p.invoice, health };
+  };
+  const before = await run(false);
+  const after = await run(true);
+  assert.equal(after.html, before.html, "HTML الفاتورة نفسه");
+  assert.deepEqual(after.matches, before.matches);
+  assert.deepEqual(after.events, before.events, "أحداث السجل نفسها بلا حقل مصدر");
+  assert.deepEqual(after.invoice, before.invoice);
+  assert.deepEqual(after.health, before.health, "فحص الجاهزية نفسه بلا مفاتيح جديدة");
+});
+
+// ─── مسار الإداري ────────────────────────────────────────────────────────────
+test("الإداري: رقم مكرر يعرض كل السجلات للاختيار؛ المنقولة والكاشير وما قبل التحويل محجوبة؛ بلا مبالغ في الرد", async () => {
+  const { app, calls, log } = makeEdariApp();
+  const m = await searchAndRemember(app, 500);
+  assert.deepEqual(calls, [500]);
+  assert.equal(m.length, 4, "كل رؤوس الرقم 500 في كل الدفاتر");
+  const by = Object.fromEntries(m.map((x) => [x.guid, x]));
+  assert.equal(by["edari:11"].printable, true);
+  assert.equal(by["edari:11"].typeName, "مبيعات جملة (الإداري)");
+  assert.equal(by["edari:11"].customer, "زبون تجريبي");
+  assert.equal(by["edari:11"].lineCount, 2);
+  assert.equal(by["edari:12"].printable, false);
+  assert.match(by["edari:12"].blockReason, /منقولة من الأمين.*لا تُطبع ولا تُرسل/);
+  assert.match(by["edari:13"].blockReason, /الكاشير 80mm/);
+  assert.match(by["edari:14"].blockReason, /قبل وقت التحويل/);
+  for (const x of m) for (const k of MONEY_KEYS) assert.equal(k in x, false, `البحث لا يحمل ${k}`);
+  assert.doesNotMatch(JSON.stringify(m), /682|620|310|6\.2|USD/);
+  assert.deepEqual(log.readAll().map((e) => [e.event, e.source]), [["search", "edari"]]);
+});
+
+test("الإداري: «فاتورة طريق» بالليرة بالقالب نفسه — الافتراضي 12,000، وملف السعر 14,000، وهاتف بطاقة الإداري، بلا دولار ولا رصيد", async () => {
+  const { app, box, cfg } = makeEdariApp();
+  await searchAndRemember(app, 500);
+  const p = await app.preview("edari:11", "A4");
+  let text = textOf(box.html);
+  assert.match(text, /فاتورة طريق/);
+  assert.match(text, /مستند غير محاسبي/);
+  assert.match(text, /3,720,000 ل\.س 7,440,000 ل\.س/, "كرتونتان × 310 $ × 12,000");
+  assert.match(text, /74,400 ل\.س 744,000 ل\.س/, "10 كروز × 6.2 $ × 12,000");
+  assert.match(text, /8,184,000 ل\.س/, "الإجمالي = مجموع أسطر الليرة");
+  assert.match(box.html, /<div class="ph" dir="ltr">0944 123 456<\/div>/);
+  // للفحص فقط (ليس تعقيماً): نزع وسوم style حتى الاستقرار كي لا يبقى «<style» من تداخلٍ ما.
+  let visible = box.html;
+  for (let prev = ""; prev !== visible; ) { prev = visible; visible = visible.replace(/<style[\s\S]*?<\/style>/g, ""); }
+  visible = visible.replace(/data:[^"')]+/g, "");
+  assert.doesNotMatch(visible, /\$|USD|سعر الصرف|12,000/);
+  assert.doesNotMatch(text, /المدفوع|المتبقي|الرصيد الحالي|غير متاح/);
+  for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
+  assert.equal(p.invoice.customerPhone, true);
+  assert.doesNotMatch(JSON.stringify(p), /0944|682|8,184,000|8184000/);
+
+  fs.mkdirSync(path.dirname(cfg.roadRateFile), { recursive: true });
+  fs.writeFileSync(cfg.roadRateFile, JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 14000 }));
+  await app.preview("edari:11", "A4");
+  text = textOf(box.html);
+  assert.match(text, /4,340,000 ل\.س 8,680,000 ل\.س/);
+  assert.match(text, /9,548,000 ل\.س/);
+  fs.writeFileSync(cfg.roadRateFile, "{bad");
+  await assert.rejects(app.preview("edari:11", "A4"), (e) => e.status === 409 && /سعر فاتورة الطريق/.test(e.message));
+});
+
+test("الإداري: الفاتورة المنقولة من الأمين وفاتورة ما قبل التحويل تُرفضان برسالة واضحة ولا تُرسم", async () => {
+  const { app, box } = makeEdariApp();
+  await searchAndRemember(app, 500);
+  await assert.rejects(app.preview("edari:12", "A4"), (e) => e.status === 409 && /منقولة من الأمين/.test(e.message));
+  await assert.rejects(app.preview("edari:14", "A4"), (e) => e.status === 409 && /قبل وقت التحويل/.test(e.message));
+  await assert.rejects(app.preview("edari:13", "A4"), (e) => e.status === 409 && /الكاشير/.test(e.message));
+  assert.equal(box.html, "", "لا رسم لأي منها");
+  // بلا وقت تحويل في الأوضاع ⇒ لا شيء يُطبع من الإداري.
+  const none = makeEdariApp({ source: { source: "edari", state: "ok", cutoverAt: null } });
+  const m = await searchAndRemember(none.app, 500);
+  assert.match(m.find((x) => x.guid === "edari:11").blockReason, /لم يُحدَّد وقت التحويل/);
+  // تاريخ قبل يوم التحويل حتى لو أُعيد إنشاء الأسطر بعده (فاتورة قديمة عُدّلت).
+  const edited = makeEdariApp({ snapFn: () => { const s = baseSnapshot(); s.invoice_heads_by_number[0].Date = "2026-12-04T00:00:00+03:00"; return s; } });
+  await searchAndRemember(edited.app, 500);
+  await assert.rejects(edited.app.preview("edari:11", "A4"), /قبل وقت التحويل/);
+});
+
+test("الإداري: الوسم يُحجب حتى لو رُفضت الفاتورة لسبب آخر، وربط الطباعة غير المثبت يرفض الكل بلا تخمين", async () => {
+  // منقولة + بونص (print-source يرفضها لسبب آخر): الرسالة تبقى «منقولة».
+  const snap = () => { const s = baseSnapshot(); s.invoice_lines_by_number[2].OBonus = 1; return s; };
+  const a = makeEdariApp({ snapFn: snap });
+  const m = await searchAndRemember(a.app, 500);
+  assert.match(m.find((x) => x.guid === "edari:12").blockReason, /منقولة من الأمين/);
+  // الربط الملتزم في المستودع: حقول الطباعة null ⇒ لا شيء قابل للطباعة.
+  const b = makeEdariApp({ mapping: mappingFile });
+  const mb = await searchAndRemember(b.app, 500);
+  assert.match(mb.find((x) => x.guid === "edari:11").blockReason, /حقول الطباعة .* غير مثبتة/);
+  assert.match(mb.find((x) => x.guid === "edari:12").blockReason, /منقولة من الأمين/);
+  assert.ok(mb.every((x) => !x.printable));
+});
+
+test("الإداري: مجموع الأسطر لا يطابق الإجمالي ⇒ رفض صريح بلا مبالغ", async () => {
+  const { app } = makeEdariApp({ snapFn: () => { const s = baseSnapshot(); s.invoice_heads_by_number[0].Total = 700; return s; } });
+  await searchAndRemember(app, 500);
+  await assert.rejects(app.preview("edari:11", "A4"), (e) => e.status === 409 && /لا يطابق/.test(e.message) && !/\d/.test(e.message));
+});
+
+test("الإداري: الطباعة تمرّ بحارس التكرار نفسه، ووضع الاختبار لا يرسل شيئاً", async () => {
+  const { app, log, sent } = makeEdariApp();
+  await searchAndRemember(app, 500);
+  const p = await app.preview("edari:11", "A4");
+  const r = await app.print(p.token, 1, false);
+  assert.equal(r.dryRun, true);
+  assert.equal(sent.length, 0);
+  const events = log.readAll().map((e) => e.event);
+  assert.deepEqual(events, ["search", "preview", "print_requested", "dry_run"]);
+  assert.equal(log.readAll()[1].source, "edari");
+  assert.equal((await app.print(p.token, 1, false)).ok, false, "الرمز نفسه لا يُطبع مرتين");
+});
+
+test("الإداري: تعذّر القراءة ⇒ رسالة ثابتة بلا تفاصيل؛ والأوضاع off ⇒ الأداة متوقفة؛ ومعرّف الأمين لا يُقرأ من الإداري", async () => {
+  const broken = makeEdariApp({ lookup: async () => { throw new Error("ODBC secret details 10.0.0.5"); } });
+  await assert.rejects(broken.app.search(500), (e) => e.status === 503 && /تعذّرت القراءة من الإداري/.test(e.message) && !/ODBC|10\.0/.test(e.message));
+  const off = makeEdariApp({ source: { source: "off", state: "ok" } });
+  await assert.rejects(off.app.search(500), (e) => e.status === 409 && /متوقفة/.test(e.message));
+  const ok = makeEdariApp();
+  ok.app.knownNumbers.set("11111111-1111-4111-8111-111111111111", 500);
+  await assert.rejects(ok.app.preview("11111111-1111-4111-8111-111111111111", "A4"), /غير موجودة/);
+  assert.equal(ok.app.isDocId("edari:11"), true);
+  assert.equal(ok.app.isDocId("edari:1x"), false);
+});
+
+test("HTTP: معرّف edari:<Seq> مقبول على مصدر الإداري ومرفوض على الأمين", async () => {
+  const call = async (app, body) => {
+    const handler = server.createHttpHandler(app, { port: 47616 }, "k".repeat(64));
+    const res = { status: 0, body: "", writeHead(s) { this.status = s; }, end(b) { this.body = String(b || ""); } };
+    const { Readable } = await import("node:stream");
+    const req = Readable.from([Buffer.from(JSON.stringify(body))]);
+    Object.assign(req, { method: "POST", url: "/api/preview", headers: { host: "127.0.0.1:47616", "x-ozk": "1", cookie: `${server.SESSION_COOKIE}=${"k".repeat(64)}` } });
+    await handler.handle(req, res);
+    return res;
+  };
+  const e = makeEdariApp();
+  await searchAndRemember(e.app, 500);
+  const okRes = await call(e.app, { guid: "edari:11", paper: "A4" });
+  assert.equal(okRes.status, 200, okRes.body);
+  const refused = await call(e.app, { guid: "edari:12", paper: "A4" });
+  assert.equal(refused.status, 409);
+  assert.match(JSON.parse(refused.body).error, /منقولة من الأمين/);
+  const ameenApp = makeEdariApp({ source: server.AMEEN_SOURCE });
+  const bad = await call(ameenApp.app, { guid: "edari:11", paper: "A4" });
+  assert.equal(bad.status, 400);
+});
+
+test("قراءة اللقطة: مجلد داخل جذر البحث يُقرأ ثم يُحذف؛ مسار خارجه مرفوض؛ PowerShell بمعاملات by_number", async () => {
+  const root = tmp();
+  const seen = [];
+  const run = (exe, args, _opts, cb) => {
+    seen.push([exe, args]);
+    const out = path.join(root, `20261205T060000Z-n${args[args.indexOf("-Number") + 1]}-1`);
+    fs.mkdirSync(out);
+    const snap = baseSnapshot();
+    const queries = {};
+    for (const [k, rows] of Object.entries(snap)) { fs.writeFileSync(path.join(out, `${k}.json`), JSON.stringify(rows)); queries[k] = { rows: rows.length }; }
+    fs.writeFileSync(path.join(out, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", profile: "by_number", queries }));
+    cb(null, `noise\r\n${out}\r\n`);
+  };
+  const lookup = edariLib.createSnapshotLookup({ script: "C:\\x\\edari-snapshot.ps1", alias: "edari2026", outRoot: root, run });
+  const snap = await lookup(500);
+  assert.equal(snap.invoice_heads_by_number.length, 5);
+  assert.deepEqual(fs.readdirSync(root), [], "المجلد حُذف بعد القراءة");
+  const [exe, args] = seen[0];
+  assert.equal(exe, "powershell.exe");
+  assert.deepEqual(args.slice(args.indexOf("-Profile"), args.indexOf("-Profile") + 4), ["-Profile", "by_number", "-Number", "500"]);
+  assert.ok(args.includes("-NonInteractive"));
+  const outside = edariLib.createSnapshotLookup({ script: "s", alias: "a", outRoot: root, run: (_e, _a, _o, cb) => cb(null, os.tmpdir()) });
+  await assert.rejects(outside(500), /outside the lookup root/);
+  await assert.rejects(lookup(0), /bad number/);
+});

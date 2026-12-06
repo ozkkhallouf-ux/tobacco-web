@@ -57,7 +57,10 @@
     "OZK Ameen Verified Backup",
     "OZK Ameen Backup Health Monitor",
     "TOBACCO Ameen Invoice Agent Monitor",
-    "TOBACCO Edari Price Worker"
+    "TOBACCO Edari Price Worker",
+    "TOBACCO Edari AutoPrint",
+    "TOBACCO Edari Report Publisher",
+    "TOBACCO Edari Shadow"
   ],
   "_routingExempt": "Tasks whose own code is pinned outside the repository (they only call into it). They cannot honour deploying.flag, so the gate applies startGuardSeconds to them instead of requiring run-repo-task.ps1. Every other enabled pauseTask must be routed through run-repo-task.ps1 before -Mode Deploy (DryRun only warns).",
   "routingExempt": [
@@ -75,6 +78,13 @@
     "tools/edari-write/run-edari-price-worker.ps1",
     "tools/edari-write/edari-price-write.ps1",
     "accounting-provider/workers/edari-price-live.js",
+    "tools/edari-read/run-edari-autoprint.ps1",
+    "tools/edari-read/print-edari-receipt.ps1",
+    "accounting-provider/workers/edari-autoprint.js",
+    "tools/edari-read/run-edari-report-publisher.ps1",
+    "accounting-provider/workers/edari-report-publisher.js",
+    "tools/edari-read/run-edari-shadow.ps1",
+    "accounting-provider/workers/edari-shadow-run.js",
     "tools/send-telegram-notification.ps1",
     "tools/sync-purchase-invoices-to-ameen.ps1",
     "tools/setup-ameen-retail-pricelist.ps1",

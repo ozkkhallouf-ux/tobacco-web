@@ -19,5 +19,10 @@
 |---|---|---|
 | `accounts_raw.sql` | File11n (دليل الحسابات) | balances, parties, accounts |
 | `ledger_raw.sql` | File12n (قيود اليومية) | ledger ← getLedger, getReceiptsChangedSince, getCashMovement، ومصاريف getDailyProfit |
+| `invoice_heads_by_number.sql` | File15n (رؤوس الفواتير) برقم واحد | أداة A4 اليدوية: `-Profile by_number -Number <رقم>` |
+| `invoice_lines_by_number.sql` | file14n (أسطر رؤوس ذلك الرقم، بأعمدة `invoice_lines_changed` نفسها) | أداة A4 اليدوية |
+
+في `by_number` يُربط كل `?` بـ`-Number` (عدد صحيح) بدل `-Since`. **لم يُجرَّب بعد على OZK2026**: نوع `File15n.Num` (رقمي أم نصي)
+ومقارنته بمعامل عدد صحيح عبر Devart يحتاجان قراءة واحدة على الجهاز قبل الاعتماد.
 
 الحارس: `edari-read-lib.ps1` يرفض أي نص ليس SELECT واحداً قبل إرساله.

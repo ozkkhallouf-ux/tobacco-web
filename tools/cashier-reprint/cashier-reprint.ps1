@@ -28,6 +28,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "cashier-reprint-lib.ps1")
+. (Join-Path $PSScriptRoot "cashier-reprint-edari.ps1")
 
 function Out-Result($Object, [int]$Code = 0) {
     $Object | Add-Member -NotePropertyName Host -NotePropertyValue $env:COMPUTERNAME -Force
@@ -36,6 +37,9 @@ function Out-Result($Object, [int]$Code = 0) {
 }
 
 function Get-LocalResolveResult($Config, [string]$CashierRoot, [scriptblock]$Lookup, [int]$Number, [string]$Date) {
+    # مزوّد المحاسبة: بلا ملف أوضاع يبقى مسار الأمين أدناه كما هو حرفياً. ملف يقول «الإداري» ⇒ مسار الإداري وحده.
+    $route = Get-CashierReprintRoute $CashierRoot
+    if ($route.Provider -ne "ameen") { return (Get-CashierEdariResolveResult -Config $Config -Route $route -Root $CashierRoot -Number $Number -Date $Date) }
     try { $rows = @(& $Lookup $Number) }
     catch {
         return [pscustomobject]@{ Status = "connection_failed"; Message = "تعذّر الاتصال بقاعدة الأمين أو قراءتها من $($env:COMPUTERNAME). لم يُطبع شيء. تحقق من الشبكة ثم أعد المحاولة." }
@@ -59,6 +63,11 @@ function Get-LocalResolveResult($Config, [string]$CashierRoot, [scriptblock]$Loo
 }
 
 function Invoke-LocalPrint($Config, [string]$CashierRoot, [scriptblock]$Lookup, [int]$Number, [string]$Date, [string]$Id, [string]$From) {
+    $route = Get-CashierReprintRoute $CashierRoot
+    if ($route.Provider -ne "ameen") {
+        $edariResult = Invoke-CashierEdariReprint -Config $Config -Route $route -Root $CashierRoot -Number $Number -Date $Date -RequestId $Id -RequestedFrom $From
+        return [pscustomobject]@{ Status = $edariResult.Status; Message = $edariResult.Message; Confirmation = [string]$edariResult.Details.confirmation }
+    }
     # tool-secret: اتصال القراءة للجسر من sql.secret نفسه، لحساب خدمة بلا متغيّر AMEEN_SQL_CONNECTION_STRING.
     $secretFile = Join-Path $CashierRoot "sql.secret"
     $bridgeSql = { param($c) "" }

@@ -121,7 +121,14 @@
       $("paper").innerHTML = (health.papers || ["A4"]).map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
       const pr = health.printer || {};
       const pills = [];
-      pills.push(health.sql && health.sql.ok ? `<span class="pill ok">الأمين: متصل (قراءة)</span>` : `<span class="pill bad">الأمين: غير متصل</span>`);
+      if (health.printSource === "edari") {
+        const e = health.edari || {};
+        pills.push(e.snapshotScript && e.mappingReady ? `<span class="pill ok">المصدر: الإداري (قراءة)</span>` : `<span class="pill bad">المصدر: الإداري — غير جاهز</span>`);
+      } else if (health.printSource === "off") {
+        pills.push(`<span class="pill bad">الطباعة اليدوية متوقفة (ملف أوضاع المزوّد)</span>`);
+      } else {
+        pills.push(health.sql && health.sql.ok ? `<span class="pill ok">الأمين: متصل (قراءة)</span>` : `<span class="pill bad">الأمين: غير متصل</span>`);
+      }
       pills.push(pr.state === "ready" ? `<span class="pill ok">${esc(health.printerName)}: جاهزة</span>` : `<span class="pill bad">${esc(health.printerName)}: ${esc(pr.reason || pr.state)}</span>`);
       if (pr.state === "ready" && pr.warning) pills.push(`<span class="pill warn">${esc(pr.warning)}</span>`);
       pills.push(health.officialFontEmbedded ? `<span class="pill ok">خط Cairo</span>` : `<span class="pill bad">خط Cairo غير متاح</span>`);

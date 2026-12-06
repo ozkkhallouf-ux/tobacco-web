@@ -1,0 +1,239 @@
+"use strict";
+// مصدر الإداري لأداة A4 اليدوية (المرحلة A من تبديل المزوّد) — قراءة فقط.
+//
+// متى يعمل: ملف أوضاع المزوّد المحلي (local-modes، مجال print_manual) صالح ويقول إن الطباعة اليدوية
+// على الإداري. ملف غائب ⇒ الأمين تماماً كما اليوم (لا شيء هنا يُستدعى في مسار الأمين). ملف تالف أو يذكر
+// الإداري بلا إثبات وصول رسمي ⇒ الأمين مع تحذير (قاعدة local-modes غير المتماثلة). الطباعة اليدوية off ⇒
+// الأداة ترفض البحث برسالة واضحة.
+//
+// القراءة: لقطة موجّهة برقم الفاتورة (tools/edari-read/edari-snapshot.ps1 -Profile by_number): كل رأس بهذا
+// الرقم في أي دفتر + أسطره + المواد والحسابات. كل استعلام SELECT واحد يمرّ بحارس الإداري قبل إرساله.
+// الفاتورة الموحّدة من print-source.js نفسه، ثم «فاتورة طريق» بالليرة بالقاعدة نفسها لمسار الأمين
+// (lib/syp-view.js) وبالقالب الرسمي نفسه. الواجهة لا تستلم أي مبلغ أو عملة.
+//
+// ما لا يُطبع أبداً (قاعدة المالك: المستندات التاريخية المنقولة من الأمين لا تُطبع ولا تُرسل):
+//   • فاتورة تحمل وسم «أمين <النوع> <رقم>» في أول البيان (منقولة) — يُفحص الوسم من البيان الخام أولاً،
+//     مستقلاً عن ترتيب الفحوص داخل print-source، فلا يسبقه أي رفض آخر.
+//   • فاتورة قبل وقت التحويل (cutoverAt) بوقت إدخالها أو بتاريخها (يوم دمشق)، أو بلا وقت تحويل، أو بوقت
+//     إدخال غير معروف — قرار emissionDecision نفسه الذي تتبعه بقية المُصدِرات.
+//   • غير «مبيعات جملة»: مبيعات المركز للكاشير 80mm، والمرتجعات والمشتريات خارج A4 (كما في مسار الأمين).
+
+const fs = require("fs");
+const path = require("path");
+const { execFile } = require("child_process");
+
+const { loadModes, roleFor, DEFAULT_PATH: DEFAULT_MODES_PATH } = require("../../../accounting-provider/lib/local-modes");
+const { loadEdariAccess } = require("../../../accounting-provider/lib/worker-gate");
+const { buildCanonicalInvoices, assertPrintMapping } = require("../../../accounting-provider/adapters/edari-odbc/print-source");
+const { invoices } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
+const { emissionDecision, consistencyIssues } = require("../../../accounting-provider/lib/canonical-invoice");
+const { toPrintModel } = require("../../../accounting-provider/lib/print-model");
+const { parseAmeenMigrationTag } = require("../../../accounting-provider/lib/ameen-migration-tag");
+const COMMITTED_MAPPING = require("../../../accounting-provider/config/edari-odbc.mapping.json");
+
+const { sypFactor, sypFromPricedItems, sypError } = require("./syp-view");
+const { TOLERANCE } = require("./line-prices");
+
+const DOC_ID_RE = /^edari:[0-9]{1,12}$/;
+const str = (v) => (v == null ? "" : String(v).trim());
+
+// ─── أي مصدر للطباعة اليدوية الآن؟ ──────────────────────────────────────────
+// يرجع { source: ameen|edari|off, state, cutoverAt?, warning? }. ملف غائب ⇒ { source: "ameen", state: "missing" }.
+function resolvePrintSource(modesFile = DEFAULT_MODES_PATH, { edariAccess = loadEdariAccess(), load = loadModes } = {}) {
+  const loaded = load(modesFile, edariAccess);
+  const ameen = roleFor("print_manual", "ameen", loaded);
+  if (ameen.role === "produce") return { source: "ameen", state: loaded.state, warning: ameen.warning || null };
+  const edari = roleFor("print_manual", "edari", loaded);
+  if (edari.role === "produce") {
+    const d = loaded.modes.domains;
+    // كبوابة المُصدِرات (emitter-gate): وقت التحويل من مجال الفواتير أولاً.
+    return { source: "edari", state: loaded.state, cutoverAt: d.invoices.cutoverAt || d.print_manual.cutoverAt || null, warning: null };
+  }
+  return { source: "off", state: loaded.state, warning: null };
+}
+
+// ─── اللقطة الموجّهة ─────────────────────────────────────────────────────────
+function readSnapshotDir(dir) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8").replace(/^﻿/, ""));
+  if (manifest.schema !== "ozk.edari-snapshot.v1") throw new Error("edari lookup: unknown snapshot schema");
+  const raw = {};
+  for (const name of Object.keys(manifest.queries || {})) {
+    if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`edari lookup: bad query name ${name}`);
+    raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8").replace(/^﻿/, ""));
+  }
+  return raw;
+}
+
+// لقطة by_number ⇒ الأسماء التي يقرؤها normalize/print-source.
+function fromByNumberSnapshot(snap) {
+  for (const k of ["invoice_heads_by_number", "invoice_lines_by_number", "items_raw", "accounts_raw"]) {
+    if (!Array.isArray(snap[k])) throw new Error(`edari lookup: ${k} missing`);
+  }
+  return { invoice_heads_raw: snap.invoice_heads_by_number, invoice_lines_changed: snap.invoice_lines_by_number, items_raw: snap.items_raw, accounts_raw: snap.accounts_raw };
+}
+
+// يشغّل edari-snapshot.ps1 (PowerShell 5.1) بعملية مستقلة، يقرأ اللقطة ثم يحذف مجلدها (فيها أسماء زبائن).
+function createSnapshotLookup({ script, alias, port = 16000, outRoot, timeoutMs = 120_000, run = execFile }) {
+  return async function lookup(number) {
+    if (!Number.isInteger(number) || number < 1 || number > 999999999) throw new Error("edari lookup: bad number");
+    fs.mkdirSync(outRoot, { recursive: true });
+    const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+      "-Alias", String(alias), "-Profile", "by_number", "-Number", String(number), "-OutRoot", outRoot, "-Port", String(port)];
+    const stdout = await new Promise((resolve, reject) => {
+      run("powershell.exe", args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, encoding: "utf8" }, (err, out) => (err ? reject(err) : resolve(String(out || ""))));
+    });
+    const last = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
+    const dir = path.resolve(last);
+    const root = path.resolve(outRoot);
+    if (!last || path.dirname(dir) !== root) throw new Error("edari lookup: snapshot folder outside the lookup root");
+    try {
+      return readSnapshotDir(dir);
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* يُنظَّف في المرة القادمة */ }
+    }
+  };
+}
+
+// ─── رؤوس البحث ──────────────────────────────────────────────────────────────
+const TYPE_LABELS = Object.freeze({
+  "sale:wholesale": "مبيعات جملة (الإداري)",
+  "sale:retail": "مبيعات مركز (الإداري)",
+  "sale_return:wholesale": "مرتجع مبيعات (الإداري)",
+  "sale_return:retail": "مرتجع مبيعات مركز (الإداري)",
+  "purchase:none": "مشتريات (الإداري)",
+  "purchase_return:none": "مرتجع مشتريات (الإداري)",
+});
+function typeLabel(book) {
+  if (!book) return "نوع غير معروف (الإداري)";
+  return TYPE_LABELS[`${book.kind}:${book.channel}`] || "مستند مخزون (الإداري)";
+}
+
+// تاريخ يوم التحويل بتوقيت دمشق (UTC+3 ثابت منذ 2022) — كشرط accounting_reprint_authorize في Supabase.
+function damascusDate(iso) {
+  const t = Date.parse(iso || "");
+  return Number.isFinite(t) ? new Date(t + 3 * 3600 * 1000).toISOString().slice(0, 10) : null;
+}
+
+const MSG = Object.freeze({
+  migrated: "فاتورة تاريخية منقولة من الأمين — المستندات المنقولة لا تُطبع ولا تُرسل (قاعدة المالك).",
+  unmapped: "طباعة فواتير الإداري غير مفعّلة بعد: حقول الطباعة في ربط الإداري غير مثبتة على الجهاز.",
+  bookUnknown: "نوع فاتورة غير معروف في ربط الإداري — لا طباعة.",
+  notWholesale: "نوع فاتورة غير مدعوم في طباعة A4",
+  cashier: "فاتورة مبيعات المركز — تُطبع على طابعة الكاشير 80mm فقط",
+  buildFailed: "تعذّر بناء الفاتورة من بيانات الإداري — لا طباعة.",
+  noCutover: "لم يُحدَّد وقت التحويل إلى الإداري — لا طباعة من الإداري.",
+  beforeCutover: "فاتورة قبل وقت التحويل إلى الإداري — لا تُطبع من الإداري.",
+  unknownCreated: "وقت إدخال الفاتورة في الإداري غير معروف — لا طباعة.",
+  badId: "معرّف فاتورة الإداري غير صالح — لا طباعة.",
+});
+
+const EMISSION_MSG = Object.freeze({
+  suppress_migrated: MSG.migrated,
+  suppress_no_cutover: MSG.noCutover,
+  suppress_before_cutover: MSG.beforeCutover,
+  suppress_unknown_created_at: MSG.unknownCreated,
+});
+
+// raw: لقطة بأسماء normalize. يرجع رؤوساً داخلية (للخادم)؛ publicHeader في server.js يقصّها للواجهة.
+function buildEdariHeaders(raw, mapping, { number, cutoverAt = null } = {}) {
+  const { heads, lines } = invoices(raw);
+  const wanted = heads.filter((h) => str(h.number) === String(number));
+  let built = null;
+  let unmapped = false;
+  try {
+    built = buildCanonicalInvoices(raw, raw, mapping);
+  } catch (err) {
+    if (err && err.code === "PRINT_UNMAPPED") unmapped = true;
+    else throw err;
+  }
+  const printable = new Map((built ? built.printable : []).map((p) => [p.canonical.docId, p]));
+  const refused = new Map((built ? built.refused : []).map((r) => [str(r.docId).toLowerCase(), r]));
+  const rawHeads = new Map((raw.invoice_heads_raw || []).map((h) => [str(h.Seq), h]));
+  const lineCount = new Map();
+  for (const l of lines) lineCount.set(l.doc_id, (lineCount.get(l.doc_id) || 0) + 1);
+  const itemNames = new Map((raw.items_raw || []).map((r) => [str(r.Seq).toLowerCase(), str(r.Name1)]));
+  const itemName = (id) => itemNames.get(String(id).toLowerCase());
+  const cutDate = damascusDate(cutoverAt);
+
+  return wanted.map((h) => {
+    const docKey = h.doc_id.toLowerCase();
+    const rh = rawHeads.get(h.doc_id) || {};
+    const book = (mapping.books || {})[h.book_code];
+    const item = printable.get(docKey) || null;
+    let block = "";
+    let reason = null; // للسجل المحلي وحده
+    if (parseAmeenMigrationTag(rh.remarks)) block = MSG.migrated;
+    else if (!/^[0-9]{1,12}$/.test(h.doc_id)) block = MSG.badId;
+    else if (!book) block = MSG.bookUnknown;
+    else if (book.kind === "sale" && book.channel === "retail") block = MSG.cashier;
+    else if (book.kind !== "sale" || book.channel !== "wholesale") block = MSG.notWholesale;
+    else if (unmapped) block = MSG.unmapped;
+    else if (!item) {
+      block = MSG.buildFailed;
+      reason = (refused.get(docKey) || {}).reason || "not built";
+    } else {
+      const d = emissionDecision(item.canonical, { activeProvider: "edari", cutoverAt });
+      if (d !== "emit") block = EMISSION_MSG[d] || MSG.beforeCutover;
+      else if (!cutDate || item.canonical.date < cutDate) block = MSG.beforeCutover;
+    }
+    const n = Number(h.number);
+    return {
+      guid: `edari:${h.doc_id}`,
+      number: Number.isFinite(n) ? n : h.number,
+      date: String(h.date || "").slice(0, 10),
+      typeName: typeLabel(book),
+      isPosted: h.posted === true,
+      customer: item ? str(item.canonical.partyName) : "",
+      lineCount: lineCount.get(h.doc_id) || 0,
+      printable: block === "",
+      blockReason: block,
+      refusedReason: reason,
+      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName } : null,
+    };
+  });
+}
+
+// ─── «فاتورة طريق» بالليرة من فاتورة الإداري الموحّدة ─────────────────────────
+// القاعدة نفسها لمسار الأمين: أسعار الأسطر تُعرض فقط إذا طابق مجموعها إجمالي الفاتورة، والتحويل على الخادم.
+function edariRoadInvoice(header, sypPerUsd) {
+  if (!header || !header.edari) throw sypError("الفاتورة غير قابلة للطباعة.");
+  const { canonical, partyAccount, itemName } = header.edari;
+  const iso = str(canonical.currency).toUpperCase();
+  // الإداري يحفظ فواتير الجملة بالدولار (عملة الأساس) أو بالليرة؛ غيرهما رفض.
+  const k = sypFactor(iso, iso === "USD" ? 1 : NaN, sypPerUsd);
+  if (consistencyIssues(canonical).some((i) => i.code === "NON_POSITIVE_QTY" || i.code === "NEGATIVE_PRICE")) {
+    throw sypError("أسطر الفاتورة في الإداري غير صالحة للطباعة (كمية أو سعر غير صحيح).");
+  }
+  let pm;
+  try {
+    pm = toPrintModel(canonical, { itemName, partyPhone: partyAccount && partyAccount.phone });
+  } catch {
+    throw sypError("تعذّر تجهيز الفاتورة من الإداري (اسم صنف أو رقم ناقص) — لا تُطبع.");
+  }
+  const sum = pm.items.reduce((s, it) => s + it.lineTotal, 0);
+  if (!Number.isFinite(sum) || Math.abs(sum - Number(canonical.total)) > TOLERANCE) {
+    throw sypError("تعذّر إثبات أسعار الأسطر من الإداري (مجموعها لا يطابق إجمالي الفاتورة) — لا تُطبع بالليرة.");
+  }
+  const head = { guid: header.guid, number: header.number, date: canonical.date, customer: pm.customer, total: canonical.total, discount: canonical.discount, extra: canonical.extra };
+  return sypFromPricedItems(head, pm.items, k, pm.customerPhone);
+}
+
+function mappingReady(mapping) {
+  try { assertPrintMapping(mapping); return true; } catch { return false; }
+}
+
+// lookup(number) ⇒ لقطة by_number خام. mapping: ربط الإداري الملتزم في المستودع (لا ملف محلي بديل).
+function createEdariFlow({ lookup, mapping = COMMITTED_MAPPING }) {
+  return {
+    isDocId: (id) => DOC_ID_RE.test(String(id || "")),
+    mappingReady: () => mappingReady(mapping),
+    search: async (number, { cutoverAt = null } = {}) => buildEdariHeaders(fromByNumberSnapshot(await lookup(number)), mapping, { number, cutoverAt }),
+    roadInvoice: edariRoadInvoice,
+  };
+}
+
+module.exports = {
+  DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
+  resolvePrintSource, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
+  buildEdariHeaders, edariRoadInvoice, damascusDate, createEdariFlow,
+};

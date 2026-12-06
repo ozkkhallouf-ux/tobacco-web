@@ -408,3 +408,25 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 الجملة والكرتونة والعامل وكرتونة المفرق) للعامل المسجّل والمالك، ويعيد حارس 33 بالقائمة نفسها زائد
 هذا المسار. يقرؤه `accounting-provider/workers/edari-price-live.js`. لا يغيّر الأوضاع ولا الجداول.
 التراجع: `36-edari-price-feed-rollback.sql` (يعيد قائمة الحارس الأصلية).
+
+## 37: نشر تقارير الموقع من الإداري (2026-12-05، المرحلة A) — غير مطبَّقة
+
+`37-edari-report-publish.sql` يضيف `accounting_edari_publish_report(p_domain, p_kind, p_payload)` للعامل المسجّل وحده،
+ويعيد حارس 33 بقائمة 36 نفسها زائد هذا المسار (14). يشترط 36، والجدولين، وفهرس الربح اليومي الجزئي، وأن تكون قائمة
+الحارس الحالية قائمة 36 حرفياً (فلا يُحذف مسار أضافته هجرة أخرى بصمت). الدالة ترفض ما لم تكن قراءة الإداري
+متحققاً منها (`read_verified`) ومجال الحمولة أساسيّه الإداري بعد `cutover_at` (قفل مشاركة على سطر الأوضاع).
+
+| p_kind | المجال | الهدف (كما تكتبه سكربتات الأمين اليوم) |
+|---|---|---|
+| `stock` | `stock` | `inventory_reports` / `ameen_sql_agent` |
+| `balances` | `receivables` | `inventory_reports` / `ameen_customer_balances` |
+| `customer_invoices` | `receivables` | `inventory_reports` / `ameen_customer_invoices` (v2) + حذف ما أقدم من يومين |
+| `daily_movement` | `supabase_sync` | `daily_movement_reports (report_date, payload)` |
+| `daily_profit` | `reports_profit` | `inventory_reports` / `ameen_daily_profit` upsert على `inventory_reports_ameen_daily_profit_date_uidx` |
+
+المصدر لا يتغيّر عمداً فلا يتغيّر الموقع ولا البوت ولا مشغّلات الإشعار؛ الإداري يُعرف بـ`created_by` = العامل
+و`"provider":"edari"` تفرضه الدالة في `summary` (أو `payload` للحركة). المستهلك: `accounting-provider/workers/edari-report-publisher.js`
+عبر `tools/edari-read/run-edari-report-publisher.ps1`. وسكربتات رفع الأمين لهذه المجالات تخمل حين لا يكون الأمين
+أساسيّها (`tools/lib/accounting-domain-gate.ps1`).
+التراجع: `37-edari-report-publish-rollback.sql` — يرفض ما دام أي من المجالات الأربعة على الإداري، ويعيد قائمة 36،
+ولا يحذف الصفوف المنشورة.

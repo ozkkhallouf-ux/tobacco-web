@@ -1,6 +1,6 @@
 "use strict";
 // عامل الظل للإداري: يقرأ لقطة JSON كتبها tools/edari-read/edari-snapshot.ps1، ويقارنها
-// بما يعرفه Supabase عن الأمين اليوم، ثم:
+// بقراءة الأمين نفسه (AmnDb002، قراءة فقط، على الجهاز: workers/edari-shadow-run.js)، ثم:
 //   * إن كان المجال في وضع shadow=edari (قرار المالك في accounting_provider_modes):
 //     يسجّل النتيجة عبر accounting_shadow_record_run وحدها.
 //   * وإلا: تشغيل تجريبي محلي (dry_run) يرجع التقرير ولا يتصل بأي شيء.
@@ -8,7 +8,7 @@
 //
 // المدخلات المحقونة (لا مفاتيح هنا):
 //   snapshotDir  مجلد اللقطة (manifest.json + <query>.json)
-//   ameen        { getItems(), getStock(), getBalances() } بمعرّفات الأمين، من Supabase.
+//   ameen        { getItems(), getStock(), getBalances() } بمعرّفات الأمين (GUID)، من قراءة الأمين المباشرة.
 //                getItems: wholesale/retail = سعر الوحدة الأولى (القطعة) كما في لائحة الأسعار — نفس ما يُكتب
 //                في SellPrN (price-write-plan: unit1 = sale_price). getBalances: أرصدة الأطراف (زبائن/موردون) وحدها.
 //   mapResult    ناتج identity-map.validateMap
@@ -118,8 +118,15 @@ async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, e
     const entry = { role, total: sum.total, byKind: sum.byKind, sample: diffs.slice(0, SAMPLE_LIMIT) };
     if (role === "shadow") {
       if (typeof rpc !== "function") throw new Error("rpc required in shadow mode");
-      entry.runId = await rpc("accounting_shadow_record_run", { p_domain: domain, p_total: sum.total, p_by_kind: sum.byKind, p_sample: entry.sample });
-      entry.status = "recorded";
+      // رفض القاعدة (مثلاً domain_has_no_shadow حين يسبق ملف الأوضاع المحلي قرار Supabase) يخصّ هذا
+      // المجال وحده: يُسجَّل سببه ولا يُسقط تسجيل بقية المجالات.
+      try {
+        entry.runId = await rpc("accounting_shadow_record_run", { p_domain: domain, p_total: sum.total, p_by_kind: sum.byKind, p_sample: entry.sample });
+        entry.status = "recorded";
+      } catch (err) {
+        entry.status = "record_failed";
+        entry.error = String((err && (err.code || err.message)) || err).slice(0, 300);
+      }
     } else {
       entry.status = "dry_run";
     }

@@ -1,0 +1,71 @@
+{
+  "schema": "ozk.edari-lab.v1",
+  "_readme": "Copy to C:\\OZK-MIG\\edari-lab\\lab.config.json and fill. Every null below is supplied by the owner; nothing is guessed. See tools/edari-lab/README.md.",
+  "target": {
+    "mode": "server",
+    "serverHost": "127.0.0.1",
+    "port": 16100,
+    "alias": "ozk_sandbox_lab",
+    "embeddedDataPath": null
+  },
+  "source": {
+    "backupPath": "C:\\OZK-MIG\\edari-lab\\source\\edari-backup",
+    "manifestPath": "C:\\OZK-MIG\\edari-lab\\source\\edari-backup.manifest.json"
+  },
+  "providers": {
+    "odbc": {
+      "driver": "Devart ODBC Driver for NexusDB"
+    },
+    "adonet": {
+      "assemblyPath": null,
+      "connectionType": null,
+      "connectionTemplate": null,
+      "parameterPrefix": null
+    }
+  },
+  "outputDir": "C:\\OZK-MIG\\edari-lab\\runs",
+  "parity": {
+    "queries": [
+      "items_raw",
+      "accounts_raw",
+      "masters_raw",
+      "stock_by_store",
+      "invoice_heads_raw",
+      "invoice_lines_changed",
+      "invoice_fingerprint",
+      "ledger_raw",
+      "lines_watermark"
+    ],
+    "keys": null,
+    "numericEpsilon": 1e-9
+  },
+  "business": {
+    "date": "2026-12-01",
+    "ameenStock": null,
+    "ameenBalances": null,
+    "identity": null,
+    "printMapping": null,
+    "retailSypRateFile": null,
+    "noBalanceParties": null
+  },
+  "write": {
+    "items": [],
+    "missingNum": "LABMISSING0"
+  },
+  "performance": {
+    "profile": "full",
+    "repeats": 3,
+    "sampleMs": 250,
+    "maxSlowdown": 1.5
+  },
+  "soak": {
+    "provider": "adonet",
+    "durationHours": 24,
+    "intervalSeconds": 300,
+    "progressMinutes": 15,
+    "queries": ["items_raw", "accounts_raw", "stock_by_store", "lines_watermark"],
+    "reconnectProbes": 5,
+    "maxMemoryGrowthMB": 64
+  },
+  "nodePath": "node"
+}

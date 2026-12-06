@@ -225,3 +225,34 @@ powershell -File app\cashier-reprint.ps1 -Mode Health          # فحص بلا �
   - رسّام يدعم المسار، وإلا `blocked`.
 - كل فحوص الورق والدقة والهوامش والقص تقع قبل إنشاء المهمة.
 - التفاصيل والاختبارات والتراجع: `docs/ai/topics/cashier-reprint-driver-path.md`.
+
+## إعادة الطباعة من الإداري (المرحلة A للتحويل، مسودة — غير مفعّلة)
+
+الملف `cashier-reprint-edari.ps1` يُحمَّل بجانب المكتبة، ويقرّر المصدر قبل أي حسم أو طباعة:
+
+- **لا ملف أوضاع** (`%ProgramData%\OZK-TOBACCO\AccountingProvider\modes.json`) ⇒ مسار الأمين حرفياً كما هو: لا node ولا قراءة إداري.
+- ملف أوضاع يقول إن المجال `reprint` على الإداري ⇒ لقطة إداري موجّهة للقراءة فقط (استعلامات قائمة، نافذة `lookbackDays`)
+  ← عامل `edari-reprint.js` يحسم الرقم (كاشير فقط، مبيعات مركز)، **يرفض المنقول من الأمين وما أُنشئ قبل لحظة التحويل
+  برسالة عربية صريحة**، ويطلب `accounting_reprint_authorize` حين يُضبط `ledgerMode`، ثم يكتب ملف إيصال JSON
+  ← الرسّام الحي نفسه (`OzkReceiptRenderer.psm1`، مثبّت ببصمته) بعد نافذة التأكيد القائمة نفسها.
+- `off` أو تعذّر قراءة الأوضاع (ملف موجود لكن node فشل) ⇒ `blocked` بلا طباعة.
+
+حجز معرّف الطلب، قفل الفاتورة (`edari-<DocId>`)، تصنيف النتيجة، مراقبة الطابور، والسجل (`provider: "edari"`) كلها من الأداة نفسها.
+
+قسم اختياري في `config.json`:
+
+```json
+"edari": {
+  "ledgerMode": "enforce",
+  "rendererPath": "C:\\ProgramData\\OZK-TOBACCO\\PrintBridge\\live-renderer\\OzkReceiptRenderer.psm1",
+  "expectedRendererSha256": "<بصمة الرسّام المعتمد>",
+  "logoPath": "C:\\ProgramData\\OZK-TOBACCO\\PrintBridge\\ozk-receipt-logo.png",
+  "mappingPath": "",
+  "lookbackDays": 3
+}
+```
+
+قيود معروفة قبل التفعيل: الإداري يُقرأ عبر loopback فقط، فالمسار يعمل حيث يجتمع الإداري والطابعة على جهاز واحد
+(الوضع `remote` يعيد `connection_failed` بأمان)؛ و`Send-OzkReceiptToPrinter` يستعمل CIM الذي قد يُرفض لحساب الخدمة؛
+وحقول الطباعة في `edari-odbc.mapping.json` غير مثبتة بعد فيرفض العامل بـ`unmapped` بدل التخمين.
+الاختبار: `tools\tests\Test-CashierReprintEdari.ps1` واختبار node `edari-reprint.test.mjs`.
