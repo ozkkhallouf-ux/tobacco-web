@@ -13,7 +13,9 @@
 const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("./ameen-migration-tag");
 
 const s = (v) => (v == null ? "" : String(v).trim());
+// قيمة غائبة أو فارغة = NaN لا صفر: لا تطابق أبداً (Number("") = 0 كان يجعل الناقص «مطابقاً»؛ Codex على 3d826a0d).
 const n = (v) => {
+  if (typeof v !== "number" && s(v) === "") return NaN;
   const x = typeof v === "number" ? v : Number(s(v));
   return Number.isFinite(x) ? x : NaN;
 };
@@ -59,7 +61,7 @@ function reconcileBills(ameenBills, edariBills, eps) {
     if (!close(n(a.total), n(e.total), eps)) why.push("total");
     if (lineCount(a) !== lineCount(e)) why.push("lineCount");
     if (!close(qty(a), qty(e), eps)) why.push("qty");
-    if (s(a.date).slice(0, 10) !== s(e.date).slice(0, 10)) why.push("date");
+    if (!s(a.date) || s(a.date).slice(0, 10) !== s(e.date).slice(0, 10)) why.push("date");
     const row = { ref: k, docId: e.docId };
     if (why.length) out.diff.push({ ...row, fields: why, ameen: { total: n(a.total), lineCount: lineCount(a), qty: qty(a), date: s(a.date).slice(0, 10) }, edari: { total: n(e.total), lineCount: lineCount(e), qty: qty(e), date: s(e.date).slice(0, 10) } });
     else out.matched.push(row);

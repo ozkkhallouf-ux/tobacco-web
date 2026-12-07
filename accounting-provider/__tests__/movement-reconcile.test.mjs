@@ -69,6 +69,24 @@ test("cash and stock: differences and one-sided keys break clean; duplicate keys
   assert.throws(() => reconcileMovements({ ameenBills: [{ number: 1 }] }), /without type\/number/);
 });
 
+test("absent values (null, empty, missing) never match — not even each other (Codex 3d826a0d)", () => {
+  const cash = { ameenCash: [{ key: "136|2026-12-06", value: 50 }], edariCash: [{ key: "136|2026-12-06", value: 50 }] };
+  for (const gap of [{ total: null }, { lineCount: null }, { qty: null }, { total: "" }, { qty: undefined }, { date: null }]) {
+    // الطرفان ناقصان بالحقل نفسه (أسطر الإداري كأرقام مجمّعة كي يغيب الحقل فعلاً).
+    const edari = { lines: undefined, lineCount: 2, qty: 5, ...gap };
+    const r = reconcileMovements({ ameenBills: [A("مبيعات", 1, gap)], edariBills: [E("1", "أمين مبيعات 1", edari)], ...cash });
+    assert.equal(r.clean, false, JSON.stringify(gap));
+    assert.equal(r.problems.billDiff, 1, JSON.stringify(gap));
+  }
+  const r = reconcileMovements({ ameenBills: [A("مبيعات", 1)], edariBills: [E("1", "أمين مبيعات 1")],
+    ameenCash: [{ key: "136|2026-12-06", value: null }], edariCash: [{ key: "136|2026-12-06", value: null }],
+    ameenStock: [{ key: "23002|M", value: "" }], edariStock: [{ key: "23002|M" }] });
+  assert.equal(r.clean, false);
+  assert.equal(r.cash.diff.length, 1);
+  assert.equal(r.stock.diff.length, 1);
+  assert.equal(r.counts.matchedCash, 0);
+});
+
 test("worker: exit 0 clean, 2 with differences, 1 on bad input; writes both files", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recon-"));
   const write = (o) => { const f = path.join(dir, "in.json"); fs.writeFileSync(f, JSON.stringify(o)); return f; };
