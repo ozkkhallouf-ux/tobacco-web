@@ -29,7 +29,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ([string]$env:OZK_EDARI_LAB -ne '1' -or -not $env:OZK_EDARI_LAB_CONNECTION_CONFIG) { throw 'edari lab soak: run it through Invoke-EdariLab.ps1 -Suite soak' }
 . (Join-Path $PSScriptRoot 'edari-lab-lib.ps1')
-if ((Get-EdariLabSecretEnvNames).Count -gt 0) { throw 'edari lab soak: production secrets present in the environment' }
+if (@(Get-EdariLabSecretEnvNames).Count -gt 0) { throw 'edari lab soak: production secrets present in the environment' }
 if (-not (Test-EdariLabUnder -Path $StateDir -Root $script:EdariLabAllowedOutRoot)) { throw 'edari lab soak: -StateDir must be under the lab output dir' }
 # The read lib brings the connection layer, whose lab guard refuses port 16000 and non-sandbox aliases.
 . (Join-Path $script:EdariLabRepoRoot 'tools\edari-read\edari-read-lib.ps1')
