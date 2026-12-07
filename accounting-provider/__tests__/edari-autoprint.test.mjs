@@ -384,6 +384,10 @@ test("autoprint: launchers and print helper never print by themselves and stay P
   const run = read("tools/edari-read/run-edari-autoprint.ps1");
   assert.match(run, /\$doPrint = \[bool\]\(\$Print -and \(Test-Path -LiteralPath \$flag -PathType Leaf\)\)/);
   assert.match(run, /if \(\$WhatIf\)/);
+  // PS 5.1: worker stderr (emitter-ledger diagnostics) must not end the launcher; identity cleared in finally.
+  assert.match(run, /try \{\s*\$ErrorActionPreference = 'Continue'[\s\S]{0,200}& \$NodeExe @nodeArgs 2>&1/);
+  assert.match(run, /\} finally \{\s*\$ErrorActionPreference = 'Stop'\s*foreach \(\$k in \$allowed\) \{ \[Environment\]::SetEnvironmentVariable\(\$k, \$null, 'Process'\) \}/);
+  assert.match(run, /-not \(\$_ -is \[System\.Management\.Automation\.ErrorRecord\]\)/);
   const rec = read("tools/edari-read/print-edari-receipt.ps1");
   assert.match(rec, /Send-OzkReceiptToPrinter -Receipt \$receipt -LogoPath \$logoPath -PrinterName \$PrinterName -ConfirmPhysicalPrint/);
   assert.match(rec, /if \(-not \$ConfirmPhysicalPrint\)/);

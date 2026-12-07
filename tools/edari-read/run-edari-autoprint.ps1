@@ -76,10 +76,21 @@ if ($doPrint) {
     }
 }
 
-$global:LASTEXITCODE = 0
-$out = @(& $NodeExe @nodeArgs 2>&1 | ForEach-Object { [string]$_ })
-$code = $LASTEXITCODE
-foreach ($k in $allowed) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') }
+# Under 5.1 a native command's stderr redirected with 2>&1 becomes a terminating NativeCommandError when
+# ErrorActionPreference is Stop, and the worker writes emitter-ledger diagnostics to stderr on every claim:
+# 'Continue' for the call itself, Node's exit code decides, and the identity is cleared whatever happens.
+$out = @(); $code = 1
+try {
+    $ErrorActionPreference = 'Continue'
+    $global:LASTEXITCODE = 0
+    $raw = @(& $NodeExe @nodeArgs 2>&1)
+    $code = $LASTEXITCODE
+    # The summary is the worker's last STDOUT line; stderr records are kept out of it.
+    $out = @($raw | Where-Object { -not ($_ -is [System.Management.Automation.ErrorRecord]) } | ForEach-Object { [string]$_ })
+} finally {
+    $ErrorActionPreference = 'Stop'
+    foreach ($k in $allowed) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') }
+}
 
 $summary = ($out | Select-Object -Last 1)
 if ($null -eq $summary) { $summary = '' }

@@ -103,6 +103,11 @@ test("prepare: ledger off ⇒ receipt JSON for the live 80mm renderer, no RPC", 
   assert.equal(receipt.NetTotal, 620);
   assert.equal(receipt.Lines[0].Name, "ماستر سليم أزرق (كرتونة)");
   assert.equal(receipt.Time, "9:15 AM");
+  // Codex P1 (4077e044): the account balance NOW minus this invoice is only right for the newest invoice;
+  // a reprint cannot prove the balance at the invoice, so no balance lines are printed (never a wrong one).
+  assert.equal(receipt.BalanceFound, false);
+  assert.equal(receipt.PreviousBalance, 0);
+  assert.equal(receipt.CurrentBalance, 0);
 });
 
 test("prepare: enforce ⇒ accounting_reprint_authorize per request; refusal, duplicate and unreachable print nothing", async () => {
@@ -145,4 +150,10 @@ test("CLI output is ASCII-only JSON (Windows PowerShell 5.1 reads it without cod
   const text = ER.asciiJson({ Message: "فاتورة" });
   assert.match(text, /^[\x00-\x7f]*$/);
   assert.equal(JSON.parse(text).Message, "فاتورة");
+});
+
+test("reprint balance: unproven ⇒ not printed; cash parties stay hidden", () => {
+  const item = { partyAccount: { seq: 219, balanceBase: 120 }, canonical: { currency: "USD", rate: 1, total: 20, discount: 0, extra: 0, paid: 0, kind: "sale" } };
+  assert.deepEqual(ER.reprintBalance(item, null), { found: false, reason: "reprint_balance_unproven" });
+  assert.deepEqual(ER.reprintBalance(item, new Set(["219"])), { found: false, hidden: true });
 });

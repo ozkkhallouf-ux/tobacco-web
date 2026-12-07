@@ -52,6 +52,16 @@ function reprintDecision(c, cutoverAt) {
   return "emit";
 }
 
+// رصيد إعادة الطباعة: balanceFor يأخذ رصيد الحساب «الآن» ويطرح أثر هذه الفاتورة وحدها، وهذا صحيح للفاتورة
+// الأحدث فقط. إعادة الطباعة تكون غالباً بعد حركات لاحقة (فاتورة أو دفعة)، واللقطة الموجّهة لا تحمل دفتر الحركات
+// لإثبات الرصيد عند الفاتورة. فالرصيد غير متاح (BalanceFound=false ⇒ الرسّام لا يطبع سطري الرصيد) بدل رقم خاطئ
+// على إيصال يُسلَّم للزبون (مراجعة Codex على 4077e044). الحسابات النقدية تبقى مخفية كما هي.
+function reprintBalance(item, noBalance) {
+  const b = balanceFor(item, noBalance);
+  if (b.hidden) return b;
+  return { found: false, reason: "reprint_balance_unproven" };
+}
+
 const REFUSAL = Object.freeze({
   suppress_migrated: ["refused_migrated", (n) => `الفاتورة رقم ${n} منقولة من الأمين (أرشيف تاريخي) ولا تُعاد طباعتها من الإداري. اطبعها من أرشيف الأمين إن لزم.`],
   suppress_before_cutover: ["refused_before_cutover", (n) => `الفاتورة رقم ${n} أُنشئت في الإداري قبل لحظة التحويل المعتمدة، فلا تُعاد طباعتها من هنا.`],
@@ -181,7 +191,7 @@ async function prepareReceipt(opts) {
   }
   let receipt;
   try {
-    receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: balanceFor(item, opts.noBalance || null) });
+    receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: reprintBalance(item, opts.noBalance || null) });
   } catch (err) {
     return result("refused_invoice", `تعذّر بناء الإيصال من فاتورة الإداري (${s(err && err.message).slice(0, 120)}). لم يُطبع شيء.`, base);
   }
@@ -225,4 +235,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { DOC_TYPE, damascusDate, reprintProvider, reprintDecision, resolveReceipt, prepareReceipt, authorize, asciiJson, main };
+module.exports = { reprintBalance, DOC_TYPE, damascusDate, reprintProvider, reprintDecision, resolveReceipt, prepareReceipt, authorize, asciiJson, main };
