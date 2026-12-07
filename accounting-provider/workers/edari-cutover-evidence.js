@@ -16,7 +16,8 @@
 //   البيئة (للتسجيل فقط): TOBACCO_SUPABASE_PUBLIC_KEY، ACCOUNTING_WORKER_EMAIL، ACCOUNTING_WORKER_PASSWORD.
 //
 // profit-compare.json = { schema: "ozk.edari-profit-compare.v1", ameenReadAt, edariReadAt,
-//   days: [{ date, ameen: {sales_gross, sales_cost, discounts, returns, returns_cost}, edari: {...نفس الحقول} }] }
+//   days: [{ date, ameen: {sales_gross, sales_cost, discounts, sales_extras, returns, returns_cost, net_sales, net_cost,
+//                            gross_profit, expenses, net_profit}, edari: {...نفس الحقول} }] }
 // كل الحقول تُقارن، الكلفة ضمناً؛ لا حقل يُستثنى.
 
 const fs = require("fs");
@@ -25,7 +26,12 @@ const path = require("path");
 const MAX_AGE_MS = 30 * 60 * 1000;
 const MAX_SKEW_MS = 15 * 60 * 1000;
 const FUTURE_SLACK_MS = 60 * 1000;
-const PROFIT_FIELDS = Object.freeze(["sales_gross", "sales_cost", "discounts", "returns", "returns_cost"]);
+// كل ما يدخل الربح المنشور ونتيجته، بأسماء ملخص الأمين (tools/daily-profit-lib.ps1) ومحوّل الإداري (getDailyProfit) نفسها:
+// المصروفات والإضافات تغيّر الربح الصافي، فتطابق المبيعات والكلفة وحدهما لا يثبت تطابق النتيجة (Codex على 3e2144de).
+const PROFIT_FIELDS = Object.freeze([
+  "sales_gross", "sales_cost", "discounts", "sales_extras", "returns", "returns_cost",
+  "net_sales", "net_cost", "gross_profit", "expenses", "net_profit",
+]);
 const SAMPLE_LIMIT = 50;
 const s = (v) => (v == null ? "" : String(v).trim());
 

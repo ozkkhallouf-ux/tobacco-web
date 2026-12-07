@@ -15,9 +15,11 @@ const rec = (over = {}) => reconcileMovements({
   ameenCash: [{ key: "136|2026-12-06", value: 50 }], edariCash: [{ key: "136|2026-12-06", value: 50 }],
   meta: { ameenReadAt: t(5), edariReadAt: t(4) }, ...over,
 });
+// يوم بأسماء ملخص الربح نفسها على الطرفين (tools/daily-profit-lib.ps1 / getDailyProfit).
+const day = (o = {}) => ({ sales_gross: 100, sales_cost: 80, discounts: 1, sales_extras: 0, returns: 0, returns_cost: 0, net_sales: 99, net_cost: 80, gross_profit: 19, expenses: 9, net_profit: 10, ...o });
 const profit = (edariGross = 100) => ({
   schema: "ozk.edari-profit-compare.v1", ameenReadAt: t(5), edariReadAt: t(4),
-  days: [{ date: "2026-12-06", ameen: { sales_gross: 100, sales_cost: 80, discounts: 1, returns: 0, returns_cost: 0 }, edari: { sales_gross: edariGross, sales_cost: 80, discounts: 1, returns: 0, returns_cost: 0 } }],
+  days: [{ date: "2026-12-06", ameen: day(), edari: day({ sales_gross: edariGross }) }],
 });
 const fakeRpc = () => {
   const calls = [];
@@ -70,6 +72,25 @@ test("refused before any login: stale, skewed, empty or incomplete inputs", asyn
   const textField = profit(); textField.days[0].edari.sales_gross = "12";
   await refuse({ reconcile: rec(), profit: textField }, /missing on one side/);
   assert.equal(f.calls.length, 0, "no rpc at all");
+});
+
+test("expenses, invoice extras and net profit are compared and required (Codex 3e2144de)", async () => {
+  const f = fakeRpc();
+  // المبيعات والكلفة متطابقة، والمصروفات والربح الصافي مختلفان ⇒ ليس دليلاً نظيفاً.
+  const p = profit();
+  Object.assign(p.days[0].edari, { expenses: 0, net_profit: 20 });
+  const r = await recordCutoverEvidence({ reconcile: rec(), profit: p, getRpc: f.getRpc, now: NOW });
+  assert.deepEqual(r.domains.reports_profit.byKind, { "profit:expenses": 1, "profit:net_profit": 1 });
+  assert.equal(r.domains.reports_profit.total, 2);
+  const x = profit();
+  x.days[0].ameen.sales_extras = 3;
+  const rx = await recordCutoverEvidence({ reconcile: rec(), profit: x, getRpc: f.getRpc, now: NOW });
+  assert.deepEqual(rx.domains.reports_profit.byKind, { "profit:sales_extras": 1 });
+  for (const field of ["expenses", "sales_extras", "net_profit"]) {
+    const gap = profit();
+    delete gap.days[0].ameen[field];
+    await assert.rejects(recordCutoverEvidence({ reconcile: rec(), profit: gap, getRpc: f.getRpc, now: NOW }), /missing on one side/, field);
+  }
 });
 
 test("dry run records nothing and needs no identity", async () => {
