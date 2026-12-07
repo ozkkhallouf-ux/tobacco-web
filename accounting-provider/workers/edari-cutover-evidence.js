@@ -91,9 +91,13 @@ function fromProfit(doc, now, epsilon) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw bad(`profit: bad date ${date}`);
     if (seen.has(date)) throw bad(`profit: duplicate date ${date}`);
     seen.add(date);
+    // غياب الطرف أو القيمة (null، فراغ، نص) ليس صفراً: Number(null) = 0 كان يجعل يوماً بلا مقارنة دليلاً نظيفاً.
+    const isSide = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+    if (!isSide(d.ameen) || !isSide(d.edari)) throw bad(`profit: ${date} missing ameen or edari side`);
     for (const f of PROFIT_FIELDS) {
-      const a = Number(d.ameen && d.ameen[f]), e = Number(d.edari && d.edari[f]);
-      if (!Number.isFinite(a) || !Number.isFinite(e)) throw bad(`profit: ${date} ${f} missing on one side`);
+      const ra = d.ameen[f], re = d.edari[f];
+      if (typeof ra !== "number" || typeof re !== "number" || !Number.isFinite(ra) || !Number.isFinite(re)) throw bad(`profit: ${date} ${f} missing on one side`);
+      const a = ra, e = re;
       if (Math.abs(a - e) > epsilon) {
         byKind[`profit:${f}`] = (byKind[`profit:${f}`] || 0) + 1;
         sample.push({ date, field: f, ameen: a, edari: e });

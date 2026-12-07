@@ -62,6 +62,13 @@ test("refused before any login: stale, skewed, empty or incomplete inputs", asyn
   delete p.days[0].edari.returns_cost;
   await refuse({ reconcile: rec(), profit: p }, /missing on one side/);
   await refuse({ reconcile: rec(), profit: { ...profit(), days: [] } }, /no days/);
+  // غياب ليس صفراً (Codex على 5dbfac9f): طرفان null، أو قيمة null أو نصية، لا تصير مقارنة نظيفة.
+  const nullSides = profit(); nullSides.days[0].ameen = null; nullSides.days[0].edari = null;
+  await refuse({ reconcile: rec(), profit: nullSides }, /missing ameen or edari side/);
+  const nullField = profit(); nullField.days[0].ameen.sales_gross = null; nullField.days[0].edari.sales_gross = null;
+  await refuse({ reconcile: rec(), profit: nullField }, /missing on one side/);
+  const textField = profit(); textField.days[0].edari.sales_gross = "12";
+  await refuse({ reconcile: rec(), profit: textField }, /missing on one side/);
   assert.equal(f.calls.length, 0, "no rpc at all");
 });
 
