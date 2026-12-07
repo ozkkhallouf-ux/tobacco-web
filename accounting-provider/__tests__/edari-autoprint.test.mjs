@@ -411,3 +411,41 @@ test("autoprint: launchers and print helper never print by themselves and stay P
   assert.ok(gate.pauseTasks.includes("TOBACCO Edari AutoPrint"));
   for (const w of ["tools/edari-read/run-edari-autoprint.ps1", "tools/edari-read/print-edari-receipt.ps1", "accounting-provider/workers/edari-autoprint.js"]) assert.ok(gate.writerScripts.includes(w), w);
 });
+
+// ---- رصيد الفاتورة عند سندها من دفتر الإداري (مراجعة Codex على f135f85f) ----
+const led = (o) => ({ Seq: 1, Num: 1, Date: "2026-12-05T00:00:00+03:00", Acc: 700, Two: 4100, Dept: true, Am: 20, Equal: 1, Curr: 0, BillKind: 4, BillSeq: 1, BillNum: 101, UnPosted: false, DtCreated: "2026-12-05T10:00:00+03:00", ...o });
+const twoSales = () => incRaw([sale(1), sale(2)]);
+const withLedger = (rows, tot1 = 120) => ({ ...REF, accounts_raw: [{ ...REF.accounts_raw[0], Tot1: tot1 }], ledger_raw: rows });
+const MAP_LEDGER = { ...MAPPING, ledgerIncludesUnposted: true };
+const balances = (snap, ref) => {
+  const built = buildCanonicalInvoices(snap, ref, MAP_LEDGER);
+  return built.printable.map((x) => { const r = renderDocuments(x, { itemName: () => "صنف", requireProof: true }).receipt; return [x.canonical.number, r.BalanceFound, r.PreviousBalance, r.CurrentBalance]; });
+};
+
+test("autoprint balance: two invoices for one account between cycles ⇒ each at its own entry (80→100, 100→120), not the card balance now", () => {
+  const ref = withLedger([led({ Seq: 1, BillSeq: 1 }), led({ Seq: 2, BillSeq: 2, BillNum: 102 })]);
+  assert.deepEqual(balances(twoSales(), ref), [["101", true, 80, 100], ["102", true, 100, 120]]);
+  // دفعة بعد الفاتورة الثانية لا تغيّر رصيدي الفاتورتين.
+  const paid = withLedger([led({ Seq: 1, BillSeq: 1 }), led({ Seq: 2, BillSeq: 2, BillNum: 102 }), led({ Seq: 3, Dept: false, Am: 30, BillKind: 0, BillSeq: null, BillNum: null })], 90);
+  assert.deepEqual(balances(twoSales(), paid), [["101", true, 80, 100], ["102", true, 100, 120]]);
+});
+
+test("autoprint balance: unproven ⇒ BalanceFound false (no ledger, invoice not in ledger, effect mismatch, undated line); preview keeps the old path", () => {
+  const snap = incRaw([sale(1)]);
+  for (const [why, ref] of [
+    ["no ledger in snapshot", { ...REF }],
+    ["invoice not in ledger", withLedger([led({ Seq: 5, BillSeq: 9 })])],
+    ["effect mismatch", withLedger([led({ Seq: 1, BillSeq: 1, Am: 25 })])],
+    ["undated line", withLedger([led({ Seq: 1, BillSeq: 1 }), led({ Seq: 2, Date: "1899-12-30T00:00:00", BillKind: 0, BillSeq: null })])],
+  ]) {
+    const [row] = balances(snap, ref);
+    assert.deepEqual(row.slice(1), [false, 0, 0], why);
+  }
+  const item = buildCanonicalInvoices(snap, { ...REF }, MAP_LEDGER).printable[0];
+  assert.equal(renderDocuments(item, { itemName: () => "صنف" }).receipt.BalanceFound, true, "manual preview path unchanged");
+});
+
+test("autoprint cycle reads the ledger with every printing snapshot", () => {
+  for (const q of [INCREMENTAL_QUERIES, FULL_QUERIES]) assert.ok(q.includes("ledger_raw"));
+  assert.ok(!BASELINE_QUERIES.includes("ledger_raw"));
+});

@@ -53,6 +53,9 @@ param(
     [int]$LowThreshold = 50,
     [int]$MaxAgeMinutes = 30,
     [int]$KeepRuns = 3,
+    # Customer-invoice window, the same as push-customer-invoices.ps1 -PeriodDays: the site reads only the latest
+    # report, so a one-day report would drop every earlier invoice from the site.
+    [ValidateRange(1, 366)][int]$InvoicePeriodDays = 60,
     [switch]$Apply
 )
 
@@ -138,8 +141,9 @@ if (-not $snapDir -or -not (Test-Path -LiteralPath (Join-Path $snapDir 'manifest
 
 # ---- 2. producer (files only) ----
 $date = (Get-Date).ToString('yyyy-MM-dd')
+$invoicesFrom = (Get-Date).Date.AddDays(-$InvoicePeriodDays).ToString('yyyy-MM-dd')
 $p = Invoke-Node @($producer, '--snapshot', $snapDir, '--ameen-stock', $refStock, '--ameen-balances', $refBalances,
-    '--identity', $refIdentity, '--date', $date, '--out', $runDir)
+    '--identity', $refIdentity, '--date', $date, '--invoices-from', $invoicesFrom, '--out', $runDir)
 if ($p.Code -ne 0) { Write-PublisherLog ('FAIL producer exit={0} {1}' -f $p.Code, (Limit $p.Last)); throw 'edari report publisher: producer failed' }
 
 # ---- 3. Ameen report builders, loaded as definitions only ----

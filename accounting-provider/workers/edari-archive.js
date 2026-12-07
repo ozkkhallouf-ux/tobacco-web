@@ -164,7 +164,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       return decision;
     }
     if (!c.posted) { ed.pending[id] = { reason: "unposted", observedAt: now() }; return "unposted"; }
-    const model = toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: balanceFor(item, noBalance) });
+    const model = toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: balanceFor(item, noBalance, { requireProof: true }) });
     ed.pending[id] = { reason: null, observedAt: now(), canonical: c, model, linePrices: consistencyIssues(c).length === 0 };
     return "pending";
   }

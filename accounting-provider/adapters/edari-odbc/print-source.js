@@ -12,6 +12,7 @@ const { toCanonical } = require("../../lib/canonical-invoice");
 const { invoices } = require("./normalize");
 const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
 const fs = require("fs");
+const { ledgerByAccount, invoiceBalanceProof } = require("./ledger-running");
 
 // retailSypRate: { pattern, min, max } أو false صراحةً — لا قيمة ضمنية لعملة إيصال المفرق.
 const REQUIRED = Object.freeze(["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]);
@@ -101,6 +102,9 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
     if (!linesByDoc.has(l.doc_id)) linesByDoc.set(l.doc_id, []);
     linesByDoc.get(l.doc_id).push(l);
   }
+  // الرصيد عند الفاتورة يُثبت من دفتر الإداري إن حملته اللقطة المرجعية (ledger_raw)؛ بلا دفتر لا إثبات
+  // (partyAccount.atInvoice غائب)، ويقرر المستهلك: العامل الآلي والأرشفة يطبعان «غير متاح» بدل رصيد «الآن».
+  const ledger = Array.isArray(ref.ledger_raw) ? ledgerByAccount(ref.ledger_raw, { includesUnposted: mapping.ledgerIncludesUnposted === true }) : null;
   const printable = [], refused = [], suppressed = [];
   for (const h of heads) {
     const book = (mapping.books || {})[h.book_code];
@@ -177,7 +181,13 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);
-      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance }, review: migration.review, ...(sypRate ? { sypRate } : {}) });
+      let atInvoice = null;
+      if (ledger) {
+        const effect = (canonical.total - canonical.discount + canonical.extra - canonical.paid) * (canonical.kind === "sale_return" ? -1 : 1);
+        const effectUsd = String(canonical.currency).toUpperCase() === "USD" ? effect : canonical.rate > 0 ? effect / canonical.rate : NaN;
+        atInvoice = invoiceBalanceProof(ledger.get(str(party.Seq)), { docId: h.doc_id, effectUsd, officialBase: balance });
+      }
+      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance, ...(atInvoice ? { atInvoice } : {}) }, review: migration.review, ...(sypRate ? { sypRate } : {}) });
     } catch (err) {
       refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message, ...(err.refusalCode ? { code: err.refusalCode } : {}) });
     }

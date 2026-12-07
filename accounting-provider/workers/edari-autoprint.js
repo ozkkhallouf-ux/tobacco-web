@@ -228,7 +228,7 @@ async function runCycle(deps) {
         const target = targets[c.channel] || "none";
         if (target === "none") { bump(report.skipped, `no_target_${c.channel}`); continue; }
         if (printLog.entries[c.key]) { report.duplicate++; continue; }
-        const docs = renderDocuments(item, { itemName, noBalance });
+        const docs = renderDocuments(item, { itemName, noBalance, requireProof: true });
         fs.mkdirSync(path.join(outDir, target), { recursive: true });
         const artifact = target === "a4" ? path.join(outDir, "a4", `${docs.fileBase}.html`) : path.join(outDir, "receipt", `${docs.fileBase}.json`);
         fs.writeFileSync(artifact, target === "a4" ? docs.a4Html : JSON.stringify(docs.receipt, null, 1));
@@ -255,8 +255,9 @@ async function runCycle(deps) {
 
 // ---- مكوّنات حقيقية (Windows) — لا تُستدعى في الاختبارات ----------------------------------------------
 
-const INCREMENTAL_QUERIES = ["lines_watermark", "invoice_heads_changed", "invoice_lines_changed", "items_raw", "accounts_raw"];
-const FULL_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint", "invoice_lines_changed", "items_raw", "accounts_raw"];
+// ledger_raw: لإثبات رصيد كل فاتورة عند سندها (adapters/edari-odbc/ledger-running.js)، لا رصيد البطاقة «الآن».
+const INCREMENTAL_QUERIES = ["lines_watermark", "invoice_heads_changed", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw"];
+const FULL_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw"];
 const BASELINE_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint"];
 
 function createSnapshotTaker({ alias, outRoot, run = spawnSync }) {

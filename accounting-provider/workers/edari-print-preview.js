@@ -38,10 +38,19 @@ function readSnapshot(dir) {
 // و«السابق» = الحالي − أثر هذه الفاتورة. صحيح للفاتورة الأحدث فقط؛ المعاينة تذكر ذلك.
 // noBalance: مجموعة أرقام Seq لحسابات الزبون النقدي (مثل «زبون سوري»): حسابها مجمّع لكل البيع النقدي فلا يُطبع
 // رصيده على فاتورة أحد (طلب عمر 2026-12-03، الفاتورة 7005). القائمة ملف محلي على الجهاز، لا في Git.
-function balanceFor(item, noBalance = null) {
+// requireProof (العامل الآلي والأرشفة): الرصيد «عند الفاتورة» من دفتر الإداري وحده (partyAccount.atInvoice، انظر
+// adapters/edari-odbc/ledger-running.js)؛ غير مثبت ⇒ غير متاح (BalanceFound=false، لا سطر رصيد) بدل رصيد «الآن» الذي يخطئ
+// حين تتبع الفاتورة حركة أخرى للحساب نفسه (مراجعة Codex على f135f85f). المعاينة والأداة اليدوية بلا requireProof.
+function balanceFor(item, noBalance = null, { requireProof = false } = {}) {
   if (noBalance && noBalance.has(String(item.partyAccount.seq).trim())) return { found: false, hidden: true };
   const c = item.canonical;
   const toInv = (usd) => (String(c.currency).toUpperCase() === "USD" ? usd : usd * c.rate);
+  const proof = item.partyAccount.atInvoice;
+  if (requireProof) {
+    if (!proof || !proof.proven) return { found: false, reason: (proof && proof.reason) || "balance_unproven_no_ledger" };
+    const current = toInv(proof.currentBase);
+    return { found: true, value: current, current, previous: toInv(proof.previousBase), source: "ledger" };
+  }
   const current = toInv(item.partyAccount.balanceBase);
   const effect = (c.total - c.discount + c.extra - c.paid) * (c.kind === "sale_return" ? -1 : 1);
   return { found: true, value: current, current, previous: current - effect };
@@ -50,9 +59,9 @@ function balanceFor(item, noBalance = null) {
 // رسم المستندين من فاتورة موحّدة واحدة، مشترك بين المعاينة والعامل الآلي (edari-autoprint.js) كي يخرج
 // الورق الآلي حرفياً كما في المعاينة: A4 بقالب invoice-html.js، وإيصال 80mm (للبيع وحده) بحقول الرسّام الحي.
 // سعر ليرة من المصدر الاحتياطي (لا من البيان) يُذكر في «البيان:» على الإيصال، فلا يُخفى مصدره عن الزبون والمراجع.
-function renderDocuments(item, { itemName, noBalance = null } = {}) {
+function renderDocuments(item, { itemName, noBalance = null, requireProof = false } = {}) {
   const c = item.canonical;
-  const bal = balanceFor(item, noBalance);
+  const bal = balanceFor(item, noBalance, { requireProof });
   const a4Html = buildInvoiceHtml(toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal }));
   let receipt = null;
   if (c.kind === "sale") {

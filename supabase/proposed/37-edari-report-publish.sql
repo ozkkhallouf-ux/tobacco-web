@@ -15,6 +15,8 @@
 --   balances           ← receivables    ← inventory_reports  source=ameen_customer_balances  (ameen-sync-agent.ps1)
 --   customer_invoices  ← receivables    ← inventory_reports  source=ameen_customer_invoices  (push-customer-invoices.ps1، v2)
 --                                          + حذف ما أقدم من يومين لهذا المصدر كما يفعل سكربت الأمين بعد كل رفع
+--   customer_movements ← receivables    ← inventory_reports  source=ameen_customer_movements (push-customer-movements.ps1)
+--                                          كشف الحساب الرسمي في الموقع؛ + حذف ما أقدم من يومين كسكربت الأمين
 --   daily_movement     ← supabase_sync  ← daily_movement_reports (report_date, payload)       (push-daily-movement.ps1)
 --   daily_profit       ← reports_profit ← inventory_reports  source=ameen_daily_profit، upsert على الفهرس الجزئي
 --                                          inventory_reports_ameen_daily_profit_date_uidx كما upsert_ameen_daily_profit
@@ -92,6 +94,7 @@ begin
     when 'stock' then 'stock'
     when 'balances' then 'receivables'
     when 'customer_invoices' then 'receivables'
+    when 'customer_movements' then 'receivables'
     when 'daily_movement' then 'supabase_sync'
     when 'daily_profit' then 'reports_profit'
   end;
@@ -147,6 +150,7 @@ begin
     when 'stock' then 'ameen_sql_agent'
     when 'balances' then 'ameen_customer_balances'
     when 'customer_invoices' then 'ameen_customer_invoices'
+    when 'customer_movements' then 'ameen_customer_movements'
     when 'daily_profit' then 'ameen_daily_profit'
   end;
   if p_kind in ('stock', 'balances') then
@@ -160,6 +164,15 @@ begin
   elsif p_kind = 'customer_invoices' then
     if v_summary ->> 'payloadVersion' is distinct from '2' then
       raise exception 'bad_payload: customer invoices summary.payloadVersion must be 2' using errcode = '22023';
+    end if;
+  elsif p_kind = 'customer_movements' then
+    -- كما يكتبه push-customer-movements.ps1: الفترة وبدايتها في الملخص، والعناصر كائنات زبائن بمصفوفة حركات.
+    if jsonb_typeof(v_summary -> 'periodDays') is distinct from 'number' or coalesce(v_summary ->> 'fromDate', '') !~ '^\d{4}-\d{2}-\d{2}$' then
+      raise exception 'bad_payload: customer movements summary needs periodDays and fromDate' using errcode = '22023';
+    end if;
+    if exists (select 1 from jsonb_array_elements(v_items) x
+                where jsonb_typeof(x) <> 'object' or jsonb_typeof(x -> 'movements') is distinct from 'array') then
+      raise exception 'bad_payload: customer movements items need movements[]' using errcode = '22023';
     end if;
   elsif p_kind = 'daily_profit' then
     if v_summary ->> 'report_date' is distinct from to_char(v_date, 'YYYY-MM-DD') or jsonb_typeof(v_summary -> 'net_profit') is distinct from 'number'
@@ -182,9 +195,10 @@ begin
     returning id::text into v_id;
   end if;
 
-  if p_kind = 'customer_invoices' then
-    -- الاحتفاظ نفسه في push-customer-invoices.ps1: تقارير هذا المصدر الأقدم من يومين تُحذف بعد كل رفع.
-    delete from public.inventory_reports where source = 'ameen_customer_invoices' and created_at < now() - interval '2 days';
+  if p_kind in ('customer_invoices', 'customer_movements') then
+    -- الاحتفاظ نفسه في push-customer-invoices.ps1 وpush-customer-movements.ps1: تقارير المصدر الأقدم من يومين
+    -- تُحذف بعد كل رفع.
+    delete from public.inventory_reports where source = v_source and created_at < now() - interval '2 days';
     get diagnostics v_pruned = row_count;
   end if;
 

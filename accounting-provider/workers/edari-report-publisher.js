@@ -8,6 +8,7 @@
 //   stock-report.json      ← stock          ← inventory_reports / ameen_sql_agent
 //   balance-report.json    ← receivables    ← inventory_reports / ameen_customer_balances
 //   customer-invoices.json ← receivables    ← inventory_reports / ameen_customer_invoices
+//   customer-movements.json ← receivables   ← inventory_reports / ameen_customer_movements (كشف الحساب)
 //   daily-movement.json    ← supabase_sync  ← daily_movement_reports
 //   daily-profit.json      ← reports_profit ← inventory_reports / ameen_daily_profit
 // stock-report.json وbalance-report.json يبنيهما المشغّل (run-edari-report-publisher.ps1) من صفوف المنتِج
@@ -44,6 +45,7 @@ const PAYLOADS = Object.freeze([
   { kind: "stock", domain: "stock", summaryKey: "stock", file: "stock-report.json" },
   { kind: "balances", domain: "receivables", summaryKey: "balances", file: "balance-report.json" },
   { kind: "customer_invoices", domain: "receivables", summaryKey: "customerInvoices", file: "customer-invoices.json" },
+  { kind: "customer_movements", domain: "receivables", summaryKey: "customerMovements", file: "customer-movements.json" },
   { kind: "daily_movement", domain: "supabase_sync", summaryKey: "dailyMovement", file: "daily-movement.json" },
   { kind: "daily_profit", domain: "reports_profit", summaryKey: "dailyProfit", file: "daily-profit.json" },
 ]);
@@ -63,6 +65,10 @@ function buildArgs(kind, body, { date, nowIso }) {
     payload = { report_date: body.summary.reportDate, summary: body.summary, items: body.items };
   } else if (kind === "customer_invoices") {
     need(isObj(body.summary) && body.summary.payloadVersion === 2, "summary.payloadVersion must be 2");
+    need(Array.isArray(body.items), "items must be an array");
+    payload = { report_date: date, summary: body.summary, items: body.items };
+  } else if (kind === "customer_movements") {
+    need(isObj(body.summary) && Number.isInteger(body.summary.periodDays) && body.summary.periodDays > 0 && DAY.test(String(body.summary.fromDate || "")), "summary {periodDays, fromDate} required");
     need(Array.isArray(body.items), "items must be an array");
     payload = { report_date: date, summary: body.summary, items: body.items };
   } else if (kind === "daily_movement") {

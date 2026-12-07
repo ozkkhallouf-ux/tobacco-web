@@ -27,10 +27,12 @@ function producerDir({ finishedAt = "2026-12-05T09:55:00Z", ok = {}, drop = [] }
   const brief = (k) => ({ ok: ok[k] !== false, count: 1, problems: ok[k] === false ? 2 : 0, firstProblems: [] });
   const files = {
     "summary.json": { schema: "ozk.edari-report-producer.v1", date: DATE, snapshot: { startedAt: finishedAt, finishedAt, profile: "full" },
-      stock: brief("stock"), balances: brief("balances"), customerInvoices: brief("customerInvoices"), dailyMovement: brief("dailyMovement"), dailyProfit: brief("dailyProfit"), sent: false },
+      stock: brief("stock"), balances: brief("balances"), customerInvoices: brief("customerInvoices"), customerMovements: brief("customerMovements"), dailyMovement: brief("dailyMovement"), dailyProfit: brief("dailyProfit"), sent: false },
     "stock-report.json": { summary: { reportDate: DATE, source: "ameen_sql_agent", totalStockItems: 1 }, items: [{ key: "ماستر", name: "ماستر", stockQty: 120 }] },
     "balance-report.json": { summary: { reportDate: DATE, source: "ameen_customer_balances" }, items: [{ key: "زبون", name: "زبون", balance: 500 }] },
     "customer-invoices.json": { ok: true, items: [{ customer: "زبون", invoices: [] }], summary: { payloadVersion: 2, provider: "edari", fromDate: DATE, customers: 1, bills: 0 }, problems: [] },
+    "customer-movements.json": { ok: true, problems: [], summary: { periodDays: 92, fromDate: "2026-09-04", customers: 1, maxPerCustomer: 300, billLinks: null, lineKinds: null },
+      items: [{ name: "زبون", customerGuid: "g1", openingBalance: 0, closingBalance: 500, truncated: false, movements: [{ date: DATE, debit: 500, credit: 0, billGuid: "edari:7", balance: 500 }] }] },
     "daily-movement.json": { ok: true, problems: [], payload: { date: DATE, provider: "edari", payments: [], cashboxes: [{ name: "صندوق" }] } },
     "daily-profit.json": { ok: true, problems: [], payload: { report_date: DATE, currency: "USD", source: "edari", sales_gross: 100, net_profit: 12, missing_cost_lines: 0, undated_sale_bills: 0 } },
   };
@@ -54,7 +56,7 @@ function fakeRpc({ fail = {} } = {}) {
 
 test("mapping: every payload kind maps to the domain documented in migration 37", () => {
   assert.deepEqual(Object.fromEntries(PAYLOADS.map((p) => [p.kind, p.domain])), {
-    stock: "stock", balances: "receivables", customer_invoices: "receivables", daily_movement: "supabase_sync", daily_profit: "reports_profit",
+    stock: "stock", balances: "receivables", customer_invoices: "receivables", customer_movements: "receivables", daily_movement: "supabase_sync", daily_profit: "reports_profit",
   });
   for (const p of PAYLOADS) assert.equal(modesLib.BUSINESS_DOMAINS[p.domain].kind, "read", `${p.domain} is a read domain`);
   const sql = fs.readFileSync(new URL("../../supabase/proposed/37-edari-report-publish.sql", import.meta.url), "utf8");
@@ -91,7 +93,7 @@ test("stock on edari, dry run: planned, nothing sent, other domains idle", async
   const f = fakeRpc();
   const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(["stock"]), apply: false, getRpc: f.getRpc, now: NOW });
   assert.equal(r.status, "dry_run");
-  assert.deepEqual(r.results.map((x) => `${x.kind}:${x.action}`), ["stock:planned", "balances:idle", "customer_invoices:idle", "daily_movement:idle", "daily_profit:idle"]);
+  assert.deepEqual(r.results.map((x) => `${x.kind}:${x.action}`), ["stock:planned", "balances:idle", "customer_invoices:idle", "customer_movements:idle", "daily_movement:idle", "daily_profit:idle"]);
   assert.equal(f.created(), 0, "dry run never signs in");
   assert.ok(r.results[0].bytes > 0);
   assert.equal(r.results[0].args, undefined, "payload not copied into the report");
@@ -102,9 +104,9 @@ test("all domains on edari, apply: one rpc per payload, then one status per doma
   const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(ALL), apply: true, getRpc: f.getRpc, now: NOW });
   assert.equal(r.status, "published", JSON.stringify(r.results));
   const pubs = f.calls.filter((c) => c.name === "accounting_edari_publish_report");
-  assert.deepEqual(pubs.map((c) => `${c.args.p_kind}>${c.args.p_domain}`), ["stock>stock", "balances>receivables", "customer_invoices>receivables", "daily_movement>supabase_sync", "daily_profit>reports_profit"]);
-  assert.deepEqual(pubs.map((c) => c.args.p_payload.report_date), Array(5).fill(DATE));
-  const profit = pubs[4].args.p_payload.summary;
+  assert.deepEqual(pubs.map((c) => `${c.args.p_kind}>${c.args.p_domain}`), ["stock>stock", "balances>receivables", "customer_invoices>receivables", "customer_movements>receivables", "daily_movement>supabase_sync", "daily_profit>reports_profit"]);
+  assert.deepEqual(pubs.map((c) => c.args.p_payload.report_date), Array(6).fill(DATE));
+  const profit = pubs[5].args.p_payload.summary;
   assert.equal(profit.complete, true);
   assert.equal(profit.sync_mode, "today");
   assert.equal(profit.synced_at, new Date(NOW).toISOString());
@@ -125,6 +127,7 @@ test("producer refusal, missing report or invalid payload: not sent, domain repo
   assert.match(by.balances.reason, /producer_refused \(2 problems\)/);
   assert.match(by.daily_movement.reason, /invalid_payload/);
   assert.equal(by.customer_invoices.action, "published");
+  assert.equal(by.customer_movements.action, "published");
   assert.equal(by.daily_profit.action, "published");
   const status = Object.fromEntries(f.calls.filter((c) => c.name === "accounting_provider_report_status").map((c) => [c.args.p_domain, c.args]));
   assert.equal(status.stock.p_connection, "error");
@@ -161,6 +164,9 @@ test("buildArgs mirrors the server's minimal checks", () => {
   assert.throws(() => buildArgs("stock", { summary: { source: "ameen_customer_balances", reportDate: DATE }, items: [{ key: "k" }] }, opts), /summary\.source/);
   assert.throws(() => buildArgs("balances", { summary: { source: "ameen_customer_balances", reportDate: DATE }, items: [] }, opts), /items with key/);
   assert.throws(() => buildArgs("customer_invoices", { summary: { payloadVersion: 1 }, items: [] }, opts), /payloadVersion/);
+  assert.throws(() => buildArgs("customer_movements", { summary: { fromDate: DATE }, items: [] }, opts), /periodDays, fromDate/);
+  assert.throws(() => buildArgs("customer_movements", { summary: { periodDays: 92, fromDate: DATE } }, opts), /items must be an array/);
+  assert.equal(buildArgs("customer_movements", { summary: { periodDays: 92, fromDate: DATE }, items: [] }, opts).p_domain, "receivables");
   assert.throws(() => buildArgs("daily_profit", { payload: { report_date: DATE, sales_gross: 1 } }, opts), /net_profit/);
   const p = buildArgs("daily_profit", { payload: { report_date: DATE, sales_gross: 1, net_profit: 0, missing_cost_lines: 3 } }, opts);
   assert.equal(p.p_payload.summary.complete, false);
@@ -180,6 +186,7 @@ test("Ameen pushers are gated on the same domain the publisher uses for that pay
   assert.ok(gated("tools/ameen-sync-agent.ps1", byKind.stock));
   assert.ok(gated("tools/ameen-sync-agent.ps1", byKind.balances));
   assert.ok(gated("tools/push-customer-invoices.ps1", byKind.customer_invoices));
+  assert.ok(gated("tools/push-customer-movements.ps1", byKind.customer_movements));
   assert.ok(gated("tools/push-daily-movement.ps1", byKind.daily_movement));
   assert.ok(gated("tools/push-daily-profit.ps1", byKind.daily_profit));
   assert.ok(gated("tools/recompute-daily-profit.ps1", byKind.daily_profit));

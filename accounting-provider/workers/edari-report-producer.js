@@ -6,6 +6,7 @@
 //   stock-rows.json        صفوف tools/ameen-stock-query.sql        ← Build-InventoryReport (ameen_sql_agent)
 //   balance-rows.json      صفوف tools/ameen-customer-balances-query.sql ← Build-CustomerBalanceReport
 //   customer-invoices.json حمولة push-customer-invoices.ps1 v2 (ameen_customer_invoices)
+//   customer-movements.json حمولة push-customer-movements.ps1 (ameen_customer_movements، كشف الحساب)
 //   daily-movement.json    حمولة push-daily-movement.ps1 (daily_movement_reports)
 //   daily-profit.json      شكل ameen_daily_profit
 //   summary.json           لكل حمولة: ok أو سبب الرفض، ودور العامل لو شُغّل الآن (produce/idle)
@@ -27,6 +28,7 @@ const { buildEdariCustomerInvoices } = require("../adapters/edari-odbc/customer-
 const { buildEdariDailyMovement } = require("../adapters/edari-odbc/daily-movement");
 const { buildEdariStockRows } = require("../lib/edari-stock-rows");
 const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
+const { buildEdariMovementRows } = require("../lib/edari-movement-rows");
 const { validateMap } = require("../lib/identity-map");
 
 const MAPPING = require("../config/edari-odbc.mapping.json");
@@ -68,6 +70,16 @@ async function attempt(fn) {
   }
 }
 
+// نافذة فواتير الزبائن = نافذة الأمين (push-customer-invoices.ps1 -PeriodDays 60): الموقع يقرأ أحدث تقرير واحد
+// ولا يدمج التقارير، فتقرير يوم واحد كان يُسقط فواتير الأيام السابقة من الموقع (مراجعة Codex على f135f85f).
+const INVOICE_WINDOW_DAYS = 60;
+function invoiceWindowFrom(date, days = INVOICE_WINDOW_DAYS) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s(date))) throw new Error(`bad date ${date}`);
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
 async function produceReports({ snapshotDir, ameenStock, ameenBalances, identityRows, date, invoicesFrom = null, mapping = MAPPING, now } = {}) {
   const { manifest, raw, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
   const adapter = createEdariOdbcAdapter({ runQuery, mapping });
@@ -86,9 +98,14 @@ async function produceReports({ snapshotDir, ameenStock, ameenBalances, identity
       ameenParties: ameenBalances, mapResult, now: now || Date.now(),
     });
   });
+  // دفتر حركات الزبائن من اللقطة نفسها التي تُبنى منها الأرصدة، فيغلق كل كشف على رصيد البطاقة المنشور معه.
+  const movements = await attempt(async () => buildEdariMovementRows({
+    parties: await adapter.getParties(), balances: await adapter.getBalances(), ledger: await adapter.getLedger(),
+    ameenParties: ameenBalances, mapResult, now: now || Date.now(),
+  }));
   const itemNames = new Map(ameenStock.map((r) => [s(r.itemGuid).toLowerCase(), s(r.name)]));
   const invoices = await attempt(async () => buildEdariCustomerInvoices({
-    snap: raw, ref: raw, mapping, mapResult, fromDate: invoicesFrom || date, itemNames, now: new Date(now || Date.now()),
+    snap: raw, ref: raw, mapping, mapResult, fromDate: invoicesFrom || invoiceWindowFrom(date), itemNames, now: new Date(now || Date.now()),
   }));
   const movement = await attempt(async () => ({ ok: true, problems: [], payload: await buildEdariDailyMovement({ adapter, mapping, date }) }));
   const profit = await attempt(async () => ({ ok: true, problems: [], payload: await adapter.getDailyProfit(date) }));
@@ -102,12 +119,14 @@ async function produceReports({ snapshotDir, ameenStock, ameenBalances, identity
     stock: brief(stock, (stock.rows || []).length),
     balances: brief(balances, (balances.rows || []).length),
     customerInvoices: brief(invoices, (invoices.items || []).length),
+    customerMovements: brief(movements, (movements.items || []).length),
     dailyMovement: brief(movement, 1),
     dailyProfit: brief(profit, 1),
+    invoicesFrom: invoicesFrom || invoiceWindowFrom(date),
     sent: false,
     note: "files only: nothing was sent to Supabase; sending needs approved identities and the owner's domain switch",
   };
-  return { summary, stock, balances, invoices, movement, profit };
+  return { summary, stock, balances, invoices, movements, movement, profit };
 }
 
 async function main(argv) {
@@ -126,12 +145,13 @@ async function main(argv) {
   w("stock-rows.json", res.stock);
   w("balance-rows.json", res.balances);
   w("customer-invoices.json", res.invoices);
+  w("customer-movements.json", res.movements);
   w("daily-movement.json", res.movement);
   w("daily-profit.json", res.profit);
   w("summary.json", res.summary);
   process.stdout.write(JSON.stringify(res.summary) + "\n");
 }
 
-module.exports = { produceReports, lastInvoicesByParty };
+module.exports = { produceReports, lastInvoicesByParty, invoiceWindowFrom, INVOICE_WINDOW_DAYS };
 
 if (require.main === module) main(process.argv.slice(2)).catch((err) => { process.stderr.write(`edari-report-producer: ${err.message}\n`); process.exit(1); });

@@ -1195,6 +1195,17 @@ async function runDbTests() {
       const inv = JSON.parse(asWorker(pub("receivables", "customer_invoices", { report_date: today(), summary: { payloadVersion: 2, provider: "edari" }, items: [] })));
       assert.equal(inv.pruned, 1, "الاحتفاظ نفسه: يومان");
       assert.equal(sql("select count(*) from inventory_reports where source = 'ameen_customer_invoices';"), "1");
+      // دفتر حركات الزبائن (كشف الحساب): الهدف والاحتفاظ نفسهما في push-customer-movements.ps1.
+      sql(`insert into inventory_reports (source, report_date, created_by, created_at) values ('ameen_customer_movements', current_date - 3, '${WORKER_UID}', now() - interval '3 days');`);
+      const movSummary = { periodDays: 92, fromDate: "2026-09-01", customers: 1, billLinks: null, lineKinds: null };
+      assert.match(asWorkerErr(pub("receivables", "customer_movements", { report_date: today(), summary: { fromDate: "2026-09-01" }, items: [] })) || "", /needs periodDays and fromDate/);
+      assert.match(asWorkerErr(pub("receivables", "customer_movements", { report_date: today(), summary: movSummary, items: [{ name: "زبون" }] })) || "", /items need movements/);
+      assert.match(asWorkerErr(pub("supabase_sync", "customer_movements", { report_date: today(), summary: movSummary, items: [] })) || "", /kind_domain_mismatch/);
+      const mov = JSON.parse(asWorker(pub("receivables", "customer_movements", { report_date: today(), summary: { ...movSummary, provider: "ameen" },
+        items: [{ name: "زبون", customerGuid: "g1", openingBalance: 0, closingBalance: 5, truncated: false, movements: [{ date: today(), debit: 5, credit: 0, billGuid: "edari:1", balance: 5 }] }] })));
+      assert.equal(mov.source, "ameen_customer_movements");
+      assert.equal(mov.pruned, 1, "الاحتفاظ نفسه: يومان");
+      assert.equal(sql("select count(*) || '|' || max(summary ->> 'provider') || '|' || max(jsonb_array_length(items)) from inventory_reports where source = 'ameen_customer_movements';"), "1|edari|1");
       const mv = { date: today(), provider: "edari", payments: [], cashboxes: [{ name: "صندوق" }] };
       assert.match(asWorkerErr(pub("supabase_sync", "daily_movement", { report_date: today(), payload: { ...mv, date: "2026-01-01" } })) || "", /daily movement needs/);
       asWorker(pub("supabase_sync", "daily_movement", { report_date: today(), payload: mv }));
