@@ -59,5 +59,5 @@ test("edari lab children start from an allowlisted environment, not the caller's
 test("edari lab soak worker: secret check is StrictMode-safe (0 or 1 names)", () => {
   const soak = read("tools/edari-lab/lab-soak-worker.ps1");
   assert.match(soak, /if \(@\(Get-EdariLabSecretEnvNames\)\.Count -gt 0\)/);
-  assert.doesNotMatch(soak, /\(Get-EdariLabSecretEnvNames\)\.Count/);
+  assert.doesNotMatch(soak, /(?<!@)\(Get-EdariLabSecretEnvNames\)\.Count/);
 });
