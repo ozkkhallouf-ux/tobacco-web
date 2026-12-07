@@ -99,6 +99,19 @@ try {
   $cmd = (New-Object System.Data.Odbc.OdbcCommand)
   Add-EdariDbParameter -Command $cmd -Value $d
   Assert 'lab: date value sent as text' ($cmd.Parameters[0].Value -ceq '2026-12-03 10:20:30' -and $cmd.Parameters[0].ParameterName -eq 'p0')
+  # Build 334 reads CommandTimeout 1..30 as seconds and 31+ as milliseconds: adonet always gets milliseconds.
+  $tc = New-Object System.Data.SqlClient.SqlCommand
+  Set-EdariCommandTimeout -Command $tc -Seconds 60
+  Assert 'lab: adonet timeout 60 s sent as 60000 ms' ($tc.CommandTimeout -eq 60000)
+  Set-EdariCommandTimeout -Command $tc -Seconds 1
+  Assert 'lab: adonet timeout 1 s sent as 1000 ms' ($tc.CommandTimeout -eq 1000)
+  Set-EdariCommandTimeout -Command $tc -Seconds 0
+  Assert 'lab: adonet timeout 0 stays no-limit' ($tc.CommandTimeout -eq 0)
+  Assert 'lab: timeout above a day refused' (Throws { Set-EdariCommandTimeout -Command $tc -Seconds 86401 } 'out of range')
+  Assert 'lab: negative timeout refused' (Throws { Set-EdariCommandTimeout -Command $tc -Seconds -1 } 'out of range')
+  $oc = New-Object System.Data.Odbc.OdbcCommand
+  Set-EdariCommandTimeout -Command $oc -Seconds 60
+  Assert 'lab: odbc command keeps seconds even under adonet config' ($oc.CommandTimeout -eq 60)
   $ado2.adonet.embeddedTemplate = ''
   Write-Text $ado2Cfg (ConvertTo-Json -InputObject $ado2 -Depth 4)
   Assert 'lab: adonet needs one template' (Throws { Use-EdariConnectionConfig -ConfigPath $ado2Cfg } 'connectionTemplate .{1,40} or embeddedTemplate')
@@ -147,6 +160,9 @@ namespace Leaky {
 
   $sel = Use-EdariConnectionConfig -ConfigPath $odbcCfg
   Assert 'lab: -ConfigPath back to odbc' ($sel.provider -eq 'odbc')
+  $tc2 = New-Object System.Data.SqlClient.SqlCommand
+  Set-EdariCommandTimeout -Command $tc2 -Seconds 60
+  Assert 'lab: odbc config keeps timeout in seconds' ($tc2.CommandTimeout -eq 60)
 
   # 4) Lab mode without a lab config: the owner's ProgramData file is never used.
   Remove-Item Env:OZK_EDARI_LAB_CONNECTION_CONFIG

@@ -112,7 +112,7 @@ function Invoke-EdariSelect {
   $cmd = $Connection.CreateCommand()
   try {
     $cmd.CommandText = Convert-EdariSqlParameters -Sql $Sql -Parameters $Parameters
-    $cmd.CommandTimeout = $TimeoutSeconds
+    Set-EdariCommandTimeout -Command $cmd -Seconds $TimeoutSeconds
     foreach ($p in $Parameters) { Add-EdariDbParameter -Command $cmd -Value $p }
     $reader = $cmd.ExecuteReader([System.Data.CommandBehavior]::SequentialAccess)
     try {
@@ -196,7 +196,7 @@ function Invoke-EdariSelectJson {
   $cmd = $Connection.CreateCommand()
   try {
     $cmd.CommandText = Convert-EdariSqlParameters -Sql $Sql -Parameters $Parameters
-    $cmd.CommandTimeout = $TimeoutSeconds
+    Set-EdariCommandTimeout -Command $cmd -Seconds $TimeoutSeconds
     foreach ($p in $Parameters) { Add-EdariDbParameter -Command $cmd -Value $p }
     $reader = $cmd.ExecuteReader([System.Data.CommandBehavior]::SequentialAccess)
     try { return , ([OzkEdariFastReader]::Read($reader, $MaxRows)) } finally { $reader.Close() }

@@ -61,3 +61,14 @@ test("edari lab soak worker: secret check is StrictMode-safe (0 or 1 names)", ()
   assert.match(soak, /if \(@\(Get-EdariLabSecretEnvNames\)\.Count -gt 0\)/);
   assert.doesNotMatch(soak, /(?<!@)\(Get-EdariLabSecretEnvNames\)\.Count/);
 });
+
+test("edari command timeouts: one helper, milliseconds for the official ADO.NET provider", () => {
+  // Build 334 reads CommandTimeout 1..30 as seconds and 31+ as milliseconds: 60 meant 60 ms ($3C65 on file14n).
+  const conn = read("tools/edari-read/edari-connection.ps1");
+  assert.match(conn, /function Set-EdariCommandTimeout/);
+  assert.match(conn, /if \(\$cfg\.provider -eq 'adonet'\) \{ \$Command\.CommandTimeout = \$Seconds \* 1000 \}/);
+  assert.match(conn, /\$Seconds -lt 0 -or \$Seconds -gt 86400/);
+  for (const f of ["tools/edari-read/edari-read-lib.ps1", "tools/edari-write/edari-full-sync-lib.ps1", "tools/edari-write/edari-price-write.ps1"]) {
+    assert.doesNotMatch(read(f), /\.CommandTimeout\s*=/, `${f} sets timeouts only through Set-EdariCommandTimeout`);
+  }
+});

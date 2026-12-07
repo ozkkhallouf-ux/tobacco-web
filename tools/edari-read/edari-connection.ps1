@@ -154,6 +154,19 @@ function Protect-EdariErrorText {
   return $t
 }
 
+# Command timeouts are given in seconds everywhere in the tools. The official NexusDB ADO.NET provider
+# (build 334, proven on the sandbox 2026-12-07) reads CommandTimeout as SECONDS for 1..30 but as
+# MILLISECONDS from 31 up (0 = no limit): a 60 became 60 ms and every long scan of file14n died after
+# ~19,684 rows with $3C65 "could not be completed in the allotted time". The ADO.NET value is therefore
+# always passed in milliseconds (>= 1000, never in the ambiguous 1..30 band); ODBC keeps seconds.
+function Set-EdariCommandTimeout {
+  param([Parameter(Mandatory)][System.Data.Common.DbCommand]$Command, [Parameter(Mandatory)][int]$Seconds)
+  if ($Seconds -lt 0 -or $Seconds -gt 86400) { throw "edari connection: command timeout out of range (0..86400 s): $Seconds" }
+  if ($Command -is [System.Data.Odbc.OdbcCommand]) { $Command.CommandTimeout = $Seconds; return }
+  $cfg = Get-EdariConnectionConfig
+  if ($cfg.provider -eq 'adonet') { $Command.CommandTimeout = $Seconds * 1000 } else { $Command.CommandTimeout = $Seconds }
+}
+
 function New-EdariDbConnection {
   param([Parameter(Mandatory)][string]$ConnectionString, [int]$TimeoutSeconds = 15, [switch]$NoOpen)
   $cfg = Get-EdariConnectionConfig

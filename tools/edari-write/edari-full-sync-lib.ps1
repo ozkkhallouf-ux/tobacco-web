@@ -41,7 +41,7 @@ function FS-DumpFile13n {
   try {
     $cols = $c.GetSchema('Columns', @($null, $null, 'File13n')) | Sort-Object { [int]$_.ORDINAL_POSITION } | ForEach-Object { [pscustomobject]@{ n = $_.COLUMN_NAME; t = $_.TYPE_NAME } }
     $sel = ($cols | ForEach-Object { if ($_.t -match 'CHAR|STRING|TEXT|MEMO') { "CAST(`"$($_.n)`" AS NVARCHAR(1024)) AS `"$($_.n)`"" } else { "`"$($_.n)`"" } }) -join ', '
-    $cmd = $c.CreateCommand(); $cmd.CommandTimeout = 120; $cmd.CommandText = "SELECT $sel FROM File13n ORDER BY Seq"
+    $cmd = $c.CreateCommand(); Set-EdariCommandTimeout -Command $cmd -Seconds 120; $cmd.CommandText = "SELECT $sel FROM File13n ORDER BY Seq"
     $r = $cmd.ExecuteReader(); $rows = [ordered]@{}
     while ($r.Read()) {
       $o = [ordered]@{}
@@ -88,7 +88,7 @@ function FS-TableCounts {
   try {
     $tables = $c.GetSchema('Tables') | Where-Object { $_.TABLE_TYPE -eq 'TABLE' } | ForEach-Object TABLE_NAME | Sort-Object
     foreach ($t in $tables) {
-      try { $cmd = $c.CreateCommand(); $cmd.CommandTimeout = 120; $cmd.CommandText = "SELECT COUNT(*) FROM `"$t`""; $res[$t] = [int64]$cmd.ExecuteScalar() }
+      try { $cmd = $c.CreateCommand(); Set-EdariCommandTimeout -Command $cmd -Seconds 120; $cmd.CommandText = "SELECT COUNT(*) FROM `"$t`""; $res[$t] = [int64]$cmd.ExecuteScalar() }
       catch { $res[$t] = 'ERR ' + $_.Exception.Message }
     }
   } finally { $c.Close() }
