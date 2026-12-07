@@ -52,7 +52,9 @@ for (const op of ["read", "write"]) {
   }
   // متحقق: وسيلة الخادم الحي وحدها، بدليل وموافقة مالك مؤرّخة (لا قيم نائبة).
   assert.equal(a.verified, true, `access.${op}.verified`);
-  assert.ok(/^devart-odbc-nexusdb:server=127\.0\.0\.1:16000;alias=edari2026(;|$)/.test(a.method || ""), `access.${op}.method: الخادم الحي فقط، لا embedded`);
+  // القراءة: الموصل الرسمي (ADO.NET، Native=True) أو Devart ODBC، كلاهما على الخادم الحي 16000 وحده. الكتابة: Devart المثبتة.
+  const methodRe = op === "read" ? /^(nexusdb-ado-native|devart-odbc-nexusdb):server=127\.0\.0\.1:16000;alias=edari2026(;|$)/ : /^devart-odbc-nexusdb:server=127\.0\.0\.1:16000;alias=edari2026(;|$)/;
+  assert.ok(methodRe.test(a.method || ""), `access.${op}.method: الخادم الحي فقط، لا embedded`);
   assert.ok(a.evidence && a.evidence.summary && a.evidence.files, `access.${op}: دليل ناقص`);
   if (op === "write") assert.deepEqual(a.domains, ["prices_write"], "access.write.domains: الكتابة المتحققة محصورة بمجال الأسعار وحده");
   assert.ok(a.evidence.approvedBy && !/REQUIRED/.test(a.evidence.approvedBy), `access.${op}: موافقة المالك مفقودة`);
