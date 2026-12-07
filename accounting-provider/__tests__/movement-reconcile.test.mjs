@@ -1,0 +1,80 @@
+// مطابقة الحركات الجديدة بين الأمين والإداري قبل التحويل: لا سجل يسقط، ولا «نظيف» مع أي فرق.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const { reconcileMovements } = require("../lib/movement-reconcile.js");
+const { main } = require("../workers/movement-reconcile.js");
+
+const A = (type, number, extra = {}) => ({ type, number, date: "2026-12-06", total: 100, lineCount: 2, qty: 5, ...extra });
+const E = (docId, remarks, extra = {}) => ({ docId, remarks, date: "2026-12-06", total: 100, lines: [{ qty: 2 }, { qty: 3 }], ...extra });
+
+test("identical day ⇒ clean, every bill matched", () => {
+  const r = reconcileMovements({
+    ameenBills: [A("مبيعات", 10), A("مبيعات مركز", 10)],
+    edariBills: [E("1", "أمين مبيعات 10"), E("2", "أمين مبيعات مركز 10 | ل.س. سعر 12000")],
+    ameenCash: [{ key: "136|2026-12-06", value: 50 }], edariCash: [{ key: "136|2026-12-06", value: 50.004 }],
+    ameenStock: [{ key: "23002|M", value: 12 }], edariStock: [{ key: "23002|M", value: 12 }],
+  });
+  assert.equal(r.clean, true);
+  assert.equal(r.counts.matchedBills, 2);
+  assert.equal(r.counts.matchedCash, 1);
+  assert.equal(r.counts.matchedStock, 1);
+});
+
+test("missing, extra, duplicate and different bills are each reported, never dropped", () => {
+  const r = reconcileMovements({
+    ameenBills: [A("مبيعات", 1), A("مبيعات", 2), A("مشتريات", 3), A("مناقلة", 4, { db: "db2" })],
+    edariBills: [
+      E("10", "أمين مبيعات 1"),
+      E("11", "أمين مبيعات 1"),                            // نفس الوسم مرتين
+      E("12", "أمين مشتريات 3", { total: 101 }),           // فرق إجمالي
+      E("13", "أمين مناقلة 4"),                            // القاعدة الأولى، والأمين Db2 ⇒ ليس هو
+      E("14", "فاتورة جديدة بلا وسم"),
+      E("15", "تصحيح مناقلة أمين 12"),
+    ],
+  });
+  assert.equal(r.clean, false);
+  assert.deepEqual(r.bills.ameenOnly.map((x) => x.ref).sort(), ["ameen:db2:مناقلة:4", "ameen:main:مبيعات:2"]);
+  assert.deepEqual(r.bills.duplicateInEdari, [{ ref: "ameen:main:مبيعات:1", docIds: ["10", "11"] }]);
+  assert.deepEqual(r.bills.diff.map((x) => [x.ref, x.fields]), [["ameen:main:مشتريات:3", ["total"]]]);
+  assert.deepEqual(r.bills.edariOnly.map((x) => x.ref), ["ameen:main:مناقلة:4"]);
+  assert.deepEqual(r.bills.edariUntagged.map((x) => x.docId), ["14"]);
+  assert.deepEqual(r.bills.review.map((x) => x.docId), ["15"]);
+  const seen = r.bills.matched.length + r.bills.ameenOnly.length + r.bills.diff.length;
+  assert.equal(seen, 4, "every Ameen bill lands in exactly one class");
+});
+
+test("line count, quantity and date differences are separate fields", () => {
+  const r = reconcileMovements({
+    ameenBills: [A("مبيعات", 7)],
+    edariBills: [E("1", "أمين مبيعات 7", { date: "2026-12-05", lines: [{ qty: 6 }] })],
+  });
+  assert.deepEqual(r.bills.diff[0].fields, ["lineCount", "qty", "date"]);
+});
+
+test("cash and stock: differences and one-sided keys break clean; duplicate keys are input errors", () => {
+  const r = reconcileMovements({
+    ameenStock: [{ key: "1|M", value: 10 }, { key: "2|M", value: 5 }],
+    edariStock: [{ key: "1|M", value: 9 }, { key: "3|M", value: 1 }],
+  });
+  assert.equal(r.clean, false);
+  assert.deepEqual(r.stock.diff, [{ key: "1|M", ameen: 10, edari: 9, delta: -1 }]);
+  assert.deepEqual(r.stock.ameenOnly.map((x) => x.key), ["2|M"]);
+  assert.deepEqual(r.stock.edariOnly.map((x) => x.key), ["3|M"]);
+  assert.throws(() => reconcileMovements({ ameenCash: [{ key: "k", value: 1 }, { key: "k", value: 2 }] }), /duplicate ameen key/);
+  assert.throws(() => reconcileMovements({ ameenBills: [{ number: 1 }] }), /without type\/number/);
+});
+
+test("worker: exit 0 clean, 2 with differences, 1 on bad input; writes both files", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "recon-"));
+  const write = (o) => { const f = path.join(dir, "in.json"); fs.writeFileSync(f, JSON.stringify(o)); return f; };
+  assert.equal(main(["--input", write({ ameenBills: [A("مبيعات", 1)], edariBills: [E("1", "أمين مبيعات 1")] }), "--out", path.join(dir, "ok")]), 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "ok", "summary.json"), "utf8")).clean, true);
+  assert.equal(main(["--input", write({ ameenBills: [A("مبيعات", 1)] }), "--out", path.join(dir, "diff")]), 2);
+  assert.ok(fs.existsSync(path.join(dir, "diff", "movement-reconcile.json")));
+  assert.throws(() => main(["--input", write({ ameenBills: [{}] }), "--out", path.join(dir, "bad")]), /without type/);
+});
