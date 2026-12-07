@@ -108,8 +108,11 @@ function reconcileMovements(input, { epsilon = 0.01 } = {}) {
     stockDiff: stock.diff.length + stock.ameenOnly.length + stock.edariOnly.length,
   };
   const clean = Object.values(problems).every((v) => v === 0);
+  // meta: وقت قراءة كل طرف ونطاق الأيام، يمرّ كما هو (يشترطه مسجّل دليل القطع: edari-cutover-evidence).
+  const m = input.meta && typeof input.meta === "object" ? input.meta : {};
+  const meta = { ameenReadAt: s(m.ameenReadAt) || null, edariReadAt: s(m.edariReadAt) || null, from: s(m.from) || null, to: s(m.to) || null };
   return {
-    clean, epsilon, problems,
+    clean, epsilon, problems, meta,
     counts: { ameenBills: (input.ameenBills || []).length, edariBills: (input.edariBills || []).length, matchedBills: bills.matched.length, matchedCash: cash.matched, matchedStock: stock.matched },
     bills, cash, stock,
   };

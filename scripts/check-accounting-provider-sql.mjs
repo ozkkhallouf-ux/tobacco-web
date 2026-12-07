@@ -41,6 +41,9 @@ const shadowDaysRollback = readFileSync(new URL("../supabase/proposed/38-shadow-
 const shadowStart = readFileSync(new URL("../supabase/proposed/shadow-start-read-domains.sql", import.meta.url), "utf8");
 const shadowStop = readFileSync(new URL("../supabase/proposed/shadow-stop-read-domains.sql", import.meta.url), "utf8");
 const shadowReadiness = readFileSync(new URL("../supabase/proposed/shadow-readiness-check.sql", import.meta.url), "utf8");
+// ظل مجالات القطع (invoices، supabase_sync، reports_profit): نسخة حرفية من ملفي القراءة بقائمة مختلفة.
+const cutStart = readFileSync(new URL("../supabase/proposed/shadow-start-cutover-domains.sql", import.meta.url), "utf8");
+const cutStop = readFileSync(new URL("../supabase/proposed/shadow-stop-cutover-domains.sql", import.meta.url), "utf8");
 
 const results = [];
 let failed = 0;
@@ -157,6 +160,12 @@ test("ملفات الظل الرسمي: ليست هجرات، لا تغيّر ا
   assert.doesNotMatch(shadowStart, /'invoices'/, "الفواتير بلا مقارِن ظل فلا تُطلب");
   assert.match(shadowStop, /accounting_provider_emergency_off\(d,/);
   assert.doesNotMatch(shadowReadiness.replace(/^\s*--.*$/gm, ""), /\b(begin|commit|perform|set_config)\b/i, "الجاهزية قراءة فقط");
+});
+test("ملفا ظل مجالات القطع: نسخة حرفية من ملفي القراءة، لا يختلف إلا قائمة المجالات", () => {
+  const body = (t) => t.slice(t.indexOf("begin;"));
+  const swap = (t) => t.split("'items_prices_read', 'stock', 'receivables'").join("'invoices', 'supabase_sync', 'reports_profit'");
+  assert.equal(body(cutStart), swap(body(shadowStart)));
+  assert.equal(body(cutStop), swap(body(shadowStop)));
 });
 
 function candidateDirs() {
@@ -1332,6 +1341,26 @@ async function runDbTests() {
       sql("update accounting_provider_modes set primary_provider = 'ameen', cutover_at = null, approved_by_email = null, approved_at = null where domain = 'stock';");
       sql("update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
       assert.equal(sql("select count(*) from accounting_provider_modes where primary_provider = 'ameen' and shadow_provider is null;"), "13");
+    });
+    test("ظل مجالات القطع: طلبات المالك، حسم العامل، ثم التسجيل مقبول للمجالات الثلاثة، والإيقاف يعيدها", () => {
+      const CUT3 = ["invoices", "supabase_sync", "reports_profit"];
+      const cut3 = () => CUT3.map((d) => sql(`select primary_provider || '/' || coalesce(shadow_provider, '-') from accounting_provider_modes where domain = '${d}';`)).join(",");
+      const startCut = cutStart.split(OWNER_EMAIL_IN_FILES).join("owner@test.invalid");
+      const stopCut = cutStop.split(OWNER_EMAIL_IN_FILES).join("owner@test.invalid");
+      sql("update accounting_provider_switch_requests set status = 'cancelled' where status = 'pending'; delete from accounting_write_leases;");
+      sql("update accounting_provider_edari_access set read_verified = true, read_method = 'test-only method', read_evidence = 'fixture evidence';");
+      assert.equal(cut3(), "ameen/-,ameen/-,ameen/-");
+      for (const d of CUT3) assert.match(asWorkerErr(`select accounting_shadow_record_run('${d}', 0, '{}', '[]');`) || "", /domain_has_no_shadow/, d);
+      const out = sql(startCut).split("\n").filter(Boolean);
+      assert.equal(out.length, 3, out.join("\n"));
+      for (const id of out.map((l) => Number(l.split("|")[0]))) assert.match(resolve(id), /"status": "applied"/);
+      assert.equal(cut3(), "ameen/edari,ameen/edari,ameen/edari");
+      for (const d of CUT3) assert.match(recordRun(d), /^\d+$/, d);
+      assert.equal(sql("select count(*) from accounting_provider_modes where domain in ('items_prices_read','stock','receivables') and shadow_provider is not null;"), "0", "مجالات القراءة لم تتغير");
+      sql(stopCut);
+      assert.equal(cut3(), "ameen/-,ameen/-,ameen/-");
+      for (const d of CUT3) assert.match(asWorkerErr(`select accounting_shadow_record_run('${d}', 0, '{}', '[]');`) || "", /domain_has_no_shadow/, d);
+      sql("update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
     });
     // ── الهجرة 38: دليل مطابقة حديث بدل عدد أيام (قرار المالك 2026-12-07)، بالملفين الحقيقيين فوق 32–37 ──
     const rsDef = () => sql("select pg_get_functiondef('public.accounting_provider_resolve_switch(bigint)'::regprocedure);");
