@@ -51,7 +51,6 @@ if (Test-Path -LiteralPath $EnvFile) {
 if (-not $NoUpload -and -not (Test-OzkAmeenDomainActive -Domain "supabase_sync")) { exit 0 }
 
 $connStr = $env:AMEEN_SQL_CONNECTION_STRING
-if (-not $connStr) { $connStr = $env:AMEEN_SQL_WRITE_CONNECTION_STRING }
 if (-not $connStr) { throw "No AMEEN SQL connection string found." }
 
 # Stable account identifiers in AmnDb002. GUIDs are used deliberately so a

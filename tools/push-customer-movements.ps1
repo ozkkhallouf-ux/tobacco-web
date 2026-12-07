@@ -36,7 +36,6 @@ function Write-Log($msg) {
 }
 
 $connStr = Get-Setting "AMEEN_SQL_CONNECTION_STRING"
-if (-not $connStr) { $connStr = Get-Setting "AMEEN_SQL_WRITE_CONNECTION_STRING" }
 $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"
 if (-not $supabaseUrl) { $supabaseUrl = "https://dyxbirfpxeocqffnfdeb.supabase.co" }
 $supabaseUrl = $supabaseUrl.TrimEnd("/")

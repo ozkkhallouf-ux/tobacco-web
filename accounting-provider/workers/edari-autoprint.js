@@ -339,6 +339,9 @@ async function main(argv) {
   const cfg = arg("config") ? JSON.parse(fs.readFileSync(arg("config"), "utf8").replace(/^\uFEFF/, "")) : {};
   const stateDir = arg("state-dir", cfg.stateDir || DEFAULT_STATE_DIR);
   const mapping = JSON.parse(fs.readFileSync(arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json")), "utf8"));
+  // قرار المالك (2026-12-07): سعر ليرة المفرق من الفاتورة نفسها حصراً (عملة الليرة وسعرها في رأسها، أو البيان)،
+  // بلا أي احتياطي من خارجها. إعداد يضبط retailSypRateFallback يُرفض قبل أي اتصال بدل أن يُطبع سعر غير فعلي.
+  if (cfg.retailSypRateFallback) return { status: "refused_retail_syp_fallback_forbidden" };
   // قبل أي شيء آخر: بلا قسم print مثبت لا قفل ولا لقطة ولا اتصال.
   try { assertPrintMapping(mapping); } catch (err) { if (err.code === "PRINT_UNMAPPED") return { status: "refused_print_unmapped", missing: err.missing }; throw err; }
   fs.mkdirSync(stateDir, { recursive: true });

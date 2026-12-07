@@ -79,7 +79,6 @@ if (-not $Discover -and $MinimumIntervalMinutes -gt 0 -and (Test-Path -LiteralPa
 if (-not $Discover -and -not (Test-OzkAmeenDomainActive -Domain "receivables" -LogPath $LogFile)) { exit 0 }
 
 $connStr = Get-Setting "AMEEN_SQL_CONNECTION_STRING"
-if (-not $connStr) { $connStr = Get-Setting "AMEEN_SQL_WRITE_CONNECTION_STRING" }
 $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"
 if (-not $supabaseUrl) { $supabaseUrl = "https://dyxbirfpxeocqffnfdeb.supabase.co" }
 $supabaseUrl = $supabaseUrl.TrimEnd("/")

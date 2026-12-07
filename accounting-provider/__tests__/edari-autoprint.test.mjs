@@ -115,6 +115,16 @@ test("autoprint: the committed mapping stays unproven ⇒ PRINT_UNMAPPED before 
   assert.deepEqual(fs.readdirSync(dir), [], "no lock, no state, no files while unmapped");
 });
 
+test("autoprint: an installed config with a retail SYP fallback is refused before mapping, lock or snapshot (owner decision)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-fb-"));
+  const cfgFile = path.join(dir, "config.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ retailSypRateFallback: { source: "file", path: "x.json" } }));
+  const state = path.join(dir, "state");
+  const m = await main(["--config", cfgFile, "--state-dir", state]);
+  assert.equal(m.status, "refused_retail_syp_fallback_forbidden");
+  assert.equal(fs.existsSync(state), false, "no state dir, no lock");
+});
+
 test("autoprint: print_auto primary = ameen (repository default) ⇒ idle without any Edari snapshot", async () => {
   const h = harness({ modesLoaded: { state: "ok", modes: modesLib.validateModes(modesLib.defaultModes(), ACCESS) } });
   assert.equal((await h.cycle()).status, "idle");
