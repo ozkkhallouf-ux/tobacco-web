@@ -9,6 +9,8 @@
 //   <out>/public/icons/ozk-logo-2026-lockup.png + ozk-watermark-2026.png
 //   <out>/tools/ameen-autoprint/invoice-html.js + ameen-customer-balance-query.sql
 //   <out>/tools/manual-a4-print/...         (+ node_modules بعد npm ci)
+//   <out>/tools/edari-read/...              (لقطة الإداري الموجّهة برقم الفاتورة، قراءة فقط)
+//   <out>/accounting-provider (lib وadapters وconfig: وحدة المزوّد لمصدر الإداري)
 //   <out>/runtime/node.exe                  (اختياري: --node-exe)
 //   <out>/tools/manual-a4-print/bin/SumatraPDF.exe (اختياري: --sumatra)
 //
@@ -36,15 +38,16 @@ function copy(rel, dest) {
   fs.cpSync(from, to, { recursive: true });
 }
 
-copy("src/ozk-font.js");
-for (const f of fs.readdirSync(path.join(root, "public/fonts/cairo"))) copy(`public/fonts/cairo/${f}`);
-// شعار 2026 والعلامة المائية: invoice-html.js يضمّنهما من public/icons (غيابهما ⇒ فاتورة بلا شعار).
-for (const f of ["ozk-logo-2026-lockup.png", "ozk-watermark-2026.png"]) copy(`public/icons/${f}`);
-copy("tools/ameen-autoprint/invoice-html.js");
-copy("tools/ameen-autoprint/ameen-customer-balance-query.sql");
+// قائمة الملفات من مصدر واحد يقرؤه install-or-update.ps1 أيضاً (tools/manual-a4-print/bundle-files.json):
+// القالب والخط والشعار، الأداة نفسها، قراءة الإداري الموجّهة، ووحدة المزوّد التي يستعملها مصدر الإداري.
 const app = "tools/manual-a4-print";
-for (const f of ["server.js", "lib", "ui", "launch.ps1", "install.ps1", "set-sql-secret.ps1", "autoprint-mode.ps1",
-  "package.json", "package-lock.json", "config.example.json", "README.md"]) copy(`${app}/${f}`);
+const bundle = JSON.parse(fs.readFileSync(path.join(root, app, "bundle-files.json"), "utf8"));
+if (bundle.schema !== "ozk.manual-a4-print.bundle.v1") { console.error("bundle-files.json: مخطط غير معروف"); process.exit(1); }
+// شعار 2026 والعلامة المائية: invoice-html.js يضمّنهما من public/icons (غيابهما ⇒ فاتورة بلا شعار).
+for (const f of ["ozk-logo-2026-lockup.png", "ozk-watermark-2026.png"]) {
+  if (!bundle.files.includes(`public/icons/${f}`)) { console.error(`bundle-files.json بلا public/icons/${f}`); process.exit(1); }
+}
+for (const rel of bundle.files) copy(rel.replace(/\/$/, ""));
 fs.mkdirSync(path.join(out, app, "bin"), { recursive: true });
 
 let sha = "unknown";

@@ -38,7 +38,53 @@ assert.match(mode, /SkipBacklog/, "الاسترجاع يتيح التخطّي ع
 assert.match(mode, /WatcherPids\) \{ throw/, "لا تعديل على ملف الحالة والمراقب يعمل");
 assert.match(read("set-sql-secret.ps1"), /-ieq 'sa'/, "حفظ السر يرفض حساب sa");
 
-const result = spawnSync(process.execPath, [path.join(dir, "__tests__", "manual-print.test.mjs")], { stdio: "inherit" });
+// مصدر الإداري (المرحلة A): قراءة موجّهة عبر edari-snapshot.ps1 وحده، بلا ربط طباعة محلي بديل.
+const edariSrc = read("lib/edari-source.js");
+assert.match(edariSrc, /"-Profile", "by_number"/, "قراءة الإداري بلقطة by_number الموجّهة");
+assert.doesNotMatch(edariSrc, /mapping(File|Path)\s*[:=]\s*cfg|readFileSync\([^)]*mapping/i, "ربط الإداري من المستودع وحده، لا من ملف محلي");
+assert.match(edariSrc, /if \(parseAmeenMigrationTag\(rh\.remarks\)\) block = MSG\.migrated;/, "وسم «منقولة من الأمين» يُفحص أولاً قبل أي سبب آخر");
+
+// أداة التثبيت/التحديث: UTF-8 BOM لـPowerShell 5.1، ولا سحب git ولا مهام مجدولة ولا قاعدة بيانات.
+const iouBytes = fs.readFileSync(path.join(dir, "install-or-update.ps1"));
+assert.deepEqual([...iouBytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], "install-or-update.ps1 بـBOM");
+const iou = iouBytes.toString("utf8");
+assert.match(iou, /SupportsShouldProcess = \$true/, "-WhatIf مدعوم");
+for (const p of ["DryRun", "Rollback", "StopServer"]) assert.match(iou, new RegExp(`\\[(switch|string)\\]\\$${p}`), `المعامل -${p}`);
+assert.match(iou, /Get-FileHash -LiteralPath \$Path -Algorithm SHA256/, "تحقق SHA256");
+assert.doesNotMatch(iou, /git\s+(pull|fetch|reset|checkout|merge)|ScheduledTask|schtasks|Invoke-Sqlcmd|SqlConnection|OdbcConnection/i, "لا git pull ولا مهام ولا قاعدة بيانات");
+const bundleFiles = JSON.parse(read("bundle-files.json"));
+for (const f of ["tools/manual-a4-print/set-road-invoice-rate.ps1", "tools/manual-a4-print/install-or-update.ps1", "tools/edari-read/edari-snapshot.ps1"]) {
+  assert.ok(bundleFiles.files.includes(f), `الحزمة تشمل ${f}`);
+}
+for (const f of bundleFiles.files) assert.ok(fs.existsSync(path.join(root, f)), `ملف الحزمة غير موجود: ${f}`);
+// كل سكربت PowerShell يستورده سكربت محزوم بـ`. (Join-Path $PSScriptRoot 'x.ps1')` يجب أن يكون في الحزمة أيضاً،
+// وإلا فشل البحث في التثبيت المستقل (edari-read-lib.ps1 يستورد edari-connection.ps1).
+for (const f of bundleFiles.files.filter((x) => x.endsWith(".ps1"))) {
+  const src = fs.readFileSync(path.join(root, f), "utf8");
+  for (const m of src.matchAll(/^\s*\.\s+\(Join-Path \$PSScriptRoot '([A-Za-z0-9_.-]+\.ps1)'\)/gm)) {
+    const dep = path.posix.join(path.posix.dirname(f), m[1]);
+    assert.ok(bundleFiles.files.includes(dep), `الحزمة تشمل ${dep} (يستورده ${f})`);
+  }
+}
+
+// اختبارات الوحدة: كل ملف في __tests__.
+const testFiles = fs.readdirSync(path.join(dir, "__tests__")).filter((f) => f.endsWith(".test.mjs")).sort().map((f) => path.join(dir, "__tests__", f));
+const result = spawnSync(process.execPath, ["--test", ...testFiles], { stdio: "inherit" });
 if (result.error) { console.error(`check-manual-a4-print: ${result.error.message}`); process.exit(1); }
 if (result.signal) { console.error(`check-manual-a4-print: أُنهي بالإشارة ${result.signal}`); process.exit(1); }
-process.exit(result.status);
+if (result.status !== 0) process.exit(result.status);
+
+// اختبار install-or-update.ps1 السلوكي في مجلد مؤقت (pwsh إن وُجد؛ PowerShell 5.1 في وظيفة ps51-compat).
+const pwshProbe = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" });
+if (pwshProbe.status !== 0) {
+  console.log("  - اختبار install-or-update.ps1: متخطى (لا pwsh)");
+} else {
+  const ps = spawnSync("pwsh", ["-NoProfile", "-File", path.join(root, "tools", "tests", "Test-ManualA4InstallOrUpdate.ps1")], { encoding: "utf8" });
+  const m = /Test-ManualA4InstallOrUpdate: (\d+) PASS, (\d+) FAIL/.exec(ps.stdout || "");
+  if (ps.status !== 0 || !m || m[2] !== "0") {
+    console.error(ps.stdout, ps.stderr);
+    console.error("check-manual-a4-print: فشل Test-ManualA4InstallOrUpdate.ps1");
+    process.exit(1);
+  }
+  console.log(`  ✓ install-or-update.ps1 (pwsh ${pwshProbe.stdout.trim()}): ${m[1]} تأكيداً`);
+}

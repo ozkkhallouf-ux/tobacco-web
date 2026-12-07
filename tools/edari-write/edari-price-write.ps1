@@ -55,6 +55,8 @@ param(
 )
 
 Set-StrictMode -Version 2.0
+# The driver is chosen in one place (edari-connection.ps1; ODBC by default).
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'edari-read\edari-connection.ps1')
 $ErrorActionPreference = 'Stop'
 
 # ---- target guard: sandbox copies only ---------------------------------------------------------
@@ -78,7 +80,7 @@ if ($livePlan) {
   if ($MaxBatch -gt 200) { throw "edari live plan: -MaxBatch above 200 refused" }
   $PlanFile = $LivePlanFile
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live plan)"
-  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=16000;Database=$LiveAlias"
+  $connString = New-EdariConnString -Port 16000 -Alias $LiveAlias
 }
 # Live read (SELECT only): -LiveAlias with -ReadNums/-ReadNumsFile and nothing else. Used by the automatic
 # price worker to read the cards before and after each write.
@@ -90,7 +92,7 @@ if ($livePlan) {
   if ($SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $AllowZero -or $Apply) { throw "edari live read: read-only mode refuses sandbox/plan/AllowZero/Apply options" }
   if ($LiveAlias -notmatch '^[A-Za-z0-9_]{1,60}$') { throw "edari live read: bad alias '$LiveAlias'" }
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live read)"
-  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=16000;Database=$LiveAlias"
+  $connString = New-EdariConnString -Port 16000 -Alias $LiveAlias
 } elseif ($live) {
   if (-not ($LiveAlias -and $LiveTestNum -and $LiveTestMode)) { throw "edari live probe: -LiveAlias, -LiveTestNum and -LiveTestMode are required together" }
   if ($SandboxDataPath -or $SandboxServerPort -or $PlanFile -or $AllowZero) { throw "edari live probe: sandbox/plan/AllowZero options are not allowed with a live probe" }
@@ -103,27 +105,24 @@ if ($livePlan) {
   } elseif ($LiveNewPrice -ne -1 -or $LiveExpectedOld -ne -1) { throw "edari live probe: -LiveNewPrice/-LiveExpectedOld are only for -LiveTestMode change" }
   if ($ReadNums -or $ReadNumsFile) { if (@($ReadNums).Count -ne 1 -or [string]$ReadNums[0] -ne $LiveTestNum -or $ReadNumsFile) { throw "edari live probe: read is limited to -ReadNums $LiveTestNum" } }
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live probe $LiveTestMode, item $LiveTestNum)"
-  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=16000;Database=$LiveAlias"
+  $connString = New-EdariConnString -Port 16000 -Alias $LiveAlias
 } elseif ($SandboxServerPort) {
   if ($SandboxDataPath) { throw "edari write: use either -SandboxDataPath or -SandboxServerPort, not both" }
   if ($SandboxServerPort -eq 16000 -or $SandboxServerPort -lt 1024 -or $SandboxServerPort -gt 65535) { throw "edari write: port $SandboxServerPort refused (16000 is the live Edari server)" }
   if ($SandboxAlias -notmatch '^ozk_sandbox_[a-z0-9_]{1,40}$') { throw "edari write: alias must match ozk_sandbox_* (got '$SandboxAlias')" }
   $full = "tcp://127.0.0.1:$SandboxServerPort/$SandboxAlias"
-  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Server=127.0.0.1;Port=$SandboxServerPort;Database=$SandboxAlias"
+  $connString = New-EdariConnString -Port $SandboxServerPort -Alias $SandboxAlias
 } else {
   if (-not $SandboxDataPath) { throw "edari write: -SandboxDataPath or -SandboxServerPort required" }
   $full = [IO.Path]::GetFullPath($SandboxDataPath).TrimEnd('\')
   if ($full -notmatch '^C:\\OZK-MIG\\' -or $full -notmatch '\\sandbox') { throw "edari write: target must be a sandbox copy under C:\OZK-MIG (got $full)" }
   if ($full -match '(?i)\\Edari429(\\|$)|\\idari') { throw "edari write: live Edari folders are refused" }
   if (-not (Test-Path -LiteralPath (Join-Path $full 'File13n.nx1'))) { throw "edari write: File13n.nx1 not found in $full" }
-  $connString = "DRIVER={Devart ODBC Driver for NexusDB};Database=$full"
+  $connString = New-EdariConnString -DataPath $full
 }
 
 function Open-Sandbox {
-  $c = New-Object System.Data.Odbc.OdbcConnection($connString)
-  $c.ConnectionTimeout = 15
-  $c.Open()
-  return $c
+  return New-EdariDbConnection -ConnectionString $connString -TimeoutSeconds 15
 }
 
 if ($ReadNumsFile) { $parsedNums = Get-Content -LiteralPath $ReadNumsFile -Raw -Encoding UTF8 | ConvertFrom-Json; $ReadNums = @($parsedNums | ForEach-Object { [string]$_ }) }
@@ -135,8 +134,8 @@ if ($ReadNums) {
       if ($n -notmatch '^[0-9A-Za-z_-]{1,20}$') { throw "edari read: bad item number '$n'" }
       $cmd = $conn.CreateCommand()
       # Explicit numeric columns: SELECT * fails on the Arabic unit names ("Source string data is too wide ... [Field: Unt1]").
-      $cmd.CommandText = 'SELECT Seq, Num, UFactor2, DefUnit, SellCurr, SellPr1, SellPr2, SellPr3, SellPr4, SellPr5 FROM File13n WHERE Num = ?'
-      [void]$cmd.Parameters.AddWithValue('?', $n)
+      $cmd.CommandText = Convert-EdariSqlParameters -Sql 'SELECT Seq, Num, UFactor2, DefUnit, SellCurr, SellPr1, SellPr2, SellPr3, SellPr4, SellPr5 FROM File13n WHERE Num = ?'
+      Add-EdariDbParameter -Command $cmd -Value $n
       $r = $cmd.ExecuteReader()
       try {
         while ($r.Read()) {
@@ -192,8 +191,8 @@ function Same([double]$a, [double]$b) { [math]::Abs($a - $b) -lt 0.00005 }
 
 function Read-Price($conn, $tx, [string]$num, [int]$lvl) {
   $cmd = $conn.CreateCommand(); $cmd.Transaction = $tx
-  $cmd.CommandText = Get-SelectSql $lvl
-  [void]$cmd.Parameters.AddWithValue('?', $num)
+  $cmd.CommandText = Convert-EdariSqlParameters -Sql (Get-SelectSql $lvl)
+  Add-EdariDbParameter -Command $cmd -Value $num
   $r = $cmd.ExecuteReader()
   try {
     $rows = @()
@@ -218,9 +217,9 @@ try {
       $new = $(if ($LiveTestMode -eq 'rollback-probe') { [math]::Round($before.pr + $ProbeDelta, 4) } elseif ($LiveTestMode -eq 'change') { $LiveNewPrice } else { [double]$before.pr })
       $line = [ordered]@{ num = $num; level = $lvl; seq = $before.seq; old = $before.pr; new = $new; written = $false; mode = $LiveTestMode }
       $cmd = $conn.CreateCommand(); $cmd.Transaction = $tx
-      $cmd.CommandText = Get-UpdateSql $lvl
-      [void]$cmd.Parameters.AddWithValue('?', $new)
-      [void]$cmd.Parameters.AddWithValue('?', $num)
+      $cmd.CommandText = Convert-EdariSqlParameters -Sql (Get-UpdateSql $lvl)
+      Add-EdariDbParameter -Command $cmd -Value $new
+      Add-EdariDbParameter -Command $cmd -Value $num
       $n = $cmd.ExecuteNonQuery(); $cmd.Dispose()
       if ($n -ne 1) { throw "edari live probe: update of $num affected $n rows" }
       $after = Read-Price $conn $tx $num $lvl
@@ -237,9 +236,9 @@ try {
     $line = [ordered]@{ num = $num; level = $lvl; seq = $before.seq; old = $before.pr; new = $new; written = $false }
     if (-not (Same $before.pr $new)) {
       $cmd = $conn.CreateCommand(); $cmd.Transaction = $tx
-      $cmd.CommandText = Get-UpdateSql $lvl
-      [void]$cmd.Parameters.AddWithValue('?', $new)
-      [void]$cmd.Parameters.AddWithValue('?', $num)
+      $cmd.CommandText = Convert-EdariSqlParameters -Sql (Get-UpdateSql $lvl)
+      Add-EdariDbParameter -Command $cmd -Value $new
+      Add-EdariDbParameter -Command $cmd -Value $num
       $n = $cmd.ExecuteNonQuery(); $cmd.Dispose()
       if ($n -ne 1) { throw "edari write: update of $num affected $n rows" }
       $after = Read-Price $conn $tx $num $lvl

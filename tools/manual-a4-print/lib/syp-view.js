@@ -51,34 +51,36 @@ function round2(n) {
   return Math.sign(n) * Math.round(Math.abs(n) * 100 + 1e-7) / 100;
 }
 
-// header: model.headerFromRow. pricedLineRows: صفوف priced-lines-query.sql. sypPerUsd: roadRateFromText.
-// يُرجع كائن فاتورة للقالب بالليرة وحدها، بلا currencyVal ولا رصيد.
-function buildSypInvoice(header, pricedLineRows, sypPerUsd, { customerPhone = null } = {}) {
-  const iso = String(header.currencyIso || "").toUpperCase();
+// معامل التحويل إلى الليرة: فاتورة بالليرة ⇒ 1 (مبالغها كما هي)، بعملة الأساس (الدولار) ⇒ سعر فاتورة الطريق،
+// وغير ذلك رفض صريح. مشترك بين مصدر الأمين ومصدر الإداري (lib/edari-source.js).
+function sypFactor(currencyIso, currencyVal, sypPerUsd) {
+  const iso = String(currencyIso || "").toUpperCase();
   let k;
   if (iso === "SYP") k = 1;
-  else if (Math.abs(Number(header.currencyVal) - 1) < 1e-9) k = Number(sypPerUsd);
+  else if (Math.abs(Number(currencyVal) - 1) < 1e-9) k = Number(sypPerUsd);
   else throw sypError("عملة الفاتورة غير مدعومة في الطباعة بالليرة.");
   if (!Number.isFinite(k) || k <= 0) throw sypError("سعر فاتورة الطريق غير صالح — لا يمكن الطباعة بالليرة.");
+  return k;
+}
 
-  const inv = model.buildInvoice(header, pricedLineRows, null);
-  const priced = priceInvoiceItems(inv, pricedLineRows);
-  if (!priced.ok) throw sypError("تعذّر إثبات أسعار الأسطر من الأمين (مجموعها لا يطابق إجمالي الفاتورة) — لا تُطبع بالليرة.");
+// head: { guid, number, date, customer, total, discount, extra } بعملة الفاتورة. pricedItems: أسطر مثبتة الأسعار
+// ({ name, unit, qty, unitPrice, lineTotal }) بعملة الفاتورة. k: sypFactor. يُرجع كائن القالب بالليرة وحدها.
+function sypFromPricedItems(head, pricedItems, k, customerPhone) {
   // فاتورة بالليرة: مبالغها كما هي (k = 1، خانتان كالأمين). فاتورة بالدولار: كل مبلغ يُقرَّب لليرة صحيحة،
   // وإجمالي البضاعة = مجموع أسطر الليرة المطبوعة لا «إجمالي الرأس × السعر»: الرأس مقرّب لخانتين بالدولار،
   // وضربه بالسعر يُظهر فرقاً عن مجموع الأسطر (36 ل.س على فاتورة حقيقية) فلا تتطابق الفاتورة مع نفسها.
   const conv = k === 1 ? (x) => round2(Number(x)) : (x) => Math.round(Number(x) * k);
-  const items = priced.inv.items.map((it) => ({ name: it.name, unit: it.unit, qty: it.qty, unitPrice: conv(it.unitPrice), lineTotal: conv(it.lineTotal) }));
-  const total = k === 1 ? conv(header.total) : items.reduce((sum, it) => sum + it.lineTotal, 0);
+  const items = pricedItems.map((it) => ({ name: it.name, unit: it.unit, qty: it.qty, unitPrice: conv(it.unitPrice), lineTotal: conv(it.lineTotal) }));
+  const total = k === 1 ? conv(head.total) : items.reduce((sum, it) => sum + it.lineTotal, 0);
   return {
-    guid: header.guid,
-    number: header.number,
-    date: header.date,
-    customer: header.customer,
+    guid: head.guid,
+    number: head.number,
+    date: head.date,
+    customer: head.customer,
     customerPhone,
     total,
-    discount: conv(header.discount),
-    extra: conv(header.extra),
+    discount: conv(head.discount),
+    extra: conv(head.extra),
     firstPay: 0,
     currencyIso: "SYP",
     items,
@@ -87,4 +89,14 @@ function buildSypInvoice(header, pricedLineRows, sypPerUsd, { customerPhone = nu
   };
 }
 
-module.exports = { ROAD_RATE_SCHEMA, ROAD_RATE_DEFAULT, roadRateFromText, buildSypInvoice };
+// header: model.headerFromRow. pricedLineRows: صفوف priced-lines-query.sql. sypPerUsd: roadRateFromText.
+// يُرجع كائن فاتورة للقالب بالليرة وحدها، بلا currencyVal ولا رصيد.
+function buildSypInvoice(header, pricedLineRows, sypPerUsd, { customerPhone = null } = {}) {
+  const k = sypFactor(header.currencyIso, header.currencyVal, sypPerUsd);
+  const inv = model.buildInvoice(header, pricedLineRows, null);
+  const priced = priceInvoiceItems(inv, pricedLineRows);
+  if (!priced.ok) throw sypError("تعذّر إثبات أسعار الأسطر من الأمين (مجموعها لا يطابق إجمالي الفاتورة) — لا تُطبع بالليرة.");
+  return sypFromPricedItems(header, priced.inv.items, k, customerPhone);
+}
+
+module.exports = { ROAD_RATE_SCHEMA, ROAD_RATE_DEFAULT, roadRateFromText, buildSypInvoice, sypFactor, sypFromPricedItems, sypError };

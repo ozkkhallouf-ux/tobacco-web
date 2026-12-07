@@ -50,6 +50,10 @@ function Notify-Failure($Message) {
     } catch { }
 }
 
+# بوابة مجالات المحاسبة: إن صار مزوّد reports_profit غير الأمين يخمل الرفع (exit 0). التشغيل التجريبي لا يرفع فلا يُفحص.
+. "$PSScriptRoot\lib\accounting-domain-gate.ps1"
+if (-not $DryRun -and -not (Test-OzkAmeenDomainActive -Domain "reports_profit" -LogPath $LogFile)) { exit 0 }
+
 $connStr = Get-Setting "AMEEN_SQL_CONNECTION_STRING"
 $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"
 if (-not $supabaseUrl) { $supabaseUrl = "https://dyxbirfpxeocqffnfdeb.supabase.co" }

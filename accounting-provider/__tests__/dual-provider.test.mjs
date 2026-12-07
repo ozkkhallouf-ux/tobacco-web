@@ -153,12 +153,17 @@ test("switch to edari is refused without a clean shadow period", () => {
   assert.ok(r.reasons.includes("no_shadow_period"));
 });
 
-test("switch to edari allowed after 7 clean shadow days with verified official read", () => {
+test("switch to edari allowed on fresh clean shadow evidence (migration 38) with verified official read", () => {
   const m = modesLib.validateModes(withDomains({ stock: { primary: "ameen", shadow: "edari" } }), FAKE_READ);
   const req = { domain: "stock", toPrimary: "edari", toShadow: "ameen", ...approve };
-  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 }, now: AFTER_CUT });
+  assert.equal(sw.MIN_CLEAN_SHADOW_DAYS, 1);
+  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 1, unexplainedDiffs: 0, freshCleanRun: true }, now: AFTER_CUT });
   assert.deepEqual(r.reasons, []);
   assert.equal(r.next.domains.stock.primary, "edari");
+  const none = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 0, unexplainedDiffs: 0 }, now: AFTER_CUT });
+  assert.ok(none.reasons.includes("shadow_not_clean_enough"));
+  const stale = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 1, unexplainedDiffs: 0, freshCleanRun: false }, now: AFTER_CUT });
+  assert.ok(stale.reasons.includes("shadow_not_fresh"));
   const blocked = sw.evaluateSwitch(m, req, { edariAccess: UNVERIFIED, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 } });
   assert.ok(blocked.reasons.includes("invalid_result:EDARI_READ_UNVERIFIED"));
 });
@@ -217,7 +222,7 @@ test("final owner review: cutover not reached defers, shadow edit keeps cutover,
 test("unexplained shadow diffs cannot be waved through; in-flight work blocks the switch", () => {
   const m = modesLib.validateModes(withDomains({ stock: { primary: "ameen", shadow: "edari" } }), FAKE_READ);
   const req = { domain: "stock", toPrimary: "edari", toShadow: "ameen", ...approve };
-  const waved = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 2, unexplainedDiffs: 3, acceptedBy: "owner" } });
+  const waved = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 0, unexplainedDiffs: 3, acceptedBy: "owner" } });
   assert.ok(waved.reasons.includes("shadow_not_clean_enough") && waved.reasons.includes("unexplained_diffs"));
   const busy = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 }, inFlight: { unconfirmedEmissions: ["stock"] } });
   assert.deepEqual(busy.reasons, ["emissions_in_flight"]);

@@ -388,7 +388,7 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 - لا يغيّر أوضاع المجالات (كلها على الأمين)، ولا يفعّل الإداري، ولا يمنح صلاحية جدول أو دالة. بعده يصل العامل إلى دوال عمله الـ12 وحدها، والحارس يرفض ما سواها.
 - الفحص: `scripts/check-accounting-provider-sql.mjs` (كل حالات الرفض، والتسجيل، وأن المالك لا يصير عاملاً، والتراجع، ولصق الملفين معاً بأي ترتيب).
 
-## 35: هدف كتابة الأسعار لكاتب الأمين (2026-12-02) — غير مطبَّقة
+## 35: هدف كتابة الأسعار لكاتب الأمين (2026-12-02) — مطبَّقة على الإنتاج (النسخة 20261202130000)
 
 `35-prices-write-target.sql` يضيف ثلاث دوال للمالك وحساب المزامنة فقط:
 - `accounting_prices_write_target()` تعيد `ameen | edari | off` لمجال `prices_write`.
@@ -402,9 +402,49 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 رفض أو تعذّر ⇒ لا كتابة (نبض `preview_only`). قبل التطبيق (الدوال غائبة) يبقى السلوك القديم.
 التراجع: `35-prices-write-target-rollback.sql`. يرفض العمل إن لم يكن الأمين هدف `prices_write`، أو وُجد أي سطر قفل للأسعار (ساري أو منتهٍ؛ المنتهي يُكسر أولاً بدليل عبر `accounting_provider_break_write_lease`)، أو مُنح قفل أمين خلال آخر 10 دقائق. قبل التشغيل عطّل مهمة «TOBACCO Approved Prices Pull» وانتظر 10 دقائق، ثم أعد تفعيلها بعد التراجع. كاتب الأمين يمرّر بالقفل مهلة كتابة 120 ث (`-DeadlineSeconds`) أقل بكثير من مهلة القفل 900 ث.
 
-## 36: مصدر أسعار عامل الإداري الآلي (2026-12-02) — غير مطبَّقة
+## 36: مصدر أسعار عامل الإداري الآلي (2026-12-02) — مطبَّقة على الإنتاج (النسخة 20261202140000)
 
 `36-edari-price-feed.sql` يضيف `accounting_edari_price_feed()` (قراءة فقط: item_guid وitem_code وأسعار
 الجملة والكرتونة والعامل وكرتونة المفرق) للعامل المسجّل والمالك، ويعيد حارس 33 بالقائمة نفسها زائد
 هذا المسار. يقرؤه `accounting-provider/workers/edari-price-live.js`. لا يغيّر الأوضاع ولا الجداول.
 التراجع: `36-edari-price-feed-rollback.sql` (يعيد قائمة الحارس الأصلية).
+
+## 37: نشر تقارير الموقع من الإداري (2026-12-05، المرحلة A) — مطبَّقة على الإنتاج 2026-12-07 بموافقة المالك (النسخة 20261205200000)
+
+`37-edari-report-publish.sql` يضيف `accounting_edari_publish_report(p_domain, p_kind, p_payload)` للعامل المسجّل وحده،
+ويعيد حارس 33 بقائمة 36 نفسها زائد هذا المسار (14). يشترط 36، والجدولين، وفهرس الربح اليومي الجزئي، وأن تكون قائمة
+الحارس الحالية قائمة 36 حرفياً (فلا يُحذف مسار أضافته هجرة أخرى بصمت). الدالة ترفض ما لم تكن قراءة الإداري
+متحققاً منها (`read_verified`) ومجال الحمولة أساسيّه الإداري بعد `cutover_at` (قفل مشاركة على سطر الأوضاع).
+
+| p_kind | المجال | الهدف (كما تكتبه سكربتات الأمين اليوم) |
+|---|---|---|
+| `stock` | `stock` | `inventory_reports` / `ameen_sql_agent` |
+| `balances` | `receivables` | `inventory_reports` / `ameen_customer_balances` |
+| `customer_invoices` | `receivables` | `inventory_reports` / `ameen_customer_invoices` (v2) + حذف ما أقدم من يومين |
+| `daily_movement` | `supabase_sync` | `daily_movement_reports (report_date, payload)` |
+| `daily_profit` | `reports_profit` | `inventory_reports` / `ameen_daily_profit` upsert على `inventory_reports_ameen_daily_profit_date_uidx` |
+
+المصدر لا يتغيّر عمداً فلا يتغيّر الموقع ولا البوت ولا مشغّلات الإشعار؛ الإداري يُعرف بـ`created_by` = العامل
+و`"provider":"edari"` تفرضه الدالة في `summary` (أو `payload` للحركة). المستهلك: `accounting-provider/workers/edari-report-publisher.js`
+عبر `tools/edari-read/run-edari-report-publisher.ps1`. وسكربتات رفع الأمين لهذه المجالات تخمل حين لا يكون الأمين
+أساسيّها (`tools/lib/accounting-domain-gate.ps1`).
+التراجع: `37-edari-report-publish-rollback.sql` — يرفض ما دام أي من المجالات الأربعة على الإداري، ويعيد قائمة 36،
+ولا يحذف الصفوف المنشورة.
+
+## 38: شرط الظل الرسمي = دليل مطابقة حديث لا عدد أيام (2026-12-07، قرار المالك) — مطبَّقة على الإنتاج 2026-12-07 بموافقة المالك (النسخة 20261207160000)
+
+`38-shadow-evidence.sql` يضيف `accounting_provider_shadow_min_days()` = 0، ويعيد إنشاء
+`accounting_provider_resolve_switch` من نصها الحالي في القاعدة بتعديل أربعة مواضع وإضافة شرط واحد:
+نتيجة ظل واحدة على الأقل في الفترة الحالية، **صفر فرق في كامل الفترة** (كان آخر 7 أيام)، وآخر نتيجة نظيفة
+خلال 60 دقيقة (`shadow_not_fresh`). أي فرق يوقف التحويل حتى يُصلح ويُعاد بدء الظل بفترة جديدة.
+الحارس يرفض إن لم يجد نص 32 حرفياً. `shadow-readiness-check.sql` يعرض القاعدة المطبَّقة (32 أو 38).
+التراجع: `38-shadow-evidence-rollback.sql` يعيد نص 32 حرفاً بحرف (مختبر)، ولا يمسّ الأوضاع ولا نتائج الظل.
+
+## ظل مجالات القطع (invoices، supabase_sync، reports_profit) — ملفا لصق، غير مطبَّقين
+
+عامل الظل الدوري يغطي مجالات القراءة الثلاثة وحدها، فلم يكن لهذه المجالات أي مسار دليل، ولا تستطيع
+`accounting_provider_resolve_switch` تبديلها. `shadow-start-cutover-domains.sql` و`shadow-stop-cutover-domains.sql`
+نسختان حرفيتان من `shadow-start-read-domains.sql` و`shadow-stop-read-domains.sql` لا يختلف فيهما إلا قائمة المجالات
+(فحص ثابت يفرض ذلك). الدليل يسجّله `accounting-provider/workers/edari-cutover-evidence.js` من نتيجة
+`movement-reconcile` (الفواتير والصناديق) ومقارنة الربح اليومي، بحساب العامل؛ ملف قديم أو فارغ أو قراءتان متباعدتان
+يُرفض قبل تسجيل الدخول. مختبر في `scripts/check-accounting-provider-sql.mjs`. **لا يُشغَّل إلا بموافقة المالك.**

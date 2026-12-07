@@ -8,6 +8,9 @@
 // VIEW SERVER STATE). أربعة سكربتات قراءة محضة كانت تجرّب متغيّر الكتابة
 // أولاً، فتبقى على حساب قادر على الكتابة بلا حاجة — يُفرغ الفصل من معناه
 // بصمت. هذا الفحص يثبّت الاتجاه الصحيح لكل مسار حتى لا يعود الانجراف.
+// (2026-12-07، تدوير الأسرار بقرار المالك) مسارات القراءة لا تقرأ متغيّر الكتابة
+// إطلاقاً، ولا حتى احتياطاً: غياب متغيّر القراءة خطأ صريح، لا انتقال صامت إلى
+// حساب قادر على الكتابة، فيمكن إبطال حساب الكتابة القديم دون أن يتوقف مسار قراءة.
 //
 // وهو أيضاً الحارس الوحيد للاستثناء المقصود في push-khalil-audit-log.ps1:
 // مسار قراءة محض يستعمل عمداً نص اتصال الكتابة لأن استعلام الـDMV فيه
@@ -47,34 +50,27 @@ function findAssignment(lines, varName) {
 }
 
 // ----------------------------------------------------------------------------
-// ١) مسارات القراءة المحضة: READ أولاً، WRITE احتياطاً فقط.
+// ١) مسارات القراءة المحضة: متغيّر القراءة وحده، بلا أي احتياط إلى متغيّر الكتابة.
 // ----------------------------------------------------------------------------
 const READ_FIRST_SCRIPTS = [
   'push-customer-invoices.ps1',
   'push-customer-movements.ps1',
   'push-daily-expenses.ps1',
+  'push-daily-movement.ps1',
+  'push-invoice-series.ps1',
+  'push-item-sales.ps1',
   'verify-prices.ps1',
 ];
 
 for (const name of READ_FIRST_SCRIPTS) {
   const lines = await readScript(name);
-  const readAt = findAssignment(lines, READ_VAR);
-  const writeAt = findAssignment(lines, WRITE_VAR);
+  const code = lines.filter((line) => !line.trimStart().startsWith('#'));
+  const readAt = code.findIndex((line) => /\$connStr\s*=/.test(line) && line.includes(READ_VAR) && !line.includes(WRITE_VAR));
 
   assert.notEqual(readAt, -1, `${name}: must assign $connStr from ${READ_VAR}`);
-  assert.notEqual(
-    writeAt,
-    -1,
-    `${name}: must keep ${WRITE_VAR} as a fallback so the script still runs if only the write var is configured`,
-  );
   assert.ok(
-    readAt < writeAt,
-    `${name}: ${READ_VAR} must be tried BEFORE ${WRITE_VAR} (line ${readAt + 1} vs ${writeAt + 1}) — a pure read path must not hold a write-capable connection`,
-  );
-  assert.match(
-    lines[writeAt],
-    /if\s*\(\s*-not\s+\$connStr\s*\)/,
-    `${name}: the ${WRITE_VAR} line must be the guarded fallback, not an unconditional reassignment`,
+    !code.some((line) => line.includes(WRITE_VAR)),
+    `${name}: a pure read path must never read ${WRITE_VAR}, not even as a fallback — a missing read variable must fail loudly`,
   );
 
   // لا يكتب إلى الأمين — هذا ما يجعل تفضيل حساب القراءة صحيحاً أصلاً.
@@ -157,7 +153,7 @@ assert.equal(
 );
 
 console.log(
-  `ameen read/write connection preference checks passed (${READ_FIRST_SCRIPTS.length} read-first scripts, 1 documented exception, 1 isolated write path).`,
+  `ameen read/write connection preference checks passed (${READ_FIRST_SCRIPTS.length} read-only scripts, 1 documented exception, 1 isolated write path).`,
 );
 
 // ----------------------------------------------------------------------------

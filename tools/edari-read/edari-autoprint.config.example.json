@@ -1,0 +1,15 @@
+{
+  "_comment": "Example only. Copy to C:\\ProgramData\\OZK-TOBACCO\\EdariAutoPrint\\config.json on OZK2026 after the owner's approval. targets: channel -> a4 | receipt | none. ledgerMode must be 'enforce' before any paper prints (the Supabase emitter ledger checks the Supabase modes and duplicates). retailSypRateFallback must stay null: the owner decided (2026-12-07) that the retail SYP rate comes only from the invoice itself (SYP currency with its rate in the head, or the remarks); the worker refuses to start when it is set.",
+  "alias": "edari2026",
+  "ledgerMode": "off",
+  "targets": { "wholesale": "a4", "retail": "receipt" },
+  "fullPassMinutes": 10,
+  "a4": {
+    "printerName": "Canon G3410 WiFi",
+    "sumatraPath": "C:\\Users\\LOQ\\Documents\\OZK-TOBACCO\\tobacco-web\\tools\\ameen-autoprint\\bin\\SumatraPDF.exe",
+    "browserPath": ""
+  },
+  "receipt": { "printerName": "XPRINTER XP-T80Q 80MM" },
+  "noBalancePartiesFile": null,
+  "retailSypRateFallback": null
+}

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { produceReports, lastInvoicesByParty } = require("../workers/edari-report-producer.js");
+const { produceReports, lastInvoicesByParty, invoiceWindowFrom } = require("../workers/edari-report-producer.js");
 
 const T = "2026-12-02T15:00:00+03:00";
 function snapshot() {
@@ -65,4 +65,17 @@ test("last invoices per party: posted, dated sale/purchase heads only", () => {
     { book_code: "5:1", posted: true, date: "2026-12-02T00:00:00", party_id: "8201" },
   ];
   assert.deepEqual(lastInvoicesByParty(heads, books), { 8201: { lastSale: "2026-12-01", lastPurchase: null }, 3101: { lastSale: null, lastPurchase: "2026-10-01" } });
+});
+
+test("customer invoices: a 60-day window like the Ameen sync, never the report day alone (Codex on f135f85f)", async () => {
+  assert.equal(invoiceWindowFrom("2026-12-07"), "2026-10-08");
+  assert.equal(invoiceWindowFrom("2026-03-01"), "2025-12-31");
+  assert.throws(() => invoiceWindowFrom("07/12/2026"));
+  const r = await produceReports({ snapshotDir: snapshot(), ameenStock, ameenBalances, identityRows: [], date: "2026-12-02", now: Date.parse(T) });
+  assert.equal(r.summary.invoicesFrom, "2026-10-03");
+  const x = await produceReports({ snapshotDir: snapshot(), ameenStock, ameenBalances, identityRows: [], date: "2026-12-02", invoicesFrom: "2026-11-01", now: Date.parse(T) });
+  assert.equal(x.summary.invoicesFrom, "2026-11-01");
+  const ps = fs.readFileSync(new URL("../../tools/edari-read/run-edari-report-publisher.ps1", import.meta.url), "utf8");
+  assert.match(ps, /\[int\]\$InvoicePeriodDays = 60/);
+  assert.match(ps, /'--invoices-from', \$invoicesFrom/);
 });

@@ -527,7 +527,11 @@ test("بالليرة: فاتورة بالدولار تُحوَّل بسعر فا
   assert.ok(inv.items.every((it) => Number.isInteger(it.unitPrice) && Number.isInteger(it.lineTotal)));
   assert.equal("currencyVal" in inv, false);
   for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `الرد لا يحمل ${k}`);
-  assert.doesNotMatch(JSON.stringify(p), /286|250|3\.6|14000|0\.0000714/);
+  // الرمز عشوائي (hex) وقد يحوي «250» صدفةً: يُفحص شكله وحده، والمبالغ تُفحص في بقية الرد.
+  const { token, pdfUrl, ...shown } = p;
+  assert.match(token, /^[0-9a-f]{32}$/);
+  assert.equal(pdfUrl, `/preview/${token}.pdf`);
+  assert.doesNotMatch(JSON.stringify(shown), /286|250|3\.6|14000|0\.0000714/);
 });
 
 test("بالليرة: فاتورة بالليرة تُطبع بمبالغها بالليرة كما قيدها الأمين (لا تحويل ثانٍ)", async () => {

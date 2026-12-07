@@ -1,0 +1,414 @@
+"use strict";
+// عامل الطباعة الآلية لفواتير الإداري (A4 للجملة + 80mm للمفرق) — تحضير، المرحلة A (2026-12-05).
+// لا يعمل قبل موافقة المالك: لا مهمة مسجّلة، وقسم print في edari-odbc.mapping.json فارغ عمداً (PRINT_UNMAPPED).
+//
+// دورة واحدة:
+//   0. قسم print مثبت؟ وإلا PRINT_UNMAPPED ولا شيء آخر (--mapping <ملف مرشّح> للمعاينة والاختبار فقط).
+//   1. ملف الأوضاع المحلي (fail closed للإداري): print_auto = edari وإلا idle بلا أي اتصال بالإداري، وcutoverAt إلزامي.
+//   2. سجل الطباعة المحلي: أي سطر «dispatching» من دورة انقطعت = in_doubt، لا يُعاد تلقائياً أبداً (قد يكون الورق خرج).
+//   3. لقطة جديدة (edari-snapshot.ps1: تزايدية كل دورة، ومرور كامل دوري يكشف الحذف) ← edari-sync-state:
+//      أول تشغيل = خط أساس فقط، لا طباعة لأي فاتورة تاريخية.
+//   4. لكل فاتورة بيع «مضافة»: emissionDecision (منقولة / قبل التحويل / بلا تحويل ⇒ مكتومة) ← الرسم بنفس دالة
+//      المعاينة (renderDocuments) ← هدف القناة (جملة A4، مفرق 80mm) ← دفتر المُصدِرات (claim ثم begin_effect)
+//      ← سطر «dispatching» محفوظ ذرّياً ← الإرسال للطابعة ← «printed» أو «failed» ← finish.
+//   5. المعدّلة لا تُطبع آلياً أبداً (لإعادة الطباعة اليدوية)، والمحذوفة تُسجَّل فقط.
+//   6. حفظ حالة المزامنة بعد سجل الطباعة: انقطاع قبلها يعيد اكتشاف الفاتورة، وسجل الطباعة يمنع تكرارها.
+//
+// الطباعة الفعلية تحتاج الشروط كلها معاً، وإلا تُكتب الملفات المرسومة في مجلد out فقط (تشغيل جاف):
+//   --print  +  ملف <state-dir>\print-enabled.flag  +  دفتر المُصدِرات بوضع enforce (الطريق الوحيد الذي يفحص
+//   أوضاع Supabase: claim يرفض إن لم يكن print_auto/invoices على الإداري في Supabase). تعذّر الوصول للدفتر ⇒ لا طباعة
+//   الآن (تأجيل وإعادة محاولة)، خلافاً لعامل الأمين: مسار جديد قبل التحويل يفشل مغلقاً.
+//
+//   node accounting-provider/workers/edari-autoprint.js --config <json> [--state-dir <dir>] [--mapping <json>]
+//        [--modes <modes.json>] [--print]
+//   البيئة (للدفتر فقط، enforce): TOBACCO_SUPABASE_PUBLIC_KEY، ACCOUNTING_WORKER_EMAIL، ACCOUNTING_WORKER_PASSWORD.
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const { assertPrintMapping, buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
+const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/canonical-invoice");
+const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-modes");
+const { createWorkerGate, loadEdariAccess } = require("../lib/worker-gate");
+const { loadState, saveState, advance } = require("./edari-sync-state");
+const { renderDocuments, readNoBalanceParties } = require("./edari-print-preview");
+
+const REPO = path.join(__dirname, "..", "..");
+const DEFAULT_STATE_DIR = path.join(process.env.ProgramData || "C:\\ProgramData", "OZK-TOBACCO", "EdariAutoPrint");
+const FLAG_NAME = "print-enabled.flag";
+const LOG_SCHEMA = "ozk.edari-autoprint-log.v1";
+const TARGETS = Object.freeze(["a4", "receipt", "none"]);
+const DEFAULT_TARGETS = Object.freeze({ wholesale: "a4", retail: "receipt" });
+
+// أسباب «لا» من الدفتر: مؤقتة ⇒ تأجيل وإعادة في الدورة التالية؛ غير محسومة ⇒ in_doubt للمصالحة اليدوية؛ غير ذلك ⇒ تخطٍّ نهائي.
+const DEFER_REASONS = new Set(["ledger_unreachable", "in_progress", "retry", "in_progress_other_provider"]);
+const DOUBT_REASONS = new Set(["in_doubt", "claim_stale", "effect_already_started", "already_claimed"]);
+
+const emptyLog = () => ({ schema: LOG_SCHEMA, entries: {} });
+
+// سجل غائب = فارغ. سجل تالف = رفض الدورة كلها: بلا سجل موثوق لا يُعرف ما طُبع، فلا طباعة.
+function loadPrintLog(file) {
+  if (!fs.existsSync(file)) return emptyLog();
+  const s = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!s || s.schema !== LOG_SCHEMA || typeof s.entries !== "object" || s.entries === null) throw new Error("print log: bad file");
+  return s;
+}
+
+function bump(map, key) { map[key] = (map[key] || 0) + 1; }
+
+function validateTargets(t) {
+  const targets = { ...DEFAULT_TARGETS, ...t };
+  for (const [k, v] of Object.entries(targets)) if (!TARGETS.includes(v)) throw new Error(`targets.${k} must be one of ${TARGETS}`);
+  return targets;
+}
+
+// deps:
+//   mapping, modesLoaded ({state, modes}), edariAccess, takeSnapshot({ baseline, cursor, fullPass }) ⇒ { raw, ref, cleanup? },
+//   stateDir, printRequested, ledgerMode, rpc, dispatch { a4(artifact, meta), receipt(artifact, meta) },
+//   noBalance (Set|null), retailSypRateFallback, targets, fullPassMinutes, maxAttempts, retryWindowMinutes, now(), log()
+async function runCycle(deps) {
+  const {
+    mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", rpc = null,
+    dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
+    now = () => new Date(), log = () => {},
+  } = deps;
+  const report = { status: null, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], retried: 0, skipped: {} };
+
+  try { assertPrintMapping(mapping); } catch (err) {
+    if (err.code !== "PRINT_UNMAPPED") throw err;
+    return { ...report, status: "refused_print_unmapped", missing: err.missing };
+  }
+  const targets = validateTargets(deps.targets);
+  const role = roleFor("print_auto", "edari", modesLoaded);
+  if (role.role !== "produce") return { ...report, status: "idle", modesState: modesLoaded.state, role: role.role };
+  const cutoverAt = modesLoaded.modes.domains.invoices.cutoverAt || modesLoaded.modes.domains.print_auto.cutoverAt || null;
+  if (!cutoverAt) return { ...report, status: "idle_no_cutover" };
+
+  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, rpc, log, edariAccess, load: () => modesLoaded });
+  const flagPresent = fs.existsSync(path.join(stateDir, FLAG_NAME));
+  if (!printRequested) report.dryRunReasons.push("no_print_switch");
+  if (!flagPresent) report.dryRunReasons.push("flag_absent");
+  if (gate.ledgerMode !== "enforce") report.dryRunReasons.push("ledger_not_enforced");
+  const printEnabled = report.dryRunReasons.length === 0;
+  if (printEnabled) report.printMode = "print";
+
+  const logFile = path.join(stateDir, "print-log.json");
+  const syncFile = path.join(stateDir, "sync-state.json");
+  const outDir = path.join(stateDir, "out", now().toISOString().slice(0, 10));
+  const printLog = loadPrintLog(logFile);
+  const persistLog = () => saveState(logFile, printLog);
+
+  // دورة انقطعت بين «dispatching» و«printed»: لا يُعرف إن خرج الورق ⇒ in_doubt، لا إعادة تلقائية أبداً.
+  let recovered = false;
+  for (const [key, e] of Object.entries(printLog.entries)) {
+    if (e.state === "dispatching") { e.state = "in_doubt"; e.reason = "interrupted_during_dispatch"; recovered = true; }
+    if (e.state === "in_doubt" && !e.reported) { report.inDoubt.push({ key, number: e.number, reason: e.reason }); e.reported = true; recovered = true; }
+  }
+  if (recovered) persistLog();
+
+  async function effect(key, e) {
+    const claim = await gate.claim(e.ledgerDoc);
+    if (!claim.emit || claim.reason === "ledger_unreachable") {
+      const reason = claim.reason || "ledger_refused";
+      e.lastReason = reason;
+      if (DEFER_REASONS.has(reason)) { e.state = "deferred"; report.deferred.push({ key, number: e.number, reason }); }
+      else if (DOUBT_REASONS.has(reason)) { e.state = "in_doubt"; e.reason = reason; e.reported = true; report.inDoubt.push({ key, number: e.number, reason }); }
+      else { e.state = "skipped"; e.reason = reason; bump(report.skipped, reason); }
+      if (claim.emit) await gate.finish(e.ledgerDoc, claim, false);
+      persistLog();
+      return;
+    }
+    e.state = "dispatching";
+    e.attempts = (e.attempts || 0) + 1;
+    e.dispatchAt = now().toISOString();
+    try { persistLog(); } catch (err) {
+      // لا سجل دائم ⇒ لا ورق: الإرسال بلا أثر محفوظ يعني إعادة طباعة بعد أي انقطاع.
+      await gate.finish(e.ledgerDoc, claim, false);
+      throw new Error(`print log not writable; nothing printed: ${err.message}`);
+    }
+    let ok = false;
+    try {
+      const fn = dispatch[e.target];
+      if (typeof fn !== "function") throw new Error(`no dispatcher for ${e.target}`);
+      e.job = (await fn(e.artifact, { key, number: e.number, channel: e.channel })) || null;
+      e.state = "printed";
+      e.printedAt = now().toISOString();
+      ok = true;
+      report.printed.push({ key, number: e.number, target: e.target });
+    } catch (err) {
+      e.state = "failed";
+      e.error = String((err && err.message) || err).slice(0, 300);
+      report.failed.push({ key, number: e.number, error: e.error });
+    }
+    persistLog();
+    await gate.finish(e.ledgerDoc, claim, ok);
+  }
+
+  // ما فشل أو تأجّل من دورات سابقة لا يُعاد قبل قراءة الإداري الآن (مراجعة Codex على c2b227de): الملف المرسوم
+  // لقطة قديمة، والفاتورة قد تكون حُذفت أو عُدّلت أو أُلغي ترحيلها بعدها. فدورة فيها محاولة معلّقة تطلب مروراً كاملاً
+  // (وحده يكشف الحذف)، وتُعاد الطباعة فقط إن بقيت بصمة الفاتورة كما كانت لحظة الرسم.
+  const pendingRetry = (e) => e.state === "failed" || e.state === "deferred";
+  const retryPending = printEnabled && Object.values(printLog.entries).some(pendingRetry);
+
+  const sync = loadState(syncFile);
+  const lastFull = Date.parse(printLog.lastFullPassAt || 0);
+  const fullPass = !sync.baselinedAt || retryPending || !(now().getTime() - lastFull < fullPassMinutes * 60000);
+  // فاتورة تنتظر الترحيل: أسطرها أقدم من المؤشر الحالي، فتُقرأ الأسطر من مؤشر أول ظهورها كي تُبنى حين تُرحَّل.
+  // انتظار أطول من awaitingPostDays ⇒ تُترك للطباعة اليدوية (لا قراءة موسّعة بلا نهاية).
+  const awaitingNow = printLog.awaitingPost || {};
+  for (const [id, w] of Object.entries(awaitingNow)) {
+    if (!(now().getTime() - Date.parse(w.firstSeenAt || 0) <= awaitingPostDays * 86400000)) {
+      delete awaitingNow[id];
+      report.abandoned.push({ key: id, number: w.number, reason: "unposted_too_long_manual_print_needed" });
+      persistLog();
+    }
+  }
+  let readCursor = sync.cursor;
+  for (const w of Object.values(awaitingNow)) {
+    if (w.sinceCursor && readCursor && Date.parse(w.sinceCursor) < Date.parse(readCursor)) readCursor = w.sinceCursor;
+  }
+  const snapshot = await takeSnapshot({ baseline: !sync.baselinedAt, cursor: readCursor, fullPass });
+  try {
+    const adv = advance(sync, snapshot.raw, { now: now().toISOString() });
+    if (adv.baseline) {
+      saveState(syncFile, adv.state);
+      printLog.lastFullPassAt = now().toISOString();
+      persistLog();
+      return { ...report, status: "baseline", historical: adv.historical };
+    }
+    if (retryPending) {
+      for (const [key, e] of Object.entries(printLog.entries)) {
+        if (!pendingRetry(e)) continue;
+        const age = now().getTime() - Date.parse(e.firstSeenAt || 0);
+        if ((e.attempts || 0) >= maxAttempts || !(age <= retryWindowMinutes * 60000) || !fs.existsSync(e.artifact)) {
+          e.state = "abandoned";
+          report.abandoned.push({ key, number: e.number, reason: "manual_print_needed" });
+          persistLog();
+          continue;
+        }
+        // لقطة غير كاملة (لا تكشف الحذف) ⇒ لا إعادة الآن ولا تُحتسب محاولة؛ النافذة الزمنية تحسم إن طال ذلك.
+        if (!adv.full) { bump(report.skipped, "retry_waits_full_pass"); continue; }
+        const current = adv.state.fingerprints[String(e.docId).trim()];
+        if (current === undefined) {
+          e.state = "cancelled";
+          e.reason = "deleted_before_retry";
+          report.abandoned.push({ key, number: e.number, reason: "deleted_before_retry" });
+          persistLog();
+          continue;
+        }
+        if (!e.syncFp || current !== e.syncFp) {
+          // عُدّلت (أو أُلغي ترحيلها، أو سطر قديم بلا بصمة) ⇒ لا ورق من الملف القديم؛ الطباعة اليدوية من الحالية.
+          e.state = "abandoned";
+          e.reason = e.syncFp ? "changed_before_retry" : "no_render_fingerprint";
+          report.abandoned.push({ key, number: e.number, reason: `${e.reason}_manual_print_needed` });
+          persistLog();
+          continue;
+        }
+        report.retried++;
+        await effect(key, e);
+      }
+    }
+    report.added = adv.added.length;
+    report.changed = adv.changed.map((docId) => ({ docId, action: "manual_reprint_only" }));
+    report.deleted = adv.deleted.map((docId) => ({ docId, action: "logged_only" }));
+    // فاتورة غير مرحّلة تنتظر هنا ولا تُطبع؛ ترحيلها يغيّر بصمتها فتعود في «changed» وتُطبع حينها مرة واحدة.
+    const awaiting = printLog.awaitingPost || (printLog.awaitingPost = {});
+    for (const rawId of adv.deleted) {
+      const id = String(rawId).trim().toLowerCase();
+      if (awaiting[id]) { delete awaiting[id]; bump(report.skipped, "deleted_while_unposted"); }
+    }
+    const candidates = [...adv.added, ...adv.changed.filter((rawId) => awaiting[String(rawId).trim().toLowerCase()])];
+    if (candidates.length) {
+      const built = buildCanonicalInvoices(snapshot.raw, snapshot.ref || snapshot.raw, mapping, { retailSypRateFallback });
+      const byDoc = new Map(built.printable.map((x) => [x.canonical.docId, x]));
+      const refusedByDoc = new Map(built.refused.map((r) => [String(r.docId).toLowerCase(), r]));
+      const suppressedByDoc = new Map(built.suppressed.map((r) => [String(r.docId).toLowerCase(), r]));
+      const itemNames = new Map(((snapshot.ref || snapshot.raw).items_raw || []).map((r) => [String(r.Seq).trim().toLowerCase(), String(r.Name1 || "").trim()]));
+      const itemName = (id) => itemNames.get(id);
+      for (const rawId of candidates) {
+        const docId = String(rawId).trim().toLowerCase();
+        if (suppressedByDoc.has(docId)) { bump(report.suppressed, suppressedByDoc.get(docId).reason); continue; }
+        if (refusedByDoc.has(docId)) {
+          const r = refusedByDoc.get(docId);
+          bump(report.refused, r.code || "OTHER");
+          report.refusedDocs.push({ docId, number: r.number, code: r.code || "OTHER", reason: r.reason });
+          continue;
+        }
+        const item = byDoc.get(docId);
+        if (!item) { bump(report.skipped, "not_a_printable_sale"); continue; }
+        const c = item.canonical;
+        if (c.kind !== "sale") { bump(report.skipped, `${c.kind}_not_auto_printed`); continue; }
+        const emission = emissionDecision(c, { activeProvider: "edari", cutoverAt });
+        if (emission !== "emit") { delete awaiting[docId]; bump(report.suppressed, emission); continue; }
+        if (!c.posted) {
+          if (!awaiting[docId]) awaiting[docId] = { number: c.number, firstSeenAt: now().toISOString(), sinceCursor: sync.cursor };
+          bump(report.skipped, "awaiting_post");
+          continue;
+        }
+        delete awaiting[docId];
+        const target = targets[c.channel] || "none";
+        if (target === "none") { bump(report.skipped, `no_target_${c.channel}`); continue; }
+        if (printLog.entries[c.key]) { report.duplicate++; continue; }
+        const docs = renderDocuments(item, { itemName, noBalance, requireProof: true });
+        fs.mkdirSync(path.join(outDir, target), { recursive: true });
+        const artifact = target === "a4" ? path.join(outDir, "a4", `${docs.fileBase}.html`) : path.join(outDir, "receipt", `${docs.fileBase}.json`);
+        fs.writeFileSync(artifact, target === "a4" ? docs.a4Html : JSON.stringify(docs.receipt, null, 1));
+        if (!printEnabled) { report.dryRun.push({ key: c.key, number: c.number, target, artifact }); continue; }
+        const e = {
+          docId: c.docId, number: c.number, channel: c.channel, target, artifact, firstSeenAt: now().toISOString(), attempts: 0,
+          // بصمة المزامنة لحظة الرسم: أي إعادة لاحقة تشترط بقاءها كما هي (لا ورق لفاتورة حُذفت أو تغيّرت بعد الرسم).
+          syncFp: adv.state.fingerprints[String(c.docId).trim()] || null,
+          sypRateSource: item.sypRate ? item.sypRate.source : undefined,
+          ledgerDoc: { docType: "invoice", docId: c.docId, docKey: accountingDocKey(c), docDate: c.date, createdAt: c.createdAt, migrated: c.migratedFromAmeen, fingerprint: fingerprint(c) },
+        };
+        printLog.entries[c.key] = e;
+        await effect(c.key, e);
+      }
+    }
+    if (adv.full) printLog.lastFullPassAt = now().toISOString();
+    persistLog();
+    // بعد سجل الطباعة دائماً: انقطاع قبل هذا السطر يعيد «مضافة» في الدورة التالية، والسجل يمنع تكرارها.
+    saveState(syncFile, adv.state);
+  } finally {
+    if (typeof snapshot.cleanup === "function") snapshot.cleanup();
+  }
+  report.status = "ok";
+  return report;
+}
+
+// ---- مكوّنات حقيقية (Windows) — لا تُستدعى في الاختبارات ----------------------------------------------
+
+// ledger_raw: لإثبات رصيد كل فاتورة عند سندها (adapters/edari-odbc/ledger-running.js)، لا رصيد البطاقة «الآن».
+const INCREMENTAL_QUERIES = ["lines_watermark", "invoice_heads_changed", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw"];
+const FULL_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw"];
+const BASELINE_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint"];
+
+function createSnapshotTaker({ alias, outRoot, run = spawnSync }) {
+  if (!/^[A-Za-z0-9_]{1,60}$/.test(String(alias || ""))) throw new Error("bad alias");
+  const script = path.join(REPO, "tools", "edari-read", "edari-snapshot.ps1");
+  const { loadSnapshot } = require("./edari-shadow-sync");
+  return async ({ baseline, cursor, fullPass }) => {
+    const queries = baseline ? BASELINE_QUERIES : fullPass ? FULL_QUERIES : INCREMENTAL_QUERIES;
+    const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Alias", alias, "-OutRoot", outRoot, "-Query", queries.join(",")];
+    if (baseline) args.push("-Profile", "fingerprint");
+    else args.push("-Profile", "incremental", "-Since", String(cursor));
+    const r = run("powershell.exe", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    if (r.error) throw r.error;
+    if (r.status !== 0) throw new Error(`edari snapshot failed: ${String(r.stderr || r.stdout).slice(0, 400)}`);
+    const dir = String(r.stdout).trim().split(/\r?\n/).pop();
+    if (!dir || path.resolve(path.dirname(dir)) !== path.resolve(outRoot)) throw new Error("edari snapshot: unexpected output folder");
+    const { raw } = loadSnapshot(dir);
+    // اللقطة تحمل أسماء وأرصدة: لا تبقى على القرص بعد الدورة.
+    return { raw, ref: raw, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  };
+}
+
+// A4: نفس محوّل PDF وطابعة Canon عبر SumatraPDF في أداة A4 اليدوية (tools/manual-a4-print/server.js)، مع فحص
+// جاهزية الطابعة قبل كل إرسال (لا طابعة افتراضية، لا منفذ RDP). 80mm: Send-OzkReceiptToPrinter من الرسّام الحي
+// (ozk-print-bridge/live-renderer) عبر tools/edari-read/print-edari-receipt.ps1، والرسّام نفسه يقصر الطابعة على XPRINTER.
+function createRealDispatch(cfg, run = spawnSync) {
+  const out = {};
+  if (cfg.a4 && cfg.a4.printerName) {
+    const manual = require(path.join(REPO, "tools", "manual-a4-print", "server.js"));
+    const { paperFor } = require(path.join(REPO, "tools", "manual-a4-print", "lib", "paper.js"));
+    const a4cfg = { printerName: cfg.a4.printerName, sumatraPath: cfg.a4.sumatraPath, browserPath: cfg.a4.browserPath, printerHost: cfg.a4.printerHost || "", printerHostPort: cfg.a4.printerHostPort || 631 };
+    const renderer = manual.createRenderer(a4cfg);
+    const printer = manual.createPrinter(a4cfg);
+    out.a4 = async (artifact) => {
+      const paper = paperFor("A4");
+      const pdf = artifact.replace(/\.html$/i, ".pdf");
+      const r = await renderer.render(fs.readFileSync(artifact, "utf8"), paper, pdf);
+      if (!r.fontOk) throw new Error("official font not loaded; not printed");
+      const p = printer.probe();
+      if (p.state !== "ready") throw new Error(`printer not ready: ${p.state} ${p.reason || ""}`);
+      printer.send(pdf, paper, 1);
+      return { pages: r.pages, printer: cfg.a4.printerName };
+    };
+    out.close = () => renderer.close();
+  }
+  if (cfg.receipt && cfg.receipt.printerName) {
+    const script = path.join(REPO, "tools", "edari-read", "print-edari-receipt.ps1");
+    out.receipt = async (artifact) => {
+      const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-ReceiptPath", artifact, "-PrinterName", cfg.receipt.printerName, "-ConfirmPhysicalPrint"], { encoding: "utf8", timeout: 60000, windowsHide: true });
+      if (r.error) throw r.error;
+      if (r.status !== 0) throw new Error(`receipt print failed: ${String(r.stderr || r.stdout).slice(0, 300)}`);
+      return { printer: cfg.receipt.printerName, out: String(r.stdout).trim().slice(-200) };
+    };
+  }
+  return out;
+}
+
+// قفل نسخة واحدة: ملف بـPID. عملية حيّة (أو EPERM = موجودة بحساب آخر) ⇒ رفض؛ قفل عملية ميتة يُستولى عليه.
+function acquireLock(file) {
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = fs.openSync(file, "wx");
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      return () => { try { if (fs.readFileSync(file, "utf8") === String(process.pid)) fs.unlinkSync(file); } catch {} };
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      const pid = Number(fs.readFileSync(file, "utf8"));
+      let alive = false;
+      try { process.kill(pid, 0); alive = true; } catch (e) { alive = e.code === "EPERM"; }
+      if (alive) { const e = new Error(`another edari autoprint is running (pid ${pid})`); e.code = "LOCK_HELD"; throw e; }
+      fs.unlinkSync(file);
+    }
+  }
+  throw new Error("lock: could not acquire");
+}
+
+async function main(argv) {
+  const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
+  const cfg = arg("config") ? JSON.parse(fs.readFileSync(arg("config"), "utf8").replace(/^\uFEFF/, "")) : {};
+  const stateDir = arg("state-dir", cfg.stateDir || DEFAULT_STATE_DIR);
+  const mapping = JSON.parse(fs.readFileSync(arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json")), "utf8"));
+  // قرار المالك (2026-12-07): سعر ليرة المفرق من الفاتورة نفسها حصراً (عملة الليرة وسعرها في رأسها، أو البيان)،
+  // بلا أي احتياطي من خارجها. إعداد يضبط retailSypRateFallback يُرفض قبل أي اتصال بدل أن يُطبع سعر غير فعلي.
+  if (cfg.retailSypRateFallback) return { status: "refused_retail_syp_fallback_forbidden" };
+  // قبل أي شيء آخر: بلا قسم print مثبت لا قفل ولا لقطة ولا اتصال.
+  try { assertPrintMapping(mapping); } catch (err) { if (err.code === "PRINT_UNMAPPED") return { status: "refused_print_unmapped", missing: err.missing }; throw err; }
+  fs.mkdirSync(stateDir, { recursive: true });
+  const release = acquireLock(path.join(stateDir, "autoprint.lock"));
+  let dispatch = {};
+  try {
+    const edariAccess = loadEdariAccess();
+    const modesLoaded = loadModes(arg("modes", MODES_PATH), edariAccess);
+    const printRequested = argv.includes("--print");
+    const ledgerMode = cfg.ledgerMode || "off";
+    const flagPresent = fs.existsSync(path.join(stateDir, FLAG_NAME));
+    let rpc = null;
+    const wantsPrint = printRequested && flagPresent && ledgerMode === "enforce" && roleFor("print_auto", "edari", modesLoaded).role === "produce";
+    if (wantsPrint) {
+      rpc = await require("./edari-price-live").supabaseRpcFromEnv();
+      dispatch = createRealDispatch(cfg);
+    }
+    const report = await runCycle({
+      mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, rpc, dispatch,
+      takeSnapshot: createSnapshotTaker({ alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots") }),
+      noBalance: readNoBalanceParties(cfg.noBalancePartiesFile || null),
+      retailSypRateFallback: cfg.retailSypRateFallback || null,
+      targets: cfg.targets, fullPassMinutes: cfg.fullPassMinutes || 10,
+      log: (m) => console.error(typeof m === "string" ? m : JSON.stringify(m)),
+    });
+    fs.writeFileSync(path.join(stateDir, "last-report.json"), JSON.stringify(report, null, 1));
+    return report;
+  } finally {
+    if (dispatch.close) await dispatch.close().catch(() => {});
+    release();
+  }
+}
+
+function summary(r) {
+  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, missing: r.missing };
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).then((r) => {
+    console.log(JSON.stringify(summary(r)));
+    process.exit(r.status === "refused_print_unmapped" ? 3 : 0);
+  }, (e) => { console.error(e.message); process.exit(e.code === "LOCK_HELD" ? 4 : 2); });
+}
+
+module.exports = { FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, loadPrintLog, runCycle, createSnapshotTaker, createRealDispatch, acquireLock, main, summary };

@@ -35,8 +35,12 @@ function Write-Log($msg) {
     Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
 }
 
+# بوابة مجالات المحاسبة: دفتر حركات الزبائن يتبع مجال الذمم (receivables) كتقريري الأرصدة والفواتير، لأن الموقع
+# يطابقها معاً (كشف الحساب وزر PDF). إن صار مزوّده غير الأمين يخمل الرفع (exit 0) وينشر الإداري الدفتر بدلاً منه.
+. "$PSScriptRoot\lib\accounting-domain-gate.ps1"
+if (-not (Test-OzkAmeenDomainActive -Domain "receivables" -LogPath $LogFile)) { exit 0 }
+
 $connStr = Get-Setting "AMEEN_SQL_CONNECTION_STRING"
-if (-not $connStr) { $connStr = Get-Setting "AMEEN_SQL_WRITE_CONNECTION_STRING" }
 $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"
 if (-not $supabaseUrl) { $supabaseUrl = "https://dyxbirfpxeocqffnfdeb.supabase.co" }
 $supabaseUrl = $supabaseUrl.TrimEnd("/")
