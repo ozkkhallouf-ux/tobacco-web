@@ -120,8 +120,9 @@ test("مصدر الطباعة: لا ملف ⇒ الأمين؛ ملف صالح �
   assert.deepEqual(edariLib.resolvePrintSource(f, { edariAccess: ACCESS }), { source: "ameen", state: "missing", warning: null });
   fs.writeFileSync(f, "\uFEFF" + JSON.stringify(modesWith("edari")));
   assert.deepEqual(edariLib.resolvePrintSource(f, { edariAccess: ACCESS }), { source: "edari", state: "ok", cutoverAt: CUTOVER, warning: null });
-  // إثبات الوصول في المستودع غير متحقق: الملف نفسه مرفوض، فيبقى الأمين.
-  const unverified = edariLib.resolvePrintSource(f);
+  // بلا إثبات وصول متحقق: الملف نفسه مرفوض، فيبقى الأمين. (إثبات المستودع صار متحققاً بموافقة المالك 2026-12-07،
+  // فالحالة تُختبر بإثبات غير متحقق صريح لا بملف المستودع.)
+  const unverified = edariLib.resolvePrintSource(f, { edariAccess: { read: { verified: false, method: null, evidence: null }, write: { verified: false, method: null, evidence: null } } });
   assert.equal(unverified.source, "ameen");
   assert.ok(unverified.warning);
   fs.writeFileSync(f, JSON.stringify(modesWith("off")));
