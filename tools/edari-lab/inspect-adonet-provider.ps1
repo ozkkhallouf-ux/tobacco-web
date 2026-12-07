@@ -7,7 +7,7 @@
 #
 #   .\tools\edari-lab\inspect-adonet-provider.ps1 -AssemblyPath 'C:\Program Files\...\X.dll' -OutDir C:\OZK-MIG\edari-lab\provider
 #     [-ConnectionType Namespace.Type] [-ConnectionTemplate '...{server}...{port}...{alias}...'] [-ParameterPrefix '@']
-#     [-ServerServiceName EdariNXServer] [-ServerExePath <exe>]
+#     [-ServerServiceName EdariNXServer] [-ServerExePath <exe>] [-MinServerVersion 3.05]
 #
 # Output: <OutDir>\adonet-provider-report.json and <OutDir>\edari-connection.adonet.lab.json.
 # The suggested config keeps every value that is not PROVEN as null (connectionTemplate / parameterPrefix unless the
@@ -22,7 +22,10 @@ param(
   [string]$ConnectionTemplate,
   [string]$ParameterPrefix = '',
   [string]$ServerServiceName = 'EdariNXServer',
-  [string]$ServerExePath
+  [string]$ServerExePath,
+  # Lowest NexusDB server line the vendor supports for this provider (NexusDB: the V4 ADO.NET provider supports
+  # NexusDB V3.05 and later). Below it => blocking. The provider's own assembly version may follow its own numbering.
+  [string]$MinServerVersion = '3.05'
 )
 
 Set-StrictMode -Version 2.0
@@ -179,10 +182,18 @@ if ($report.assembly) { $pv = Get-VersionParts ([string]$report.assembly.product
 if ($report.server) { $sv = Get-VersionParts ([string]$report.server.productVersion); if (-not $sv) { $sv = Get-VersionParts ([string]$report.server.fileVersion) } }
 $report.compatibility.provider = $pv
 $report.compatibility.server = $sv
+$minSv = Get-VersionParts $MinServerVersion
+$report.compatibility.minServerVersion = $MinServerVersion
+$report.compatibility.serverSupported = $null
+if ($sv -and $minSv) {
+  $report.compatibility.serverSupported = ($sv.major -gt $minSv.major -or ($sv.major -eq $minSv.major -and $sv.minor -ge $minSv.minor))
+  if (-not $report.compatibility.serverSupported) { Add-Finding 'block' 'SERVER_TOO_OLD' ("Edari server $($sv.text) is below the provider's supported line $MinServerVersion (do NOT upgrade the Edari server; ask NexusDB)") }
+}
 if ($pv -and $sv) {
   $report.compatibility.sameMajor = ($pv.major -eq $sv.major)
   $report.compatibility.sameMinor = ($pv.major -eq $sv.major -and $pv.minor -eq $sv.minor)
-  if (-not $report.compatibility.sameMajor) { Add-Finding 'block' 'VERSION_MAJOR' ("provider $($pv.text) vs Edari server $($sv.text): different NexusDB major line; ask NexusDB for the client build matching the server (do NOT upgrade the Edari server)") }
+  # Indicative only: the vendor states the supported server range, and the provider assembly may carry its own numbering.
+  if (-not $report.compatibility.sameMajor) { Add-Finding 'warn' 'VERSION_MAJOR' ("provider $($pv.text) vs Edari server $($sv.text): different version numbers; within the vendor's supported range the sandbox lab is the proof") }
   elseif (-not $report.compatibility.sameMinor) { Add-Finding 'warn' 'VERSION_MINOR' ("provider $($pv.text) vs Edari server $($sv.text): same major, different minor; the sandbox lab must pass before any use") }
 } else { $report.compatibility.sameMajor = $null; $report.compatibility.sameMinor = $null }
 # The file version of an Edari-branded server exe may be Edari's, not NexusDB's: the lab connection is the real proof.
@@ -201,6 +212,10 @@ $suggest = [ordered]@{
   _readme = 'LAB ONLY. Point lab.config.json providers.adonet at these values. null = not proven: take it from the vendor documentation, then let Invoke-EdariLab.ps1 prove it on the sandbox. Do not copy to C:\ProgramData\OZK-TOBACCO without the owner''s go.'
 }
 if (-not $suggest.adonet.connectionTemplate) { Add-Finding 'todo' 'TEMPLATE' 'connectionTemplate unknown: write it from the vendor documentation with {server} {port} {alias} (no password), then re-run with -ConnectionTemplate' }
+# NexusDB: the ADO.NET provider talks to the server through the ADO Connector Transport, which must be enabled on the
+# SERVER. Not checked here (read-only). The production Edari server is never changed for the lab: the sandbox server
+# enables it; production only on the owner's explicit go.
+Add-Finding 'todo' 'SERVER_TRANSPORT' 'the provider needs the ADO Connector Transport enabled on the NexusDB server: enable it on the SANDBOX server only; the production Edari server is changed only on the owner''s go'
 if (-not $suggest.adonet.parameterPrefix) { Add-Finding 'todo' 'PARAM_PREFIX' 'parameterPrefix unknown (@, : or ?): the lab write suite proves it on the sandbox' }
 
 New-Item -ItemType Directory -Path $outFull -Force | Out-Null

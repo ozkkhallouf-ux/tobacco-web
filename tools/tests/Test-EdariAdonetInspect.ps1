@@ -4,7 +4,8 @@
 #   * types, connection string keys and versions are discovered without opening anything;
 #   * several DbConnection types => blocked until -ConnectionType is given; nothing is guessed;
 #   * owner-given template/prefix go to the SUGGESTED lab config only; unknown values stay null;
-#   * a different major version family is a blocking finding;
+#   * a server below the vendor's supported line (-MinServerVersion, default 3.05) is blocking; a different
+#     numbering inside that range is a warning;
 #   * refused: output into C:\ProgramData\OZK-TOBACCO, a template carrying a password, a missing assembly.
 
 $ErrorActionPreference = 'Stop'
@@ -65,12 +66,22 @@ try {
   $rc = Run-Inspect @('-AssemblyPath', $sysData, '-OutDir', $o3, '-ConnectionType', 'Nope.NxConnection', '-ServerExePath', $sameFamily)
   Assert 'unknown -ConnectionType => exit 2' ($rc -eq 2)
 
-  # 4) Different major family (powershell.exe file version 10.x vs System.Data 4.x) => blocked.
+  # 4) Different numbering (powershell.exe file version 10.x vs System.Data 4.x) inside the supported server range
+  #    => warning only (the vendor states the range; the provider may number itself differently).
   $o4 = Join-Path $tmp 'four'
   $rc = Run-Inspect @('-AssemblyPath', $sysData, '-OutDir', $o4, '-ConnectionType', 'System.Data.Odbc.OdbcConnection', '-ServerExePath', $psExe)
-  Assert 'major mismatch => exit 2' ($rc -eq 2)
+  Assert 'major difference inside the supported range => exit 0' ($rc -eq 0)
   $r = Read-Json (Join-Path $o4 'adonet-provider-report.json')
-  Assert 'VERSION_MAJOR finding' (@($r.findings | Where-Object { $_.code -eq 'VERSION_MAJOR' }).Count -eq 1)
+  Assert 'VERSION_MAJOR is a warning' (@($r.findings | Where-Object { $_.code -eq 'VERSION_MAJOR' -and $_.level -eq 'warn' }).Count -eq 1)
+  Assert 'server supported' ($r.compatibility.serverSupported -eq $true -and $r.compatibility.minServerVersion -eq '3.05')
+  Assert 'SERVER_TRANSPORT todo' (@($r.findings | Where-Object { $_.code -eq 'SERVER_TRANSPORT' -and $_.level -eq 'todo' }).Count -eq 1)
+
+  # 4b) Server below the provider's supported line => blocked.
+  $o4b = Join-Path $tmp 'fourb'
+  $rc = Run-Inspect @('-AssemblyPath', $sysData, '-OutDir', $o4b, '-ConnectionType', 'System.Data.Odbc.OdbcConnection', '-ServerExePath', $sameFamily, '-MinServerVersion', '99.0')
+  Assert 'server below the supported line => exit 2' ($rc -eq 2)
+  $r = Read-Json (Join-Path $o4b 'adonet-provider-report.json')
+  Assert 'SERVER_TOO_OLD finding' (@($r.findings | Where-Object { $_.code -eq 'SERVER_TOO_OLD' -and $_.level -eq 'block' }).Count -eq 1)
 
   # 5) Refusals: nothing written.
   $rc = Run-Inspect @('-AssemblyPath', $sysData, '-OutDir', 'C:\ProgramData\OZK-TOBACCO\inspect-test')
