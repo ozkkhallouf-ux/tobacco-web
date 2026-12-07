@@ -23,6 +23,8 @@ import path from 'node:path';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const READ_VAR = 'AMEEN_SQL_CONNECTION_STRING';
 const WRITE_VAR = 'AMEEN_SQL_WRITE_CONNECTION_STRING';
+// حساب التدقيق (2026-12-07): SELECT على log000 + VIEW SERVER STATE، بلا أي كتابة.
+const AUDIT_VAR = 'AMEEN_SQL_AUDIT_CONNECTION_STRING';
 
 async function readScript(name) {
   const source = await readFile(path.join(repoRoot, 'tools', name), 'utf8');
@@ -89,13 +91,23 @@ for (const name of READ_FIRST_SCRIPTS) {
 // ----------------------------------------------------------------------------
 const KHALIL = 'push-khalil-audit-log.ps1';
 const khalilLines = await readScript(KHALIL);
+const khalilAuditAt = findAssignment(khalilLines, AUDIT_VAR);
 const khalilWriteAt = findAssignment(khalilLines, WRITE_VAR);
 const khalilReadAt = findAssignment(khalilLines, READ_VAR);
 
 assert.notEqual(
+  khalilAuditAt,
+  -1,
+  `${KHALIL}: must assign $connStr from ${AUDIT_VAR} first — the dedicated audit login (SELECT log000 + VIEW SERVER STATE, no write)`,
+);
+assert.notEqual(
   khalilWriteAt,
   -1,
-  `${KHALIL}: must assign $connStr from ${WRITE_VAR} — its sys.dm_tran_* query needs VIEW SERVER STATE, which the read-only account deliberately lacks`,
+  `${KHALIL}: must keep ${WRITE_VAR} as the transition fallback — its sys.dm_tran_* query needs VIEW SERVER STATE, which the read-only account deliberately lacks`,
+);
+assert.ok(
+  khalilAuditAt < khalilWriteAt && /if\s*\(\s*-not\s+\$connStr\s*\)/.test(khalilLines[khalilWriteAt]),
+  `${KHALIL}: ${WRITE_VAR} must be the guarded fallback after ${AUDIT_VAR}, not an unconditional reassignment`,
 );
 assert.equal(
   khalilReadAt,
@@ -125,8 +137,8 @@ assert.match(
 // التعليق يجب أن يسبق الإسناد مباشرةً لا أن يقبع في مكان آخر من الملف.
 const commentStart = khalilLines.findIndex((line) => line.includes('VIEW SERVER STATE'));
 assert.ok(
-  commentStart !== -1 && commentStart < khalilWriteAt && khalilWriteAt - commentStart <= 20,
-  `${KHALIL}: the VIEW SERVER STATE explanation must sit immediately above the $connStr assignment (comment at line ${commentStart + 1}, assignment at line ${khalilWriteAt + 1})`,
+  commentStart !== -1 && commentStart < khalilAuditAt && khalilAuditAt - commentStart <= 20,
+  `${KHALIL}: the VIEW SERVER STATE explanation must sit immediately above the $connStr assignment (comment at line ${commentStart + 1}, assignment at line ${khalilAuditAt + 1})`,
 );
 
 // ----------------------------------------------------------------------------
@@ -147,3 +159,16 @@ assert.equal(
 console.log(
   `ameen read/write connection preference checks passed (${READ_FIRST_SCRIPTS.length} read-first scripts, 1 documented exception, 1 isolated write path).`,
 );
+
+// ----------------------------------------------------------------------------
+// ٤) حساب التدقيق لسجل خليل وحده: لا يستعمله مسار آخر، ولا يكتب به أحد.
+// ----------------------------------------------------------------------------
+{
+  const { readdir } = await import('node:fs/promises');
+  const users = [];
+  for (const f of await readdir(path.join(repoRoot, 'tools'))) {
+    if (!f.endsWith('.ps1')) continue;
+    if ((await readFile(path.join(repoRoot, 'tools', f), 'utf8')).includes(AUDIT_VAR)) users.push(f);
+  }
+  assert.deepEqual(users, [KHALIL], `${AUDIT_VAR} belongs to ${KHALIL} only (found in: ${users.join(', ')})`);
+}
