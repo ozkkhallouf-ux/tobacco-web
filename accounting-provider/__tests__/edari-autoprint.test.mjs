@@ -256,19 +256,77 @@ test("autoprint: a crash during dispatch or before the sync state is saved never
   assert.deepEqual(noLog.inDoubt.map((x) => x.key), ["edari:2"]);
 });
 
-test("autoprint: a failed dispatch is released in the ledger and retried once from the rendered file", async () => {
+// مرور كامل بالفواتير المعطاة (بصماتها تطابق sale() التزايدية ما لم تُعدَّل).
+const fullRaw = (heads) => ({ ...REF, ...baselineRaw(heads), invoice_lines_changed: [] });
+const H1 = head({ Seq: 1, Num: 1 });
+const H2 = head({ Seq: 2, Num: 102 });
+
+test("autoprint: a failed dispatch is released in the ledger and retried once, only after a full pass shows the invoice unchanged", async () => {
   const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
   await h.cycle();
   h.push(incRaw([sale(2)]));
   const r1 = await h.cycle();
   assert.equal(r1.failed.length, 1);
   assert.equal(h.ledger.rows.size, 0, "failed effect released");
-  h.push(incRaw([], "2026-12-05T10:06:00+03:00"));
+  h.push(fullRaw([H1, H2]));
   const r2 = await h.cycle();
+  assert.equal(h.snapshotCalls.at(-1).fullPass, true, "a pending retry forces a full pass (the only one that sees deletions)");
   assert.equal(r2.retried, 1);
   assert.equal(h.printed.length, 1);
+  assert.deepEqual(r2.printed.map((p) => p.key), ["edari:2"]);
   h.push(incRaw([], "2026-12-05T10:07:00+03:00"));
   await h.cycle();
+  assert.equal(h.printed.length, 1);
+});
+
+test("autoprint retry (Codex c2b227de): an invoice deleted after a failed print is never printed from the old file", async () => {
+  const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  assert.equal((await h.cycle()).failed.length, 1);
+  h.push(fullRaw([H1]));
+  const r = await h.cycle();
+  assert.deepEqual(h.printed, []);
+  assert.deepEqual(r.printed, []);
+  assert.equal(r.retried, 0);
+  assert.deepEqual(r.deleted, [{ docId: "2", action: "logged_only" }]);
+  assert.deepEqual(r.abandoned.map((a) => [a.key, a.reason]), [["edari:2", "deleted_before_retry"]]);
+  assert.equal(h.ledger.rows.size, 0, "no claim for a deleted invoice");
+  // ولا محاولة لاحقة.
+  h.push(fullRaw([H1]));
+  const later = await h.cycle();
+  assert.equal(later.retried, 0);
+  assert.deepEqual(h.printed, []);
+});
+
+test("autoprint retry: an invoice changed (or unposted) after a failed print goes to manual printing, never the stale file", async () => {
+  for (const changed of [{ Total: 99 }, { UnPosted: true }]) {
+    const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+    await h.cycle();
+    h.push(incRaw([sale(2)]));
+    assert.equal((await h.cycle()).failed.length, 1);
+    h.push(fullRaw([H1, head({ Seq: 2, Num: 102, ...changed })]));
+    const r = await h.cycle();
+    assert.deepEqual(h.printed, [], JSON.stringify(changed));
+    assert.equal(r.retried, 0);
+    assert.deepEqual(r.changed, [{ docId: "2", action: "manual_reprint_only" }]);
+    assert.deepEqual(r.abandoned.map((a) => a.reason), ["changed_before_retry_manual_print_needed"]);
+  }
+});
+
+test("autoprint retry: an incremental snapshot cannot prove the invoice still exists ⇒ no retry, no attempt spent", async () => {
+  const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  await h.cycle();
+  h.push(incRaw([], "2026-12-05T10:06:00+03:00"));
+  const r = await h.cycle();
+  assert.equal(r.retried, 0);
+  assert.equal(r.skipped.retry_waits_full_pass, 1);
+  assert.deepEqual(h.printed, []);
+  h.push(fullRaw([H1, H2]));
+  const r2 = await h.cycle();
+  assert.equal(r2.retried, 1);
   assert.equal(h.printed.length, 1);
 });
 

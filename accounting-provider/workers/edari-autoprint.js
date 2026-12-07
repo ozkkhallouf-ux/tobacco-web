@@ -145,25 +145,15 @@ async function runCycle(deps) {
     await gate.finish(e.ledgerDoc, claim, ok);
   }
 
-  // إعادة ما فشل أو تأجّل من دورات سابقة، من الملف المرسوم نفسه، بحد محاولات ونافذة زمنية.
-  if (printEnabled) {
-    for (const [key, e] of Object.entries(printLog.entries)) {
-      if (e.state !== "failed" && e.state !== "deferred") continue;
-      const age = now().getTime() - Date.parse(e.firstSeenAt || 0);
-      if ((e.attempts || 0) >= maxAttempts || !(age <= retryWindowMinutes * 60000) || !fs.existsSync(e.artifact)) {
-        e.state = "abandoned";
-        report.abandoned.push({ key, number: e.number, reason: "manual_print_needed" });
-        persistLog();
-        continue;
-      }
-      report.retried++;
-      await effect(key, e);
-    }
-  }
+  // ما فشل أو تأجّل من دورات سابقة لا يُعاد قبل قراءة الإداري الآن (مراجعة Codex على c2b227de): الملف المرسوم
+  // لقطة قديمة، والفاتورة قد تكون حُذفت أو عُدّلت أو أُلغي ترحيلها بعدها. فدورة فيها محاولة معلّقة تطلب مروراً كاملاً
+  // (وحده يكشف الحذف)، وتُعاد الطباعة فقط إن بقيت بصمة الفاتورة كما كانت لحظة الرسم.
+  const pendingRetry = (e) => e.state === "failed" || e.state === "deferred";
+  const retryPending = printEnabled && Object.values(printLog.entries).some(pendingRetry);
 
   const sync = loadState(syncFile);
   const lastFull = Date.parse(printLog.lastFullPassAt || 0);
-  const fullPass = !sync.baselinedAt || !(now().getTime() - lastFull < fullPassMinutes * 60000);
+  const fullPass = !sync.baselinedAt || retryPending || !(now().getTime() - lastFull < fullPassMinutes * 60000);
   // فاتورة تنتظر الترحيل: أسطرها أقدم من المؤشر الحالي، فتُقرأ الأسطر من مؤشر أول ظهورها كي تُبنى حين تُرحَّل.
   // انتظار أطول من awaitingPostDays ⇒ تُترك للطباعة اليدوية (لا قراءة موسّعة بلا نهاية).
   const awaitingNow = printLog.awaitingPost || {};
@@ -186,6 +176,38 @@ async function runCycle(deps) {
       printLog.lastFullPassAt = now().toISOString();
       persistLog();
       return { ...report, status: "baseline", historical: adv.historical };
+    }
+    if (retryPending) {
+      for (const [key, e] of Object.entries(printLog.entries)) {
+        if (!pendingRetry(e)) continue;
+        const age = now().getTime() - Date.parse(e.firstSeenAt || 0);
+        if ((e.attempts || 0) >= maxAttempts || !(age <= retryWindowMinutes * 60000) || !fs.existsSync(e.artifact)) {
+          e.state = "abandoned";
+          report.abandoned.push({ key, number: e.number, reason: "manual_print_needed" });
+          persistLog();
+          continue;
+        }
+        // لقطة غير كاملة (لا تكشف الحذف) ⇒ لا إعادة الآن ولا تُحتسب محاولة؛ النافذة الزمنية تحسم إن طال ذلك.
+        if (!adv.full) { bump(report.skipped, "retry_waits_full_pass"); continue; }
+        const current = adv.state.fingerprints[String(e.docId).trim()];
+        if (current === undefined) {
+          e.state = "cancelled";
+          e.reason = "deleted_before_retry";
+          report.abandoned.push({ key, number: e.number, reason: "deleted_before_retry" });
+          persistLog();
+          continue;
+        }
+        if (!e.syncFp || current !== e.syncFp) {
+          // عُدّلت (أو أُلغي ترحيلها، أو سطر قديم بلا بصمة) ⇒ لا ورق من الملف القديم؛ الطباعة اليدوية من الحالية.
+          e.state = "abandoned";
+          e.reason = e.syncFp ? "changed_before_retry" : "no_render_fingerprint";
+          report.abandoned.push({ key, number: e.number, reason: `${e.reason}_manual_print_needed` });
+          persistLog();
+          continue;
+        }
+        report.retried++;
+        await effect(key, e);
+      }
     }
     report.added = adv.added.length;
     report.changed = adv.changed.map((docId) => ({ docId, action: "manual_reprint_only" }));
@@ -235,6 +257,8 @@ async function runCycle(deps) {
         if (!printEnabled) { report.dryRun.push({ key: c.key, number: c.number, target, artifact }); continue; }
         const e = {
           docId: c.docId, number: c.number, channel: c.channel, target, artifact, firstSeenAt: now().toISOString(), attempts: 0,
+          // بصمة المزامنة لحظة الرسم: أي إعادة لاحقة تشترط بقاءها كما هي (لا ورق لفاتورة حُذفت أو تغيّرت بعد الرسم).
+          syncFp: adv.state.fingerprints[String(c.docId).trim()] || null,
           sypRateSource: item.sypRate ? item.sypRate.source : undefined,
           ledgerDoc: { docType: "invoice", docId: c.docId, docKey: accountingDocKey(c), docDate: c.date, createdAt: c.createdAt, migrated: c.migratedFromAmeen, fingerprint: fingerprint(c) },
         };
