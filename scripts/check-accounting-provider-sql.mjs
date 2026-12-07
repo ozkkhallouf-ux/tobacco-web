@@ -35,6 +35,8 @@ const priceFeed = readFileSync(new URL("../supabase/proposed/36-edari-price-feed
 const priceFeedRollback = readFileSync(new URL("../supabase/proposed/36-edari-price-feed-rollback.sql", import.meta.url), "utf8");
 const reportPublish = readFileSync(new URL("../supabase/proposed/37-edari-report-publish.sql", import.meta.url), "utf8");
 const reportPublishRollback = readFileSync(new URL("../supabase/proposed/37-edari-report-publish-rollback.sql", import.meta.url), "utf8");
+const shadowDays = readFileSync(new URL("../supabase/proposed/38-shadow-three-days.sql", import.meta.url), "utf8");
+const shadowDaysRollback = readFileSync(new URL("../supabase/proposed/38-shadow-three-days-rollback.sql", import.meta.url), "utf8");
 // ملفات لصق الظل الرسمي لمجالات القراءة (ليست هجرات): بدء، إيقاف، جاهزية.
 const shadowStart = readFileSync(new URL("../supabase/proposed/shadow-start-read-domains.sql", import.meta.url), "utf8");
 const shadowStop = readFileSync(new URL("../supabase/proposed/shadow-stop-read-domains.sql", import.meta.url), "utf8");
@@ -1285,28 +1287,29 @@ async function runDbTests() {
       assert.deepEqual(Object.keys(r).sort(), ["invoices", "items_prices_read", "receivables", "stock"]);
       assert.equal(r.stock.edari_read_verified, true);
       assert.equal(r.stock.edari_connection, "ok");
-      assert.equal(r.stock.runs_7d, 1);
+      assert.equal(r.stock.min_shadow_days, 7, "قبل الهجرة 38: نص 32");
+      assert.equal(r.stock.runs_window, 1);
       assert.equal(r.stock.switch_criterion_met, false);
-      assert.ok(r.stock.not_met_reasons.includes("shadow_younger_than_7_days"));
+      assert.ok(r.stock.not_met_reasons.includes("shadow_younger_than_min_days"));
       assert.ok(r.invoices.not_met_reasons.includes("no_edari_shadow"));
       // فترة ظل عمرها 8 أيام بنتيجة نظيفة كل يوم ⇒ الشرط متحقق، ويتطابق مع حكم الحسم نفسه.
       sql("update accounting_provider_modes set shadow_since = now() - interval '8 days' where domain = 'stock';");
       sql("update accounting_shadow_compare_runs s set shadow_since = m.shadow_since from accounting_provider_modes m where m.domain = s.domain and s.domain = 'stock';");
       sql("insert into accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, shadow_since, total_diffs, run_at) select 'stock','ameen','edari', (select shadow_since from accounting_provider_modes where domain = 'stock'), 0, now() - k * interval '1 day' - interval '1 hour' from generate_series(1, 6) k;");
       r = readiness();
-      assert.equal(r.stock.clean_days_7d, 7);
+      assert.equal(r.stock.clean_days_window, 7);
       assert.equal(r.stock.switch_criterion_met, true, JSON.stringify(r.stock.not_met_reasons));
-      assert.equal(r.stock.identity_clean_7d, true);
+      assert.equal(r.stock.identity_clean_window, true);
       assert.match(resolve(request("'stock','edari',null, now() + interval '1 hour'")), /cutover_not_reached/, "الحسم يوافق: الشروط مستوفاة");
       asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
       // فرق هوية واحد يكسر الشرطين.
       recordRun("stock", 2, '{"stock:unmapped":1,"stock:value":1}');
       r = readiness();
-      assert.equal(r.stock.identity_diffs_7d, 1);
-      assert.equal(r.stock.identity_clean_7d, false);
-      assert.deepEqual(r.stock.diffs_by_kind_7d, { "stock:unmapped": 1, "stock:value": 1 });
+      assert.equal(r.stock.identity_diffs_window, 1);
+      assert.equal(r.stock.identity_clean_window, false);
+      assert.deepEqual(r.stock.diffs_by_kind_window, { "stock:unmapped": 1, "stock:value": 1 });
       assert.equal(r.stock.switch_criterion_met, false);
-      assert.ok(r.stock.not_met_reasons.includes("identity_diffs_in_last_7_days"));
+      assert.ok(r.stock.not_met_reasons.includes("identity_diffs_in_window"));
       assert.match(resolve(request("'stock','edari',null, now() + interval '1 hour'")), /unexplained_diffs/, "والحسم يرفض بالسبب نفسه");
       assert.equal(sql("select count(*) from accounting_shadow_compare_runs;"), String(Number(before) + 7), "الجاهزية لم تكتب شيئاً");
       assert.equal(modes3(), "ameen/edari,ameen/edari,ameen/edari");
@@ -1328,6 +1331,71 @@ async function runDbTests() {
       sql("update accounting_provider_modes set primary_provider = 'ameen', cutover_at = null, approved_by_email = null, approved_at = null where domain = 'stock';");
       sql("update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
       assert.equal(sql("select count(*) from accounting_provider_modes where primary_provider = 'ameen' and shadow_provider is null;"), "13");
+    });
+    // ── الهجرة 38: الظل 3 أيام بدل 7 (قرار المالك 2026-12-07)، بالملفين الحقيقيين فوق 32–37 ──
+    const rsDef = () => sql("select pg_get_functiondef('public.accounting_provider_resolve_switch(bigint)'::regprocedure);");
+    const v38 = () => sql("select count(*) from supabase_migrations.schema_migrations where version = '20261207160000';");
+    const stockShadow = (sinceDays, runDays, diffsAtDay = null) => {
+      asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
+      sql("delete from accounting_shadow_compare_runs where domain = 'stock';");
+      sql(`update accounting_provider_modes set shadow_provider = 'edari', shadow_since = now() - interval '${sinceDays} days' - interval '1 hour' where domain = 'stock';`);
+      sql(`insert into accounting_shadow_compare_runs (domain, primary_provider, shadow_provider, shadow_since, total_diffs, run_at)
+        select 'stock','ameen','edari', (select shadow_since from accounting_provider_modes where domain = 'stock'),
+               case when k = ${diffsAtDay === null ? -1 : diffsAtDay} then 1 else 0 end, now() - k * interval '1 day' - interval '30 minutes'
+          from generate_series(0, ${runDays - 1}) k;`);
+    };
+    const tryStock = () => resolve(request("'stock','edari',null, now() + interval '1 hour'"));
+    test("الهجرة 38: تطبيق ذرّي يغيّر المواضع الأربعة وحدها، والصلاحيات والمالك كما هي", () => {
+      sql("update accounting_provider_edari_access set read_verified = true, read_method = 'test-only', read_evidence = 'isolated check';");
+      const before = rsDef();
+      const leaks = `${relLeak("anon")}|${relLeak("service_role")}`;
+      const acl = sql("select coalesce(proacl::text, '') || '|' || proowner::regrole::text || '|' || prosecdef::text from pg_proc where oid = 'public.accounting_provider_resolve_switch(bigint)'::regprocedure;");
+      sql(shadowDays);
+      const after = rsDef();
+      assert.equal(v38(), "1");
+      assert.equal(sql("select public.accounting_provider_shadow_min_days();"), "3");
+      assert.equal(after.replaceAll("pg_catalog.make_interval(days => public.accounting_provider_shadow_min_days())", "interval '7 days'")
+        .replace("v_days < public.accounting_provider_shadow_min_days() then", "v_days < 7 then"), before, "لا سطر آخر تغيّر");
+      assert.equal(sql("select coalesce(proacl::text, '') || '|' || proowner::regrole::text || '|' || prosecdef::text from pg_proc where oid = 'public.accounting_provider_resolve_switch(bigint)'::regprocedure;"), acl);
+      assert.equal(`${relLeak("anon")}|${relLeak("service_role")}`, leaks, "لا صلاحية جديدة لـanon أو service_role");
+      assert.match(sqlError(shadowDays) || "", /function already exists|version 20261207160000 already registered/, "التطبيق الثاني يرفض");
+    });
+    test("الهجرة 38: 3 أيام نظيفة تكفي، ويومان لا، وأي فرق في الأيام الثلاثة يمدّد الظل", () => {
+      stockShadow(2, 3);
+      assert.match(tryStock(), /no_shadow_period/, "فترة أصغر من 3 أيام");
+      stockShadow(3, 2);
+      assert.match(tryStock(), /shadow_not_clean_enough/, "نتائج في يومين فقط");
+      stockShadow(3, 3, 1);
+      assert.match(tryStock(), /unexplained_diffs/, "فرق داخل الأيام الثلاثة");
+      stockShadow(5, 5, 4);
+      assert.match(tryStock(), /cutover_not_reached/, "فرق أقدم من 3 أيام وبعده 3 أيام نظيفة: التمديد انتهى");
+      let r = readiness();
+      assert.equal(r.stock.min_shadow_days, 3);
+      assert.equal(r.stock.switch_criterion_met, true, JSON.stringify(r.stock.not_met_reasons));
+      stockShadow(3, 2);
+      r = readiness();
+      assert.equal(r.stock.switch_criterion_met, false);
+      assert.ok(r.stock.not_met_reasons.includes("fewer_days_with_runs_than_min"));
+      asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
+    });
+    test("الهجرة 38: التراجع يعيد نص 32 حرفياً وشرط 7 أيام، ولا يمسّ الأوضاع ولا النتائج", () => {
+      const def38 = rsDef();
+      const runs = sql("select count(*) from accounting_shadow_compare_runs;");
+      assert.match(sqlError(shadowDays + "\n" + shadowDaysRollback) || "", /function already exists|already registered/, "تطبيق ثانٍ يرفض قبل أن يصل التراجع");
+      assert.equal(rsDef(), def38, "لا شيء تغيّر");
+      assert.match(sqlError(shadowDaysRollback + "\n" + shadowDays) || "", /rollback ran in this same session/, "التراجع يُلتزم، والتطبيق بعده في الجلسة نفسها يرفض");
+      assert.equal(v38(), "0");
+      assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_provider_shadow_min_days';"), "0");
+      assert.doesNotMatch(rsDef(), /shadow_min_days/);
+      assert.equal((rsDef().match(/interval '7 days'/g) || []).length, 3);
+      assert.equal(sql("select count(*) from accounting_shadow_compare_runs;"), runs);
+      stockShadow(5, 5);
+      assert.match(tryStock(), /no_shadow_period/, "بعد التراجع: 5 أيام لا تكفي");
+      assert.equal(readiness().stock.min_shadow_days, 7);
+      assert.match(sqlError(shadowDaysRollback) || "", /migration 38 is not applied/);
+      asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
+      sql("delete from accounting_shadow_compare_runs where domain = 'stock'; update accounting_provider_modes set shadow_provider = null, shadow_since = null where domain = 'stock';");
+      sql("update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
     });
   } catch (error) {
     failed += 1;

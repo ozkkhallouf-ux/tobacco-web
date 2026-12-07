@@ -107,6 +107,23 @@ function Get-EdariConnectionConfig {
   return $cfg
 }
 
+# Live company aliases on the live server port 16000. A training company (owner 2026-12-07: staff train on a
+# separate copy, e.g. alias edari_train) must never be read or written by these tools, so nothing typed during
+# training reaches the site, Telegram, Supabase, printing or the archive. Any alias or data path naming "train"
+# is refused everywhere, and on port 16000 only the aliases listed here are accepted. Adding a company (such as
+# edari2027) is a deliberate code change with its own review.
+$script:EdariLiveAliases = @('edari2026')
+
+function Assert-EdariNotTraining {
+  param([int]$Port = 0, [string]$Alias, [string]$DataPath)
+  if ($Alias -match '(?i)train' -or $DataPath -match '(?i)train') {
+    throw 'edari connection: training company refused (training data never reaches the site, Telegram or Supabase)'
+  }
+  if ($Port -eq 16000 -and $Alias -and $Alias -notin $script:EdariLiveAliases) {
+    throw "edari connection: alias '$Alias' is not a live company alias on port 16000 (allowed: $($script:EdariLiveAliases -join ', '))"
+  }
+}
+
 # Live server alias (loopback only) or a sandbox. -DataPath = embedded mode, allowed ONLY for
 # sandbox copies (callers enforce the C:\OZK-MIG\...\sandbox rule before calling).
 function New-EdariConnString {
@@ -119,6 +136,7 @@ function New-EdariConnString {
   $cfg = Get-EdariConnectionConfig
   if ($DataPath) {
     Assert-EdariLabTarget -DataPath $DataPath
+    Assert-EdariNotTraining -DataPath $DataPath
     if ($Alias) { throw 'edari connection: use either -Alias or -DataPath' }
     if ($cfg.provider -eq 'odbc') { return "DRIVER={$($cfg.odbcDriver)};Database=$DataPath" }
     if (-not $cfg.adonet.embeddedTemplate) { throw 'edari connection: adonet embeddedTemplate ({path}) is not configured' }
@@ -129,6 +147,7 @@ function New-EdariConnString {
   if ($Port -lt 1 -or $Port -gt 65535) { throw 'edari connection: bad port' }
   if ($Alias -notmatch '^[A-Za-z0-9_-]{1,64}$') { throw 'edari connection: alias must be a server alias name, not a path' }
   Assert-EdariLabTarget -Port $Port -Alias $Alias
+  Assert-EdariNotTraining -Port $Port -Alias $Alias
   if ($cfg.provider -eq 'odbc') { return "DRIVER={$($cfg.odbcDriver)};Server=$ServerHost;Port=$Port;Database=$Alias" }
   if (-not $cfg.adonet.connectionTemplate) { throw 'edari connection: adonet connectionTemplate ({alias}) is not configured' }
   return $cfg.adonet.connectionTemplate.Replace('{server}', $ServerHost).Replace('{port}', [string]$Port).Replace('{alias}', $Alias)

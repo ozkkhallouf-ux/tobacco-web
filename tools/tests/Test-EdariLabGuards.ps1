@@ -41,6 +41,13 @@ try {
   Assert 'default: lab guard is a no-op' (-not (Throws { Assert-EdariLabTarget -Port 16000 -Alias 'edari2026' }))
   Assert 'default: -ConfigPath override refused outside lab mode' (Throws { Use-EdariConnectionConfig -ConfigPath $conn } 'only allowed under OZK_EDARI_LAB=1')
   Assert 'default: still loopback only' (Throws { New-EdariConnString -ServerHost '10.0.0.1' -Port 16000 -Alias 'edari2026' } 'loopback')
+  # Training company isolation (owner 2026-12-07): never reachable by the live tools, lab or not.
+  Assert 'training: alias edari_train refused on live port' (Throws { New-EdariConnString -Port 16000 -Alias 'edari_train' } 'training company refused')
+  Assert 'training: alias EDARI-TRAINING refused' (Throws { New-EdariConnString -Port 16000 -Alias 'EDARI-TRAINING' } 'training company refused')
+  Assert 'training: other port too' (Throws { New-EdariConnString -Port 16100 -Alias 'ozk_train_copy' } 'training company refused')
+  Assert 'training: embedded path refused' (Throws { New-EdariConnString -DataPath 'C:\OZK-MIG\x\sandbox-a\edari_train' } 'training company refused')
+  Assert 'live port: unknown alias refused' (Throws { New-EdariConnString -Port 16000 -Alias 'edari2027' } 'not a live company alias')
+  Assert 'live port: live alias case-insensitive' ((New-EdariConnString -Port 16000 -Alias 'EDARI2026') -match 'Database=EDARI2026')
 
   # 2) Lab mode with an odbc lab config.
   $odbcCfg = Join-Path $tmp 'odbc.edari-connection.json'

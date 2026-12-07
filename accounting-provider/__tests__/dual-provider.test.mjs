@@ -153,12 +153,15 @@ test("switch to edari is refused without a clean shadow period", () => {
   assert.ok(r.reasons.includes("no_shadow_period"));
 });
 
-test("switch to edari allowed after 7 clean shadow days with verified official read", () => {
+test("switch to edari allowed after 3 clean shadow days (migration 38) with verified official read", () => {
   const m = modesLib.validateModes(withDomains({ stock: { primary: "ameen", shadow: "edari" } }), FAKE_READ);
   const req = { domain: "stock", toPrimary: "edari", toShadow: "ameen", ...approve };
-  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 }, now: AFTER_CUT });
+  assert.equal(sw.MIN_CLEAN_SHADOW_DAYS, 3);
+  const r = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 3, unexplainedDiffs: 0 }, now: AFTER_CUT });
   assert.deepEqual(r.reasons, []);
   assert.equal(r.next.domains.stock.primary, "edari");
+  const short = sw.evaluateSwitch(m, req, { edariAccess: FAKE_READ, shadowReport: { cleanDays: 2, unexplainedDiffs: 0 }, now: AFTER_CUT });
+  assert.ok(short.reasons.includes("shadow_not_clean_enough"));
   const blocked = sw.evaluateSwitch(m, req, { edariAccess: UNVERIFIED, shadowReport: { cleanDays: 7, unexplainedDiffs: 0 } });
   assert.ok(blocked.reasons.includes("invalid_result:EDARI_READ_UNVERIFIED"));
 });

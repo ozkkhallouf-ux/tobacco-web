@@ -9,7 +9,9 @@
 const { ProviderError } = require("./contract");
 const { BUSINESS_DOMAINS, validateModes } = require("./domain-modes");
 
-const MIN_CLEAN_SHADOW_DAYS = 7;
+// 3 أيام نظيفة (قرار المالك 2026-12-07، الهجرة 38: accounting_provider_shadow_min_days). قبل تطبيق 38 تبقى
+// القاعدة على 7 أيام، والحكم لها دائماً؛ هذه نسخة العرض المسبق.
+const MIN_CLEAN_SHADOW_DAYS = 3;
 const EMITTERS_FOLLOWING_INVOICES = Object.freeze(["print_auto", "print_manual", "reprint", "archive"]);
 
 // request = { domain, toPrimary, toShadow, requestedBy, requestedAt, approvedBy, approvedAt, cutoverAt }
