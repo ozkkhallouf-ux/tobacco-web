@@ -87,6 +87,15 @@ function Open-EdariConnection {
   return New-EdariDbConnection -ConnectionString $cs -TimeoutSeconds 15
 }
 
+# Driver lab ONLY (OZK_EDARI_LAB=1): embedded open of an isolated sandbox COPY under C:\OZK-MIG\...\sandbox...
+# (the connection layer refuses any other path). Never used on live files: embedded mode rewrites .nx1 files.
+function Open-EdariSandboxConnection {
+  param([Parameter(Mandatory)][string]$DataPath)
+  if (-not (Test-EdariLabMode)) { throw 'edari read: embedded mode is only allowed inside the driver lab (OZK_EDARI_LAB=1)' }
+  $cs = New-EdariConnString -DataPath $DataPath
+  return New-EdariDbConnection -ConnectionString $cs -TimeoutSeconds 15
+}
+
 # Runs one guarded SELECT and returns rows as ordered hashtables. Never opens a transaction.
 function Invoke-EdariSelect {
   param(
@@ -102,7 +111,7 @@ function Invoke-EdariSelect {
   if ($marks -ne $Parameters.Count) { throw "edari read: query has $marks parameter(s), got $($Parameters.Count)" }
   $cmd = $Connection.CreateCommand()
   try {
-    $cmd.CommandText = Convert-EdariSqlParameters -Sql $Sql
+    $cmd.CommandText = Convert-EdariSqlParameters -Sql $Sql -Parameters $Parameters
     $cmd.CommandTimeout = $TimeoutSeconds
     foreach ($p in $Parameters) { Add-EdariDbParameter -Command $cmd -Value $p }
     $reader = $cmd.ExecuteReader([System.Data.CommandBehavior]::SequentialAccess)
@@ -114,6 +123,8 @@ function Invoke-EdariSelect {
         for ($c = 0; $c -lt $reader.FieldCount; $c++) {
           $v = $reader.GetValue($c)
           if ($v -is [System.DBNull]) { $v = $null }
+          elseif ($v -is [uint16] -or $v -is [uint32] -or $v -is [byte] -or $v -is [sbyte]) { $v = [long]$v }
+          elseif ($v -is [uint64]) { $v = [decimal]$v }
           $row[$reader.GetName($c)] = $v
         }
         $rows.Add($row)
@@ -145,6 +156,13 @@ public static class OzkEdariFastReader {
       return d.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + sign + off.Duration().ToString(@"hh\:mm");
     }
     if (v is byte[]) return System.Convert.ToBase64String((byte[])v);
+    // The NexusDB ADO.NET provider returns unsigned integers (UInt16/UInt32) where Devart ODBC returns
+    // signed ones: same numbers, normalised to Int64 so both drivers give the same .NET types.
+    if (v is ushort) return (long)(ushort)v;
+    if (v is uint) return (long)(uint)v;
+    if (v is byte) return (long)(byte)v;
+    if (v is sbyte) return (long)(sbyte)v;
+    if (v is ulong) return (decimal)(ulong)v;
     return v;
   }
   public static List<Dictionary<string, object>> Read(IDataReader r, int maxRows) {
@@ -177,7 +195,7 @@ function Invoke-EdariSelectJson {
   if ($marks -ne $Parameters.Count) { throw "edari read: query has $marks parameter(s), got $($Parameters.Count)" }
   $cmd = $Connection.CreateCommand()
   try {
-    $cmd.CommandText = Convert-EdariSqlParameters -Sql $Sql
+    $cmd.CommandText = Convert-EdariSqlParameters -Sql $Sql -Parameters $Parameters
     $cmd.CommandTimeout = $TimeoutSeconds
     foreach ($p in $Parameters) { Add-EdariDbParameter -Command $cmd -Value $p }
     $reader = $cmd.ExecuteReader([System.Data.CommandBehavior]::SequentialAccess)

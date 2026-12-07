@@ -207,6 +207,7 @@ $suggest = [ordered]@{
     assemblyPath = $asmFull
     connectionType = $(if ($report.Contains('chosenConnectionType')) { $report.chosenConnectionType } else { $null })
     connectionTemplate = $(if ($ConnectionTemplate) { $ConnectionTemplate } else { $null })
+    embeddedTemplate = $null
     parameterPrefix = $(if ($ParameterPrefix) { $ParameterPrefix } else { $null })
   }
   _readme = 'LAB ONLY. Point lab.config.json providers.adonet at these values. null = not proven: take it from the vendor documentation, then let Invoke-EdariLab.ps1 prove it on the sandbox. Do not copy to C:\ProgramData\OZK-TOBACCO without the owner''s go.'

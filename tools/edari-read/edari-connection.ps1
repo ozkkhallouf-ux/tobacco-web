@@ -13,8 +13,14 @@
 #   { "schema": "ozk.edari-connection.v1", "provider": "odbc" | "adonet",
 #     "adonet": { "assemblyPath": "...\\X.dll", "connectionType": "Namespace.TypeName",
 #                 "connectionTemplate": "... {server} {port} {alias} ...",
-#                 "parameterPrefix": "@" } }
+#                 "embeddedTemplate": "... {path} ...",            (optional: sandbox copies only)
+#                 "parameterPrefix": ":",
+#                 "dateParameters": "native" | "text-cast" } }     (optional, default native)
 # "adonet" stays refused until assemblyPath exists and connectionType is set: nothing is guessed.
+# Proven on the sandbox with the official NexusDB ADO.NET provider build 334 (2026-12-07): '@p0' is not
+# resolved (':' or '?' work), DateTime parameters fail unless sent as text inside CAST(... AS TIMESTAMP)
+# ("text-cast"), and a failed load/open may print the whole process environment in its message, so every
+# provider error is cut and scrubbed (Protect-EdariErrorText) before it can reach a log.
 # The safety rules of the callers are unchanged: loopback server only, alias names only, no
 # embedded mode on live files, read-only SELECT guard in edari-read-lib.ps1.
 
@@ -84,12 +90,17 @@ function Get-EdariConnectionConfig {
       $asm = [string]$a.assemblyPath
       $type = [string]$a.connectionType
       $tpl = [string]$a.connectionTemplate
+      $etpl = $(if ($a.PSObject.Properties['embeddedTemplate']) { [string]$a.embeddedTemplate } else { '' })
       $prefix = [string]$a.parameterPrefix
+      $dates = $(if ($a.PSObject.Properties['dateParameters'] -and $a.dateParameters) { [string]$a.dateParameters } else { 'native' })
       if (-not $asm -or -not (Test-Path -LiteralPath $asm -PathType Leaf)) { throw 'edari connection: adonet assemblyPath missing' }
       if ($type -notmatch '^[A-Za-z_][A-Za-z0-9_.]{1,200}$') { throw 'edari connection: adonet connectionType invalid' }
-      if (-not $tpl -or $tpl -notmatch '\{alias\}') { throw 'edari connection: adonet connectionTemplate must contain {alias}' }
+      if (-not $tpl -and -not $etpl) { throw 'edari connection: adonet needs connectionTemplate ({alias}) or embeddedTemplate ({path})' }
+      if ($tpl -and $tpl -notmatch '\{alias\}') { throw 'edari connection: adonet connectionTemplate must contain {alias}' }
+      if ($etpl -and $etpl -notmatch '\{path\}') { throw 'edari connection: adonet embeddedTemplate must contain {path}' }
       if ($prefix -notin @('@', ':', '?')) { throw 'edari connection: adonet parameterPrefix must be @, : or ?' }
-      $cfg.adonet = @{ assemblyPath = $asm; connectionType = $type; connectionTemplate = $tpl; parameterPrefix = $prefix }
+      if ($dates -notin @('native', 'text-cast')) { throw 'edari connection: adonet dateParameters must be native or text-cast' }
+      $cfg.adonet = @{ assemblyPath = $asm; connectionType = $type; connectionTemplate = $tpl; embeddedTemplate = $etpl; parameterPrefix = $prefix; dateParameters = $dates }
     }
   }
   $script:EdariConnectionConfig = $cfg
@@ -109,15 +120,38 @@ function New-EdariConnString {
   if ($DataPath) {
     Assert-EdariLabTarget -DataPath $DataPath
     if ($Alias) { throw 'edari connection: use either -Alias or -DataPath' }
-    if ($cfg.provider -ne 'odbc') { throw 'edari connection: embedded sandbox mode is only supported by the odbc provider' }
-    return "DRIVER={$($cfg.odbcDriver)};Database=$DataPath"
+    if ($cfg.provider -eq 'odbc') { return "DRIVER={$($cfg.odbcDriver)};Database=$DataPath" }
+    if (-not $cfg.adonet.embeddedTemplate) { throw 'edari connection: adonet embeddedTemplate ({path}) is not configured' }
+    if ($DataPath -match '[;"]') { throw 'edari connection: data path must not contain ; or quotes' }
+    return $cfg.adonet.embeddedTemplate.Replace('{path}', $DataPath)
   }
   if ($ServerHost -notin @('127.0.0.1', 'localhost')) { throw 'edari connection: server must be loopback' }
   if ($Port -lt 1 -or $Port -gt 65535) { throw 'edari connection: bad port' }
   if ($Alias -notmatch '^[A-Za-z0-9_-]{1,64}$') { throw 'edari connection: alias must be a server alias name, not a path' }
   Assert-EdariLabTarget -Port $Port -Alias $Alias
   if ($cfg.provider -eq 'odbc') { return "DRIVER={$($cfg.odbcDriver)};Server=$ServerHost;Port=$Port;Database=$Alias" }
+  if (-not $cfg.adonet.connectionTemplate) { throw 'edari connection: adonet connectionTemplate ({alias}) is not configured' }
   return $cfg.adonet.connectionTemplate.Replace('{server}', $ServerHost).Replace('{port}', [string]$Port).Replace('{alias}', $Alias)
+}
+
+# Provider messages can carry far more than the error: the NexusDB ADO.NET provider was seen printing the
+# whole process environment (tokens, passwords) when a native library was missing. Every provider error
+# text passes here before it is rethrown: values of credential-like environment variables are masked,
+# NAME=value pairs of such names too, and the text is cut to its first lines.
+function Protect-EdariErrorText {
+  param([AllowNull()][AllowEmptyString()][string]$Text, [int]$MaxChars = 400)
+  if (-not $Text) { return '' }
+  $t = [string]$Text
+  $secretName = '(?i)(TOKEN|SECRET|PASSWORD|PASSWD|PWD|_KEY|KEY_|APIKEY|API_KEY|CREDENTIAL|CONNECTION_STRING|CONNSTR|AUTH|SUPABASE|TELEGRAM|AMEEN|TOBACCO_SYNC|SLACK|GITHUB|ANTHROPIC|OPENAI)'
+  foreach ($e in @(Get-ChildItem Env: -ErrorAction SilentlyContinue)) {
+    $v = [string]$e.Value
+    if ($v.Length -ge 6 -and [string]$e.Name -match $secretName) { $t = $t.Replace($v, '***') }
+  }
+  $t = [regex]::Replace($t, '(?im)\b([A-Z0-9_]*' + '(TOKEN|SECRET|PASSWORD|PASSWD|PWD|KEY|CREDENTIAL|AUTH)[A-Z0-9_]*)\s*=\s*[^;\r\n]*', '$1=***')
+  $lines = @($t -split "`r?`n" | Where-Object { $_.Trim() -ne '' } | Select-Object -First 3)
+  $t = ($lines -join ' | ')
+  if ($t.Length -gt $MaxChars) { $t = $t.Substring(0, $MaxChars) + ' ...(cut)' }
+  return $t
 }
 
 function New-EdariDbConnection {
@@ -130,15 +164,24 @@ function New-EdariDbConnection {
   } else {
     $t = $cfg.adonet.connectionType -as [type]
     if (-not $t) {
-      [void][Reflection.Assembly]::LoadFrom($cfg.adonet.assemblyPath)
+      try { [void][Reflection.Assembly]::LoadFrom($cfg.adonet.assemblyPath) }
+      catch { throw ('edari connection: adonet assembly did not load: ' + (Protect-EdariErrorText $_.Exception.Message)) }
       $t = $cfg.adonet.connectionType -as [type]
     }
     if (-not $t) { throw 'edari connection: adonet connection type not found in the assembly' }
-    $c = [Activator]::CreateInstance($t)
+    try { $c = [Activator]::CreateInstance($t) }
+    catch { throw ('edari connection: adonet connection could not be created: ' + (Protect-EdariErrorText $_.Exception.Message)) }
     if (-not ($c -is [System.Data.Common.DbConnection])) { throw 'edari connection: adonet type is not a DbConnection' }
     $c.ConnectionString = $ConnectionString
   }
-  if (-not $NoOpen) { $c.Open() }
+  if (-not $NoOpen) {
+    try { $c.Open() }
+    catch {
+      $msg = Protect-EdariErrorText $_.Exception.Message
+      try { $c.Dispose() } catch {}
+      throw ('edari connection: open failed: ' + $msg)
+    }
+  }
   return $c
 }
 
@@ -149,22 +192,35 @@ function Add-EdariDbParameter {
   $p = $Command.CreateParameter()
   $cfg = Get-EdariConnectionConfig
   if ($cfg.provider -eq 'odbc') { $p.ParameterName = '?' } else { $p.ParameterName = 'p' + $Command.Parameters.Count }
-  if ($null -eq $Value) { $p.Value = [DBNull]::Value } else { $p.Value = $Value }
+  if ($null -eq $Value) { $p.Value = [DBNull]::Value }
+  elseif ($Value -is [datetime] -and $cfg.provider -eq 'adonet' -and $cfg.adonet.dateParameters -eq 'text-cast') {
+    # Paired with CAST(<mark> AS TIMESTAMP) written by Convert-EdariSqlParameters -Parameters.
+    $p.Value = ([datetime]$Value).ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+  }
+  else { $p.Value = $Value }
   [void]$Command.Parameters.Add($p)
 }
 
 # ODBC: SQL unchanged. ADO.NET with named parameters: the n-th '?' outside string literals becomes
-# <prefix>p<n>. Literal-aware so a '?' inside quotes is never touched.
+# <prefix>p<n>. Literal-aware so a '?' inside quotes is never touched. With dateParameters=text-cast,
+# a mark whose value (-Parameters, same order) is a DateTime becomes CAST(<mark> AS TIMESTAMP) and
+# Add-EdariDbParameter sends that value as 'yyyy-MM-dd HH:mm:ss' text.
 function Convert-EdariSqlParameters {
-  param([Parameter(Mandatory)][string]$Sql)
+  param([Parameter(Mandatory)][string]$Sql, [object[]]$Parameters = @())
   $cfg = Get-EdariConnectionConfig
-  if ($cfg.provider -eq 'odbc' -or $cfg.adonet.parameterPrefix -eq '?') { return $Sql }
+  if ($cfg.provider -eq 'odbc') { return $Sql }
+  $castDates = ($cfg.adonet.dateParameters -eq 'text-cast')
+  if ($cfg.adonet.parameterPrefix -eq '?' -and -not $castDates) { return $Sql }
   $prefix = $cfg.adonet.parameterPrefix
   $sb = New-Object System.Text.StringBuilder
   $n = 0; $inQuote = $false
   foreach ($ch in $Sql.ToCharArray()) {
     if ($ch -eq "'") { $inQuote = -not $inQuote; [void]$sb.Append($ch); continue }
-    if ($ch -eq '?' -and -not $inQuote) { [void]$sb.Append($prefix + 'p' + $n); $n++; continue }
+    if ($ch -eq '?' -and -not $inQuote) {
+      $mark = $(if ($prefix -eq '?') { '?' } else { $prefix + 'p' + $n })
+      if ($castDates -and $n -lt $Parameters.Count -and $Parameters[$n] -is [datetime]) { $mark = 'CAST(' + $mark + ' AS TIMESTAMP)' }
+      [void]$sb.Append($mark); $n++; continue
+    }
     [void]$sb.Append($ch)
   }
   return $sb.ToString()

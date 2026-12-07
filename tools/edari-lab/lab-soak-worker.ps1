@@ -12,8 +12,10 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$StateDir,
-  [Parameter(Mandatory)][string]$Alias,
-  [Parameter(Mandatory)][int]$Port,
+  # Sandbox server (-Alias/-Port) or embedded sandbox copy (-SandboxDataPath): exactly one.
+  [string]$Alias,
+  [int]$Port = 0,
+  [string]$SandboxDataPath,
   [Parameter(Mandatory)][ValidateSet('odbc', 'adonet')][string]$Provider,
   [double]$DurationHours = 24,
   [int]$IntervalSeconds = 300,
@@ -31,7 +33,12 @@ if ((Get-EdariLabSecretEnvNames).Count -gt 0) { throw 'edari lab soak: productio
 if (-not (Test-EdariLabUnder -Path $StateDir -Root $script:EdariLabAllowedOutRoot)) { throw 'edari lab soak: -StateDir must be under the lab output dir' }
 # The read lib brings the connection layer, whose lab guard refuses port 16000 and non-sandbox aliases.
 . (Join-Path $script:EdariLabRepoRoot 'tools\edari-read\edari-read-lib.ps1')
-Assert-EdariLabTarget -Port $Port -Alias $Alias
+if ([bool]$Alias -eq [bool]$SandboxDataPath) { throw 'edari lab soak: give exactly one of -Alias/-Port or -SandboxDataPath' }
+if ($SandboxDataPath) { Assert-EdariLabTarget -DataPath $SandboxDataPath } else { Assert-EdariLabTarget -Port $Port -Alias $Alias }
+function Open-SoakConnection {
+  if ($SandboxDataPath) { return Open-EdariSandboxConnection -DataPath $SandboxDataPath }
+  return Open-EdariConnection -Alias $Alias -Port $Port
+}
 
 $names = @($Queries -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $sqlByName = [ordered]@{}
@@ -97,7 +104,7 @@ function Get-SoakSummary {
     $growth = [math]::Round($last - $base, 1)
   }
   return [ordered]@{
-    schema = 'ozk.edari-lab-soak.v1'; provider = $Provider; alias = $Alias; port = $Port
+    schema = 'ozk.edari-lab-soak.v1'; provider = $Provider; alias = $(if ($Alias) { $Alias } else { 'sandbox-embedded' }); port = $Port
     startedAt = $state.startedAt; updatedAt = (Get-Date).ToUniversalTime().ToString('o'); sessions = $state.sessions
     elapsedHours = [math]::Round($state.elapsedSeconds / 3600, 3); targetHours = $DurationHours
     cycles = $state.cycles; failures = $state.failures; reconnectFailures = $state.reconnectFailures
@@ -141,28 +148,30 @@ try {
     foreach ($n in $sqlByName.Keys) {
       $sw = [Diagnostics.Stopwatch]::StartNew()
       try {
-        if ($null -eq $conn) { $conn = Open-EdariConnection -Alias $Alias -Port $Port }
+        if ($null -eq $conn) { $conn = Open-SoakConnection }
         $rows = Invoke-EdariSelectJson -Connection $conn -Sql $sqlByName[$n]
         $lat[$n].Add([double]$sw.ElapsedMilliseconds)
         $rows = $null
       } catch {
         $state.failures = [int]$state.failures + 1
-        Add-SoakError -Where $n -Message $_.Exception.Message
+        Add-SoakError -Where $n -Message (Protect-EdariErrorText $_.Exception.Message)
         if ($null -ne $conn) { try { $conn.Close(); $conn.Dispose() } catch {} }
         $conn = $null
       }
     }
+    # Embedded: one engine instance per copy at a time, so the persistent session is closed before the probes.
+    if ($SandboxDataPath -and $null -ne $conn) { try { $conn.Close(); $conn.Dispose() } catch {}; $conn = $null }
     for ($i = 0; $i -lt $ReconnectProbes; $i++) {
       $sw = [Diagnostics.Stopwatch]::StartNew()
       $c = $null
       try {
-        $c = Open-EdariConnection -Alias $Alias -Port $Port
+        $c = Open-SoakConnection
         $null = Invoke-EdariSelectJson -Connection $c -Sql $probeSql
         $reconnectMs.Add([double]$sw.ElapsedMilliseconds)
       } catch {
         $state.reconnectFailures = [int]$state.reconnectFailures + 1
         $state.failures = [int]$state.failures + 1
-        Add-SoakError -Where 'reconnect' -Message $_.Exception.Message
+        Add-SoakError -Where 'reconnect' -Message (Protect-EdariErrorText $_.Exception.Message)
       } finally {
         if ($null -ne $c) { try { $c.Close(); $c.Dispose() } catch {} }
       }

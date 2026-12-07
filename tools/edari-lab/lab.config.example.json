@@ -20,7 +20,9 @@
       "assemblyPath": null,
       "connectionType": null,
       "connectionTemplate": null,
-      "parameterPrefix": null
+      "embeddedTemplate": null,
+      "parameterPrefix": null,
+      "dateParameters": "native"
     }
   },
   "outputDir": "C:\\OZK-MIG\\edari-lab\\runs",

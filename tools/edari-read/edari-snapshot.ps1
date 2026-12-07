@@ -11,7 +11,8 @@
 
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][string]$Alias,
+  # Server alias (live or sandbox server). Exactly one of -Alias / -SandboxDataPath.
+  [string]$Alias,
   # full        : first load and periodic full pass (everything; 7.4 min with the old PowerShell loop,
   #               File15n alone dropped from 131 s to ~1 s with the compiled reader - re-measure)
   # incremental : every minute; only invoices whose lines changed since -Since (~2.5 s measured, phase M2)
@@ -30,11 +31,14 @@ param(
   [string]$OutRoot = (Join-Path $env:ProgramData 'OZK\edari-read\snapshots'),
   [int]$Port = 16000,
   # by_number only: the invoice number looked up (File15n.Num).
-  [long]$Number = 0
+  [long]$Number = 0,
+  # Driver lab ONLY (OZK_EDARI_LAB=1): embedded read of an isolated sandbox copy (Open-EdariSandboxConnection).
+  [string]$SandboxDataPath
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'edari-read-lib.ps1')
+if ([bool]$Alias -eq [bool]$SandboxDataPath) { throw 'edari snapshot: give exactly one of -Alias or -SandboxDataPath' }
 
 $profiles = @{
   full        = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed', 'ledger_raw')
@@ -76,10 +80,10 @@ $serializer.MaxJsonLength = [int]::MaxValue
 if ($Since.Kind -eq [DateTimeKind]::Utc) { $Since = $Since.ToLocalTime() }
 $Since = $Since.AddTicks(-($Since.Ticks % [TimeSpan]::TicksPerSecond))
 $sinceSafe = if ($Since -le [datetime]'1900-01-02') { $Since } else { $Since.AddMinutes(-2) }
-$manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; profile = $Profile; alias = $Alias; utcOffsetNow = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).ToString(); since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
+$manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; profile = $Profile; alias = $(if ($Alias) { $Alias } else { 'sandbox-embedded' }); utcOffsetNow = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).ToString(); since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
 if ($Profile -eq 'by_number') { $manifest.number = $Number }
 
-$conn = Open-EdariConnection -Alias $Alias -Port $Port
+$conn = $(if ($SandboxDataPath) { Open-EdariSandboxConnection -DataPath $SandboxDataPath } else { Open-EdariConnection -Alias $Alias -Port $Port })
 try {
   foreach ($name in $sqlByName.Keys) {
     $sw = [Diagnostics.Stopwatch]::StartNew()

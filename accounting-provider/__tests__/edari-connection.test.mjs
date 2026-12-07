@@ -14,7 +14,7 @@ test("edari connection layer: ASCII, ODBC by default, ADO.NET refused until conf
   assert.ok(/^[\x00-\x7F]*$/.test(src), "PS 5.1: ASCII only");
   assert.match(src, /provider = 'odbc'; odbcDriver = 'Devart ODBC Driver for NexusDB'/);
   assert.match(src, /edari connection: adonet assemblyPath missing/);
-  assert.match(src, /embedded sandbox mode is only supported by the odbc provider/);
+  assert.match(src, /adonet embeddedTemplate \(\{path\}\) is not configured/);
   assert.match(src, /server must be loopback/);
   assert.doesNotMatch(src, /function Git\b/i);
 });
@@ -28,4 +28,30 @@ test("edari tools open connections only through the connection layer", () => {
   }
   const write = read("tools/edari-write/edari-price-write.ps1");
   assert.equal((write.match(/Convert-EdariSqlParameters/g) || []).length, 4, "every parameterised command goes through the placeholder converter");
+});
+
+test("edari provider errors are scrubbed before they can reach a log (2026-12-07 environment leak)", () => {
+  const src = read("tools/edari-read/edari-connection.ps1");
+  assert.match(src, /function Protect-EdariErrorText/);
+  // Load, create and open of the provider all rethrow through the scrubber, never the raw message.
+  assert.match(src, /adonet assembly did not load: ' \+ \(Protect-EdariErrorText/);
+  assert.match(src, /adonet connection could not be created: ' \+ \(Protect-EdariErrorText/);
+  assert.match(src, /\$msg = Protect-EdariErrorText \$_\.Exception\.Message/);
+  assert.match(src, /throw \('edari connection: open failed: ' \+ \$msg\)/);
+  // Embedded mode only for the lab: the read lib refuses it outside OZK_EDARI_LAB=1.
+  const lib = read("tools/edari-read/edari-read-lib.ps1");
+  assert.match(lib, /function Open-EdariSandboxConnection[\s\S]{0,200}if \(-not \(Test-EdariLabMode\)\) \{ throw/);
+  // Dates as text inside CAST only when the provider config asks for it.
+  assert.match(src, /'CAST\(' \+ \$mark \+ ' AS TIMESTAMP\)'/);
+  assert.match(lib, /Convert-EdariSqlParameters -Sql \$Sql -Parameters \$Parameters/);
+});
+
+test("edari lab children start from an allowlisted environment, not the caller's", () => {
+  const lib = read("tools/edari-lab/edari-lab-lib.ps1");
+  assert.match(lib, /\$script:EdariLabChildEnvAllow = '\(\?i\)\^\(SystemRoot\|/);
+  assert.match(lib, /-notmatch \$script:EdariLabChildEnvAllow\) \{ \$psi\.EnvironmentVariables\.Remove/);
+  const allow = lib.match(/\$script:EdariLabChildEnvAllow = '([^']+)'/)[1];
+  for (const bad of ["TOKEN", "KEY", "SECRET", "PASSWORD", "GITHUB", "ANTHROPIC", "SLACK", "AMEEN", "SUPABASE"]) {
+    assert.ok(!allow.toUpperCase().includes(bad), `allowlist must not admit ${bad}`);
+  }
 });

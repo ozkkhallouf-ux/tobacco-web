@@ -282,7 +282,7 @@ test("isolation guards (text): connection layer, lab scripts, config example, CI
   assert.equal(ex.schema, "ozk.edari-lab.v1");
   assert.notEqual(ex.target.port, 16000);
   assert.match(ex.target.alias, /^ozk_sandbox_[a-z0-9_]{1,40}$/);
-  assert.deepEqual(ex.providers.adonet, { assemblyPath: null, connectionType: null, connectionTemplate: null, parameterPrefix: null }, "nothing guessed for ADO.NET");
+  assert.deepEqual(ex.providers.adonet, { assemblyPath: null, connectionType: null, connectionTemplate: null, embeddedTemplate: null, parameterPrefix: null, dateParameters: "native" }, "nothing guessed for ADO.NET");
   assert.ok(ex.outputDir.startsWith("C:\\OZK-MIG\\edari-lab\\"));
   assert.equal(ex.soak.durationHours, 24);
 

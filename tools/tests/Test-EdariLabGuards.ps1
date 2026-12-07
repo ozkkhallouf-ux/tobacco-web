@@ -83,6 +83,68 @@ try {
   Assert 'lab: adonet refuses port 16000' (Throws { New-EdariConnString -Port 16000 -Alias 'ozk_sandbox_lab' } 'port 16000')
   Assert 'lab: adonet refuses edari2026' (Throws { New-EdariConnString -Port 16100 -Alias 'edari2026' } 'edari2026')
   Assert 'lab: adonet named parameters' ((Convert-EdariSqlParameters -Sql "SELECT 1 FROM File13n WHERE Num = ? AND Name1 <> '?'") -ceq "SELECT 1 FROM File13n WHERE Num = @p0 AND Name1 <> '?'")
+
+  # 3b) Official NexusDB provider behaviour proven on the sandbox (2026-12-07): ':' prefix, dates as text in
+  #     CAST(... AS TIMESTAMP), embedded sandbox copies through embeddedTemplate.
+  $ado2Cfg = Join-Path $tmp 'adonet2.edari-connection.json'
+  $ado2 = [ordered]@{ schema = 'ozk.edari-connection.v1'; provider = 'adonet'; adonet = [ordered]@{ assemblyPath = $dll; connectionType = 'Fake.Provider.Connection'; connectionTemplate = ''; embeddedTemplate = 'ServerType=Embedded;Database={path}'; parameterPrefix = ':'; dateParameters = 'text-cast' } }
+  Write-Text $ado2Cfg (ConvertTo-Json -InputObject $ado2 -Depth 4)
+  $null = Use-EdariConnectionConfig -ConfigPath $ado2Cfg
+  Assert 'lab: adonet embedded string from embeddedTemplate' ((New-EdariConnString -DataPath 'C:\OZK-MIG\edari-lab\sandbox-1\data') -ceq 'ServerType=Embedded;Database=C:\OZK-MIG\edari-lab\sandbox-1\data')
+  Assert 'lab: adonet embedded still sandbox only' (Throws { New-EdariConnString -DataPath 'C:\Edari429\data' } 'sandbox copy')
+  Assert 'lab: adonet without connectionTemplate refuses a server alias' (Throws { New-EdariConnString -Port 16100 -Alias 'ozk_sandbox_lab' } 'connectionTemplate')
+  $d = [datetime]'2026-12-03 10:20:30'
+  Assert 'lab: date mark cast as text' ((Convert-EdariSqlParameters -Sql 'SELECT 1 FROM File15n WHERE Num = ? AND Mdate > ?' -Parameters @(5, $d)) -ceq 'SELECT 1 FROM File15n WHERE Num = :p0 AND Mdate > CAST(:p1 AS TIMESTAMP)')
+  Assert 'lab: no cast without -Parameters' ((Convert-EdariSqlParameters -Sql 'SELECT 1 FROM File15n WHERE Mdate > ?') -ceq 'SELECT 1 FROM File15n WHERE Mdate > :p0')
+  $cmd = (New-Object System.Data.Odbc.OdbcCommand)
+  Add-EdariDbParameter -Command $cmd -Value $d
+  Assert 'lab: date value sent as text' ($cmd.Parameters[0].Value -ceq '2026-12-03 10:20:30' -and $cmd.Parameters[0].ParameterName -eq 'p0')
+  $ado2.adonet.embeddedTemplate = ''
+  Write-Text $ado2Cfg (ConvertTo-Json -InputObject $ado2 -Depth 4)
+  Assert 'lab: adonet needs one template' (Throws { Use-EdariConnectionConfig -ConfigPath $ado2Cfg } 'connectionTemplate .{1,40} or embeddedTemplate')
+
+  # 3c) SECURITY (2026-12-07 incident): a provider whose failure message dumps the process environment.
+  #     The canary must never come out of the connection layer; the error is cut and scrubbed.
+  $leakDll = Join-Path $tmp 'Leaky.Provider.dll'
+  Add-Type -OutputAssembly $leakDll -OutputType Library -ReferencedAssemblies System.Data -TypeDefinition @'
+using System; using System.Data; using System.Data.Common; using System.Collections;
+namespace Leaky {
+  public class LeakyConnection : DbConnection {
+    string cs = "";
+    public override string ConnectionString { get { return cs; } set { cs = value; } }
+    public override string Database { get { return ""; } }
+    public override string DataSource { get { return ""; } }
+    public override string ServerVersion { get { return "0"; } }
+    public override ConnectionState State { get { return ConnectionState.Closed; } }
+    public override void ChangeDatabase(string n) {}
+    public override void Close() {}
+    public override void Open() {
+      var sb = new System.Text.StringBuilder("Unable to load ADOServerConnectorV4_64.dll. Process environment:\n");
+      foreach (DictionaryEntry e in Environment.GetEnvironmentVariables()) sb.Append(e.Key).Append('=').Append(e.Value).Append('\n');
+      throw new InvalidOperationException(sb.ToString());
+    }
+    protected override DbTransaction BeginDbTransaction(IsolationLevel l) { throw new NotSupportedException(); }
+    protected override DbCommand CreateDbCommand() { throw new NotSupportedException(); }
+  }
+}
+'@
+  $leakCfg = Join-Path $tmp 'leaky.edari-connection.json'
+  Write-Text $leakCfg (ConvertTo-Json -Depth 4 -InputObject ([ordered]@{ schema = 'ozk.edari-connection.v1'; provider = 'adonet'; adonet = [ordered]@{ assemblyPath = $leakDll; connectionType = 'Leaky.LeakyConnection'; connectionTemplate = 'Server={server};Port={port};Alias={alias}'; parameterPrefix = ':' } }))
+  $null = Use-EdariConnectionConfig -ConfigPath $leakCfg
+  $canary = 'canary-' + [Guid]::NewGuid().ToString('N')
+  $env:OZK_TEST_GITHUB_TOKEN = $canary
+  $env:SOMETHING_UNRELATED = 'canary2-' + [Guid]::NewGuid().ToString('N')
+  $msg = ''
+  try { $null = New-EdariDbConnection -ConnectionString (New-EdariConnString -Port 16100 -Alias 'ozk_sandbox_lab') } catch { $msg = $_.Exception.Message }
+  Assert 'security: open failure rethrown by the layer' ($msg -match '^edari connection: open failed: ')
+  Assert 'security: credential-like variable value masked' ($msg -notmatch [regex]::Escape($canary))
+  Assert 'security: provider text cut' ($msg.Length -le 500)
+  Assert 'security: no multi-line dump' ($msg -notmatch "`n")
+  Remove-Item Env:OZK_TEST_GITHUB_TOKEN; Remove-Item Env:SOMETHING_UNRELATED
+  $t = Protect-EdariErrorText ("x`nAPI_KEY=abc123secret;Password=p4ss`nline3`nline4`nline5")
+  Assert 'security: NAME=value of credential names masked' ($t -notmatch 'abc123secret' -and $t -notmatch 'p4ss')
+  Assert 'security: first lines only' ($t -notmatch 'line4')
+
   $sel = Use-EdariConnectionConfig -ConfigPath $odbcCfg
   Assert 'lab: -ConfigPath back to odbc' ($sel.provider -eq 'odbc')
 
@@ -136,12 +198,19 @@ try {
   # 8) Children: secrets stripped, lab variables set.
   $env:TOBACCO_SYNC_PASSWORD = 'secret'
   $env:SUPABASE_SERVICE_KEY = 'secret'
+  # Names the old deny-list did not know (2026-12-07 incident): the allowlist removes them all.
+  $env:GITHUB_TOKEN = 'secret'; $env:ANTHROPIC_API_KEY = 'secret'; $env:SLACK_BOT_TOKEN = 'secret'; $env:AMEEN_SQL_CONNECTION_STRING = 'secret'; $env:ZZ_ANY_OTHER = 'secret'
   $probe = Join-Path $tmp 'probe.ps1'
   Write-Text $probe "Get-ChildItem Env: | ForEach-Object { `$_.Name + '=' + `$_.Value }"
   $r = Invoke-EdariLabPowerShell -Script $probe -ProviderConfig $odbcCfg -SampleMs 100 -TimeoutSeconds 120
   Remove-Item Env:TOBACCO_SYNC_PASSWORD
   Remove-Item Env:SUPABASE_SERVICE_KEY
+  foreach ($n in @('GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'SLACK_BOT_TOKEN', 'AMEEN_SQL_CONNECTION_STRING', 'ZZ_ANY_OTHER')) { Remove-Item -Path ("Env:" + $n) }
   Assert 'child: ran' ($r.exitCode -eq 0)
+  Assert 'child: no value "secret" reaches the child' ($r.stdout -notmatch '(?m)=secret\r?$')
+  $childNames = @(([string]$r.stdout -split "`r?`n") | Where-Object { $_ -match '^[^=]+=' } | ForEach-Object { ($_ -split '=', 2)[0] })
+  $outside = @($childNames | Where-Object { $_ -notmatch $script:EdariLabChildEnvAllow -and $_ -notmatch '^OZK_EDARI_LAB(_CONNECTION_CONFIG)?$' -and $_ -notmatch '^(PSExecutionPolicyPreference)$' })
+  Assert ('child: only allowlisted variables (' + ($outside -join ',') + ')') ($outside.Count -eq 0)
   Assert 'child: OZK_EDARI_LAB=1' ($r.stdout -match '(?m)^OZK_EDARI_LAB=1\r?$')
   Assert 'child: lab provider config passed' ($r.stdout -match ('(?m)^OZK_EDARI_LAB_CONNECTION_CONFIG=' + [regex]::Escape($odbcCfg)))
   Assert 'child: TOBACCO_SYNC_PASSWORD stripped' ($r.stdout -notmatch '(?mi)^TOBACCO_SYNC_PASSWORD=')
@@ -216,7 +285,7 @@ try {
     Assert ("static: " + $f.Name + " is ASCII") (-not ($text -match '[^\x00-\x7F]'))
   }
 } finally {
-  foreach ($n in @('OZK_EDARI_LAB', 'OZK_EDARI_LAB_CONNECTION_CONFIG', 'SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'TOBACCO_SYNC_PASSWORD', 'TELEGRAM_CHAT_ID', 'TELEGRAM_BOT_TOKEN', 'ACCOUNTING_WORKER_EMAIL', 'TOBACCO_SUPABASE_PUBLIC_KEY')) { Remove-Item -Path ("Env:" + $n) -ErrorAction SilentlyContinue }
+  foreach ($n in @('OZK_TEST_GITHUB_TOKEN', 'SOMETHING_UNRELATED', 'GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'SLACK_BOT_TOKEN', 'AMEEN_SQL_CONNECTION_STRING', 'ZZ_ANY_OTHER', 'OZK_EDARI_LAB', 'OZK_EDARI_LAB_CONNECTION_CONFIG', 'SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'TOBACCO_SYNC_PASSWORD', 'TELEGRAM_CHAT_ID', 'TELEGRAM_BOT_TOKEN', 'ACCOUNTING_WORKER_EMAIL', 'TOBACCO_SUPABASE_PUBLIC_KEY')) { Remove-Item -Path ("Env:" + $n) -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 

@@ -112,7 +112,9 @@ function Invoke-LabNode {
 # The real snapshot tool, unchanged; only OZK_EDARI_LAB_CONNECTION_CONFIG differs between providers.
 function Get-LabSnapshotArgs {
   param([string]$OutRoot, [string]$Profile = 'full', [string[]]$Queries = @())
-  $a = @('-Alias', $lab.target.alias, '-Port', [string]$lab.target.port, '-Profile', $Profile, '-OutRoot', $OutRoot)
+  # Server target: the sandbox alias/port. Embedded target: the sandbox copy itself (both providers, one engine at a time).
+  $a = $(if ($lab.target.mode -eq 'server') { @('-Alias', $lab.target.alias, '-Port', [string]$lab.target.port) } else { @('-SandboxDataPath', $lab.target.embeddedDataPath) })
+  $a += @('-Profile', $Profile, '-OutRoot', $OutRoot)
   if ($Queries.Count -gt 0) { $a += @('-Query', ($Queries -join ',')) }
   return , $a
 }
@@ -181,7 +183,6 @@ function Get-LabKeysArgs {
 # ---- suite: parity ---------------------------------------------------------------------------------
 function Invoke-SuiteParity {
   $dir = Join-Path $runDir 'parity'
-  if ($lab.target.mode -ne 'server') { return [ordered]@{ status = 'blocked'; reason = 'parity needs a sandbox server (edari-snapshot.ps1 reads through a server alias only)' } }
   if (-not $lab.adonet.ready) { return [ordered]@{ status = 'blocked'; reason = ('adonet not configured: ' + $lab.adonet.reason) } }
   $snaps = [ordered]@{}
   foreach ($p in @('odbc', 'adonet')) {
@@ -210,7 +211,6 @@ function Invoke-SuiteParity {
 # ---- suite: switch ----------------------------------------------------------------------------------
 function Invoke-SuiteSwitch {
   $dir = Join-Path $runDir 'switch'
-  if ($lab.target.mode -ne 'server') { return [ordered]@{ status = 'blocked'; reason = 'switch needs a sandbox server' } }
   if (-not $lab.adonet.ready) { return [ordered]@{ status = 'blocked'; reason = ('adonet not configured: ' + $lab.adonet.reason) } }
   $out = Join-Path $dir 'snapshots'
   $argsByProvider = [ordered]@{}
@@ -350,7 +350,7 @@ function Invoke-SuiteWrite {
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
   if ($lab.write.items.Count -eq 0) { return [ordered]@{ status = 'blocked'; reason = 'write.items is empty: the owner picks 1..10 item numbers of the sandbox copy' } }
   $active = @('odbc')
-  if ($lab.adonet.ready -and $lab.target.mode -eq 'server') { $active += 'adonet' }
+  if ($lab.adonet.ready) { $active += 'adonet' }
   $nums = @($lab.write.items | ForEach-Object { $_.num } | Select-Object -Unique)
   $baseline = Get-LabValues -Cards (Read-LabCards -Provider 'odbc' -Nums $nums -Dir $dir -Name 'baseline-read') -Items $lab.write.items
   foreach ($k in $baseline.Keys) { if ($null -eq $baseline[$k]) { return [ordered]@{ status = 'blocked'; reason = "item $k is not exactly one card in the sandbox" } } }
@@ -366,8 +366,7 @@ function Invoke-SuiteWrite {
   $held = [ordered]@{}
   foreach ($p in $active) { $held[$p] = (@($out[$p].steps | Where-Object { -not $_.expectedHeld }).Count -eq 0) }
   if ($active.Count -lt 2) {
-    $why = $(if ($lab.target.mode -ne 'server') { 'embedded target: ADO.NET needs a sandbox server' } else { 'adonet not configured: ' + $lab.adonet.reason })
-    return [ordered]@{ status = 'baseline_only'; reason = $why; expectedHeld = $held }
+    return [ordered]@{ status = 'baseline_only'; reason = ('adonet not configured: ' + $lab.adonet.reason); expectedHeld = $held }
   }
   $cmp = Invoke-LabCompare -Kind 'write' -A (Join-Path $dir 'write-odbc.json') -B (Join-Path $dir 'write-adonet.json') -Out (Join-Path $dir 'write-parity.json') -LogDir $dir
   return [ordered]@{ status = $(if ($cmp.ok) { 'passed' } else { 'failed' }); expectedHeld = $held; identical = $(if ($cmp.Contains('result')) { $cmp.result.identical } else { $false }) }
@@ -376,7 +375,6 @@ function Invoke-SuiteWrite {
 # ---- suite: performance -------------------------------------------------------------------------------
 function Invoke-SuitePerformance {
   $dir = Join-Path $runDir 'performance'
-  if ($lab.target.mode -ne 'server') { return [ordered]@{ status = 'blocked'; reason = 'performance needs a sandbox server' } }
   $active = @('odbc')
   if ($lab.adonet.ready) { $active += 'adonet' }
   $runs = @{}
@@ -403,11 +401,11 @@ function Invoke-SuitePerformance {
 # ---- suite: soak --------------------------------------------------------------------------------------
 function Invoke-SuiteSoak {
   $dir = Join-Path $runDir 'soak'
-  if ($lab.target.mode -ne 'server') { return [ordered]@{ status = 'blocked'; reason = 'soak needs a sandbox server' } }
   $p = $lab.soak.provider
   if (-not $provCfg.ContainsKey($p)) { return [ordered]@{ status = 'blocked'; reason = ('soak.provider ' + $p + ' not configured: ' + $lab.adonet.reason) } }
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
-  $a = @('-StateDir', $dir, '-Alias', $lab.target.alias, '-Port', [string]$lab.target.port, '-Provider', $p,
+  $target = $(if ($lab.target.mode -eq 'server') { @('-Alias', $lab.target.alias, '-Port', [string]$lab.target.port) } else { @('-SandboxDataPath', $lab.target.embeddedDataPath) })
+  $a = @('-StateDir', $dir) + $target + @('-Provider', $p,
     '-DurationHours', ([string]$lab.soak.durationHours), '-IntervalSeconds', [string]$lab.soak.intervalSeconds,
     '-ProgressMinutes', [string]$lab.soak.progressMinutes, '-Queries', ($lab.soak.queries -join ','),
     '-ReconnectProbes', [string]$lab.soak.reconnectProbes, '-MaxMemoryGrowthMB', ([string]$lab.soak.maxMemoryGrowthMB))

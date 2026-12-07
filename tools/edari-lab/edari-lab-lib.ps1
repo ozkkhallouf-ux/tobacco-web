@@ -20,6 +20,10 @@ $script:EdariLabExpectedHost = 'OZK2026'
 $script:EdariLabSecretPattern = '(?i)(^|_)(SUPABASE|TELEGRAM|ACCOUNTING_WORKER)'
 # ... and everything removed from child processes (refused names + other credentials of this machine).
 $script:EdariLabScrubPattern = '(?i)((^|_)(SUPABASE|TELEGRAM|ACCOUNTING_WORKER)|^TOBACCO_SYNC_|^AMEEN_SQL_)'
+# Child processes get ONLY these variables (plus OZK_EDARI_LAB*). A provider error once printed the whole
+# environment of its process (2026-12-07: tokens and passwords of the calling shell): an allowlist keeps
+# any credential of the parent session out of the lab children and their logs, whatever its name.
+$script:EdariLabChildEnvAllow = '(?i)^(SystemRoot|SystemDrive|windir|ComSpec|PATH|PATHEXT|TEMP|TMP|USERNAME|USERDOMAIN|USERPROFILE|COMPUTERNAME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|ProgramData|ALLUSERSPROFILE|PUBLIC|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|CommonProgramFiles|CommonProgramFiles\(x86\)|CommonProgramW6432|OS|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|PROCESSOR_ARCHITEW6432|PROCESSOR_IDENTIFIER|PROCESSOR_LEVEL|PROCESSOR_REVISION|PSModulePath|DriverData)$'
 $script:EdariLabAliasPattern = '^ozk_sandbox_[a-z0-9_]{1,40}$'
 
 function Get-EdariLabSecretEnvNames {
@@ -109,16 +113,29 @@ function Read-EdariLabConfig {
     assemblyPath = [string](Get-EdariLabProp $ad 'assemblyPath' '')
     connectionType = [string](Get-EdariLabProp $ad 'connectionType' '')
     connectionTemplate = [string](Get-EdariLabProp $ad 'connectionTemplate' '')
+    embeddedTemplate = [string](Get-EdariLabProp $ad 'embeddedTemplate' '')
     parameterPrefix = [string](Get-EdariLabProp $ad 'parameterPrefix' '')
+    dateParameters = [string](Get-EdariLabProp $ad 'dateParameters' 'native')
     ready = $false; reason = $null
   }
+  if (-not $adonet.dateParameters) { $adonet.dateParameters = 'native' }
   $why = @()
   if (-not $adonet.assemblyPath) { $why += 'assemblyPath not set' }
   elseif (-not (Test-Path -LiteralPath $adonet.assemblyPath -PathType Leaf)) { $why += 'assemblyPath file not found' }
   if ($adonet.connectionType -notmatch '^[A-Za-z_][A-Za-z0-9_.]{1,200}$') { $why += 'connectionType not set' }
-  if (-not $adonet.connectionTemplate -or $adonet.connectionTemplate -notmatch '\{alias\}') { $why += 'connectionTemplate must contain {alias}' }
+  # The template the target needs: a sandbox server ({alias}) or an embedded sandbox copy ({path}).
+  if ($cfg.target.mode -eq 'server') {
+    if (-not $adonet.connectionTemplate -or $adonet.connectionTemplate -notmatch '\{alias\}') { $why += 'connectionTemplate must contain {alias}' }
+  } else {
+    if (-not $adonet.embeddedTemplate -or $adonet.embeddedTemplate -notmatch '\{path\}') { $why += 'embeddedTemplate must contain {path} (embedded target)' }
+  }
+  if ($adonet.connectionTemplate -and $adonet.connectionTemplate -notmatch '\{alias\}') { $why += 'connectionTemplate must contain {alias}' }
+  if ($adonet.embeddedTemplate -and $adonet.embeddedTemplate -notmatch '\{path\}') { $why += 'embeddedTemplate must contain {path}' }
   if ($adonet.connectionTemplate -match '(?i)edari2026|(?<![0-9])16000(?![0-9])') { throw 'edari lab: adonet connectionTemplate names the live server; use {server} {port} {alias}' }
+  if ($adonet.embeddedTemplate -match '(?i)edari2026|Edari429|(?<![0-9])16000(?![0-9])') { throw 'edari lab: adonet embeddedTemplate names a live server or folder; use {path}' }
+  if (($adonet.connectionTemplate + ';' + $adonet.embeddedTemplate) -match '(?i)(password|pwd)\s*=') { throw 'edari lab: adonet templates must not carry a password' }
   if ($adonet.parameterPrefix -notin @('@', ':', '?')) { $why += 'parameterPrefix must be @, : or ?' }
+  if ($adonet.dateParameters -notin @('native', 'text-cast')) { $why += 'dateParameters must be native or text-cast' }
   if ($why.Count -eq 0) { $adonet.ready = $true } else { $adonet.reason = ($why -join '; ') }
   $cfg.adonet = $adonet
 
@@ -196,7 +213,7 @@ function New-EdariLabProviderConfigFile {
   $body = [ordered]@{ schema = 'ozk.edari-connection.v1'; provider = $Provider }
   if ($Provider -eq 'adonet') {
     if (-not $Lab.adonet.ready) { throw ("edari lab: adonet provider not configured: " + $Lab.adonet.reason) }
-    $body.adonet = [ordered]@{ assemblyPath = $Lab.adonet.assemblyPath; connectionType = $Lab.adonet.connectionType; connectionTemplate = $Lab.adonet.connectionTemplate; parameterPrefix = $Lab.adonet.parameterPrefix }
+    $body.adonet = [ordered]@{ assemblyPath = $Lab.adonet.assemblyPath; connectionType = $Lab.adonet.connectionType; connectionTemplate = $Lab.adonet.connectionTemplate; embeddedTemplate = $Lab.adonet.embeddedTemplate; parameterPrefix = $Lab.adonet.parameterPrefix; dateParameters = $Lab.adonet.dateParameters }
   }
   $path = Join-Path $Dir ($Provider + '.edari-connection.json')
   [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject $body -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
@@ -264,7 +281,9 @@ function Invoke-EdariLabChild {
   $psi.WorkingDirectory = $script:EdariLabRepoRoot
   $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
   $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
-  foreach ($name in @($psi.EnvironmentVariables.Keys)) { if ([string]$name -match $script:EdariLabScrubPattern) { $psi.EnvironmentVariables.Remove([string]$name) } }
+  foreach ($name in @($psi.EnvironmentVariables.Keys)) {
+    if ([string]$name -match $script:EdariLabScrubPattern -or [string]$name -notmatch $script:EdariLabChildEnvAllow) { $psi.EnvironmentVariables.Remove([string]$name) }
+  }
   $psi.EnvironmentVariables['OZK_EDARI_LAB'] = '1'
   if ($ProviderConfig) { $psi.EnvironmentVariables['OZK_EDARI_LAB_CONNECTION_CONFIG'] = $ProviderConfig }
   elseif ($psi.EnvironmentVariables.ContainsKey('OZK_EDARI_LAB_CONNECTION_CONFIG')) { $psi.EnvironmentVariables.Remove('OZK_EDARI_LAB_CONNECTION_CONFIG') }
