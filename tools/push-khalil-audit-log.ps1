@@ -107,7 +107,10 @@ if (-not $backfillHours) { $backfillHours = 0 }
 
 # ⚠️ استثناء مقصود — لا تُبدِّله إلى AMEEN_SQL_CONNECTION_STRING.
 # هذا السكربت مسار قراءة محض (SELECT على log000 وحده، ولا يكتب إلى الأمين
-# إطلاقاً)، ومع ذلك يستعمل عمداً نصَّ اتصال الكتابة. السبب: دالّة
+# إطلاقاً). يستعمل حساب تدقيق مستقلاً AMEEN_SQL_AUDIT_CONNECTION_STRING
+# (SELECT على log000 + VIEW SERVER STATE فقط، بلا أي كتابة)، ونصّ اتصال
+# الكتابة احتياطاً فقط إلى أن يُضبط حساب التدقيق (خطة التدوير 2026-12-07:
+# فصل كاتب الأسعار عن صلاحية الخادم). السبب: دالّة
 # Get-DynamicOverlapCap أدناه تستعلم sys.dm_tran_active_transactions و
 # sys.dm_tran_database_transactions، وهما DMV على مستوى الخادم يتطلبان
 # صلاحية VIEW SERVER STATE. حساب القراءة المخصص (tobacco_sync_reader) بلا
@@ -119,7 +122,8 @@ if (-not $backfillHours) { $backfillHours = 0 }
 # لكن نطاق إعادة المسح على log000 يتّسع بلا سقف مع كل تشغيل (كل دقيقتين)،
 # فالنتيجة تدهور أداء تراكمي صامت لا عطل ظاهر. لذلك التثبيت هنا مقصود.
 # يحرس هذا الاستثناءَ فحصُ scripts/check-ameen-read-connection-preference.mjs.
-$connStr = Get-Setting "AMEEN_SQL_WRITE_CONNECTION_STRING"
+$connStr = Get-Setting "AMEEN_SQL_AUDIT_CONNECTION_STRING"
+if (-not $connStr) { $connStr = Get-Setting "AMEEN_SQL_WRITE_CONNECTION_STRING" }
 $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"
 if (-not $supabaseUrl) { $supabaseUrl = "https://dyxbirfpxeocqffnfdeb.supabase.co" }
 $supabaseUrl = $supabaseUrl.TrimEnd("/")
@@ -128,7 +132,7 @@ if (-not $apiKey) { $apiKey = Get-Setting "SUPABASE_PUBLIC_KEY" }
 $syncEmail = Get-Setting "TOBACCO_SYNC_EMAIL"
 $syncPassword = Get-Setting "TOBACCO_SYNC_PASSWORD"
 
-if (-not $connStr) { Write-Log "ERROR: AMEEN_SQL_WRITE_CONNECTION_STRING missing."; exit 1 }
+if (-not $connStr) { Write-Log "ERROR: AMEEN_SQL_AUDIT_CONNECTION_STRING (or AMEEN_SQL_WRITE_CONNECTION_STRING) missing."; exit 1 }
 if (-not $apiKey -or -not $syncEmail -or -not $syncPassword) {
     Write-Log "ERROR: Supabase sync credentials missing."
     exit 1
