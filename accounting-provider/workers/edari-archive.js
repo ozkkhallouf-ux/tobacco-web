@@ -150,6 +150,13 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
         emit("edari_invoice_refused", { docId: id, number: refused.number, reason: refused.reason });
         return "refused";
       }
+      // لم تعد فاتورة قابلة للرسم (أُزيلت أسطرها والرأس باقٍ): النسخة المنتظرة قديمة ولا تُؤرشف ولا تُرسل أبداً
+      // (Codex على 7b019dfc). تُعلَّق كما المرفوضة حتى يعيدها تعديل لاحق إلى الفرق، أو تنتهي مهلتها.
+      if (ed.pending[id]) {
+        ed.pending[id] = { reason: "not_printable", observedAt: now() };
+        emit("edari_pending_superseded", { docId: id, reason: "not_printable" });
+        return "pending_superseded";
+      }
       return "not_invoice";
     }
     const c = item.canonical;

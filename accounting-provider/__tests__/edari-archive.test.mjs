@@ -277,6 +277,26 @@ test("an invoice deleted while waiting for stability is never archived or sent",
   assert.ok(r1);
 });
 
+test("an invoice emptied of its lines while waiting (head kept, unposted) never archives its old copy (Codex 7b019dfc)", async () => {
+  const t = await setup({ ledgerMode: "off" });
+  t.baseline(full([HIST]));
+  await t.cycle(full([HIST, W]));
+  const EMPTY = { h: head(2, { Total: 0, UnPosted: true }), l: [] };
+  const r = await t.cycle(full([HIST, EMPTY]));
+  assert.equal(r.detect.outcomes.pending_superseded, 1, JSON.stringify(r.detect.outcomes));
+  t.advance(300);
+  await t.cycle(full([HIST, EMPTY]));
+  assert.equal(t.store.jobs().length, 0);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  assert.equal(t.drive.pdfFiles().length, 0);
+  // يعود بأسطره مرحّلاً ⇒ يُقيَّم من جديد ويُؤرشف مرة واحدة بالنسخة الحالية.
+  await t.cycle(full([HIST, W]));
+  t.advance(300);
+  await t.cycle(full([HIST, W]));
+  assert.equal(t.store.jobs().length, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
 test("config: approved Google account only, live needs edgeUrl, unknown ledger mode refused", () => {
   assert.throws(() => EA.edariConfig({ expectedAccountEmail: "other@gmail.com" }), /الحساب المعتمد/);
   assert.throws(() => EA.edariConfig({ mode: "live" }), /edgeUrl/);
