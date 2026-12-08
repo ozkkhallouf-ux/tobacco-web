@@ -19,7 +19,7 @@ SYP = 1 / 14000.0
 
 ACCS = [  # synthetic chart: Num, Acur ('2' = SYP account)
     ('134', '2'), ('132', '0'), ('135', '2'), ('136', '0'), ('137', '0'), ('138', '2'), ('4113', '2'),
-    ('34', '0'), ('1212005', '0'), ('12120001', '0'), ('4107', '0'),
+    ('34', '0'), ('4123', '0'), ('1212005', '0'), ('12120001', '0'), ('4107', '0'),
 ]
 BILL_COLS = ['bguid', 'date', 'ameen_type', 'ameen_no', 'rate', 'party_acc', 'bill_total_usd', 'price', 'f2', 'f3',
              'lunity', 'qty', 'discount', 'extra', 'TotalDisc', 'TotalExtra']
@@ -188,14 +188,15 @@ class FatalTests(unittest.TestCase):
         self.assertTrue(any('22105003' in m and 'awaits owner decision' in m for m in gen.fatal), gen.fatal)
 
     def test_map_file_cannot_map_pending_or_override_decided(self):
-        for bad in ({'525': '4123'}, {'22105003': '2210606'}, {'133': '132'}, {'43': '35'}):
+        for bad in ({'525': '4124'}, {'22105003': '2210606'}, {'133': '132'}, {'43': '35'}):
             with self.assertRaises(g.Fatal, msg=str(bad)):
                 g.merge_account_map(bad)
 
-    def test_pending_mapping_525_is_fatal(self):
-        gen, _ = run(vch=[{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1},
-                          {'dt': DAY, 'acc': '525', 'dr': 0, 'cr': 5, 'rate': 1}])
-        self.assertTrue(any('525' in m and 'awaits owner decision' in m for m in gen.fatal), gen.fatal)
+    def test_decided_mapping_525_to_4123(self):
+        gen, docs = run(vch=[{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1},
+                             {'dt': DAY, 'acc': '525', 'dr': 0, 'cr': 5, 'rate': 1}])
+        self.assertEqual(gen.fatal, [])
+        self.assertEqual({ln['acc'] for ln in docs[0]['lines']}, {'132', '4123'})
 
     def test_unbalanced_vouchers_are_fatal(self):
         vch = [{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1}, {'dt': DAY, 'acc': '502', 'dr': 0, 'cr': 4, 'rate': 1}]

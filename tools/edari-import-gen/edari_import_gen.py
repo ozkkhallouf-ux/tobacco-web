@@ -30,11 +30,12 @@ import sys
 # and a code change reviewed on a PR, never a run-time option.
 BOX = {'131': '135', '132': '132', '133': '136', '134': '134', '135': '4113', '137': '137', '138': '138'}
 PARTY_MAP = {'1211063': '2211063', '55101541': '1211120'}  # owner-approved links
-DECIDED_MAP = {**BOX, **PARTY_MAP, '43': '34'}             # discount -> 34 (owner decision)
+# discount -> 34 and expense account 525 -> 4123 are owner decisions (525 confirmed 2026-12-08).
+DECIDED_MAP = {**BOX, **PARTY_MAP, '43': '34', '525': '4123'}
 # Mappings awaiting the owner's confirmation: any line on these Ameen accounts is fatal, and the
-# --account-map file may not map them either. 525 -> 4123 waits for both accounts to be compared;
-# supplier 22105003 must not be linked to 2210606 automatically.
-PENDING_DECISION = {'525', '22105003'}
+# --account-map file may not map them either. Supplier 22105003 must not be linked to 2210606
+# automatically.
+PENDING_DECISION = {'22105003'}
 SYP_BOX_AMEEN = {'131', '134', '135', '138'}
 SALES = {'41', '42'}
 COST = {'31', '1241'}
