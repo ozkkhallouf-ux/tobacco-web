@@ -468,9 +468,9 @@ def write_xlsx(path, imp, aud):
                'currency', 'foreign_amount', 'rate', 'ref', 'day', 'source'])
     ix = {c: i for i, c in enumerate(IMPORT_COLS)}  # by name, so adding a column cannot shift the sheet
     for r in imp:
-        c = lambda name: r[ix[name]]
-        ws.append([c('line'), c('edari_acc'), '', c('usd_debit'), c('usd_credit'), c('ameen_acc'), c('curr'),
-                   c('am') if c('curr') == 2 else '', c('equal'), c('ref'), c('day'), c('source')])
+        v = {name: r[i] for name, i in ix.items()}
+        ws.append([v['line'], v['edari_acc'], '', v['usd_debit'], v['usd_credit'], v['ameen_acc'], v['curr'],
+                   v['am'] if v['curr'] == 2 else '', v['equal'], v['ref'], v['day'], v['source']])
     wa = wb.create_sheet('audit')
     wa.append(AUDIT_COLS)
     for r in aud:
