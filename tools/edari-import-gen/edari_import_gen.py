@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""Edari import generator (Ameen -> Edari), file-output only.
+
+It reads local JSON/CSV pulls and writes CSV (and optionally XLSX) files that an operator
+then enters through the Edari UI. It never connects to Ameen, Edari, NexusDB or Supabase, and
+it refuses to write under C:\\Edari429.
+
+Fixes over the earlier lab generator (jr93 / jr93_lab):
+  * box mapping per decision (Ameen 133 -> Edari 132 by default, --box-map-133 136 optional)
+  * original currency kept: Curr=2 + SYP amount + actual Ameen rate (Equal = USD per SYP)
+    only where the Edari account is a SYP account (Acur '2'); SYP lines without a rate are fatal
+  * cash received on cash bills is generated per bill (box + discount 34 / party)
+  * duplicate payments: a bill whose box+party lines already exist in Edari (same date, account,
+    direction, amount) is flagged FIRSTPAY-DUP and not emitted; box side alone -> HOLD-REVIEW, not emitted
+  * discount (Ameen 43) -> Edari 34; rounding residual -> separate 34 line tagged 'rounding'
+  * per bill: internal total, gross (41/42) and inventory (31/1241) reconciliation
+  * duplicate import guard: per-document Ref, checked against Edari Ref/Remarks/BillNum
+  * no plug: unbalanced document, unmapped account, sales/cost account in output -> fatal
+"""
+import argparse
+import collections
+import csv
+import json
+import os
+import sys
+
+BOX = {'131': '135', '132': '132', '133': '132', '134': '134', '135': '4113', '137': '137', '138': '138'}
+MAP_EXTRA = {'502': '4107', '504': '4104', '506': '4114', '507': '4115', '510': '4103', '525': '4123',
+             '527': '4124', '55101541': '1211120', '1211063': '2211063', '43': '34'}
+PARTY_MAP = {'1211063': '2211063', '55101541': '1211120'}
+SYP_BOX_AMEEN = {'131', '134', '135', '138'}
+SALES = {'41', '42'}
+COST = {'31', '1241'}
+FORBIDDEN_OUT = SALES | COST
+CASH_CUSTOMER = '1212005'
+DISCOUNT_ACC = '34'
+DEFAULT_CUTOFF = '2026-12-07'
+LEGACY_VCH_REMARK = '\u0642\u064a\u062f \u0633\u0646\u062f\u0627\u062a \u0623\u0645\u064a\u0646'  # "qayd sanadat Ameen"
+T_SALES = '\u0645\u0628\u064a\u0639\u0627\u062a'
+T_RETURN = '\u0645\u0631\u062a\u062c\u0639'
+T_PURCH = '\u0645\u0634\u062a\u0631\u064a\u0627\u062a'
+TOL_LINE = 0.005
+TOL_BILL = 0.015
+MAX_ROUNDING = 0.05
+EDARI_PROD_ROOT = os.path.normcase(os.path.abspath('C:\\Edari429'))
+
+
+class Fatal(Exception):
+    pass
+
+
+def f(x):
+    try:
+        return float(x or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def is_syp_rate(rate):
+    return rate is not None and 0 < f(rate) < 0.5
+
+
+# ----------------------------------------------------------------------------- inputs
+
+def load_json(path):
+    with open(path, encoding='utf-8') as fh:
+        return json.load(fh)
+
+
+def load_bills(path):
+    """Group bills.csv rows by bguid and run the internal total check."""
+    groups = collections.OrderedDict()
+    with open(path, encoding='utf-8-sig', newline='') as fh:
+        for r in csv.DictReader(fh):
+            groups.setdefault(r['bguid'], []).append(r)
+    bills = []
+    for g, rows in groups.items():
+        h = rows[0]
+        total = f(h['bill_total_usd'])
+        bills.append({
+            'bguid': g, 'day': (h['date'] or '')[:10], 'type': h['ameen_type'] or '',
+            'no': int(f(h['ameen_no'])), 'rate': f(h['rate']) or 1.0,
+            'party_acc': (h['party_acc'] or '').strip(), 'total_usd': total,
+            'internal_ok': bill_internal_ok(rows, total, f(h['rate']) or 1.0),
+        })
+    return bills
+
+
+def bill_internal_ok(rows, total, rate):
+    h = rows[0]
+    for mode in (0, 1):
+        s = 0.0
+        for r in rows:
+            p = f(r['price'])
+            if mode == 1:
+                fac = f(r['f2']) if r['lunity'] == '2' else f(r['f3']) if r['lunity'] == '3' else 0
+                if fac > 0:
+                    p = p / fac
+            s += f(r['qty']) * p - f(r['discount']) + f(r['extra'])
+        for v in (s, s - f(h['TotalDisc']) + f(h['TotalExtra'])):
+            if abs(v - total) <= TOL_BILL or abs(v * rate - total) <= TOL_BILL:
+                return True
+    return False
+
+
+def bill_family(bty):
+    return {1: 'sale', 3: 'return', 0: 'purchase'}.get(int(bty))
+
+
+def type_family(t):
+    if T_RETURN in t and T_SALES in t:
+        return 'return'
+    if T_SALES in t and T_RETURN not in t:
+        return 'sale'
+    if T_PURCH in t and T_RETURN not in t:
+        return 'purchase'
+    return 'other'
+
+
+class Edari:
+    """Read-only snapshot of Edari accounts (e_acc) and entry lines (e_win)."""
+
+    def __init__(self, accs, lines):
+        self.acur = {str(a['Num']): str(a.get('Acur') or '0') for a in accs}
+        s2n = {a['Seq']: str(a['Num']) for a in accs}
+        self.refs = {str(l.get('Ref') or '') for l in lines} - {''}
+        self.remarks = [str(l.get('Remarks') or '') for l in lines]
+        self.billnums = {int(l['BillNum']) for l in lines if l.get('BillNum')}
+        self.idx = collections.defaultdict(set)
+        self.legacy_vch_days = set()
+        for l in lines:
+            acc = s2n.get(l['Acc'])
+            usd = f(l['Am']) * (f(l['Equal']) if l.get('Curr') else 1.0)
+            self.idx[(str(l['Date'])[:10], acc, bool(l['Dept']), round(usd, 2))].add(l['Num'])
+            rm = str(l.get('Remarks') or '')
+            if LEGACY_VCH_REMARK in rm:
+                self.legacy_vch_days.add(rm.split(LEGACY_VCH_REMARK, 1)[1].strip()[:10])
+
+    def has_ref(self, ref):
+        return ref in self.refs or any(ref in r for r in self.remarks)
+
+    def entries_with(self, day, acc, dept, usd):
+        return self.idx.get((day, acc, dept, round(abs(usd), 2)), set())
+
+
+# ----------------------------------------------------------------------------- core
+
+class Generator:
+    def __init__(self, edari, bills, box_map_133='132'):
+        self.e = edari
+        self.box = dict(BOX)
+        self.box['133'] = box_map_133
+        self.map = {**self.box, **MAP_EXTRA}
+        self.bills = collections.defaultdict(list)
+        for b in bills:
+            self.bills[(b['day'], b['no'])].append(b)
+        self.fatal = []
+        self._unmapped_seen = set()
+
+    def map_acc(self, ameen_acc, ctx):
+        acc = self.map.get(ameen_acc, ameen_acc)
+        if acc not in self.e.acur and f'{ctx}:{ameen_acc}' not in self._unmapped_seen:
+            self._unmapped_seen.add(f'{ctx}:{ameen_acc}')
+            self.fatal.append(f'{ctx}: Ameen account {ameen_acc} -> {acc} not in Edari (unmapped)')
+        if acc in FORBIDDEN_OUT:
+            self.fatal.append(f'{ctx}: output on sales/cost account {acc} is not allowed')
+        return acc
+
+    def line(self, acc, usd, rate, ameen_acc, source):
+        """Build one output line. usd is signed (+ debit). rate is USD per original unit."""
+        syp = is_syp_rate(rate)
+        if syp and self.e.acur.get(acc) == '2':
+            am = round(abs(usd) / rate, 2)
+            if abs(am - round(am)) < 0.011:
+                am = float(round(am))
+            return {'acc': acc, 'dept': usd > 0, 'am': am, 'curr': 2, 'equal': rate,
+                    'usd': (am * rate) * (1 if usd > 0 else -1), 'ameen_acc': ameen_acc,
+                    'syp_orig': round(abs(usd) / rate, 2), 'source': source}
+        am = round(abs(usd), 2)
+        return {'acc': acc, 'dept': usd > 0, 'am': am, 'curr': 0, 'equal': 1,
+                'usd': am * (1 if usd > 0 else -1), 'ameen_acc': ameen_acc,
+                'syp_orig': round(abs(usd) / rate, 2) if syp else '', 'source': source}
+
+    def finalize(self, doc):
+        lines = [l for l in doc['lines'] if l['am'] != 0]
+        res = -sum(l['usd'] for l in lines)
+        doc['rounding'] = round(res, 4)
+        if abs(res) > MAX_ROUNDING:
+            self.fatal.append(f"{doc['ref']}: unbalanced by {res:.4f} USD (> {MAX_ROUNDING}); no plug is written")
+        elif abs(res) >= TOL_LINE:
+            lines.append(self.line(DISCOUNT_ACC, res, None, '', 'rounding'))
+        net = sum(l['usd'] for l in lines)
+        if abs(net) > TOL_LINE + 1e-9:
+            self.fatal.append(f"{doc['ref']}: net {net:.4f} after rounding line")
+        doc['lines'] = lines
+        doc['net'] = round(net, 4)
+        return doc
+
+    # ---- vouchers (non-bill entries), aggregated per day per (account, currency, rate)
+    def vouchers(self, day, vch):
+        ref = f'AMN-VCH-{day}'
+        doc = {'ref': ref, 'kind': 'voucher', 'day': day, 'lines': [], 'flags': [], 'box_ameen': collections.Counter()}
+        if self.e.has_ref(ref):
+            doc['flags'].append('ALREADY-IMPORTED:ref')
+        if day in self.e.legacy_vch_days:
+            doc['flags'].append('ALREADY-IMPORTED:legacy-voucher-entry')
+        agg = collections.OrderedDict()
+        src_net = 0.0
+        for l in vch:
+            if str(l['dt'])[:10] != day:
+                continue
+            a = str(l['acc'])
+            v = f(l['dr']) - f(l['cr'])
+            src_net += v
+            rate = f(l.get('rate')) or 1.0
+            if is_syp_rate(rate) and rate <= 0:
+                self.fatal.append(f'{ref}: SYP line without rate on {a}')
+            acc = self.map_acc(a, ref)
+            syp = is_syp_rate(rate) and self.e.acur.get(acc) == '2'
+            k = (acc, 2 if syp else 0, round(rate, 12) if syp else 1.0)
+            agg.setdefault(k, [0.0, 0.0, set()])
+            agg[k][0] += v
+            agg[k][1] += v / rate if is_syp_rate(rate) else 0.0
+            agg[k][2].add(a)
+            if a in self.box:
+                doc['box_ameen'][a] += v
+        if not agg:
+            return None
+        if abs(src_net) >= TOL_LINE:
+            self.fatal.append(f'{ref}: Ameen vouchers for the day are unbalanced ({src_net:.4f})')
+        for (acc, curr, rate), (v, syp, srcs) in agg.items():
+            if abs(v) < TOL_LINE:
+                continue
+            doc['lines'].append(self.line(acc, v, rate if curr == 2 else (rate if syp else 1.0), '+'.join(sorted(srcs)), 'voucher'))
+        return self.finalize(doc)
+
+    # ---- cash received on bills (Ameen bill entries that touch a box)
+    def match_bill(self, day, bnum, bty, gross):
+        fam = bill_family(bty)
+        cands = [b for b in self.bills.get((day, bnum), []) if type_family(b['type']) == fam]
+        if len(cands) > 1:
+            close = [b for b in cands if abs(b['total_usd'] - abs(gross)) <= TOL_BILL]
+            cands = close or cands
+        return cands
+
+    def bill_cash(self, day, ce, ls):
+        box = [l for l in ls if str(l['acc']) in self.box]
+        if not box:
+            return None
+        bnum, bty = int(ls[0]['bnum']), int(ls[0]['bty'])
+        ref = f'AMN-CASH-{day}-{bty}-{bnum}'
+        doc = {'ref': ref, 'kind': 'bill-cash', 'day': day, 'ce': ce, 'bnum': bnum, 'bty': bty,
+               'lines': [], 'flags': [], 'box_ameen': collections.Counter()}
+        for l in box:
+            doc['box_ameen'][str(l['acc'])] += f(l['dr']) - f(l['cr'])
+        if bty == 0:
+            doc['status'] = 'SKIPPED-PURCHASE'
+            doc['flags'].append('purchase: box line is carried by the imported purchase bill entry')
+            return doc
+        if self.e.has_ref(ref) or (100000 + bnum) in self.e.billnums:
+            doc['flags'].append('ALREADY-IMPORTED:ref')
+        gross = sum(f(l['cr']) - f(l['dr']) for l in ls if str(l['acc']) in SALES)
+        disc = sum(f(l['dr']) - f(l['cr']) for l in ls if str(l['acc']) == '43')
+        inv31 = sum(f(l['dr']) - f(l['cr']) for l in ls if str(l['acc']) == '31')
+        inv1241 = sum(f(l['dr']) - f(l['cr']) for l in ls if str(l['acc']) == '1241')
+        doc.update(gross=round(gross, 4), disc=round(disc, 4))
+        # accounting / inventory reconciliation of the bill
+        if not any(str(l['acc']) in COST for l in ls):
+            doc['flags'].append('INV:no-cost-lines')
+        elif abs(inv31 + inv1241) >= TOL_BILL:
+            doc['flags'].append(f'INV:31+1241={inv31 + inv1241:.4f}')
+        elif (bty == 1 and inv1241 > 0) or (bty == 3 and inv1241 < 0):
+            doc['flags'].append('INV:1241-direction')
+        cands = self.match_bill(day, bnum, bty, gross)
+        party_lines = [l for l in ls if str(l['acc']) not in self.box and str(l['acc']) not in SALES | COST | {'43'}]
+        if len(cands) == 1:
+            b = cands[0]
+            doc['bguid'] = b['bguid']
+            if not b['internal_ok']:
+                doc['flags'].append('BILL:internal-total-mismatch')
+            if abs(abs(gross) - b['total_usd']) > TOL_BILL and abs(abs(gross) - disc * (1 if bty == 1 else -1) - b['total_usd']) > TOL_BILL:
+                doc['flags'].append(f"BILL:gross {abs(gross):.2f} != bill {b['total_usd']:.2f}")
+            pa = b['party_acc']
+        elif not cands and not party_lines:
+            doc['flags'].append('BILL:not-in-bills-snapshot (no party line -> cash customer)')
+            pa = ''
+        else:
+            self.fatal.append(f'{ref}: bill not resolved uniquely ({len(cands)} candidates)')
+            return None
+        party = PARTY_MAP.get(pa, pa) or CASH_CUSTOMER
+        boxsum = sum(f(l['dr']) - f(l['cr']) for l in box)
+        if abs(abs(gross) - abs(boxsum + disc)) >= TOL_BILL:
+            doc['flags'].append('PARTIAL')
+        rates = {round(f(l.get('rate')) or 1.0, 12) for l in box}
+        for l in box:
+            a = str(l['acc'])
+            rate = f(l.get('rate')) or 1.0
+            if str(l.get('cur') or '') not in ('$', '') and not is_syp_rate(rate):
+                self.fatal.append(f'{ref}: SYP box line on {a} without a usable rate')
+            doc['lines'].append(self.line(self.map_acc(a, ref), f(l['dr']) - f(l['cr']), rate, a, 'bill-box'))
+        if abs(disc) >= TOL_LINE:
+            doc['lines'].append(self.line(self.map_acc('43', ref), disc, None, '43', 'bill-discount'))
+        prate = rates.pop() if len(rates) == 1 else 1.0
+        self.map_acc(party, ref)
+        doc['lines'].append(self.line(party, -(boxsum + disc), prate, pa or '(cash)', 'bill-party'))
+        # duplicate payment check (FirstPay already entered as its own Edari entry)
+        box_hits = [self.e.entries_with(day, l['acc'], l['dept'], l['usd']) for l in doc['lines'] if l['source'] == 'bill-box']
+        pl = doc['lines'][-1]
+        party_hits = self.e.entries_with(day, pl['acc'], pl['dept'], pl['usd'])
+        common = set.intersection(*box_hits, party_hits) if box_hits else set()
+        if common:
+            doc['flags'].append('FIRSTPAY-DUP:' + ','.join(str(n) for n in sorted(common)))
+        elif box_hits and all(box_hits):
+            doc['flags'].append('POSSIBLE-DUP:box-amount-seen')
+        return self.finalize(doc)
+
+    def run(self, days, cash, vch):
+        docs = []
+        for day in days:
+            d = self.vouchers(day, vch)
+            if d:
+                docs.append(d)
+            ents = collections.OrderedDict()
+            for l in sorted((l for l in cash if str(l['dt'])[:10] == day), key=lambda l: (l['ce'])):
+                ents.setdefault(l['ce'], []).append(l)
+            for ce, ls in ents.items():
+                d = self.bill_cash(day, ce, ls)
+                if d:
+                    docs.append(d)
+        seen = collections.Counter(d['ref'] for d in docs)
+        for r, n in seen.items():
+            if n > 1:
+                self.fatal.append(f'{r}: duplicate Ref within this run ({n} documents)')
+        for d in docs:
+            if any(x.startswith(('ALREADY-IMPORTED', 'FIRSTPAY-DUP')) for x in d['flags']):
+                d.setdefault('status', 'ALREADY-IMPORTED')
+            elif any(x.startswith('POSSIBLE-DUP') for x in d['flags']):
+                # box side already present in Edari on the same day: never emit, a human decides
+                d.setdefault('status', 'HOLD-REVIEW')
+            else:
+                d.setdefault('status', 'NEW')
+        return docs
+
+
+# ----------------------------------------------------------------------------- outputs
+
+IMPORT_COLS = ['mode', 'day', 'ref', 'line', 'edari_acc', 'side', 'am', 'curr', 'equal', 'usd_debit', 'usd_credit',
+               'syp_original', 'ameen_acc', 'source']
+AUDIT_COLS = ['mode', 'day', 'ref', 'kind', 'status', 'ameen_ce', 'bnum', 'bty', 'lines', 'usd_debit', 'usd_credit',
+              'net', 'rounding', 'gross', 'discount', 'flags']
+
+
+def safe_out_dir(path, allow_root=False):
+    p = os.path.normcase(os.path.abspath(path))
+    if p == EDARI_PROD_ROOT or p.startswith(EDARI_PROD_ROOT + os.sep):
+        raise Fatal(f'refusing to write under {EDARI_PROD_ROOT}')
+    if allow_root:
+        return p
+    ok_root = os.path.normcase('C:\\OZK-MIG\\readiness-20261205')
+    if not (p == ok_root or p.startswith(ok_root + os.sep) or os.sep + 'sandbox-' in p or os.path.basename(p).startswith('sandbox-')):
+        raise Fatal(f'output must be under {ok_root} or a sandbox-* folder: {path}')
+    return p
+
+
+def doc_rows(mode, docs, emit_statuses):
+    rows = []
+    for d in docs:
+        if d['status'] not in emit_statuses:
+            continue
+        for i, l in enumerate(d['lines'], 1):
+            rows.append([mode, d['day'], d['ref'], i, l['acc'], 'Dr' if l['dept'] else 'Cr', l['am'], l['curr'],
+                         l['equal'], round(max(l['usd'], 0), 2), round(max(-l['usd'], 0), 2), l['syp_orig'],
+                         l['ameen_acc'], l['source']])
+    return rows
+
+
+def audit_rows(mode, docs):
+    rows = []
+    for d in docs:
+        dr = sum(l['usd'] for l in d['lines'] if l['usd'] > 0)
+        cr = -sum(l['usd'] for l in d['lines'] if l['usd'] < 0)
+        rows.append([mode, d['day'], d['ref'], d['kind'], d['status'], d.get('ce', ''), d.get('bnum', ''), d.get('bty', ''),
+                     len(d['lines']), round(dr, 2), round(cr, 2), d.get('net', ''), d.get('rounding', ''),
+                     d.get('gross', ''), d.get('disc', ''), ' | '.join(d['flags'])])
+    return rows
+
+
+def write_csv(path, cols, rows):
+    with open(path, 'w', newline='', encoding='utf-8-sig') as fh:
+        w = csv.writer(fh)
+        w.writerow(cols)
+        w.writerows(rows)
+
+
+def write_xlsx(path, imp, aud):
+    try:
+        import openpyxl
+    except ImportError:
+        return False
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'import'
+    ws.append(['\u0633\u0637\u0631', '\u0627\u0644\u062d\u0633\u0627\u0628', '\u0627\u0633\u0645 \u0627\u0644\u062d\u0633\u0627\u0628 (\u0627\u0644\u0625\u062f\u0627\u0631\u064a)',
+               '\u0645\u062f\u064a\u0646', '\u062f\u0627\u0626\u0646', '\u0631\u0645\u0632 \u0627\u0644\u0623\u0645\u064a\u0646',
+               'currency', 'foreign_amount', 'rate', 'ref', 'day', 'source'])
+    for r in imp:
+        ws.append([r[3], r[4], '', r[9], r[10], r[12], r[7], r[6] if r[7] == 2 else '', r[8], r[2], r[1], r[13]])
+    wa = wb.create_sheet('audit')
+    wa.append(AUDIT_COLS)
+    for r in aud:
+        wa.append(r)
+    wb.save(path)
+    return True
+
+
+def box_truth_compare(docs, truth, days, box_keys):
+    """Per day per Ameen box: Ameen box movement (all entries) vs generator (bill-cash + purchases + vouchers)."""
+    t = collections.defaultdict(float)
+    for l in truth:
+        d = str(l['dt'])[:10]
+        if d in days and str(l['acc']) in box_keys:
+            part = 'bill' if l.get('ptype') == 2 else 'voucher'
+            t[(d, str(l['acc']), part)] += f(l['dr']) - f(l['cr'])
+    g = collections.defaultdict(float)
+    for d in docs:
+        part = 'voucher' if d['kind'] == 'voucher' else 'bill'
+        for a, v in d['box_ameen'].items():
+            g[(d['day'], a, part)] += v
+    out = []
+    for k in sorted(set(t) | set(g)):
+        out.append({'day': k[0], 'ameen_box': k[1], 'part': k[2], 'ameen': round(t.get(k, 0), 2),
+                    'generator': round(g.get(k, 0), 2), 'diff': round(t.get(k, 0) - g.get(k, 0), 2)})
+    return out
+
+
+def day_range(a, b):
+    import datetime as dt
+    x, y = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+    out = []
+    while x <= y:
+        out.append(x.isoformat())
+        x += dt.timedelta(days=1)
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument('--from', dest='dfrom', required=True)
+    ap.add_argument('--to', dest='dto', required=True)
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--cash', required=True, help='a_cash.json (Ameen bill-entry lines touching cash)')
+    ap.add_argument('--vouch', required=True, help='a_vchrec.json (Ameen non-bill voucher lines)')
+    ap.add_argument('--bills', required=True, help='bills.csv (Ameen bill lines)')
+    ap.add_argument('--edari-win', required=True, help='e_win.json snapshot (read-only)')
+    ap.add_argument('--edari-acc', required=True, help='e_acc.json snapshot (read-only)')
+    ap.add_argument('--box-truth', help='a_boxall.json for the regression comparison')
+    ap.add_argument('--box-map-133', choices=['132', '136'], default='132')
+    ap.add_argument('--cutoff', default=DEFAULT_CUTOFF)
+    ap.add_argument('--validate', action='store_true', help='regression mode: days <= cutoff allowed, VALIDATION-ONLY output')
+    ap.add_argument('--allow-root', action='store_true', help='tests only: allow any output folder except C:\\Edari429')
+    a = ap.parse_args(argv)
+    try:
+        out = safe_out_dir(a.out, a.allow_root)
+        days = day_range(a.dfrom, a.dto)
+        old = [d for d in days if d <= a.cutoff]
+        if old and not a.validate:
+            raise Fatal(f'days {old[0]}..{old[-1]} are <= cutoff {a.cutoff}; use --validate for a dry comparison')
+        mode = 'VALIDATION-ONLY' if a.validate else 'IMPORT-PREVIEW'
+        edari = Edari(load_json(a.edari_acc), load_json(a.edari_win))
+        gen = Generator(edari, load_bills(a.bills), a.box_map_133)
+        docs = gen.run(days, load_json(a.cash), load_json(a.vouch))
+    except Fatal as e:
+        print('FATAL:', e, file=sys.stderr)
+        return 2
+    os.makedirs(out, exist_ok=True)
+    base = os.path.join(out, f'{mode}_{a.dfrom}_{a.dto}')
+    emit = {'NEW', 'ALREADY-IMPORTED', 'HOLD-REVIEW'} if a.validate else {'NEW'}
+    imp, aud = doc_rows(mode, docs, emit), audit_rows(mode, docs)
+    summary = {'mode': mode, 'from': a.dfrom, 'to': a.dto, 'box_map_133': a.box_map_133,
+               'documents': collections.Counter(d['status'] for d in docs), 'import_lines': len(imp),
+               'fatal': gen.fatal}
+    if gen.fatal:
+        with open(base + '_ERRORS.txt', 'w', encoding='utf-8') as fh:
+            fh.write('\n'.join(gen.fatal) + '\n')
+        print(f'FATAL: {len(gen.fatal)} error(s). See {base}_ERRORS.txt', file=sys.stderr)
+        if not a.validate:
+            write_csv(base + '_audit.csv', AUDIT_COLS, aud)
+            print(json.dumps(summary, ensure_ascii=False, indent=1))
+            print('no import file written', file=sys.stderr)
+            return 3
+        # validation mode keeps writing the comparison files so the errors can be reviewed in context
+    write_csv(base + ('_import_NOT-FOR-IMPORT.csv' if gen.fatal else '_import.csv'), IMPORT_COLS, imp)
+    write_csv(base + '_audit.csv', AUDIT_COLS, aud)
+    summary['xlsx'] = write_xlsx(base + '.xlsx', imp, aud)
+    if a.box_truth:
+        cmp_ = box_truth_compare(docs, load_json(a.box_truth), set(days), set(gen.box))
+        summary['box_truth'] = cmp_
+    by_acc = collections.defaultdict(float)
+    for d in docs:
+        if d['status'] in emit:
+            for l in d['lines']:
+                by_acc[l['acc']] += l['usd']
+    summary['net_by_edari_acc'] = {k: round(v, 2) for k, v in sorted(by_acc.items())}
+    with open(base + '_summary.json', 'w', encoding='utf-8') as fh:
+        json.dump(summary, fh, ensure_ascii=False, indent=1)
+    print(json.dumps({k: v for k, v in summary.items() if k != 'box_truth'}, ensure_ascii=False, indent=1))
+    return 3 if gen.fatal else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
