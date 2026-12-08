@@ -168,6 +168,11 @@ class FatalTests(unittest.TestCase):
         gen, _ = run(vch=vch)
         self.assertTrue(any('99999999' in x and 'unmapped' in x for x in gen.fatal))
 
+    def test_pending_mapping_525_is_fatal(self):
+        gen, _ = run(vch=[{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1},
+                          {'dt': DAY, 'acc': '525', 'dr': 0, 'cr': 5, 'rate': 1}])
+        self.assertTrue(any('525' in m and 'awaits owner decision' in m for m in gen.fatal), gen.fatal)
+
     def test_unbalanced_vouchers_are_fatal(self):
         vch = [{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1}, {'dt': DAY, 'acc': '502', 'dr': 0, 'cr': 4, 'rate': 1}]
         gen, _ = run(vch=vch)

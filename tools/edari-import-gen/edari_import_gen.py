@@ -25,8 +25,11 @@ import os
 import sys
 
 BOX = {'131': '135', '132': '132', '133': '132', '134': '134', '135': '4113', '137': '137', '138': '138'}
-MAP_EXTRA = {'502': '4107', '504': '4104', '506': '4114', '507': '4115', '510': '4103', '525': '4123',
+MAP_EXTRA = {'502': '4107', '504': '4104', '506': '4114', '507': '4115', '510': '4103',
              '527': '4124', '55101541': '1211120', '1211063': '2211063', '43': '34'}
+# Mappings awaiting the owner's confirmation: any line on these Ameen accounts is fatal
+# (never fall back to the same code in Edari; general-ledger codes differ between the charts).
+PENDING_DECISION = {'525'}
 PARTY_MAP = {'1211063': '2211063', '55101541': '1211120'}
 SYP_BOX_AMEEN = {'131', '134', '135', '138'}
 SALES = {'41', '42'}
@@ -158,6 +161,11 @@ class Generator:
         self._unmapped_seen = set()
 
     def map_acc(self, ameen_acc, ctx):
+        if ameen_acc in PENDING_DECISION:
+            key = f'{ctx}:{ameen_acc}:pending'
+            if key not in self._unmapped_seen:
+                self._unmapped_seen.add(key)
+                self.fatal.append(f'{ctx}: Ameen account {ameen_acc} mapping awaits owner decision')
         acc = self.map.get(ameen_acc, ameen_acc)
         if acc not in self.e.acur and f'{ctx}:{ameen_acc}' not in self._unmapped_seen:
             self._unmapped_seen.add(f'{ctx}:{ameen_acc}')
@@ -352,7 +360,10 @@ AUDIT_COLS = ['mode', 'day', 'ref', 'kind', 'status', 'ameen_ce', 'bnum', 'bty',
 
 def safe_out_dir(path, allow_root=False):
     p = os.path.normcase(os.path.abspath(path))
-    if p == EDARI_PROD_ROOT or p.startswith(EDARI_PROD_ROOT + os.sep):
+    # The raw-path check keeps the guard effective whatever the host OS treats as a path separator.
+    raw = str(path).replace('\\', '/').lower().rstrip('/')
+    if (p == EDARI_PROD_ROOT or p.startswith(EDARI_PROD_ROOT + os.sep)
+            or raw == 'c:/edari429' or raw.startswith('c:/edari429/')):
         raise Fatal(f'refusing to write under {EDARI_PROD_ROOT}')
     if allow_root:
         return p
