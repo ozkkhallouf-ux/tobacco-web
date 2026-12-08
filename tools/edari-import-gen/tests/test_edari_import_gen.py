@@ -53,8 +53,11 @@ def cash_bill_lines(no=500, box='134', box_usd=9.5, rate=SYP, disc=0.5, gross=10
     ]
 
 
-def run(cash=(), vch=(), win=(), bills=(), box_map_133='132'):
-    gen = g.Generator(g.Edari(e_acc(), list(win)), list(bills), box_map_133)
+TEST_MAP = {'502': '4107', '12120001': '12120001'}  # synthetic owner-verified map
+
+
+def run(cash=(), vch=(), win=(), bills=(), account_map=None):
+    gen = g.Generator(g.Edari(e_acc(), list(win)), list(bills), TEST_MAP if account_map is None else account_map)
     return gen, gen.run([DAY], list(cash), list(vch))
 
 
@@ -68,15 +71,16 @@ class BoxMappingTests(unittest.TestCase):
                 {'dt': DAY, 'acc': other, 'dr': 0, 'cr': 5, 'rate': 1}]
 
     def test_default_box_map(self):
-        for ameen, edari in (('131', '135'), ('132', '132'), ('133', '132'), ('134', '134'), ('135', '4113'),
+        for ameen, edari in (('131', '135'), ('132', '132'), ('133', '136'), ('134', '134'), ('135', '4113'),
                              ('137', '137'), ('138', '138')):
             gen, docs = run(vch=self.vch(ameen))
             self.assertEqual(gen.fatal, [], ameen)
             accs = {ln['acc'] for ln in docs[0]['lines']}
             self.assertEqual(accs, {edari, '4107'}, ameen)
 
-    def test_box_map_133_option(self):
-        gen, docs = run(vch=self.vch('133'), box_map_133='136')
+    def test_box_133_is_136_only(self):
+        self.assertEqual(g.BOX['133'], '136')
+        gen, docs = run(vch=self.vch('133'))
         self.assertEqual({ln['acc'] for ln in docs[0]['lines']}, {'136', '4107'})
 
 
@@ -166,7 +170,27 @@ class FatalTests(unittest.TestCase):
     def test_unmapped_account_is_fatal(self):
         vch = [{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1}, {'dt': DAY, 'acc': '99999999', 'dr': 0, 'cr': 5, 'rate': 1}]
         gen, _ = run(vch=vch)
-        self.assertTrue(any('99999999' in x and 'unmapped' in x for x in gen.fatal))
+        self.assertTrue(any('99999999' in x and 'not in the approved account map' in x for x in gen.fatal), gen.fatal)
+
+    def test_no_same_code_fallback(self):
+        # 4107 exists in Edari, but Ameen 4107 is not in the approved map: must stop, not post to Edari 4107.
+        vch = [{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1}, {'dt': DAY, 'acc': '4107', 'dr': 0, 'cr': 5, 'rate': 1}]
+        gen, _ = run(vch=vch)
+        self.assertTrue(any('4107' in x and 'not in the approved account map' in x for x in gen.fatal), gen.fatal)
+
+    def test_unlisted_party_is_fatal(self):
+        gen, _ = run(cash=cash_bill_lines(), bills=[bill(party='12120001')], account_map={})
+        self.assertTrue(any('12120001' in x for x in gen.fatal), gen.fatal)
+
+    def test_supplier_22105003_is_pending(self):
+        gen, _ = run(vch=[{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1},
+                          {'dt': DAY, 'acc': '22105003', 'dr': 0, 'cr': 5, 'rate': 1}])
+        self.assertTrue(any('22105003' in m and 'awaits owner decision' in m for m in gen.fatal), gen.fatal)
+
+    def test_map_file_cannot_map_pending_or_override_decided(self):
+        for bad in ({'525': '4123'}, {'22105003': '2210606'}, {'133': '132'}, {'43': '35'}):
+            with self.assertRaises(g.Fatal, msg=str(bad)):
+                g.merge_account_map(bad)
 
     def test_pending_mapping_525_is_fatal(self):
         gen, _ = run(vch=[{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1},
@@ -199,7 +223,10 @@ class CliTests(unittest.TestCase):
                 w.writerow({'bguid': f'g{no}', 'date': DAY, 'ameen_type': g.T_SALES, 'ameen_no': no, 'rate': 1,
                             'party_acc': '', 'bill_total_usd': 10, 'price': 10, 'f2': 0, 'f3': 0, 'lunity': '1',
                             'qty': 1, 'discount': 0, 'extra': 0, 'TotalDisc': 0, 'TotalExtra': 0})
-        self.base = ['--cash', p('cash.json'), '--vouch', p('vch.json'), '--bills', p('bills.csv'),
+        with open(p('map.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'verified_by': 'test', 'verified_at': '2026-12-08', 'map': TEST_MAP}, fh)
+        self.map_path = p('map.json')
+        self.base = ['--account-map', p('map.json'), '--cash', p('cash.json'), '--vouch', p('vch.json'), '--bills', p('bills.csv'),
                      '--edari-win', p('win.json'), '--edari-acc', p('acc.json')]
         self.out = p('out')
 
@@ -215,12 +242,54 @@ class CliTests(unittest.TestCase):
         rc = g.main(['--from', DAY, '--to', DAY, '--out', 'C:\\Edari429\\x', '--allow-root'] + self.base)
         self.assertEqual(rc, 2)
 
+    def test_box_map_option_removed(self):
+        with self.assertRaises(SystemExit):
+            g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root', '--box-map-133', '132'] + self.base)
+
+    def test_unverified_map_file_refused(self):
+        with open(self.map_path, 'w', encoding='utf-8') as fh:
+            json.dump({'map': TEST_MAP}, fh)
+        rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
+        self.assertEqual(rc, 2)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_unlisted_account_writes_no_import_file(self):
+        with open(self.map_path, 'w', encoding='utf-8') as fh:
+            json.dump({'verified_by': 'test', 'verified_at': '2026-12-08', 'map': {}}, fh)
+        vch = [{'dt': DAY, 'ce': 'v1', 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1},
+               {'dt': DAY, 'ce': 'v1', 'acc': '502', 'dr': 0, 'cr': 5, 'rate': 1}]
+        with open(os.path.join(self.tmp, 'vch.json'), 'w', encoding='utf-8') as fh:
+            json.dump(vch, fh)
+        rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
+        self.assertEqual(rc, 3)
+        self.assertFalse(os.path.exists(os.path.join(self.out, f'IMPORT-PREVIEW_{DAY}_{DAY}_import.csv')))
+
     def test_import_mode_emits_new_only(self):
         rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
         self.assertEqual(rc, 0)
         with open(os.path.join(self.out, f'IMPORT-PREVIEW_{DAY}_{DAY}_import.csv'), encoding='utf-8-sig') as fh:
             refs = {r['ref'] for r in csv.DictReader(fh)}
         self.assertEqual(refs, {f'AMN-CASH-{DAY}-1-501'})  # 500 is FIRSTPAY-DUP of entry 1
+
+
+class HygieneTests(unittest.TestCase):
+    """The package must never carry secrets or real-data files."""
+    PATTERNS = ('password=', 'pwd=', 'data source=', 'server=', 'user id=', 'apikey', 'service_role', 'begin private key')
+
+    def test_no_secrets_or_data_files(self):
+        root = os.path.dirname(HERE)
+        for dirpath, _dirs, files in os.walk(root):
+            if '__pycache__' in dirpath:
+                continue
+            for name in files:
+                path = os.path.join(dirpath, name)
+                self.assertFalse(name.lower().endswith(('.csv', '.xlsx', '.env')) or name.lower().startswith('account-map'),
+                                 f'data/secret file in package: {path}')
+                with open(path, encoding='utf-8', errors='ignore') as fh:
+                    text = fh.read().lower()
+                for pat in self.PATTERNS:
+                    if pat in text and not (path == os.path.abspath(__file__)):
+                        self.fail(f'{pat!r} found in {path}')
 
 
 if __name__ == '__main__':

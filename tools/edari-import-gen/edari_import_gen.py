@@ -6,7 +6,9 @@ then enters through the Edari UI. It never connects to Ameen, Edari, NexusDB or 
 it refuses to write under C:\\Edari429.
 
 Fixes over the earlier lab generator (jr93 / jr93_lab):
-  * box mapping per decision (Ameen 133 -> Edari 132 by default, --box-map-133 136 optional)
+  * box mapping per owner decision: Ameen 133 -> Edari 136 only (no run option changes it)
+  * no same-code fallback: every Ameen account must be in the built-in decided map or in the
+    owner-verified --account-map file; anything else is fatal and stops the export
   * original currency kept: Curr=2 + SYP amount + actual Ameen rate (Equal = USD per SYP)
     only where the Edari account is a SYP account (Acur '2'); SYP lines without a rate are fatal
   * cash received on cash bills is generated per bill (box + discount 34 / party)
@@ -24,13 +26,15 @@ import json
 import os
 import sys
 
-BOX = {'131': '135', '132': '132', '133': '132', '134': '134', '135': '4113', '137': '137', '138': '138'}
-MAP_EXTRA = {'502': '4107', '504': '4104', '506': '4114', '507': '4115', '510': '4103',
-             '527': '4124', '55101541': '1211120', '1211063': '2211063', '43': '34'}
-# Mappings awaiting the owner's confirmation: any line on these Ameen accounts is fatal
-# (never fall back to the same code in Edari; general-ledger codes differ between the charts).
-PENDING_DECISION = {'525'}
-PARTY_MAP = {'1211063': '2211063', '55101541': '1211120'}
+# Owner decisions only. Ameen 133 -> Edari 136 is fixed by decision; changing it needs a new decision
+# and a code change reviewed on a PR, never a run-time option.
+BOX = {'131': '135', '132': '132', '133': '136', '134': '134', '135': '4113', '137': '137', '138': '138'}
+PARTY_MAP = {'1211063': '2211063', '55101541': '1211120'}  # owner-approved links
+DECIDED_MAP = {**BOX, **PARTY_MAP, '43': '34'}             # discount -> 34 (owner decision)
+# Mappings awaiting the owner's confirmation: any line on these Ameen accounts is fatal, and the
+# --account-map file may not map them either. 525 -> 4123 waits for both accounts to be compared;
+# supplier 22105003 must not be linked to 2210606 automatically.
+PENDING_DECISION = {'525', '22105003'}
 SYP_BOX_AMEEN = {'131', '134', '135', '138'}
 SALES = {'41', '42'}
 COST = {'31', '1241'}
@@ -146,14 +150,39 @@ class Edari:
         return self.idx.get((day, acc, dept, round(abs(usd), 2)), set())
 
 
+def merge_account_map(extra):
+    """Built-in decided map + the owner-verified map file. The file may add accounts, never override
+    a decided mapping, and never map an account that is pending an owner decision."""
+    merged = dict(DECIDED_MAP)
+    for k, v in extra.items():
+        k, v = str(k).strip(), str(v).strip()
+        if not k or not v:
+            raise Fatal(f'account map: empty code in entry {k!r} -> {v!r}')
+        if k in PENDING_DECISION:
+            raise Fatal(f'account map: {k} awaits an owner decision and cannot be mapped')
+        if k in DECIDED_MAP and DECIDED_MAP[k] != v:
+            raise Fatal(f'account map: {k} -> {v} conflicts with decided mapping {k} -> {DECIDED_MAP[k]}')
+        merged[k] = v
+    return merged
+
+
+def load_account_map(path):
+    """JSON: {"verified_by": "...", "verified_at": "YYYY-MM-DD", "map": {"<ameen>": "<edari>", ...}}."""
+    doc = load_json(path)
+    if not isinstance(doc, dict) or not isinstance(doc.get('map'), dict):
+        raise Fatal('account map: expected an object with a "map" object')
+    if not str(doc.get('verified_by') or '').strip() or not str(doc.get('verified_at') or '').strip():
+        raise Fatal('account map: verified_by and verified_at are required (owner-verified list only)')
+    return doc['map']
+
+
 # ----------------------------------------------------------------------------- core
 
 class Generator:
-    def __init__(self, edari, bills, box_map_133='132'):
+    def __init__(self, edari, bills, account_map=None):
         self.e = edari
         self.box = dict(BOX)
-        self.box['133'] = box_map_133
-        self.map = {**self.box, **MAP_EXTRA}
+        self.map = merge_account_map(account_map or {})
         self.bills = collections.defaultdict(list)
         for b in bills:
             self.bills[(b['day'], b['no'])].append(b)
@@ -166,7 +195,13 @@ class Generator:
             if key not in self._unmapped_seen:
                 self._unmapped_seen.add(key)
                 self.fatal.append(f'{ctx}: Ameen account {ameen_acc} mapping awaits owner decision')
-        acc = self.map.get(ameen_acc, ameen_acc)
+        acc = self.map.get(ameen_acc)
+        if acc is None:
+            key = f'{ctx}:{ameen_acc}:unlisted'
+            if key not in self._unmapped_seen:
+                self._unmapped_seen.add(key)
+                self.fatal.append(f'{ctx}: Ameen account {ameen_acc} is not in the approved account map')
+            return f'UNMAPPED:{ameen_acc}'
         if acc not in self.e.acur and f'{ctx}:{ameen_acc}' not in self._unmapped_seen:
             self._unmapped_seen.add(f'{ctx}:{ameen_acc}')
             self.fatal.append(f'{ctx}: Ameen account {ameen_acc} -> {acc} not in Edari (unmapped)')
@@ -295,7 +330,6 @@ class Generator:
         else:
             self.fatal.append(f'{ref}: bill not resolved uniquely ({len(cands)} candidates)')
             return None
-        party = PARTY_MAP.get(pa, pa) or CASH_CUSTOMER
         boxsum = sum(f(ln['dr']) - f(ln['cr']) for ln in box)
         if abs(abs(gross) - abs(boxsum + disc)) >= TOL_BILL:
             doc['flags'].append('PARTIAL')
@@ -309,7 +343,8 @@ class Generator:
         if abs(disc) >= TOL_LINE:
             doc['lines'].append(self.line(self.map_acc('43', ref), disc, None, '43', 'bill-discount'))
         prate = rates.pop() if len(rates) == 1 else 1.0
-        self.map_acc(party, ref)
+        # A named party goes through the approved map; no party means the Edari cash customer (an Edari code).
+        party = self.map_acc(pa, ref) if pa else CASH_CUSTOMER
         doc['lines'].append(self.line(party, -(boxsum + disc), prate, pa or '(cash)', 'bill-party'))
         # duplicate payment check (FirstPay already entered as its own Edari entry)
         box_hits = [self.e.entries_with(day, ln['acc'], ln['dept'], ln['usd']) for ln in doc['lines'] if ln['source'] == 'bill-box']
@@ -465,7 +500,8 @@ def main(argv=None):
     ap.add_argument('--edari-win', required=True, help='e_win.json snapshot (read-only)')
     ap.add_argument('--edari-acc', required=True, help='e_acc.json snapshot (read-only)')
     ap.add_argument('--box-truth', help='a_boxall.json for the regression comparison')
-    ap.add_argument('--box-map-133', choices=['132', '136'], default='132')
+    ap.add_argument('--account-map', required=True,
+                    help='owner-verified JSON map of every other Ameen account -> Edari account (kept off the repo)')
     ap.add_argument('--cutoff', default=DEFAULT_CUTOFF)
     ap.add_argument('--validate', action='store_true', help='regression mode: days <= cutoff allowed, VALIDATION-ONLY output')
     ap.add_argument('--allow-root', action='store_true', help='tests only: allow any output folder except C:\\Edari429')
@@ -478,7 +514,7 @@ def main(argv=None):
             raise Fatal(f'days {old[0]}..{old[-1]} are <= cutoff {a.cutoff}; use --validate for a dry comparison')
         mode = 'VALIDATION-ONLY' if a.validate else 'IMPORT-PREVIEW'
         edari = Edari(load_json(a.edari_acc), load_json(a.edari_win))
-        gen = Generator(edari, load_bills(a.bills), a.box_map_133)
+        gen = Generator(edari, load_bills(a.bills), load_account_map(a.account_map))
         docs = gen.run(days, load_json(a.cash), load_json(a.vouch))
     except Fatal as e:
         print('FATAL:', e, file=sys.stderr)
@@ -487,7 +523,7 @@ def main(argv=None):
     base = os.path.join(out, f'{mode}_{a.dfrom}_{a.dto}')
     emit = {'NEW', 'ALREADY-IMPORTED', 'HOLD-REVIEW'} if a.validate else {'NEW'}
     imp, aud = doc_rows(mode, docs, emit), audit_rows(mode, docs)
-    summary = {'mode': mode, 'from': a.dfrom, 'to': a.dto, 'box_map_133': a.box_map_133,
+    summary = {'mode': mode, 'from': a.dfrom, 'to': a.dto, 'box_map_133': BOX['133'],
                'documents': collections.Counter(d['status'] for d in docs), 'import_lines': len(imp),
                'fatal': gen.fatal}
     if gen.fatal:
