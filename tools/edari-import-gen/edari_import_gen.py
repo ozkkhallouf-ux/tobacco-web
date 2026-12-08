@@ -393,7 +393,9 @@ class Generator:
 
 # ----------------------------------------------------------------------------- outputs
 
-IMPORT_COLS = ['mode', 'day', 'ref', 'line', 'edari_acc', 'side', 'am', 'curr', 'equal', 'usd_debit', 'usd_credit',
+# equal = USD per one unit of the line currency (as stored in Edari e_win.Equal), written as a fixed decimal;
+# syp_per_usd is the same rate the other way round (e.g. 14000) for operator cross-checking only.
+IMPORT_COLS = ['mode', 'day', 'ref', 'line', 'edari_acc', 'side', 'am', 'curr', 'equal', 'syp_per_usd', 'usd_debit', 'usd_credit',
                'syp_original', 'ameen_acc', 'source']
 AUDIT_COLS = ['mode', 'day', 'ref', 'kind', 'status', 'ameen_ce', 'bnum', 'bty', 'lines', 'usd_debit', 'usd_credit',
               'net', 'rounding', 'gross', 'discount', 'flags']
@@ -414,6 +416,15 @@ def safe_out_dir(path, allow_root=False):
     return p
 
 
+def fixed_rate(x):
+    """Fixed-point text for a rate (never scientific notation such as 7.1e-05)."""
+    return format(f(x), '.12f').rstrip('0').rstrip('.') or '0'
+
+
+def syp_per_usd(ln):
+    return round(1 / f(ln['equal']), 4) if ln['curr'] == 2 and f(ln['equal']) > 0 else ''
+
+
 def doc_rows(mode, docs, emit_statuses):
     rows = []
     for d in docs:
@@ -421,7 +432,7 @@ def doc_rows(mode, docs, emit_statuses):
             continue
         for i, ln in enumerate(d['lines'], 1):
             rows.append([mode, d['day'], d['ref'], i, ln['acc'], 'Dr' if ln['dept'] else 'Cr', ln['am'], ln['curr'],
-                         ln['equal'], round(max(ln['usd'], 0), 2), round(max(-ln['usd'], 0), 2), ln['syp_orig'],
+                         fixed_rate(ln['equal']), syp_per_usd(ln), round(max(ln['usd'], 0), 2), round(max(-ln['usd'], 0), 2), ln['syp_orig'],
                          ln['ameen_acc'], ln['source']])
     return rows
 

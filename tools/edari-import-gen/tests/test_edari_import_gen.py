@@ -19,7 +19,7 @@ SYP = 1 / 14000.0
 
 ACCS = [  # synthetic chart: Num, Acur ('2' = SYP account)
     ('134', '2'), ('132', '0'), ('135', '2'), ('136', '0'), ('137', '0'), ('138', '2'), ('4113', '2'),
-    ('34', '0'), ('4123', '0'), ('1212005', '0'), ('12120001', '0'), ('4107', '0'),
+    ('34', '0'), ('4123', '0'), ('1212005', '2'), ('12120001', '0'), ('4107', '0'),
 ]
 BILL_COLS = ['bguid', 'date', 'ameen_type', 'ameen_no', 'rate', 'party_acc', 'bill_total_usd', 'price', 'f2', 'f3',
              'lunity', 'qty', 'discount', 'extra', 'TotalDisc', 'TotalExtra']
@@ -119,7 +119,9 @@ class CashBillTests(unittest.TestCase):
         disc = by_source(d, 'bill-discount')[0]
         self.assertEqual((disc['acc'], disc['dept'], disc['am']), ('34', True, 0.5))
         party = by_source(d, 'bill-party')[0]
-        self.assertEqual((party['acc'], party['dept'], party['am']), (g.CASH_CUSTOMER, False, 10.0))
+        # 1212005 is a SYP account in Edari: the SYP payment stays in SYP at the bill's rate, USD value unchanged.
+        self.assertEqual((party['acc'], party['dept'], party['am'], party['curr']), (g.CASH_CUSTOMER, False, 140000.0, 2))
+        self.assertAlmostEqual(party['usd'], -10.0, places=6)
         self.assertLessEqual(abs(d['net']), g.TOL_LINE)
         self.assertFalse(any(ln['acc'] in g.FORBIDDEN_OUT for ln in d['lines']))
 
@@ -295,6 +297,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertFalse(os.path.exists(imp))
         self.assertTrue(any(n.startswith(os.path.basename(imp) + '.stale-') for n in os.listdir(self.out)))
+
+    def test_rate_columns_fixed_decimal(self):
+        self.assertEqual(g.fixed_rate(1 / 14000.0), '0.000071428571')
+        self.assertEqual(g.fixed_rate(1), '1')
+        self.assertEqual(g.syp_per_usd({'curr': 2, 'equal': 1 / 14000.0}), 14000.0)
+        self.assertEqual(g.syp_per_usd({'curr': 0, 'equal': 1}), '')
+        rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
+        self.assertEqual(rc, 0)
+        with open(os.path.join(self.out, f'IMPORT-PREVIEW_{DAY}_{DAY}_import.csv'), encoding='utf-8-sig') as fh:
+            text = fh.read()
+        self.assertNotIn('e-0', text)
 
     def test_import_mode_emits_new_only(self):
         rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
