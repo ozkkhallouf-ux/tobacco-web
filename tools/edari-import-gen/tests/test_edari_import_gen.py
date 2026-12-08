@@ -309,6 +309,32 @@ class CliTests(unittest.TestCase):
             text = fh.read()
         self.assertNotIn('e-0', text)
 
+    def test_xlsx_import_sheet_matches_csv_by_column_name(self):
+        try:
+            import openpyxl
+        except ImportError:
+            self.skipTest('openpyxl not installed')
+        rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
+        self.assertEqual(rc, 0)
+        base = os.path.join(self.out, f'IMPORT-PREVIEW_{DAY}_{DAY}')
+        with open(base + '_import.csv', encoding='utf-8-sig') as fh:
+            rows = list(csv.DictReader(fh))
+        ws = openpyxl.load_workbook(base + '.xlsx')['import']
+        sheet = list(ws.iter_rows(min_row=2, values_only=True))
+        self.assertEqual(len(sheet), len(rows))
+        self.assertTrue(any(r['curr'] == '2' for r in rows))  # covers a SYP line
+        num = lambda v: 0.0 if v in ('', None) else float(v)  # noqa: E731
+        for r, x in zip(rows, sheet):
+            self.assertEqual(str(x[1]), r['edari_acc'])
+            self.assertAlmostEqual(num(x[3]), num(r['usd_debit']), places=6)
+            self.assertAlmostEqual(num(x[4]), num(r['usd_credit']), places=6)
+            self.assertEqual(str(x[5] or ''), r['ameen_acc'])
+            self.assertEqual(str(x[6]), r['curr'])
+            if r['curr'] == '2':
+                self.assertAlmostEqual(num(x[7]), num(r['am']), places=6)
+            self.assertEqual(str(x[8]), r['equal'])
+            self.assertEqual((x[9], x[10], x[11]), (r['ref'], r['day'], r['source']))
+
     def test_import_mode_emits_new_only(self):
         rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
         self.assertEqual(rc, 0)
