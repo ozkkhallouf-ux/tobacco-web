@@ -349,6 +349,8 @@ class Generator:
         prate = rates.pop() if len(rates) == 1 else 1.0
         # A named party goes through the approved map; no party means the Edari cash customer (an Edari code).
         party = self.map_acc(pa, ref) if pa else CASH_CUSTOMER
+        if not pa and CASH_CUSTOMER not in self.e.acur:
+            self.fatal.append(f'{ref}: Edari cash customer {CASH_CUSTOMER} not in the Edari account snapshot')
         doc['lines'].append(self.line(party, -(boxsum + disc), prate, pa or '(cash)', 'bill-party'))
         # duplicate payment check (FirstPay already entered as its own Edari entry)
         box_hits = [self.e.entries_with(day, ln['acc'], ln['dept'], ln['usd']) for ln in doc['lines'] if ln['source'] == 'bill-box']

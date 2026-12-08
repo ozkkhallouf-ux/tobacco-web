@@ -185,6 +185,15 @@ class FatalTests(unittest.TestCase):
         gen, _ = run(vch=vch)
         self.assertTrue(any('4107' in x and 'not in the approved account map' in x for x in gen.fatal), gen.fatal)
 
+    def test_cash_customer_must_exist_in_edari(self):
+        saved = list(ACCS)
+        try:
+            ACCS[:] = [x for x in ACCS if x[0] != g.CASH_CUSTOMER]
+            gen, _ = run(cash=cash_bill_lines(), bills=[bill()])
+        finally:
+            ACCS[:] = saved
+        self.assertTrue(any(g.CASH_CUSTOMER in m and 'snapshot' in m for m in gen.fatal), gen.fatal)
+
     def test_unlisted_party_is_fatal(self):
         gen, _ = run(cash=cash_bill_lines(), bills=[bill(party='12120001')], account_map={})
         self.assertTrue(any('12120001' in x for x in gen.fatal), gen.fatal)
