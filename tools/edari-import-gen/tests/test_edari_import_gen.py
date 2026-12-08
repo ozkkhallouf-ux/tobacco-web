@@ -323,7 +323,8 @@ class CliTests(unittest.TestCase):
         sheet = list(ws.iter_rows(min_row=2, values_only=True))
         self.assertEqual(len(sheet), len(rows))
         self.assertTrue(any(r['curr'] == '2' for r in rows))  # covers a SYP line
-        num = lambda v: 0.0 if v in ('', None) else float(v)  # noqa: E731
+        def num(v):
+            return 0.0 if v in ('', None) else float(v)
         for r, x in zip(rows, sheet):
             self.assertEqual(str(x[1]), r['edari_acc'])
             self.assertAlmostEqual(num(x[3]), num(r['usd_debit']), places=6)
