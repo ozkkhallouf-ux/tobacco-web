@@ -256,9 +256,12 @@ class Generator:
             a = str(ln['acc'])
             v = f(ln['dr']) - f(ln['cr'])
             src_net += v
-            rate = f(ln.get('rate')) or 1.0
-            if is_syp_rate(rate) and rate <= 0:
-                self.fatal.append(f'{ref}: SYP line without rate on {a}')
+            raw_rate = f(ln.get('rate'))
+            cur = str(ln.get('cur') or '').strip()
+            # A line in a non-USD currency must carry a usable rate; never default it to 1 (same rule as bills).
+            if cur not in ('$', '') and not is_syp_rate(raw_rate):
+                self.fatal.append(f'{ref}: SYP line on {a} without a usable rate')
+            rate = raw_rate or 1.0
             acc = self.map_acc(a, ref)
             syp = is_syp_rate(rate) and self.e.acur.get(acc) == '2'
             k = (acc, 2 if syp else 0, round(rate, 12) if syp else 1.0)
@@ -480,6 +483,16 @@ def box_truth_compare(docs, truth, days, box_keys):
     return out
 
 
+def invalidate_previous_outputs(base):
+    """Rename import files left by an earlier run of the same period so a failed re-run can never
+    leave an older, valid-looking import file next to the new audit."""
+    import datetime as dt
+    stamp = dt.datetime.now().strftime('%Y%m%dT%H%M%S')
+    for path in (base + '_import.csv', base + '_import_NOT-FOR-IMPORT.csv', base + '.xlsx', base + '_ERRORS.txt'):
+        if os.path.exists(path):
+            os.replace(path, f'{path}.stale-{stamp}')
+
+
 def day_range(a, b):
     import datetime as dt
     x, y = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
@@ -522,6 +535,7 @@ def main(argv=None):
         return 2
     os.makedirs(out, exist_ok=True)
     base = os.path.join(out, f'{mode}_{a.dfrom}_{a.dto}')
+    invalidate_previous_outputs(base)
     emit = {'NEW', 'ALREADY-IMPORTED', 'HOLD-REVIEW'} if a.validate else {'NEW'}
     imp, aud = doc_rows(mode, docs, emit), audit_rows(mode, docs)
     summary = {'mode': mode, 'from': a.dfrom, 'to': a.dto, 'box_map_133': BOX['133'],

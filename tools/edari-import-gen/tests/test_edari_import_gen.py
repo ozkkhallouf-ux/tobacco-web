@@ -98,6 +98,13 @@ class CurrencyTests(unittest.TestCase):
         self.assertEqual((box['acc'], box['curr'], box['am'], box['equal']), ('132', 0, 9.5, 1))
         self.assertEqual(box['syp_orig'], 133000.0)
 
+    def test_syp_voucher_line_without_rate_is_fatal(self):
+        for rate in (0, None, 1):
+            vch = [{'dt': DAY, 'acc': '134', 'dr': 5, 'cr': 0, 'rate': rate, 'cur': 'SP'},
+                   {'dt': DAY, 'acc': '502', 'dr': 0, 'cr': 5, 'rate': 1, 'cur': '$'}]
+            gen, _ = run(vch=vch)
+            self.assertTrue(any('134' in m and 'usable rate' in m for m in gen.fatal), (rate, gen.fatal))
+
     def test_syp_box_line_without_rate_is_fatal(self):
         gen, _ = run(cash=cash_bill_lines(rate=0), bills=[bill()])
         self.assertTrue(any('without a usable rate' in x for x in gen.fatal))
@@ -264,6 +271,21 @@ class CliTests(unittest.TestCase):
         rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
         self.assertEqual(rc, 3)
         self.assertFalse(os.path.exists(os.path.join(self.out, f'IMPORT-PREVIEW_{DAY}_{DAY}_import.csv')))
+
+    def test_failed_rerun_invalidates_previous_import_file(self):
+        rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
+        self.assertEqual(rc, 0)
+        imp = os.path.join(self.out, f'IMPORT-PREVIEW_{DAY}_{DAY}_import.csv')
+        self.assertTrue(os.path.exists(imp))
+        with open(self.map_path, 'w', encoding='utf-8') as fh:
+            json.dump({'verified_by': 'test', 'verified_at': '2026-12-08', 'map': {}}, fh)
+        with open(os.path.join(self.tmp, 'vch.json'), 'w', encoding='utf-8') as fh:
+            json.dump([{'dt': DAY, 'acc': '132', 'dr': 5, 'cr': 0, 'rate': 1},
+                       {'dt': DAY, 'acc': '502', 'dr': 0, 'cr': 5, 'rate': 1}], fh)
+        rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
+        self.assertEqual(rc, 3)
+        self.assertFalse(os.path.exists(imp))
+        self.assertTrue(any(n.startswith(os.path.basename(imp) + '.stale-') for n in os.listdir(self.out)))
 
     def test_import_mode_emits_new_only(self):
         rc = g.main(['--from', DAY, '--to', DAY, '--out', self.out, '--allow-root'] + self.base)
