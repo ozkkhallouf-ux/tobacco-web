@@ -59,7 +59,7 @@ def run(cash=(), vch=(), win=(), bills=(), box_map_133='132'):
 
 
 def by_source(doc, source):
-    return [l for l in doc['lines'] if l['source'] == source]
+    return [ln for ln in doc['lines'] if ln['source'] == source]
 
 
 class BoxMappingTests(unittest.TestCase):
@@ -72,12 +72,12 @@ class BoxMappingTests(unittest.TestCase):
                              ('137', '137'), ('138', '138')):
             gen, docs = run(vch=self.vch(ameen))
             self.assertEqual(gen.fatal, [], ameen)
-            accs = {l['acc'] for l in docs[0]['lines']}
+            accs = {ln['acc'] for ln in docs[0]['lines']}
             self.assertEqual(accs, {edari, '4107'}, ameen)
 
     def test_box_map_133_option(self):
         gen, docs = run(vch=self.vch('133'), box_map_133='136')
-        self.assertEqual({l['acc'] for l in docs[0]['lines']}, {'136', '4107'})
+        self.assertEqual({ln['acc'] for ln in docs[0]['lines']}, {'136', '4107'})
 
 
 class CurrencyTests(unittest.TestCase):
@@ -110,7 +110,7 @@ class CashBillTests(unittest.TestCase):
         party = by_source(d, 'bill-party')[0]
         self.assertEqual((party['acc'], party['dept'], party['am']), (g.CASH_CUSTOMER, False, 10.0))
         self.assertLessEqual(abs(d['net']), g.TOL_LINE)
-        self.assertFalse(any(l['acc'] in g.FORBIDDEN_OUT for l in d['lines']))
+        self.assertFalse(any(ln['acc'] in g.FORBIDDEN_OUT for ln in d['lines']))
 
     def test_party_from_bill_snapshot(self):
         gen, docs = run(cash=cash_bill_lines(), bills=[bill(party='12120001')])
