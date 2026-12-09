@@ -190,9 +190,10 @@ try {
         database = $db
         startedAt = $started.ToString('o')
         finishedAt = (Get-Date).ToUniversalTime().ToString('o')
-        items = $items
-        stock = $stock
-        balances = $balances
+        # Arrays, not List[object]: JavaScriptSerializer under PS 5.1 reports a circular reference on the lists.
+        items = $items.ToArray()
+        stock = $stock.ToArray()
+        balances = $balances.ToArray()
     }
     Add-Type -AssemblyName System.Web.Extensions
     $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
