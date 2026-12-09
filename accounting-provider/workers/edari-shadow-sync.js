@@ -61,10 +61,12 @@ async function edariItemRecords(adapter, levels) {
 }
 
 // المخزون مفتاحه مركّب (مادة|مستودع)، فيُترجم كل جزء عبر identity_map.
+// عدة مستودعات في الأمين قد تُربط بمستودع إداري واحد (many_to_one، مثل الأمانة والمشترك ⇒ 4):
+// تُجمع كميات الأمين لكل مفتاح إداري أولاً، ثم يُقارن المجموع مرة واحدة.
 function compareStock(ameenRows, edariRows, mapResult) {
   const diffs = [];
   const shadow = new Map(edariRows.map((r) => [`${r.itemId.toLowerCase()}|${r.storeId.toLowerCase()}`, r]));
-  const seen = new Set();
+  const grouped = new Map(); // key → { qty, ids: [] }
   for (const r of ameenRows) {
     let key;
     try {
@@ -73,10 +75,19 @@ function compareStock(ameenRows, edariRows, mapResult) {
       diffs.push({ entity: "stock", id: `${r.itemId}|${r.storeId}`, kind: "unmapped", detail: err.code || err.message });
       continue;
     }
+    const g = grouped.get(key) || { qty: 0, ids: [] };
+    g.qty += Number(r.qty) || 0;
+    g.ids.push(`${r.itemId}|${r.storeId}`);
+    grouped.set(key, g);
+  }
+  const seen = new Set();
+  for (const [key, g] of grouped) {
+    const id = g.ids.join("+");
+    const qty = Math.round(g.qty * 1e6) / 1e6;
     const s = shadow.get(key);
-    if (!s) { if (!near(Number(r.qty), 0, QTY_TOLERANCE)) diffs.push({ entity: "stock", id: `${r.itemId}|${r.storeId}`, shadowId: key, kind: "missing_in_shadow" }); continue; }
+    if (!s) { if (!near(qty, 0, QTY_TOLERANCE)) diffs.push({ entity: "stock", id, shadowId: key, kind: "missing_in_shadow" }); continue; }
     seen.add(key);
-    if (!near(Number(r.qty), Number(s.qty), QTY_TOLERANCE)) diffs.push({ entity: "stock", id: `${r.itemId}|${r.storeId}`, shadowId: key, kind: "value", field: "qty", primary: r.qty, shadow: s.qty });
+    if (!near(qty, Number(s.qty), QTY_TOLERANCE)) diffs.push({ entity: "stock", id, shadowId: key, kind: "value", field: "qty", primary: qty, shadow: s.qty });
   }
   for (const [k, s] of shadow) if (!seen.has(k) && !near(Number(s.qty), 0, QTY_TOLERANCE)) diffs.push({ entity: "stock", shadowId: k, kind: "extra_in_shadow" });
   return diffs;
