@@ -131,6 +131,16 @@ function parseArgs(argv) {
   };
 }
 
+// GitHub يضع inactive تلقائياً على الإصدار السابق حين ينجح أحدث (auto_inactive)؛ ليس إلغاءً.
+// ناجح = أحدث حالة success، أو inactive فوق success بلا failure/error بينهما (الأحدث أولاً).
+export function deploymentSucceeded(statuses) {
+  for (const st of statuses || []) {
+    if (st?.state === "success") return true;
+    if (st?.state !== "inactive") return false;
+  }
+  return false;
+}
+
 // سجلات الإصدار الناجحة (حمولة الإصدار نفسها + منشئ الـworkflow + آخر حالة success).
 export async function recordedReleases(ctx, config, sha = "") {
   const query = `deployments?environment=${encodeURIComponent(config.deploymentEnvironment)}${sha ? `&sha=${sha}` : ""}&per_page=100`;
@@ -139,8 +149,8 @@ export async function recordedReleases(ctx, config, sha = "") {
     const payload = typeof dep.payload === "string" && dep.payload ? JSON.parse(dep.payload) : dep.payload;
     if (!payload || payload.kind !== RELEASE_KIND || payload.sha !== dep.sha) continue;
     if (config.deploymentCreator && dep.creator?.login !== config.deploymentCreator) continue;
-    const statuses = await ctx.api.get(`deployments/${dep.id}/statuses?per_page=5`);
-    out.push({ id: dep.id, sha: dep.sha, created_at: dep.created_at, payload, succeeded: statuses[0]?.state === "success" });
+    const statuses = await ctx.api.get(`deployments/${dep.id}/statuses?per_page=100`);
+    out.push({ id: dep.id, sha: dep.sha, created_at: dep.created_at, payload, succeeded: deploymentSucceeded(statuses) });
   }
   return out;
 }
