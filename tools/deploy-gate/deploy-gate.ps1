@@ -327,13 +327,26 @@ function Save-WriterAllowlist($Config, $Paths, [string]$Sha) {
 # ------------------------------------------------------------
 # موافقة المالك وCI — من GitHub مباشرة، مستقلاً عن الـworkflow
 # ------------------------------------------------------------
+# هل نجح هذا الإصدار؟ GitHub يضع حالة inactive تلقائياً على الإصدار السابق في البيئة نفسها
+# حين ينجح إصدار أحدث (auto_inactive)، وهذا ليس إلغاءً للموافقة. فيُقبل success أحدث حالة،
+# أو inactive فوق success سابق بلا failure/error بينهما. (2026-12-09: الجهاز يلحق إصدارين
+# دفعة واحدة، فرُفضت كاتبات ad4b0ba المعتمدة لأن be656e88 جعل إصدارها inactive.)
+function Test-DeploymentSucceeded($Config, $DeploymentId) {
+    $statuses = @(Get-GitHubJson $Config ('deployments/' + $DeploymentId + '/statuses?per_page=100'))
+    foreach ($st in $statuses) {
+        $state = [string]$st.state
+        if ($state -eq 'success') { return $true }
+        if ($state -ne 'inactive') { return $false }
+    }
+    return $false
+}
+
 function Get-ReleaseApproval($Config, [string]$Sha) {
     $list = @(Get-GitHubJson $Config ('deployments?environment=' + [uri]::EscapeDataString($Config.deploymentEnvironment) + '&sha=' + $Sha + '&per_page=20'))
     foreach ($dep in $list) {
         if ([string]$dep.sha -ne $Sha) { continue }
         if ($Config.deploymentCreator -and [string]$dep.creator.login -ne [string]$Config.deploymentCreator) { continue }
-        $statuses = @(Get-GitHubJson $Config ('deployments/' + $dep.id + '/statuses?per_page=5'))
-        if ($statuses.Count -gt 0 -and [string]$statuses[0].state -eq 'success') {
+        if (Test-DeploymentSucceeded $Config $dep.id) {
             $payload = $dep.payload
             if ($payload -is [string] -and $payload) { $payload = $payload | ConvertFrom-Json }
             # GitHub ينشئ Deployment تلقائياً لكل job يعلن environment (على github.sha
@@ -373,8 +386,7 @@ function Test-WriterBlobApproved($Config, $Approval, [string]$Path, [string]$Blo
         if ($payload -is [string] -and $payload) { $payload = $payload | ConvertFrom-Json }
         if (-not $payload -or [string]$payload.kind -ne 'ozk-windows-release' -or [string]$payload.sha -ne [string]$dep.sha) { continue }
         if (-not [bool]$payload.writeScriptsApproved -or [string]$payload.writerBlobs.$Path -ne $Blob) { continue }
-        $statuses = @(Get-GitHubJson $Config ('deployments/' + $dep.id + '/statuses?per_page=5'))
-        if ($statuses.Count -gt 0 -and [string]$statuses[0].state -eq 'success') { return $true }
+        if (Test-DeploymentSucceeded $Config $dep.id) { return $true }
     }
     return $false
 }
