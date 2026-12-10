@@ -1637,7 +1637,7 @@ function customerInvoicesFromEdari(report = state.customerInvoicesReport) {
 const AMEEN_FROZEN_SINCE_LABEL = "10/12/2026";
 function balancesFromFrozenAmeen(balanceReport = state.customerBalanceReports[0], invoicesReport = state.customerInvoicesReport) {
   return !!balanceReport && customerInvoicesFromEdari(invoicesReport)
-    && String(balanceReport?.summary?.provider || "").toLowerCase() !== "edari";
+    && String(balanceReport.summary?.provider || "").toLowerCase() !== "edari";
 }
 function cardBalanceLabel(defaultLabel = "الرصيد الحالي") {
   return balancesFromFrozenAmeen() ? `رصيد الأمين المجمّد (منذ ${AMEEN_FROZEN_SINCE_LABEL})` : defaultLabel;
