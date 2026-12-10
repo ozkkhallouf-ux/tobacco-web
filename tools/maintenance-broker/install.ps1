@@ -33,7 +33,12 @@ param(
     [switch]$ReplaceCatalog,
     [switch]$Disable,
     [switch]$NoTask,
-    [switch]$Apply
+    [switch]$Apply,
+    # SHA256 of install-manifest.json (CRLF normalised to LF) from a TRUSTED channel: the value
+    # published with the reviewed commit, never computed from this (requester-writable) checkout.
+    [string]$ManifestSha256 = '',
+    # allow a -CatalogPath that is not listed in the manifest (tests only); its hash is printed
+    [switch]$UnlistedCatalog
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
@@ -46,6 +51,18 @@ if ($env:COMPUTERNAME -ne $ExpectedHost) { throw ('host is ' + $env:COMPUTERNAME
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'run from an elevated (Administrator) PowerShell' }
 
+function Get-NormalizedSha256([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $ms = New-Object IO.MemoryStream
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        if ($bytes[$i] -eq 13 -and ($i + 1) -lt $bytes.Length -and $bytes[$i + 1] -eq 10) { continue }
+        $ms.WriteByte($bytes[$i])
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hex = -join ($sha.ComputeHash($ms.ToArray()) | ForEach-Object { $_.ToString('x2') })
+    $ms.Dispose(); $sha.Dispose()
+    return $hex
+}
 function Step([string]$Text) { if ($Apply) { Write-Host ('APPLY  ' + $Text) } else { Write-Host ('PLAN   ' + $Text) } }
 
 if ($Disable) {
@@ -62,6 +79,25 @@ $catalog = Get-Content -LiteralPath $CatalogPath -Raw | ConvertFrom-Json
 if ([string]$catalog.expectedHost -ne $ExpectedHost) { throw 'catalogue expectedHost does not match -ExpectedHost' }
 if ($Requester.Count -eq 0) { throw 'name at least one -Requester account (for example LOQ)' }
 foreach ($r in $Requester) { [void](New-Object Security.Principal.NTAccount($r)).Translate([Security.Principal.SecurityIdentifier]) }
+
+$manifestPath = Join-Path $src 'install-manifest.json'
+if (-not (Test-Path -LiteralPath $manifestPath)) { throw ('install-manifest.json not found next to install.ps1') }
+$manifestHash = Get-NormalizedSha256 $manifestPath
+$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+Write-Host ('manifest sha256 (LF-normalised) = ' + $manifestHash)
+$catalogLeaf = Split-Path -Leaf $CatalogPath
+$catalogListed = $null -ne $manifest.files.PSObject.Properties[$catalogLeaf]
+foreach ($f in $manifest.files.PSObject.Properties) {
+    $local = Join-Path $src ($f.Name -replace '/', '\')
+    $state = 'MISSING'
+    if (Test-Path -LiteralPath $local) { if ((Get-NormalizedSha256 $local) -eq [string]$f.Value) { $state = 'ok' } else { $state = 'DIFFERS' } }
+    Write-Host ('  source ' + $f.Name + ': ' + $state)
+}
+if ($Apply) {
+    if ($ManifestSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'pass -ManifestSha256 <64 hex> taken from the reviewed commit (not from this checkout)' }
+    if ($manifestHash -ne $ManifestSha256.ToLowerInvariant()) { throw ('install-manifest.json does not match -ManifestSha256: the checkout differs from the reviewed commit') }
+    if (-not $catalogListed -and -not $UnlistedCatalog) { throw ('catalogue ' + $catalogLeaf + ' is not in the manifest') }
+}
 
 $dirs = @('inbox', 'done', 'results', 'actions')
 Step ('create ' + $Root + ' and ' + ($dirs -join ', '))
@@ -109,8 +145,30 @@ Copy-Item -LiteralPath (Join-Path $src 'submit-request.ps1') -Destination (Join-
 Copy-Item -LiteralPath (Join-Path $src 'probe-requester-access.ps1') -Destination (Join-Path $Root 'probe-requester-access.ps1') -Force
 Get-ChildItem -LiteralPath (Join-Path $src 'actions') -Filter '*.ps1' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path (Join-Path $Root 'actions') $_.Name) -Force }
 $installedCatalog = Join-Path $Root 'catalog.json'
+$catalogWasThere = Test-Path -LiteralPath $installedCatalog
 if ($ReplaceCatalog -or -not (Test-Path -LiteralPath $installedCatalog)) { Copy-Item -LiteralPath $CatalogPath -Destination $installedCatalog -Force }
 $catalog = Get-Content -LiteralPath $installedCatalog -Raw | ConvertFrom-Json
+
+# Verify the INSTALLED copies (protected folder) against the manifest: a file changed in the
+# checkout before or during the copy is caught here, before any task can run it.
+$bad = New-Object System.Collections.ArrayList
+foreach ($f in $manifest.files.PSObject.Properties) {
+    if ($f.Name -like 'catalog.*.json') { continue }
+    $installed = Join-Path $Root ($f.Name -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $installed) -or (Get-NormalizedSha256 $installed) -ne [string]$f.Value) { [void]$bad.Add($f.Name) }
+}
+foreach ($a in @(Get-ChildItem -LiteralPath (Join-Path $Root 'actions') -Filter '*.ps1')) {
+    if ($null -eq $manifest.files.PSObject.Properties[('actions/' + $a.Name)]) { [void]$bad.Add('unlisted actions/' + $a.Name) }
+}
+if ($ReplaceCatalog -or -not $catalogWasThere) {
+    if ($catalogListed) { if ((Get-NormalizedSha256 $installedCatalog) -ne [string]$manifest.files.$catalogLeaf) { [void]$bad.Add($catalogLeaf) } }
+    else { Write-Host ('unlisted catalogue installed, sha256 (LF-normalised) = ' + (Get-NormalizedSha256 $installedCatalog)) }
+}
+if ($bad.Count -gt 0) {
+    [IO.File]::WriteAllText((Join-Path $Root 'paused.flag'), ('manifest mismatch at install ' + (Get-Date).ToUniversalTime().ToString('o')))
+    throw ('installed files do not match the manifest (broker paused, no task registered): ' + ($bad -join ', '))
+}
+Write-Host ('installed files match the manifest (' + @($manifest.files.PSObject.Properties).Count + ' entries)')
 
 $pins = [ordered]@{}
 foreach ($p in $catalog.actions.PSObject.Properties) {

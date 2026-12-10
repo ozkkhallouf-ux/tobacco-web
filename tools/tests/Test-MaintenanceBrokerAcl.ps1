@@ -60,8 +60,23 @@ try {
     $usersGroup = (New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')).Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
     Add-LocalGroupMember -Group $usersGroup -Member $userName -ErrorAction SilentlyContinue
 
+    $manifestBytes = [IO.File]::ReadAllBytes((Join-Path $srcDir 'install-manifest.json'))
+    $lf = New-Object Collections.Generic.List[byte]
+    for ($i = 0; $i -lt $manifestBytes.Length; $i++) { if (-not ($manifestBytes[$i] -eq 13 -and ($i + 1) -lt $manifestBytes.Length -and $manifestBytes[$i + 1] -eq 10)) { $lf.Add($manifestBytes[$i]) } }
+    $manifestSha = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($lf.ToArray()) | ForEach-Object { $_.ToString('x2') })
+
+    Write-Host '== install refuses a tampered checkout (manifest check on the installed copies)'
+    $tamperSrc = Join-Path $work 'src-tampered'
+    Copy-Item -LiteralPath $srcDir -Destination $tamperSrc -Recurse
+    [IO.File]::AppendAllText((Join-Path $tamperSrc 'broker.ps1'), "`n# tampered`n")
+    $tamperRoot = Join-Path $base 'MaintenanceTampered'
+    & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $tamperSrc 'install.ps1') -ExpectedHost $env:COMPUTERNAME -Requester ($env:COMPUTERNAME + '\' + $userName) -Root $tamperRoot -CatalogPath $catalogPath -UnlistedCatalog -ManifestSha256 $manifestSha -NoTask -Apply 2>&1 | Out-Null
+    Assert-True ($LASTEXITCODE -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $tamperRoot 'pins.json')) -and (Test-Path -LiteralPath (Join-Path $tamperRoot 'paused.flag'))) 'tampered broker.ps1 => install fails, paused, no pins'
+    & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $srcDir 'install.ps1') -ExpectedHost $env:COMPUTERNAME -Requester ($env:COMPUTERNAME + '\' + $userName) -Root $tamperRoot -CatalogPath $catalogPath -UnlistedCatalog -ManifestSha256 ('0' * 64) -NoTask -Apply 2>&1 | Out-Null
+    Assert-True ($LASTEXITCODE -ne 0) 'wrong -ManifestSha256 => install refused'
+
     Write-Host '== install (protected ACLs, no task)'
-    & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $srcDir 'install.ps1') -ExpectedHost $env:COMPUTERNAME -Requester ($env:COMPUTERNAME + '\' + $userName) -Root $root -CatalogPath $catalogPath -NoTask -Apply
+    & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $srcDir 'install.ps1') -ExpectedHost $env:COMPUTERNAME -Requester ($env:COMPUTERNAME + '\' + $userName) -Root $root -CatalogPath $catalogPath -UnlistedCatalog -ManifestSha256 $manifestSha -NoTask -Apply
     Assert-True ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $root 'pins.json'))) 'install.ps1 -Apply -NoTask succeeded'
     $rootAcl = Get-Acl -LiteralPath $root
     Assert-True ($rootAcl.AreAccessRulesProtected -and $rootAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544') 'root ACL protected, owner Administrators'

@@ -215,6 +215,15 @@ try {
     $out = (& $notifier -Message 'x' -EnvFile (Join-Path $root 'missing.env') -DryRun 2>&1 6>&1 | Out-String)
     Assert-True ($out -match 'DRYRUN READY \(service-key\)') 'notifier falls back to the environment like the repo script'
     $env:SUPABASE_SERVICE_KEY = $saved
+    $man = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\maintenance-broker\install-manifest.json') -Raw | ConvertFrom-Json
+    foreach ($f in $man.files.PSObject.Properties) {
+        $fp = Join-Path (Join-Path $repoRoot 'tools\maintenance-broker') ($f.Name -replace '/', '\')
+        $raw = [IO.File]::ReadAllBytes($fp)
+        $lf = New-Object Collections.Generic.List[byte]
+        for ($i = 0; $i -lt $raw.Length; $i++) { if (-not ($raw[$i] -eq 13 -and ($i + 1) -lt $raw.Length -and $raw[$i + 1] -eq 10)) { $lf.Add($raw[$i]) } }
+        $h = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($lf.ToArray()) | ForEach-Object { $_.ToString('x2') })
+        Assert-True ($h -eq [string]$f.Value) ('install-manifest.json is current for ' + $f.Name)
+    }
     $shipped = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\maintenance-broker\catalog.ozk2026.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-True ([string]$shipped.expectedHost -eq 'OZK2026') 'shipped catalogue host'
     Assert-True ($shipped.actions.'install-component'.enabled -eq $false) 'install-component disabled in phase 1'

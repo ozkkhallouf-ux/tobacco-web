@@ -162,10 +162,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\remediate-elevated-tasks.p
 `.\remediate-elevated-tasks.ps1 -Rollback 'C:\ProgramData\OZK-TOBACCO\Maintenance-prep\tasks-<وقت>'`.
 
 **الخطوة B — تثبيت الوسيط (بعد نجاح A ونجاح اختبارات PS 5.1):**
+المصدر لا يُثبَّت من مستودع يكتبه LOQ مباشرة. الطريق:
+1. تُنزَّل ملفات `tools/maintenance-broker/` من الـcommit المراجَع (بايتات GitHub الخام) إلى مجلد مؤقت.
+2. عمر (مرتفع) ينسخها إلى مجلد للمدير وحده `C:\ProgramData\OZK-TOBACCO\Maintenance-src\<sha>\` ويتحقق
+   من `Get-FileHash install.ps1` مقابل القيمة المنشورة مع الـcommit.
+3. التثبيت بقيمة `-ManifestSha256` المنشورة مع الـcommit (لا تُحسب من النسخة المحلية):
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ExpectedHost OZK2026 -Requester LOQ          # معاينة
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ExpectedHost OZK2026 -Requester LOQ -Apply
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ExpectedHost OZK2026 -Requester LOQ -ManifestSha256 <64 hex>          # معاينة: كل سطر source ok
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ExpectedHost OZK2026 -Requester LOQ -ManifestSha256 <64 hex> -Apply
 ```
+`install.ps1` ينسخ ثم يتحقق من **النسخ المثبّتة** مقابل `install-manifest.json` (SHA256 بعد توحيد CRLF→LF)،
+ويرفض أي فعل غير مُدرج. عدم التطابق ⇒ `paused.flag` ولا مهمة مسجّلة. مُختبر في CI (`Test-MaintenanceBrokerAcl.ps1`:
+نسخة معدّلة تُرفض، وقيمة خاطئة تُرفض).
 **الخطوة C — إثبات الأذونات (PowerShell عادي غير مرتفع، حساب LOQ، شرط 4):**
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\OZK-TOBACCO\Maintenance\probe-requester-access.ps1
