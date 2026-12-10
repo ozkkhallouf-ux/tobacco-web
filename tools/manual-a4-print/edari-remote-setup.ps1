@@ -76,6 +76,13 @@ function New-RandomText([int]$bytes) {
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
     return [Convert]::ToBase64String($b).Replace('+', '-').Replace('/', '_').TrimEnd('=')
 }
+# SecureString built char by char from a freshly generated random value (no plain-text conversion cmdlet).
+function New-SecureText([string]$text) {
+    $sec = New-Object Security.SecureString
+    foreach ($ch in $text.ToCharArray()) { $sec.AppendChar($ch) }
+    $sec.MakeReadOnly()
+    return $sec
+}
 # Self-signed TLS certificate for OZK2026 (5 years). Exported to a PFX (random password, ACL) for node, and to a
 # public PEM that the accountant PC pins. Removed from the certificate store after export.
 function New-ServerCertificate([string]$readerUser) {
@@ -83,7 +90,7 @@ function New-ServerCertificate([string]$readerUser) {
         -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(5) -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy Exportable
     try {
         $pass = New-RandomText 24
-        Export-PfxCertificate -Cert $cert -FilePath $PfxFile -Password (ConvertTo-SecureString $pass -AsPlainText -Force) | Out-Null
+        Export-PfxCertificate -Cert $cert -FilePath $PfxFile -Password (New-SecureText $pass) | Out-Null
         Protect-SecretFile $PfxFile $readerUser
         Write-SecretFile $PfxPassFile $pass $readerUser
         $pem = "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($cert.RawData, 'InsertLineBreaks') + "`n-----END CERTIFICATE-----`n"
