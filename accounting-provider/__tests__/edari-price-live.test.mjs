@@ -168,3 +168,14 @@ test("Node → powershell.exe -File boundary: -LiveLevels is a literal string, t
   const js = fs.readFileSync(new URL("../workers/edari-price-live.js", import.meta.url), "utf8");
   assert.match(js, /"-LiveLevels", levels\.join\(","\)/);
 });
+
+test("live worker: shipped mapping excludes 13006 (owner standing rule) and the default cycle never writes it", async () => {
+  const mapping = require("../config/edari-odbc.mapping.json");
+  for (const code of ["240023", "19008", "1006", "13006"]) assert.ok(mapping.priceExclusions.items.includes(code), code);
+  const io = fakeIo([card("13006", 50, 5.7, 0), card("0005", 50, 5.76)]);
+  const { rpc } = fakeRpc({ feed: [feedRow("13006", 6.56, 328, 50, 330), feedRow("0005", 6.2, 310, 50, 365)] });
+  const r = await runCycle({ rpc, io, modesLoaded: modesFor("edari"), apply: true, token: "tok-00000013" });
+  assert.equal(io.db.get("13006").SellPr1, 5.7, "13006 untouched");
+  assert.equal(io.db.get("13006").SellPr2, 0, "13006 untouched");
+  assert.ok(r.screened.some((s) => s.reason === "EXCLUDED_BY_OWNER"), JSON.stringify(r.screened));
+});
