@@ -7,7 +7,8 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId } = require("../workers/edari-autoprint.js");
+const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, snapshotPlan, acceptPreTaken, createSnapshotTaker, PRETAKEN_MAX_AGE_MS } = require("../workers/edari-autoprint.js");
+const { assertReadOnlySelect } = require("../adapters/edari-odbc/sql-guard.js");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source.js");
 const { renderDocuments } = require("../workers/edari-print-preview.js");
 const modesLib = require("../lib/domain-modes.js");
@@ -462,7 +463,7 @@ test("autoprint: launchers and print helper never print by themselves and stay P
   assert.match(run, /\} finally \{\s*\$ErrorActionPreference = 'Stop'\s*foreach \(\$k in \$allowed\) \{ \[Environment\]::SetEnvironmentVariable\(\$k, \$null, 'Process'\) \}/);
   assert.match(run, /-not \(\$_ -is \[System\.Management\.Automation\.ErrorRecord\]\)/);
   // حلقة سريعة (قرار المالك 11:06Z): العلم يُقرأ داخل كل دورة، والفشل ينهي الحلقة بالرمز نفسه، والافتراضي دورة واحدة.
-  assert.match(run, /function Invoke-AutoPrintCycle \{\s*\$doPrint = \[bool\]/);
+  assert.match(run, /function Invoke-AutoPrintCycle \{\s*param\(\[string\]\$SnapshotDir = '', \[string\]\$DetectedAt = ''\)\s*\$doPrint = \[bool\]/);
   assert.match(run, /\[ValidateRange\(0, 60\)\]\[int\]\$LoopSeconds = 0/);
   assert.match(run, /if \(\$LoopSeconds -le 0 -or \$code -ne 0\) \{ break \}/);
   assert.match(read("tools/register-edari-autoprint-task.ps1"), /-LoopSeconds \$LoopSeconds -LoopBudgetSeconds 50/);
@@ -551,8 +552,8 @@ test("autoprint watch: resident, read-only probe, settles before the cycle, yiel
   assert.match(run, /if \(-not \$mutex\.WaitOne\(0\)\) \{ Write-Output 'WATCH already running'; exit 0 \}/);
   assert.match(run, /if \(\$DeployFlagPath -and \(Test-Path -LiteralPath \$DeployFlagPath\)\) \{[^}]*break \}/);
   assert.match(run, /\} while \(\$value -ne \$before -and \$settle\.Elapsed\.TotalSeconds -lt 5\)/);
-  assert.match(run, /\$results = @\(Invoke-AutoPrintCycle\)[\s\S]{0,400}\$lastCycle\.Restart\(\)/);
-  assert.match(run, /\[ValidateRange\(250, 10000\)\]\[int\]\$PollMilliseconds = 1000/);
+  assert.match(run, /\$results = @\(Invoke-AutoPrintCycle -SnapshotDir \$snapDir -DetectedAt \$detectedAt\) \}[\s\S]{0,900}\$lastCycle\.Restart\(\)/);
+  assert.match(run, /\[ValidateRange\(250, 10000\)\]\[int\]\$PollMilliseconds = 300/);
   assert.match(run, /\$backoff = \[Math\]::Min\(30, \[Math\]::Max\(1, \$backoff \* 2\)\)/);
   const reg = read("tools/register-edari-autoprint-task.ps1");
   assert.match(reg, /if \(\$Watch\) \{ \$arg \+= " -Watch -WatchMinutes 1440" \}/);
@@ -611,4 +612,137 @@ test("autoprint: real printing without the no-balance (cash accounts) list is re
   const m = await main(["--config", cfgFile, "--state-dir", state, "--print"]);
   assert.equal(m.status, "refused_no_balance_parties_missing");
   assert.equal(fs.existsSync(state), false);
+});
+
+// ---- التسريع (طلب المالك 2026-12-10 16:09Z): قراءة الفاتورة الجديدة وحدها بلا اختصار أي حماية ----
+test("speed: the targeted autoprint queries are guarded single SELECTs filtered to the changed bills / their party accounts", () => {
+  const q = (n) => fs.readFileSync(new URL(`../../tools/edari-read/queries/${n}.sql`, import.meta.url), "utf8").trim();
+  assert.equal(q("autoprint_changed_bills"), "SELECT DISTINCT BillSeq FROM file14n WHERE DtCreated > ? OR DtModified > ?");
+  for (const n of ["autoprint_heads", "autoprint_lines", "autoprint_items", "autoprint_accounts"]) {
+    const t = q(n);
+    assert.ok(t.includes("{BILLS}"), n);
+    assertReadOnlySelect(t.replace("{BILLS}", "?, ?"));
+    assertReadOnlySelect(t.replace("{BILLS}", "SELECT BillSeq FROM file14n WHERE DtCreated > ? OR DtModified > ?"));
+  }
+  // الدفتر: كل قيود حساب الزبون (الإثبات يحتاج تاريخه كاملاً)، لا قيود فاتورة بعينها ولا نافذة زمنية.
+  assert.equal(q("autoprint_ledger"), "SELECT * FROM File12n WHERE Acc IN ({ACCOUNTS})");
+  assertReadOnlySelect(q("autoprint_ledger").replace("{ACCOUNTS}", "?"));
+  // نفس أعمدة أسطر اللقطة التزايدية القديمة، فالبصمات وحالة المزامنة لا تتغيّر.
+  const oldCols = q("invoice_lines_changed").split(" FROM ")[0];
+  assert.equal(q("autoprint_lines").split(" FROM ")[0], oldCols);
+  const ps = fs.readFileSync(new URL("../../tools/edari-read/edari-autoprint-snapshot.ps1", import.meta.url), "utf8");
+  assert.ok(/^[\x00-\x7F]*$/.test(ps), "ASCII only (PS 5.1)");
+  assert.match(ps, /\$Since\.AddMinutes\(-2\)/, "same two-minute safety margin as edari-snapshot.ps1");
+  assert.match(ps, /Invoke-EdariSelectJson -Connection \$Connection -Sql \$Sql -Parameters \$Params/, "every read through the guarded reader");
+  assert.match(ps, /if \(\$skip -contains \$n -or \$accIds\.Contains\(\$n\)\) \{ continue \}/);
+  assert.doesNotMatch(ps, /BeginTransaction|ExecuteNonQuery/);
+  const snap = fs.readFileSync(new URL("../../tools/edari-read/edari-snapshot.ps1", import.meta.url), "utf8");
+  assert.match(snap, /'freeze', 'autoprint'\)\]\[string\]\$Profile/);
+});
+
+test("speed: the balance proof from the party's own journal lines equals the proof from the whole journal", () => {
+  const snap = incRaw([sale(1), sale(2)]);
+  const mine = [led({ Seq: 1, BillSeq: 1 }), led({ Seq: 3, BillSeq: 2, BillNum: 102 }), led({ Seq: 5, Dept: false, Am: 30, BillKind: 0, BillSeq: null, BillNum: null })];
+  const others = [led({ Seq: 2, Acc: 800, BillSeq: 77 }), led({ Seq: 4, Acc: 801, Dept: false, Am: 9, BillKind: 0, BillSeq: null }), led({ Seq: 6, Acc: 4100, Am: 20, Dept: false, BillSeq: 1 })];
+  const full = balances(snap, withLedger([...mine, ...others].sort((a, b) => a.Seq - b.Seq), 90));
+  const targeted = balances(snap, withLedger(mine, 90));
+  assert.deepEqual(targeted, full);
+  assert.deepEqual(full, [["101", true, 80, 100], ["102", true, 100, 120]]);
+  // حساب «بلا رصيد» (نقدي) لا تُقرأ قيوده: الإيصال بلا سطر رصيد أصلاً، وليس رصيداً غير مثبت يُطبع بدله.
+  const item = buildCanonicalInvoices(snap, withLedger([], 90), MAP_LEDGER).printable[0];
+  const r = renderDocuments(item, { itemName: () => "صنف", requireProof: true, noBalance: new Set(["700"]) }).receipt;
+  assert.equal(r.BalanceFound, false);
+});
+
+test("speed: one read plan for the worker and the watcher (full pass, retries, awaiting-post cursor)", () => {
+  const now = new Date("2026-12-05T07:10:00Z");
+  const base = { sync: { baselinedAt: "x", cursor: "2026-12-05T10:00:00+03:00" }, printLog: { entries: {}, lastFullPassAt: "2026-12-05T07:05:00Z" }, now };
+  assert.deepEqual(snapshotPlan({ ...base, printEnabled: true }), { baseline: false, cursor: "2026-12-05T10:00:00+03:00", fullPass: false, retryPending: false });
+  assert.equal(snapshotPlan({ ...base, printEnabled: true, printLog: { ...base.printLog, lastFullPassAt: "2026-12-05T06:59:00Z" } }).fullPass, true, "10 minutes ⇒ full pass");
+  const failed = { ...base.printLog, entries: { k: { state: "failed" } } };
+  assert.equal(snapshotPlan({ ...base, printEnabled: true, printLog: failed }).fullPass, true, "pending retry ⇒ full pass");
+  assert.equal(snapshotPlan({ ...base, printEnabled: false, printLog: failed }).fullPass, false, "dry run never retries");
+  const waiting = { ...base.printLog, awaitingPost: { a: { firstSeenAt: "2026-12-05T07:00:00Z", sinceCursor: "2026-12-05T09:00:00+03:00" }, old: { firstSeenAt: "2026-12-01T07:00:00Z", sinceCursor: "2026-11-30T09:00:00+03:00" } } };
+  assert.equal(snapshotPlan({ ...base, printEnabled: true, printLog: waiting }).cursor, "2026-12-05T09:00:00+03:00", "oldest live awaiting cursor; expired ones ignored");
+  assert.equal(snapshotPlan({ ...base, sync: {}, printEnabled: true }).baseline, true);
+});
+
+function preTakenDir(root, { plan, fullPass = false, skip = [], finishedAt = new Date().toISOString(), profile = "autoprint" } = {}) {
+  const dir = path.join(root, `snap-${Math.random().toString(36).slice(2)}`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", profile, fullPass, plan: JSON.stringify(plan), skipLedgerAccounts: skip, finishedAt, queries: {} }));
+  return dir;
+}
+
+test("speed: a watcher snapshot is used only if it matches this cycle's plan exactly; otherwise deleted and re-read", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "edari-pretaken-"));
+  const plan = { read: true, baseline: false, cursor: "2026-12-05T10:00:00+03:00", fullPass: false, skipLedgerAccounts: ["219"] };
+  const load = () => ({ raw: { marker: true } });
+  const ok = acceptPreTaken(preTakenDir(root, { plan, skip: ["219"] }), { outRoot: root, plan: { cursor: plan.cursor, fullPass: false }, skip: ["219"], loadSnapshot: load });
+  assert.equal(ok.ok, true);
+  const why = (o, p = { cursor: plan.cursor, fullPass: false }, skip = ["219"], outRoot = root) => acceptPreTaken(preTakenDir(root, o), { outRoot, plan: p, skip, loadSnapshot: load }).why;
+  assert.equal(why({ plan, skip: ["219"] }, { cursor: "2026-12-05T09:00:00+03:00", fullPass: false }), "plan_mismatch");
+  assert.equal(why({ plan, skip: ["219"] }, { cursor: plan.cursor, fullPass: true }), "plan_mismatch");
+  assert.equal(why({ plan, skip: [] }), "skip_list_mismatch");
+  assert.equal(why({ plan, skip: ["219"], profile: "incremental" }), "wrong_profile");
+  assert.equal(why({ plan, skip: ["219"], finishedAt: new Date(Date.now() - PRETAKEN_MAX_AGE_MS - 1000).toISOString() }), "stale");
+  assert.equal(why({ plan, skip: ["219"] }, undefined, ["219"], path.join(root, "other")), "outside_snapshot_root");
+
+  // داخل الدورة: مقبولة ⇒ بلا تشغيل PowerShell؛ غير مطابقة ⇒ تُحذف وتُقرأ لقطة autoprint مستهدفة.
+  const runs = [];
+  const fakeRun = (exe, args) => { runs.push(args); const d = path.join(root, "spawned"); fs.mkdirSync(d, { recursive: true }); return { status: 0, stdout: d + "\n" }; };
+  const used = preTakenDir(root, { plan, skip: ["219"] });
+  const t1 = createSnapshotTaker({ alias: "edari2026", outRoot: root, run: fakeRun, skipLedgerAccounts: new Set(["219"]), preTakenDir: used, loadSnapshot: load });
+  const s1 = await t1({ baseline: false, cursor: plan.cursor, fullPass: false });
+  assert.equal(s1.source, "watcher");
+  assert.equal(runs.length, 0);
+  s1.cleanup();
+  assert.equal(fs.existsSync(used), false, "names and balances never stay on disk");
+  const wrong = preTakenDir(root, { plan, skip: ["219"] });
+  const logs = [];
+  const t2 = createSnapshotTaker({ alias: "edari2026", outRoot: root, run: fakeRun, skipLedgerAccounts: new Set(["219"]), preTakenDir: wrong, loadSnapshot: load, log: (m) => logs.push(m) });
+  const s2 = await t2({ baseline: false, cursor: plan.cursor, fullPass: true });
+  assert.equal(s2.source, "spawn");
+  assert.equal(fs.existsSync(wrong), false);
+  assert.match(logs[0], /plan_mismatch/);
+  const a = runs[0];
+  assert.deepEqual(a.slice(a.indexOf("-Profile"), a.indexOf("-Profile") + 4), ["-Profile", "autoprint", "-Since", plan.cursor]);
+  assert.ok(a.includes("-FullPass"));
+  assert.equal(a[a.indexOf("-SkipLedgerAccounts") + 1], "219");
+  // خط الأساس كما كان تماماً.
+  const t3 = createSnapshotTaker({ alias: "edari2026", outRoot: root, run: fakeRun, loadSnapshot: load });
+  await t3({ baseline: true, cursor: null, fullPass: true });
+  assert.deepEqual(runs[1].slice(runs[1].indexOf("-Query")), ["-Query", BASELINE_QUERIES.join(","), "-Profile", "fingerprint"]);
+});
+
+test("speed: every printed invoice records save → paper timings; remote stage timings pass through", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  const r = await runCycle({ ...h.deps, detectedAt: "2026-12-05T07:09:58.500Z", takeSnapshot: async (req) => { const s = await h.deps.takeSnapshot(req); return { ...s, source: "watcher" }; } });
+  const t = r.printed[0] && r.printed[0].timings;
+  assert.ok(t, "timings recorded");
+  assert.equal(t.snapshotSource, "watcher");
+  assert.equal(t.detectedAt, "2026-12-05T07:09:58.500Z");
+  assert.equal(t.fromDetectMs, 1500);
+  for (const k of ["snapshotMs", "claimMs", "dispatchMs"]) assert.equal(typeof t[k], "number", k);
+  const log = JSON.parse(fs.readFileSync(path.join(h.stateDir, "print-log.json"), "utf8"));
+  assert.deepEqual(Object.values(log.entries)[0].timings, JSON.parse(JSON.stringify(t)), "kept in the print log");
+  assert.equal(t.fromSaveStartMs, 600000, "from DtCreated (save start)");
+
+  const reply = { Status: "sent", Confirmation: "spooler_completed", Host: "OZKUSER", Timing: { sshRoundTripMs: 900, serveWaitMs: 600, renderMs: 400, watchMs: 150 } };
+  const send = createRemoteReceiptDispatch({ cashierRoot: "C:\\x" }, () => ({ status: 0, stdout: JSON.stringify(reply) }));
+  const job = await send("C:\\r.json", { key: "k", attempt: 1 });
+  assert.deepEqual(job.timing, reply.Timing);
+});
+
+test("speed: --plan reads state files only; idle modes ⇒ read=false (no Edari access while idle), nothing written", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-plan-"));
+  const mapFile = path.join(dir, "mapping.json");
+  fs.writeFileSync(mapFile, JSON.stringify(MAPPING));
+  const state = path.join(dir, "state");
+  fs.mkdirSync(state);
+  const r = await main(["--state-dir", state, "--mapping", mapFile, "--modes", path.join(dir, "missing-modes.json"), "--plan"]);
+  assert.deepEqual(r, { status: "plan", plan: { read: false } });
+  assert.deepEqual(fs.readdirSync(state), [], "no lock, no state written");
 });

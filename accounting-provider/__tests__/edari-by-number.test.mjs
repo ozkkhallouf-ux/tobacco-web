@@ -31,7 +31,7 @@ test("by_number: استعلامان جديدان، كل منهما SELECT واح
 });
 
 test("by_number: الملف الشخصي في edari-snapshot.ps1 يقرأ الرقم وحده ويربط كل ? بـ-Number", () => {
-  assert.match(snapshotPs, /ValidateSet\('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze'\)/);
+  assert.match(snapshotPs, /ValidateSet\('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze', 'autoprint'\)/);
   assert.match(snapshotPs, /by_number\s+= @\('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw', 'currency_rates'\)/);
   // currency_rates بلا معامل (File17n): سعر الليرة الذي يضبطه المستخدم لفاتورة A4 بالليرة.
   assert.equal((fs.readFileSync(new URL("../../tools/edari-read/queries/currency_rates.sql", import.meta.url), "utf8").match(/\?/g) || []).length, 0);

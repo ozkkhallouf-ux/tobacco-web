@@ -405,6 +405,12 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-CashierReprintEdari.ps1
 
+      # قراءة الطباعة التلقائية الموجّهة (edari-autoprint-snapshot.ps1): الفواتير المتغيرة وحدها وقيود حسابات زبائنها
+      # كاملة، بلا قيود الحسابات النقدية «بلا رصيد»، كل قراءة SELECT محروس. قارئ وهمي بلا NexusDB.
+      - name: Edari autoprint - targeted snapshot (new invoice only, party journal)
+        shell: powershell
+        run: .\tools\tests\Test-EdariAutoPrintSnapshot.ps1
+
       # أرشيف إيصالات الكاشير الثابت (ozk-print-bridge/OzkReceiptArchive.psm1): JSON قانوني ثابت البايتات،
       # نسخة لا تُستبدل، مراحل التسليم دون استنتاج ورقي، سلسلة بصمات تكشف العبث، وكتّاب متزامنون. بيانات وهمية.
       - name: Cashier receipt archive - immutable copy, stages and tamper evidence test

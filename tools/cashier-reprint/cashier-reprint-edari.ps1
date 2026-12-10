@@ -221,7 +221,9 @@ function Invoke-CashierEdariPrintProcess($Config, $EdariConfig, [string]$Receipt
 # $Extra يُكمَّل بتفاصيل الإرسال. «sent» يعني أن المهمة أُرسلت فقط، والتأكيد الفعلي في confirmation.
 function Invoke-CashierEdariPrintRun {
     param($Config, $EdariConfig, [string]$ReceiptPath, [string]$RendererHash, [hashtable]$Extra, [scriptblock]$Runner, [scriptblock]$JobWatcher, [int]$Number, [string]$InvoiceDate)
+    $renderClock = [Diagnostics.Stopwatch]::StartNew()
     $run = & $Runner $Config $EdariConfig $ReceiptPath
+    $Extra.renderMs = $renderClock.ElapsedMilliseconds
     $outcome = Get-CashierBridgeOutcome $run.ExitCode $run.Output $run.TimedOut
     $Extra.rendererSha256 = $RendererHash
     $Extra.exitCode = $run.ExitCode
@@ -230,7 +232,9 @@ function Invoke-CashierEdariPrintRun {
     $Extra.transport = "raw"
     if ($outcome.Outcome -eq "printed") {
         $Extra.jobId = $outcome.JobId
+        $watchClock = [Diagnostics.Stopwatch]::StartNew()
         $confirmation = [string](& $JobWatcher $Config $outcome.JobId)
+        $Extra.watchMs = $watchClock.ElapsedMilliseconds
         $Extra.confirmation = $confirmation
         $head = "أُرسلت فاتورة الإداري رقم $Number ($InvoiceDate) إلى طابعة الكاشير على $($env:COMPUTERNAME)."
         switch ($confirmation) {
@@ -264,7 +268,9 @@ function Invoke-CashierEdariReceiptTicket {
         foreach ($k in $base.Keys) { $entry[$k] = $base[$k] }
         if ($null -ne $Extra) { foreach ($k in $Extra.Keys) { $entry[$k] = $Extra[$k] } }
         [void](Write-CashierReprintLog $Root ([pscustomobject]$entry))
-        return [pscustomobject]@{ Status = $Status; Message = $Message; Confirmation = [string]$entry["confirmation"] }
+        $timing = $null
+        if ($entry.Contains("renderMs")) { $timing = [pscustomobject]@{ renderMs = $entry["renderMs"]; watchMs = $(if ($entry.Contains("watchMs")) { $entry["watchMs"] } else { $null }) } }
+        return [pscustomobject]@{ Status = $Status; Message = $Message; Confirmation = [string]$entry["confirmation"]; Timing = $timing }
     }
     if (-not (Register-CashierReprintRequest $Root $Ticket.RequestId $number "")) {
         return (Complete "duplicate_request" "هذا الطلب نُفّذ سابقاً. لم تُرسل طباعة ثانية." $null)
