@@ -1,0 +1,208 @@
+"use strict";
+// قراءة الإداري لأداة A4 على جهاز لا يعمل عليه خادم الإداري (جهاز المحاسب OZKUSER) — قرار المالك 2026-12-10:
+// «عبر أداة OZK2026». قارئ الإداري يبقى واحداً على OZK2026 بحراسه نفسها (edari-snapshot.ps1 على 127.0.0.1،
+// SELECT وحده)، وهذه الوحدة تنقل اللقطة الخام برقم الفاتورة فقط:
+//
+//   OZK2026: `node server.js --serve-edari-remote` ⇒ مستمع مستقل (لا واجهة ولا طباعة) يقبل طلبين فقط:
+//            GET /edari/ping و POST /edari/by-number {number}. شروطه كلها معاً: عنوان العميل في allowFrom،
+//            رمز سري (Bearer) يُقارن بزمن ثابت، طلب واحد في كل مرة، وحدّ للطلبات بالدقيقة. يرد بمصدر الطباعة
+//            حسب ملف أوضاع المزوّد على OZK2026 (لا الإداري ⇒ رفض)، ووقت التحويل، وقائمة الحسابات النقدية بلا رصيد.
+//   OZKUSER: config.edariRemote {url, tokenFile} ⇒ مصدر «الإداري عن بُعد». التصنيف والرفض (منقولة، قبل
+//            التحويل، غير الجملة) وإثبات الأسعار والرصيد كلها هنا بالكود نفسه (buildEdariHeaders/edari*Invoice)،
+//            فلا يثق العميل بحكم جاهز. تعذّر الاتصال ⇒ رسالة واضحة، ولا رجوع للأمين أبداً.
+
+const http = require("http");
+const crypto = require("crypto");
+const fs = require("fs");
+
+const edariLib = require("./edari-source");
+
+const SCHEMA = "ozk.edari-remote.v1";
+const MAX_BODY = 1024;
+const MAX_RESPONSE = 8 * 1024 * 1024;
+const TOKEN_RE = /^[A-Za-z0-9_-]{32,256}$/;
+
+function readTokenFile(file) {
+  if (!file) throw new Error("edari remote: tokenFile مطلوب");
+  const t = fs.readFileSync(file, "utf8").replace(/^﻿/, "").trim();
+  if (!TOKEN_RE.test(t)) throw new Error("edari remote: الرمز السري غير صالح (32 حرفاً على الأقل من A-Z a-z 0-9 _ -)");
+  return t;
+}
+
+const digest = (s) => crypto.createHash("sha256").update(String(s), "utf8").digest();
+function tokenMatches(header, token) {
+  const m = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(String(header || ""));
+  return Boolean(m) && crypto.timingSafeEqual(digest(m[1]), digest(token));
+}
+
+const plainIp = (a) => String(a || "").replace(/^::ffff:/i, "");
+
+// allowFrom: عناوين IPv4 صريحة أو شبكة IPv4/طول (مثل 192.168.1.0/24، لا أوسع من /16). أي صيغة أخرى ⇒ خطأ.
+const ipv4 = (a) => {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(a);
+  if (!m || m.slice(1).some((x) => Number(x) > 255)) return null;
+  return m.slice(1).reduce((n, x) => n * 256 + Number(x), 0);
+};
+function ipMatcher(list) {
+  const rules = (list || []).map((raw) => {
+    const r = plainIp(String(raw || "").trim());
+    const [addr, bits] = r.split("/");
+    const n = ipv4(addr);
+    if (r === "127.0.0.1" || (n !== null && bits === undefined)) return { n, mask: 0xffffffff };
+    const b = Number(bits);
+    if (n === null || !/^\d{1,2}$/.test(String(bits)) || b < 16 || b > 32) throw new Error(`edari remote: allowFrom غير صالح: ${raw}`);
+    const mask = b === 32 ? 0xffffffff : (~((1 << (32 - b)) - 1)) >>> 0;
+    return { n: (n & mask) >>> 0, mask };
+  });
+  if (!rules.length) throw new Error("edari remote: allowFrom مطلوب (عناوين الأجهزة المسموح لها)");
+  return (ip) => {
+    const n = ipv4(plainIp(ip));
+    return n !== null && rules.some((r) => ((n & r.mask) >>> 0) === r.n);
+  };
+}
+
+// ─── OZK2026: المستمع ───────────────────────────────────────────────────────
+// lookup(number) ⇒ لقطة by_number خام (createSnapshotLookup). resolveSource() ⇒ resolvePrintSource.
+// noBalance() ⇒ Set أرقام Seq أو null. allowFrom: عناوين أو شبكات IPv4 (ipMatcher؛ لا قائمة فارغة).
+function createRemoteServeHandler({ lookup, resolveSource, token, allowFrom, noBalance = () => null, log = () => {}, maxPerMinute = 30, now = Date.now }) {
+  if (!TOKEN_RE.test(String(token || ""))) throw new Error("edari remote: token غير صالح");
+  const allowed = ipMatcher(allowFrom);
+  let busy = Promise.resolve();
+  let windowStart = 0;
+  let count = 0;
+
+  function send(res, status, body) {
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    res.end(JSON.stringify(body));
+  }
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      let size = 0;
+      const chunks = [];
+      req.on("data", (c) => { size += c.length; if (size > MAX_BODY) { reject(Object.assign(new Error("big"), { status: 413 })); req.destroy(); } else chunks.push(c); });
+      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+      req.on("error", reject);
+    });
+  }
+  function sourceNow() {
+    const s = resolveSource() || {};
+    return { source: s.source === "edari" ? "edari" : "off", cutoverAt: s.source === "edari" ? s.cutoverAt || null : null };
+  }
+
+  return async function handle(req, res) {
+    const ip = plainIp(req.socket && req.socket.remoteAddress);
+    const route = `${req.method} ${String(req.url || "").split("?")[0]}`;
+    try {
+      if (!allowed(ip)) { log({ event: "remote_refused", ip, reason: "ip" }); return send(res, 403, { error: "forbidden" }); }
+      if (!tokenMatches(req.headers.authorization, token)) { log({ event: "remote_refused", ip, reason: "token" }); return send(res, 401, { error: "unauthorized" }); }
+      const t = now();
+      if (t - windowStart >= 60_000) { windowStart = t; count = 0; }
+      if (++count > maxPerMinute) return send(res, 429, { error: "too_many_requests" });
+
+      if (route === "GET /edari/ping") return send(res, 200, { schema: SCHEMA, ...sourceNow() });
+      if (route !== "POST /edari/by-number") return send(res, 404, { error: "not_found" });
+
+      let number;
+      try { number = JSON.parse(await readBody(req)).number; } catch (e) { return send(res, e && e.status === 413 ? 413 : 400, { error: "bad_request" }); }
+      if (!Number.isInteger(number) || number < 1 || number > 999999999) return send(res, 400, { error: "bad_number" });
+      const src = sourceNow();
+      if (src.source !== "edari") return send(res, 409, { error: "print_manual_off", ...src });
+
+      // قارئ واحد في كل مرة: اللقطة PowerShell + NexusDB، ولا داعي لتوازٍ على خادم الإنتاج.
+      const run = busy.then(() => lookup(number));
+      busy = run.catch(() => {});
+      const snapshot = await run;
+      const nb = noBalance();
+      log({ event: "remote_lookup", ip, number });
+      return send(res, 200, { schema: SCHEMA, ...src, noBalance: nb ? [...nb] : null, snapshot });
+    } catch (err) {
+      log({ event: "remote_error", ip, route, error: String(err && err.message || err).slice(0, 200) });
+      return send(res, 503, { error: "edari_unavailable" });
+    }
+  };
+}
+
+// ─── OZKUSER: العميل ────────────────────────────────────────────────────────
+function remoteRequest({ url, token, timeoutMs }) {
+  const base = new URL(url);
+  if (base.protocol !== "http:" || base.username || base.password || (base.pathname !== "/" && base.pathname !== "")) {
+    throw new Error("edari remote: url يجب أن يكون http://<عنوان>:<منفذ> فقط");
+  }
+  return (method, pathName, body) => new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), "utf8");
+    const req = http.request({
+      host: base.hostname, port: base.port || 80, method, path: pathName, timeout: timeoutMs,
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(payload ? { "Content-Type": "application/json", "Content-Length": payload.length } : {}) },
+    }, (res) => {
+      let size = 0;
+      const chunks = [];
+      res.on("data", (c) => { size += c.length; if (size > MAX_RESPONSE) { req.destroy(new Error("edari remote: response too large")); } else chunks.push(c); });
+      res.on("end", () => {
+        let json = null;
+        try { json = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { /* يُرفض أدناه */ }
+        resolve({ status: res.statusCode, json });
+      });
+      res.on("error", reject);
+    });
+    req.on("timeout", () => req.destroy(new Error("edari remote: timeout")));
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+class RemoteRefusal extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+
+// واجهة createEdariFlow نفسها، فلا يتغيّر في الخادم إلا مصدر اللقطة.
+function createRemoteEdariFlow({ url, token, timeoutMs = 130_000, mapping, request = null }) {
+  if (!TOKEN_RE.test(String(token || ""))) throw new Error("edari remote: token غير صالح");
+  const raw = request || remoteRequest({ url, token, timeoutMs });
+  // انقطاع الشبكة أو مهلة ⇒ «غير متاح» برسالة ثابتة (التفاصيل في سجل الخادم وحده).
+  const call = async (...args) => {
+    try { return await raw(...args); } catch (err) {
+      console.error(`Edari remote: ${err && err.message || err}`);
+      return { status: 0, json: null };
+    }
+  };
+  // التدفق المحلي نفسه (createEdariFlow) واللقطة وحدها من OZK2026؛ mapping غائب ⇒ ربط المستودع الملتزم.
+  const flowFor = (lookup) => edariLib.createEdariFlow(mapping ? { lookup, mapping } : { lookup });
+  const local = flowFor(null);
+  let lastNoBalance = null;
+
+  function refusalFor(r) {
+    if (r.status === 409) return new RemoteRefusal("REMOTE_OFF", "الطباعة اليدوية متوقفة في ملف أوضاع المزوّد على OZK2026.");
+    if (r.status === 401 || r.status === 403) return new RemoteRefusal("REMOTE_DENIED", "جهاز الإداري OZK2026 رفض هذا الجهاز (العنوان أو الرمز السري).");
+    return new RemoteRefusal("REMOTE_UNAVAILABLE", "تعذّرت القراءة من الإداري عبر OZK2026 — تأكد أن OZK2026 يعمل ومتصل بالشبكة.");
+  }
+
+  async function ping() {
+    const r = await call("GET", "/edari/ping");
+    if (r.status !== 200 || !r.json || r.json.schema !== SCHEMA) throw refusalFor(r);
+    return { source: r.json.source, cutoverAt: r.json.cutoverAt || null };
+  }
+
+  async function search(number) {
+    const r = await call("POST", "/edari/by-number", { number });
+    if (r.status !== 200 || !r.json || r.json.schema !== SCHEMA || !r.json.snapshot) throw refusalFor(r);
+    if (r.json.source !== "edari") throw new RemoteRefusal("REMOTE_OFF", "الطباعة اليدوية متوقفة في ملف أوضاع المزوّد على OZK2026.");
+    lastNoBalance = Array.isArray(r.json.noBalance) ? new Set(r.json.noBalance.map((x) => String(x))) : null;
+    // التصنيف والرفض محلياً بالكود نفسه وبوقت التحويل المعلن على OZK2026 (ملف أوضاعه هو المرجع).
+    const snapshot = r.json.snapshot;
+    return flowFor(async () => snapshot).search(number, { cutoverAt: r.json.cutoverAt || null });
+  }
+
+  return {
+    remote: true,
+    ping,
+    isDocId: local.isDocId,
+    mappingReady: local.mappingReady,
+    search,
+    roadInvoice: local.roadInvoice,
+    // الحسابات النقدية بلا رصيد: ملف هذا الجهاز إن وُجد، وإلا قائمة OZK2026 مع آخر قراءة.
+    originalInvoice: (header, opts = {}) => local.originalInvoice(header, { ...opts, noBalance: opts.noBalance || lastNoBalance }),
+  };
+}
+
+module.exports = { SCHEMA, ipMatcher, readTokenFile, tokenMatches, createRemoteServeHandler, createRemoteEdariFlow, remoteRequest, RemoteRefusal };

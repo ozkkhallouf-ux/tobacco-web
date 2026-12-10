@@ -95,6 +95,13 @@ function makeEdariApp({ source = { source: "edari", state: "ok", cutoverAt: CUTO
   return { app, cfg, log, box, sent, calls: fl.calls };
 }
 
+// كل المجالات على الأمين صراحةً (ملف صالح بلا تحذير): الحالة الوحيدة التي تقرأ فيها الأداة الأمين بعد التجميد.
+function modesAllAmeen() {
+  const m = modesWith("ameen");
+  m.domains.invoices = { primary: "ameen", shadow: null };
+  return m;
+}
+
 async function searchAndRemember(app, number) {
   const matches = await app.search(number);
   for (const m of matches) app.knownNumbers.set(m.guid, number);
@@ -116,7 +123,7 @@ function modesWith(printManual) {
   return { version: 2, domains };
 }
 
-test("مصدر الطباعة: لا ملف ⇒ الأمين؛ ملف صالح ⇒ الإداري بوقت التحويل؛ off ⇒ متوقفة؛ تالف أو بلا إثبات وصول ⇒ الأمين مع تحذير", () => {
+test("مصدر الطباعة: ملف صالح ⇒ الإداري بوقت التحويل؛ off ⇒ متوقفة؛ غائب أو تالف ⇒ off في الأداة بلا رجوع للأمين؛ القراءة عن بُعد ⇒ الإداري", () => {
   const d = tmp();
   const f = path.join(d, "modes.json");
   assert.deepEqual(edariLib.resolvePrintSource(f, { edariAccess: ACCESS }), { source: "ameen", state: "missing", warning: null });
@@ -133,12 +140,20 @@ test("مصدر الطباعة: لا ملف ⇒ الأمين؛ ملف صالح �
   const bad = edariLib.resolvePrintSource(f, { edariAccess: ACCESS });
   assert.equal(bad.source, "ameen");
   assert.match(bad.warning, /invalid/);
-  // محلّل الخادم الافتراضي: الملف غائب ⇒ الأمين.
-  assert.equal(server.sourceResolver({ modesFile: path.join(d, "absent.json") })().source, "ameen");
+  // محلّل الخادم (الأمين مجمّد، قرار المالك 2026-12-10): ملف غائب أو تالف ⇒ off بلا رجوع تلقائي للأمين؛
+  // الأمين فقط حين يقوله ملف صالح صراحةً.
+  const absent = server.sourceResolver({ modesFile: path.join(d, "absent.json") })();
+  assert.equal(absent.source, "off");
+  assert.equal(absent.reason, "no_ameen_fallback");
+  assert.equal(server.sourceResolver({ modesFile: f })().source, "off", "ملف تالف ⇒ off");
+  fs.writeFileSync(f, JSON.stringify(modesAllAmeen()));
+  assert.equal(server.sourceResolver({ modesFile: f })().source, "ameen", "الأمين صراحةً في ملف صالح");
+  // القراءة عن بُعد مضبوطة ⇒ الإداري عبر OZK2026 مهما كان الملف المحلي.
+  assert.deepEqual(server.sourceResolver({ modesFile: path.join(d, "absent.json"), edariRemote: { url: "http://10.0.0.2:47617" } })(), server.REMOTE_SOURCE);
 });
 
 // ─── مسار الأمين بلا ملف أوضاع: نفس المخرجات بايتاً ببايت ─────────────────────
-test("الأمين بلا ملف أوضاع: البحث والسجل وHTML المعاينة مطابقة لنسخة الأداة بلا مصدر الإداري", async () => {
+test("الأمين صراحةً في ملف الأوضاع: البحث والسجل وHTML المعاينة مطابقة لنسخة الأداة بلا مصدر الإداري", async () => {
   const G = "11111111-1111-4111-8111-111111111111";
   const ameen = {
     describe: () => ({ server: "fake" }),
@@ -152,7 +167,9 @@ test("الأمين بلا ملف أوضاع: البحث والسجل وHTML ال
   };
   const run = async (withResolver) => {
     const dataDir = tmp();
-    const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", modesFile: path.join(dataDir, "absent", "modes.json"), roadRateFile: path.join(dataDir, "x.json"), phoneBookFile: path.join(dataDir, "p.json") };
+    const modesFile = path.join(dataDir, "modes.json");
+    fs.writeFileSync(modesFile, JSON.stringify(modesAllAmeen()));
+    const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", modesFile, roadRateFile: path.join(dataDir, "x.json"), phoneBookFile: path.join(dataDir, "p.json") };
     const log = createPrintLog(path.join(dataDir, "print-log.jsonl"));
     let html = "";
     const renderer = { browserPath: () => "", render: async (h, _p, out) => { html = h; fs.writeFileSync(out, "%PDF"); return { fontOk: true, pages: 1, bytes: 4 }; }, close: async () => {} };
@@ -415,4 +432,111 @@ test("الإداري: «الفاتورة الأصلية» للحساب النق�
   fs.writeFileSync(nb, "{bad");
   await assert.rejects(app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /الحسابات النقدية/.test(e.message));
   await assert.rejects(app.preview("edari:11", "A4", "usd"), (e) => e.status === 400);
+});
+
+// ─── القراءة عن بُعد عبر أداة OZK2026 (جهاز المحاسب، قرار المالك 2026-12-10) ──
+const remote = require(path.join(dir, "lib", "edari-remote.js"));
+const http = require("node:http");
+const TOKEN = "t".repeat(20) + "0123456789abcdefXYZ_-";
+
+async function withRemoteServer(opts, fn) {
+  const fl = fakeLookup();
+  const handle = remote.createRemoteServeHandler({
+    lookup: fl.lookup, token: TOKEN, allowFrom: ["127.0.0.1"],
+    resolveSource: () => ({ source: "edari", state: "ok", cutoverAt: CUTOVER }), ...opts,
+  });
+  const srv = http.createServer((req, res) => { handle(req, res); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try { return await fn({ url, calls: fl.calls }); } finally { await new Promise((r) => srv.close(r)); }
+}
+
+function rawCall(url, method, p, { token = TOKEN, body } = {}) {
+  return remote.remoteRequest({ url, token, timeoutMs: 5000 })(method, p, body);
+}
+
+test("القراءة عن بُعد: المستمع يرفض العنوان غير المسموح والرمز الخطأ والمسار المجهول والرقم الخاطئ، ويرفض حين الطباعة اليدوية off على OZK2026", async () => {
+  await withRemoteServer({ allowFrom: ["10.9.9.9"] }, async ({ url, calls }) => {
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } })).status, 403);
+    assert.equal(calls.length, 0);
+  });
+  await withRemoteServer({}, async ({ url, calls }) => {
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { token: "x".repeat(40), body: { number: 500 } })).status, 401);
+    assert.equal((await rawCall(url, "GET", "/api/health")).status, 404);
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: "500; DROP" } })).status, 400);
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: 0 } })).status, 400);
+    assert.equal(calls.length, 0, "لا قراءة من الإداري قبل اجتياز الشروط");
+    const ok = await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.schema, remote.SCHEMA);
+    assert.equal(ok.json.cutoverAt, CUTOVER);
+    assert.deepEqual(calls, [500]);
+  });
+  await withRemoteServer({ resolveSource: () => ({ source: "off", state: "ok" }) }, async ({ url, calls }) => {
+    const r = await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } });
+    assert.equal(r.status, 409);
+    assert.equal(calls.length, 0);
+    assert.equal((await rawCall(url, "GET", "/edari/ping")).json.source, "off");
+  });
+  // حدّ الطلبات بالدقيقة.
+  await withRemoteServer({ maxPerMinute: 2 }, async ({ url }) => {
+    await rawCall(url, "GET", "/edari/ping");
+    await rawCall(url, "GET", "/edari/ping");
+    assert.equal((await rawCall(url, "GET", "/edari/ping")).status, 429);
+  });
+  assert.throws(() => remote.createRemoteServeHandler({ lookup: async () => ({}), resolveSource: () => ({}), token: TOKEN, allowFrom: [] }), /allowFrom/);
+  assert.throws(() => remote.createRemoteServeHandler({ lookup: async () => ({}), resolveSource: () => ({}), token: "short", allowFrom: ["1.1.1.1"] }), /token/);
+});
+
+test("القراءة عن بُعد: نتائج البحث والمعاينة في أداة المحاسب مطابقة لأداة OZK2026 تماماً، والتصنيف والرفض محلياً بوقت تحويل OZK2026", async () => {
+  await withRemoteServer({ noBalance: () => new Set(["700"]) }, async ({ url }) => {
+    const localApp = makeEdariApp();
+    const flow = remote.createRemoteEdariFlow({ url, token: TOKEN, mapping: PMAP, timeoutMs: 5000 });
+    const remoteApp = makeEdariApp({ source: server.REMOTE_SOURCE });
+    // نفس الأداة بمصدر بعيد: نستبدل التدفق فقط.
+    const app2 = server.createApp({ cfg: remoteApp.cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer: { browserPath: () => "", render: async (h, _p, out) => { remoteApp.box.html = h; fs.writeFileSync(out, "%PDF-1.4 /Type /Page"); return { fontOk: true, pages: 1, bytes: 10 }; }, close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log: remoteApp.log, guard: createPrintGuard({ log: remoteApp.log }), resolveSource: () => server.REMOTE_SOURCE, edari: flow });
+    const a = await searchAndRemember(localApp.app, 500);
+    const b = await searchAndRemember(app2, 500);
+    assert.deepEqual(b, a, "الرؤوس نفسها: المنقولة والكاشير وما قبل التحويل محجوبة بالقاعدة نفسها");
+    const target = a.find((m) => m.printable);
+    assert.ok(target);
+    await localApp.app.preview(target.guid, "A4");
+    await app2.preview(target.guid, "A4");
+    assert.equal(remoteApp.box.html, localApp.box.html, "HTML المعاينة نفسه");
+    const health = await app2.health();
+    assert.equal(health.printSource, "edari");
+    assert.equal(health.edari.remote, true);
+    assert.equal(health.edari.reachable, true);
+    assert.equal(health.edari.ready, true);
+    assert.equal(health.sql, undefined, "لا أمين في فحص جاهزية أداة المحاسب");
+  });
+});
+
+test("القراءة عن بُعد: OZK2026 لا يرد أو يرفض ⇒ رسالة واضحة، ولا رجوع للأمين أبداً", async () => {
+  const flow = remote.createRemoteEdariFlow({ url: "http://127.0.0.1:1", token: TOKEN, mapping: PMAP, timeoutMs: 2000 });
+  const { app, cfg, log } = makeEdariApp({ source: server.REMOTE_SOURCE });
+  const app2 = server.createApp({ cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer: { browserPath: () => "", render: async () => ({}), close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log, guard: createPrintGuard({ log }), resolveSource: () => server.REMOTE_SOURCE, edari: flow });
+  void app;
+  await assert.rejects(app2.search(500), (e) => /OZK2026/.test(e.message));
+  const h = await app2.health();
+  assert.equal(h.edari.reachable, false);
+  await withRemoteServer({ resolveSource: () => ({ source: "off" }) }, async ({ url }) => {
+    const off = remote.createRemoteEdariFlow({ url, token: TOKEN, mapping: PMAP, timeoutMs: 5000 });
+    await assert.rejects(off.search(500), (e) => e.code === "REMOTE_OFF");
+  });
+  await withRemoteServer({}, async ({ url }) => {
+    const bad = remote.createRemoteEdariFlow({ url, token: "z".repeat(40), mapping: PMAP, timeoutMs: 5000 });
+    await assert.rejects(bad.search(500), (e) => e.code === "REMOTE_DENIED");
+  });
+  assert.throws(() => remote.createRemoteEdariFlow({ url: "https://x:1", token: TOKEN }).search, /http/);
+});
+
+test("القراءة عن بُعد: allowFrom عناوين وشبكات IPv4 محددة فقط", () => {
+  const m = remote.ipMatcher(["100.127.19.47", "192.168.1.0/24"]);
+  assert.equal(m("100.127.19.47"), true);
+  assert.equal(m("::ffff:192.168.1.77"), true);
+  assert.equal(m("192.168.2.5"), false);
+  assert.equal(m("100.127.19.48"), false);
+  assert.equal(m("fe80::1"), false);
+  for (const bad of [[], ["0.0.0.0/0"], ["10.0.0.0/8"], ["host.local"], ["1.2.3.999"]]) assert.throws(() => remote.ipMatcher(bad));
 });
