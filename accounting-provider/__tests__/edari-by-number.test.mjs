@@ -32,7 +32,9 @@ test("by_number: استعلامان جديدان، كل منهما SELECT واح
 
 test("by_number: الملف الشخصي في edari-snapshot.ps1 يقرأ الرقم وحده ويربط كل ? بـ-Number", () => {
   assert.match(snapshotPs, /ValidateSet\('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number'\)/);
-  assert.match(snapshotPs, /by_number\s+= @\('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw'\)/);
+  assert.match(snapshotPs, /by_number\s+= @\('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw'\)/);
+  // ledger_raw بلا معامل (SELECT * FROM File12n): لا يرتبط به -Number، ويثبت رصيد «الفاتورة الأصلية» عند الفاتورة.
+  assert.equal((fs.readFileSync(new URL("../../tools/edari-read/queries/ledger_raw.sql", import.meta.url), "utf8").match(/\?/g) || []).length, 0);
   assert.match(snapshotPs, /\$bind = if \(\$Profile -eq 'by_number'\) \{ \[int\]\$Number \} else \{ \$sinceSafe \}/);
   assert.match(snapshotPs, /by_number needs -Number between 1 and 999999999/);
   assert.match(snapshotPs, /Assert-EdariReadOnlySelect -Sql \$sql/, "الحارس قبل الإرسال لم يُمسّ");

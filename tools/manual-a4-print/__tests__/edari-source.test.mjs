@@ -247,8 +247,8 @@ test("الإداري: الوسم يُحجب حتى لو رُفضت الفاتو�
   const a = makeEdariApp({ snapFn: snap });
   const m = await searchAndRemember(a.app, 500);
   assert.match(m.find((x) => x.guid === "edari:12").blockReason, /منقولة من الأمين/);
-  // الربط الملتزم في المستودع: حقول الطباعة null ⇒ لا شيء قابل للطباعة.
-  const b = makeEdariApp({ mapping: mappingFile });
+  // حقل طباعة غير مثبت (null) ⇒ لا شيء قابل للطباعة.
+  const b = makeEdariApp({ mapping: { ...mappingFile, print: { ...mappingFile.print, paidField: null } } });
   const mb = await searchAndRemember(b.app, 500);
   assert.match(mb.find((x) => x.guid === "edari:11").blockReason, /حقول الطباعة .* غير مثبتة/);
   assert.match(mb.find((x) => x.guid === "edari:12").blockReason, /منقولة من الأمين/);
@@ -332,4 +332,45 @@ test("قراءة اللقطة: مجلد داخل جذر البحث يُقرأ ث
   const outside = edariLib.createSnapshotLookup({ script: "s", alias: "a", outRoot: root, run: (_e, _a, _o, cb) => cb(null, os.tmpdir()) });
   await assert.rejects(outside(500), /outside the lookup root/);
   await assert.rejects(lookup(0), /bad number/);
+});
+
+// نص مرئي فقط: بلا style ولا بيانات مضمّنة (الخط base64 قد يحوي أرقاماً بالصدفة).
+function visibleText(html) {
+  let v = html;
+  for (let prev = ""; prev !== v; ) { prev = v; v = v.replace(/<style[\s\S]*?<\/style>/g, ""); }
+  return textOf(v.replace(/data:[^"')]+/g, ""));
+}
+
+// ─── «الفاتورة الأصلية» بعملتها مع الرصيد (قرار المالك 2026-12-10) ─────────────
+const ledgerRow = (o) => ({ Seq: 1, Num: 1, Date: "2026-12-05T00:00:00+03:00", Acc: 700, Two: 4100, Dept: true, Am: 682, Equal: 1, Curr: 0, BillKind: 4, BillSeq: 11, BillNum: 500, UnPosted: false, DtCreated: "2026-12-05T10:00:00+03:00", ...o });
+
+test("الإداري: «الفاتورة الأصلية» بالدولار بقيمها كما هي، والرصيد من دفتر الإداري عند الفاتورة، وبلا دفتر ⇒ غير متاح", async () => {
+  const withLedger = () => ({ ...baseSnapshot(), ledger_raw: [ledgerRow({})] });
+  const { app, box } = makeEdariApp({ snapFn: withLedger });
+  await searchAndRemember(app, 500);
+  const p = await app.preview("edari:11", "A4", "original");
+  assert.equal(p.mode, "original");
+  const text = visibleText(box.html);
+  assert.doesNotMatch(text, /فاتورة طريق|ل\.س/, "لا تحويل إلى الليرة");
+  assert.match(text, /إجمالي الفاتورة \$ 682/, "إجمالي الفاتورة بالدولار كما في الإداري");
+  assert.match(text, /الرصيد الحالي للزبون \$ 500/, "الرصيد عند الفاتورة من دفتر الإداري (Tot1 − Tot2)");
+  for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
+
+  const bare = makeEdariApp();
+  await searchAndRemember(bare.app, 500);
+  await bare.app.preview("edari:11", "A4", "original");
+  assert.doesNotMatch(visibleText(bare.box.html), /\$ 500/, "بلا دفتر لا رصيد «الآن»");
+});
+
+test("الإداري: «الفاتورة الأصلية» للحساب النقدي بلا رصيد؛ ملف نقدي تالف ⇒ رفض؛ الأمين ⇒ رفض؛ نوع غير معروف ⇒ 400", async () => {
+  const dir = tmp();
+  const nb = path.join(dir, "no-balance.json");
+  fs.writeFileSync(nb, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: ["700"] }));
+  const { app, box } = makeEdariApp({ snapFn: () => ({ ...baseSnapshot(), ledger_raw: [ledgerRow({})] }), over: { noBalancePartiesFile: nb } });
+  await searchAndRemember(app, 500);
+  await app.preview("edari:11", "A4", "original");
+  assert.doesNotMatch(visibleText(box.html), /الرصيد الحالي للزبون \$ 500/);
+  fs.writeFileSync(nb, "{bad");
+  await assert.rejects(app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /الحسابات النقدية/.test(e.message));
+  await assert.rejects(app.preview("edari:11", "A4", "usd"), (e) => e.status === 400);
 });
