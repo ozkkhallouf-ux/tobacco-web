@@ -40,7 +40,15 @@ assert.match(read("set-sql-secret.ps1"), /-ieq 'sa'/, "حفظ السر يرفض 
 
 // مصدر الإداري (المرحلة A): قراءة موجّهة عبر edari-snapshot.ps1 وحده، بلا ربط طباعة محلي بديل.
 const edariSrc = read("lib/edari-source.js");
-assert.match(edariSrc, /"-Profile", "by_number"/, "قراءة الإداري بلقطة by_number الموجّهة");
+assert.match(edariSrc, /"-Profile", profile/, "قراءة الإداري بلقطة موجّهة برقم");
+assert.match(edariSrc, /const LOOKUP_PROFILES = Object\.freeze\(\["by_number", "voucher_by_number"\]\);/, "اللقطات الموجّهة قائمة مغلقة: الفواتير والسندات وحدها");
+assert.match(server, /profile: "voucher_by_number"/, "السندات بلقطة voucher_by_number");
+// السندات والفواتير A4 لا تُرسل إلى طابعة حرارية أو افتراضية (توجيه الطابعات، طلب المالك 2026-12-10).
+assert.match(server, /const route = a4PrinterRefusal\(cfg\.printerName\);\n    if \(route\) return \{ ok: false, code: "PRINTER_ROUTE"/, "حارس طابعة A4 قبل كل إرسال");
+// قسم الكاشير: قراءة فقط لملف حالة الطباعة التلقائية، ولا إعادة طباعة مفرق من هنا قبل اعتماد أمرها.
+const cashier = read("lib/cashier-status.js");
+assert.doesNotMatch(cashier, /writeFileSync|appendFileSync|renameSync|unlinkSync|rmSync|openSync\([^)]*["']w/, "حالة الكاشير قراءة فقط");
+assert.match(server, /cashierReprint = \{ available: false/, "إعادة طباعة المفرق معطّلة في هذه النسخة");
 assert.doesNotMatch(edariSrc, /mapping(File|Path)\s*[:=]\s*cfg|readFileSync\([^)]*mapping/i, "ربط الإداري من المستودع وحده، لا من ملف محلي");
 assert.match(edariSrc, /if \(parseAmeenMigrationTag\(rh\.remarks\)\) block = MSG\.migrated;/, "وسم «منقولة من الأمين» يُفحص أولاً قبل أي سبب آخر");
 

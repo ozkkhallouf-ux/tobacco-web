@@ -78,12 +78,15 @@ function fromByNumberSnapshot(snap) {
 }
 
 // يشغّل edari-snapshot.ps1 (PowerShell 5.1) بعملية مستقلة، يقرأ اللقطة ثم يحذف مجلدها (فيها أسماء زبائن).
-function createSnapshotLookup({ script, alias, port = 16000, outRoot, timeoutMs = 120_000, run = execFile }) {
+// profile: by_number (فواتير) أو voucher_by_number (سندات القبض والدفع، قيود File12n بالرقم). قائمة مغلقة.
+const LOOKUP_PROFILES = Object.freeze(["by_number", "voucher_by_number"]);
+function createSnapshotLookup({ script, alias, port = 16000, outRoot, timeoutMs = 120_000, run = execFile, profile = "by_number" }) {
+  if (!LOOKUP_PROFILES.includes(profile)) throw new Error("edari lookup: unknown profile");
   return async function lookup(number) {
     if (!Number.isInteger(number) || number < 1 || number > 999999999) throw new Error("edari lookup: bad number");
     fs.mkdirSync(outRoot, { recursive: true });
     const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-      "-Alias", String(alias), "-Profile", "by_number", "-Number", String(number), "-OutRoot", outRoot, "-Port", String(port)];
+      "-Alias", String(alias), "-Profile", profile, "-Number", String(number), "-OutRoot", outRoot, "-Port", String(port)];
     const stdout = await new Promise((resolve, reject) => {
       run("powershell.exe", args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, encoding: "utf8" }, (err, out) => (err ? reject(err) : resolve(String(out || ""))));
     });
@@ -312,8 +315,10 @@ function mappingReady(mapping) {
 }
 
 // lookup(number) ⇒ لقطة by_number خام. mapping: ربط الإداري الملتزم في المستودع (لا ملف محلي بديل).
-function createEdariFlow({ lookup, mapping = COMMITTED_MAPPING }) {
+// voucherLookup(number) ⇒ لقطة voucher_by_number خام (سندات القبض والدفع، lib/voucher-source.js).
+function createEdariFlow({ lookup, voucherLookup = null, mapping = COMMITTED_MAPPING }) {
   return {
+    voucherLookup,
     isDocId: (id) => DOC_ID_RE.test(String(id || "")),
     mappingReady: () => mappingReady(mapping),
     search: async (number, { cutoverAt = null } = {}) => buildEdariHeaders(fromByNumberSnapshot(await lookup(number)), mapping, { number, cutoverAt }),
