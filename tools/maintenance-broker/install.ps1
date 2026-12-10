@@ -1,0 +1,125 @@
+﻿#Requires -Version 5.1
+# ============================================================
+# install.ps1 - ONE-TIME setup of the OZK Maintenance Broker. Run by the OWNER,
+# in an elevated Windows PowerShell 5.1, on the target machine. Never run by an agent.
+#
+#   # preview only (default): prints the plan, changes nothing
+#   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -ExpectedHost OZK2026 -Requester LOQ
+#   # apply
+#   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -ExpectedHost OZK2026 -Requester LOQ -Apply
+#   # stop the mechanism (keeps every file and the audit log; nothing is deleted)
+#   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -ExpectedHost OZK2026 -Disable -Apply
+#
+# What -Apply does:
+#   1. C:\ProgramData\OZK-TOBACCO\Maintenance (protected ACL: SYSTEM + Administrators
+#      full control, Users read/execute). Copies broker.ps1, actions\*.ps1, catalog.json.
+#      An existing catalog.json is kept unless -ReplaceCatalog.
+#   2. pins.json = SHA256 of every installed action file named by the catalogue.
+#   3. inbox\  : the requester account may CREATE and write new files only
+#                (no read of other requests, no delete, no rename, no ACL change).
+#      results\: Users read. done\: SYSTEM/Administrators only.
+#   4. Scheduled task "OZK Maintenance Broker": SYSTEM, RunLevel Highest, every
+#      minute, IgnoreNew, 2h limit, action = the INSTALLED broker.ps1 only.
+# It does NOT touch UAC, Defender, firewall, accounts, passwords, SSH or any other task.
+# ============================================================
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$ExpectedHost,
+    [string[]]$Requester = @(),
+    [string]$Root = '',
+    [string]$CatalogPath = '',
+    [switch]$ReplaceCatalog,
+    [switch]$Disable,
+    [switch]$Apply
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+$TaskName = 'OZK Maintenance Broker'
+if (-not $Root) { $Root = Join-Path $env:ProgramData 'OZK-TOBACCO\Maintenance' }
+$src = $PSScriptRoot
+if (-not $CatalogPath) { $CatalogPath = Join-Path $src ('catalog.' + $ExpectedHost.ToLowerInvariant() + '.json') }
+
+if ($env:COMPUTERNAME -ne $ExpectedHost) { throw ('host is ' + $env:COMPUTERNAME + ', expected ' + $ExpectedHost) }
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'run from an elevated (Administrator) PowerShell' }
+
+function Step([string]$Text) { if ($Apply) { Write-Host ('APPLY  ' + $Text) } else { Write-Host ('PLAN   ' + $Text) } }
+
+if ($Disable) {
+    Step ('disable scheduled task "' + $TaskName + '" and create paused.flag (no file is deleted)')
+    if ($Apply) {
+        if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Disable-ScheduledTask -TaskName $TaskName | Out-Null }
+        if (Test-Path -LiteralPath $Root) { [IO.File]::WriteAllText((Join-Path $Root 'paused.flag'), (Get-Date).ToUniversalTime().ToString('o')) }
+    }
+    return
+}
+
+if (-not (Test-Path -LiteralPath $CatalogPath)) { throw ('catalogue not found: ' + $CatalogPath) }
+$catalog = Get-Content -LiteralPath $CatalogPath -Raw | ConvertFrom-Json
+if ([string]$catalog.expectedHost -ne $ExpectedHost) { throw 'catalogue expectedHost does not match -ExpectedHost' }
+if ($Requester.Count -eq 0) { throw 'name at least one -Requester account (for example LOQ)' }
+foreach ($r in $Requester) { [void](New-Object Security.Principal.NTAccount($r)).Translate([Security.Principal.SecurityIdentifier]) }
+
+$dirs = @('inbox', 'done', 'results', 'actions')
+Step ('create ' + $Root + ' and ' + ($dirs -join ', '))
+Step 'copy broker.ps1, submit-request.ps1 and actions\*.ps1; write pins.json'
+Step ('catalog.json from ' + $CatalogPath + $(if ((Test-Path (Join-Path $Root 'catalog.json')) -and -not $ReplaceCatalog) { ' (existing kept)' } else { '' }))
+Step ('ACL: protected root (SYSTEM/Administrators full, Users read); inbox create-only for ' + ($Requester -join ', '))
+Step ('register "' + $TaskName + '" as SYSTEM / Highest / every minute')
+if (-not $Apply) { Write-Host 'preview only. Re-run with -Apply to install.'; return }
+
+foreach ($d in @($Root) + ($dirs | ForEach-Object { Join-Path $Root $_ })) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d | Out-Null } }
+
+$sysSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+$admSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+$usrSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
+$ownerRights = New-Object Security.Principal.SecurityIdentifier('S-1-3-4')
+$inh = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+$none = [Security.AccessControl.PropagationFlags]::None
+function New-Rule($Sid, $Rights, $Inherit = $inh, $Prop = $none) {
+    return New-Object Security.AccessControl.FileSystemAccessRule($Sid, [Security.AccessControl.FileSystemRights]$Rights, $Inherit, $Prop, 'Allow')
+}
+function Set-ProtectedAcl([string]$Path, $Rules) {
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner($admSid)
+    foreach ($r in $Rules) { $acl.AddAccessRule($r) }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+$base = @((New-Rule $sysSid 'FullControl'), (New-Rule $admSid 'FullControl'))
+Set-ProtectedAcl $Root ($base + @(New-Rule $usrSid 'ReadAndExecute'))
+Set-ProtectedAcl (Join-Path $Root 'actions') ($base + @(New-Rule $usrSid 'ReadAndExecute'))
+Set-ProtectedAcl (Join-Path $Root 'results') ($base + @(New-Rule $usrSid 'ReadAndExecute'))
+Set-ProtectedAcl (Join-Path $Root 'done') $base
+$inboxRules = $base + @(New-Rule $ownerRights 'ReadAttributes')
+foreach ($r in $Requester) {
+    $sid = (New-Object Security.Principal.NTAccount($r)).Translate([Security.Principal.SecurityIdentifier])
+    $inboxRules += New-Rule $sid 'CreateFiles, ReadAttributes, Synchronize' ([Security.AccessControl.InheritanceFlags]::None) $none
+    $inboxRules += New-Rule $sid 'WriteData, AppendData, ReadAttributes, Synchronize' ([Security.AccessControl.InheritanceFlags]::ObjectInherit) ([Security.AccessControl.PropagationFlags]::InheritOnly)
+}
+Set-ProtectedAcl (Join-Path $Root 'inbox') $inboxRules
+
+Copy-Item -LiteralPath (Join-Path $src 'broker.ps1') -Destination (Join-Path $Root 'broker.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $src 'submit-request.ps1') -Destination (Join-Path $Root 'submit-request.ps1') -Force
+Get-ChildItem -LiteralPath (Join-Path $src 'actions') -Filter '*.ps1' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path (Join-Path $Root 'actions') $_.Name) -Force }
+$installedCatalog = Join-Path $Root 'catalog.json'
+if ($ReplaceCatalog -or -not (Test-Path -LiteralPath $installedCatalog)) { Copy-Item -LiteralPath $CatalogPath -Destination $installedCatalog -Force }
+$catalog = Get-Content -LiteralPath $installedCatalog -Raw | ConvertFrom-Json
+
+$pins = [ordered]@{}
+foreach ($p in $catalog.actions.PSObject.Properties) {
+    $file = Join-Path (Join-Path $Root 'actions') ([string]$p.Value.script)
+    if (-not (Test-Path -LiteralPath $file)) { throw ('catalogue action ' + $p.Name + ' has no file ' + $file) }
+    $pins[$p.Name] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+[IO.File]::WriteAllText((Join-Path $Root 'pins.json'), ([pscustomobject]@{ pinnedAt = (Get-Date).ToUniversalTime().ToString('o'); pinnedBy = $env:USERNAME; actions = [pscustomobject]$pins } | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+$pausedFlag = Join-Path $Root 'paused.flag'
+if (Test-Path -LiteralPath $pausedFlag) { Write-Host ('note: ' + $pausedFlag + ' exists; the broker stays paused until the owner removes it') }
+
+$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$action = New-ScheduledTaskAction -Execute $ps -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $Root 'broker.ps1') + '"')
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
+$taskPrincipal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -StartWhenAvailable
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $taskPrincipal -Settings $settings -Description 'OZK closed-catalogue maintenance broker (see tools/maintenance-broker/README.md)' -Force | Out-Null
+Write-Host ('installed. pins: ' + (($pins.Keys) -join ', '))

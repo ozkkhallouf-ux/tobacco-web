@@ -1,0 +1,180 @@
+﻿#Requires -Version 5.1
+# ============================================================
+# Test-MaintenanceBroker.ps1
+#
+# Behavioural tests for tools/maintenance-broker/broker.ps1 on Windows PowerShell 5.1:
+# closed catalogue, parameter rules, pinned action hashes, duplicate ids, paused flag,
+# host mismatch, timeout, audit hash chain. Temp folder only; no scheduled task,
+# no elevation, no real action from the catalogue is executed.
+#
+#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\tests\Test-MaintenanceBroker.ps1
+# ============================================================
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$brokerPath = Join-Path $repoRoot 'tools\maintenance-broker\broker.ps1'
+
+$failures = New-Object System.Collections.ArrayList
+function Add-Failure([string]$m) { [void]$failures.Add($m); Write-Host "  FAIL: $m" -ForegroundColor Red }
+function Add-Pass([string]$m) { Write-Host "  ok  : $m" -ForegroundColor Green }
+function Assert-True([bool]$Condition, [string]$Message) { if ($Condition) { Add-Pass $Message } else { Add-Failure $Message } }
+function Write-TestFile([string]$Path, [string]$Content) {
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    [IO.File]::WriteAllText($Path, $Content, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+. $brokerPath -LibraryOnly
+
+$psExe = (Get-Process -Id $PID).Path
+$root = Join-Path ([IO.Path]::GetTempPath()) ('ozk-broker-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+foreach ($d in @('inbox', 'done', 'results', 'actions')) { New-Item -ItemType Directory -Force -Path (Join-Path $root $d) | Out-Null }
+$marker = Join-Path $root 'marker.txt'
+
+Write-TestFile (Join-Path $root 'actions\echo.ps1') @"
+param([string]`$Mode, [string]`$Target = '')
+[IO.File]::AppendAllText('$marker', `$Mode + '|' + `$Target + [Environment]::NewLine)
+Write-Output ('ran ' + `$Mode)
+if (`$Mode -eq 'Fail') { exit 7 }
+exit 0
+"@
+Write-TestFile (Join-Path $root 'actions\slow.ps1') "Start-Sleep -Seconds 30`r`nexit 0"
+Write-TestFile (Join-Path $root 'catalog.json') @'
+{
+  "actions": {
+    "echo": { "script": "echo.ps1", "timeoutSeconds": 60,
+              "params": { "Mode": { "required": true, "enum": ["Run", "Fail"] },
+                          "Target": { "pattern": "[0-9a-f]{40}" } } },
+    "slow": { "script": "slow.ps1", "timeoutSeconds": 2, "params": {} },
+    "off":  { "script": "echo.ps1", "enabled": false, "params": {} },
+    "unpinned": { "script": "echo.ps1", "params": {} }
+  }
+}
+'@
+function Write-Pins([string]$EchoHash) {
+    $slow = (Get-FileHash -LiteralPath (Join-Path $root 'actions\slow.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-TestFile (Join-Path $root 'pins.json') ('{ "actions": { "echo": "' + $EchoHash + '", "slow": "' + $slow + '", "off": "' + $EchoHash + '" } }')
+}
+$echoHash = (Get-FileHash -LiteralPath (Join-Path $root 'actions\echo.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Pins $echoHash
+
+function Submit([string]$Json, [string]$Name = '') {
+    if (-not $Name) { $Name = [guid]::NewGuid().ToString('N') + '.json' }
+    Write-TestFile (Join-Path (Join-Path $root 'inbox') $Name) $Json
+}
+function Run-Cycle { return (Invoke-BrokerCycle $root 20 $psExe 0) }
+function Result([string]$Id) {
+    $p = Join-Path (Join-Path $root 'results') ($Id + '.json')
+    if (-not (Test-Path -LiteralPath $p)) { return $null }
+    return (Get-Content -LiteralPath $p -Raw | ConvertFrom-Json)
+}
+function Req([string]$Id, [string]$Action, [string]$ParamsJson = '{}', [string]$Reason = 'test') {
+    return ('{ "schema": 1, "id": "' + $Id + '", "action": "' + $Action + '", "params": ' + $ParamsJson + ', "reason": "' + $Reason + '", "requestedBy": "test" }')
+}
+
+try {
+    Write-Host 'valid request runs the pinned action'
+    Submit (Req 'req-valid-0001' 'echo' '{ "Mode": "Run", "Target": "0123456789abcdef0123456789abcdef01234567" }')
+    [void](Run-Cycle)
+    $r = Result 'req-valid-0001'
+    Assert-True ($null -ne $r -and $r.outcome -eq 'OK') 'outcome OK'
+    Assert-True ((Get-Content -LiteralPath $marker -Raw) -match 'Run\|0123456789abcdef0123456789abcdef01234567') 'action received validated parameters'
+    Assert-True ($r.stdoutTail -match 'ran Run') 'stdout tail captured in result'
+    Assert-True (@(Get-ChildItem (Join-Path $root 'inbox')).Count -eq 0) 'inbox emptied'
+
+    Write-Host 'non-zero exit is FAIL'
+    Submit (Req 'req-fail-0001' 'echo' '{ "Mode": "Fail" }')
+    [void](Run-Cycle)
+    $r = Result 'req-fail-0001'
+    Assert-True ($r.outcome -eq 'FAIL' -and $r.exitCode -eq 7) 'FAIL with exit code 7'
+
+    Write-Host 'closed catalogue and parameter rules'
+    $cases = @(
+        @{ id = 'req-unknown-act'; json = (Req 'req-unknown-act' 'run-anything' '{ "Command": "whoami" }'); expect = 'UNKNOWN_ACTION:run-anything' },
+        @{ id = 'req-unknown-par'; json = (Req 'req-unknown-par' 'echo' '{ "Mode": "Run", "Command": "x" }'); expect = 'UNKNOWN_PARAM:Command' },
+        @{ id = 'req-enum-miss01'; json = (Req 'req-enum-miss01' 'echo' '{ "Mode": "run" }'); expect = 'PARAM_NOT_ALLOWED:Mode' },
+        @{ id = 'req-pattern-bad'; json = (Req 'req-pattern-bad' 'echo' '{ "Mode": "Run", "Target": "abc" }'); expect = 'PARAM_NOT_ALLOWED:Target' },
+        @{ id = 'req-inject-0001'; json = (Req 'req-inject-0001' 'echo' '{ "Mode": "Run;calc" }'); expect = 'PARAM_FORBIDDEN_CHAR:Mode' },
+        @{ id = 'req-missing-req'; json = (Req 'req-missing-req' 'echo' '{ }'); expect = 'MISSING_PARAM:Mode' },
+        @{ id = 'req-not-string1'; json = (Req 'req-not-string1' 'echo' '{ "Mode": 5 }'); expect = 'PARAM_NOT_STRING:Mode' },
+        @{ id = 'req-disabled-01'; json = (Req 'req-disabled-01' 'off'); expect = 'ACTION_DISABLED:off' },
+        @{ id = 'req-no-reason-1'; json = '{ "schema": 1, "id": "req-no-reason-1", "action": "echo", "params": { "Mode": "Run" } }'; expect = 'MISSING_REASON' },
+        @{ id = 'req-extra-field'; json = '{ "schema": 1, "id": "req-extra-field", "action": "echo", "params": { "Mode": "Run" }, "reason": "x", "script": "C:\\x.ps1" }'; expect = 'UNKNOWN_FIELD:script' },
+        @{ id = 'req-unpinned-01'; json = (Req 'req-unpinned-01' 'unpinned'); expect = 'PIN_MISMATCH' }
+    )
+    $before = (Get-Content -LiteralPath $marker).Count
+    foreach ($c in $cases) { Submit $c.json }
+    [void](Run-Cycle)
+    foreach ($c in $cases) {
+        $r = Result $c.id
+        Assert-True ($null -ne $r -and $r.outcome -eq 'REJECT' -and $r.detail -eq $c.expect) ('REJECT ' + $c.expect)
+    }
+    Assert-True ((Get-Content -LiteralPath $marker).Count -eq $before) 'no rejected request reached the action'
+
+    Write-Host 'bad id, path-like id and non-JSON never write a result file'
+    Submit '{ "schema": 1, "id": "..\\..\\evil", "action": "echo", "params": { "Mode": "Run" }, "reason": "x" }'
+    Submit 'not json at all' 'garbage.json'
+    Submit 'x' 'note.txt'
+    [void](Run-Cycle)
+    Assert-True (-not (Test-Path (Join-Path $root 'evil.json'))) 'no file outside results'
+    $audit = @(Get-Content -LiteralPath (Join-Path $root 'audit.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+    Assert-True (@($audit | Where-Object { $_.detail -eq 'BAD_ID' }).Count -ge 1) 'BAD_ID audited'
+    Assert-True (@($audit | Where-Object { $_.detail -eq 'NOT_JSON_FILE' }).Count -eq 1) 'non-JSON file rejected'
+    Assert-True (@(Get-ChildItem (Join-Path $root 'inbox')).Count -eq 0) 'inbox emptied after rejects'
+
+    Write-Host 'duplicate id is rejected and the first result is kept'
+    Submit (Req 'req-valid-0001' 'echo' '{ "Mode": "Fail" }')
+    [void](Run-Cycle)
+    $r = Result 'req-valid-0001'
+    Assert-True ($r.outcome -eq 'OK') 'original result untouched'
+    $audit = @(Get-Content -LiteralPath (Join-Path $root 'audit.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+    Assert-True (@($audit | Where-Object { $_.detail -eq 'DUPLICATE_ID' }).Count -eq 1) 'DUPLICATE_ID audited'
+
+    Write-Host 'tampered action file is refused'
+    Add-Content -LiteralPath (Join-Path $root 'actions\echo.ps1') -Value '# tampered'
+    Submit (Req 'req-tamper-0001' 'echo' '{ "Mode": "Run" }')
+    [void](Run-Cycle)
+    Assert-True ((Result 'req-tamper-0001').detail -eq 'PIN_MISMATCH') 'PIN_MISMATCH after edit'
+    Write-Pins ((Get-FileHash -LiteralPath (Join-Path $root 'actions\echo.ps1') -Algorithm SHA256).Hash.ToLowerInvariant())
+
+    Write-Host 'timeout kills the action'
+    Submit (Req 'req-slow-000001' 'slow')
+    [void](Run-Cycle)
+    Assert-True ((Result 'req-slow-000001').outcome -eq 'TIMEOUT') 'TIMEOUT'
+
+    Write-Host 'paused flag and host mismatch stop processing'
+    Write-TestFile (Join-Path $root 'paused.flag') 'x'
+    Submit (Req 'req-paused-0001' 'echo' '{ "Mode": "Run" }')
+    Assert-True ((Run-Cycle) -eq 'PAUSED') 'PAUSED'
+    Assert-True ($null -eq (Result 'req-paused-0001')) 'request left in inbox while paused'
+    Remove-Item -LiteralPath (Join-Path $root 'paused.flag')
+    $cat = Get-Content -LiteralPath (Join-Path $root 'catalog.json') -Raw
+    Write-TestFile (Join-Path $root 'catalog.json') ($cat -replace '^\s*\{', '{ "expectedHost": "NOT-THIS-HOST",')
+    Assert-True ((Run-Cycle) -eq 'STOP') 'STOP on host mismatch'
+    Assert-True ($null -eq (Result 'req-paused-0001')) 'nothing ran on the wrong host'
+    Write-TestFile (Join-Path $root 'catalog.json') $cat
+    [void](Run-Cycle)
+    Assert-True ((Result 'req-paused-0001').outcome -eq 'OK') 'request runs once unpaused on the right host'
+
+    Write-Host 'exclusive lock'
+    $held = [IO.File]::Open((Join-Path $root 'broker.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try { Assert-True ((Run-Cycle) -eq 'LOCKED') 'second broker exits LOCKED' } finally { $held.Dispose() }
+
+    Write-Host 'audit hash chain'
+    $lines = @(Get-Content -LiteralPath (Join-Path $root 'audit.jsonl') -Encoding UTF8)
+    $chainOk = $true
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        if (($lines[$i] | ConvertFrom-Json).prev -ne (Get-TextSha256 $lines[$i - 1])) { $chainOk = $false }
+    }
+    Assert-True ($chainOk -and $lines.Count -gt 10) ('chain intact over ' + $lines.Count + ' lines')
+} finally {
+    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($failures.Count -gt 0) { Write-Host ("FAILED: " + $failures.Count) -ForegroundColor Red; exit 1 }
+Write-Host 'Test-MaintenanceBroker: all passed' -ForegroundColor Green
+exit 0
