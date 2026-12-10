@@ -95,6 +95,24 @@ function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
 
 const sinceMs = (a, b) => { const x = Date.parse(a), y = Date.parse(b); return Number.isFinite(x) && Number.isFinite(y) ? y - x : null; };
 
+// بداية النافذة من ملف التفعيل: الأحدث بين birthtime وmtime؛ تعذّر القراءة أو وقت غير صالح ⇒ Infinity (لا طباعة).
+function flagWindowStartMs(statFlag, flagPath) {
+  try {
+    const st = statFlag(flagPath);
+    const birth = Number(st.birthtimeMs) > 0 ? Number(st.birthtimeMs) : 0;
+    const mod = Number(st.mtimeMs) > 0 ? Number(st.mtimeMs) : 0;
+    const t = Math.max(birth, mod);
+    return t > 0 ? t : Infinity;
+  } catch { return Infinity; }
+}
+
+// اكتمال الحفظ = أحدث DtCreated/DtModified في أسطر الفاتورة (updatedAt)، لا لحظة اكتشافها ولا بدء الحفظ وحده.
+// وقت غير قابل للقراءة يُعامل كأنه قبل النافذة (اتجاه آمن: يدوي فقط).
+function savedBeforeWindowStart(savedAt, windowStartMs) {
+  const t = Date.parse(savedAt || "");
+  return !Number.isFinite(t) || t < windowStartMs;
+}
+
 // deps:
 //   mapping, modesLoaded ({state, modes}), edariAccess, takeSnapshot({ baseline, cursor, fullPass }) ⇒ { raw, ref, cleanup? },
 //   stateDir, printRequested, ledgerMode, rpc, dispatch { a4(artifact, meta), receipt(artifact, meta) },
@@ -125,21 +143,10 @@ async function runCycle(deps) {
   // بداية نافذة التشغيل = لحظة إنشاء/لمس ملف التفعيل (طلب المالك 19:05Z): لا ورق آلي لأي فاتورة اكتمل حفظها قبلها
   // مهما كان عمرها — تُحال للطباعة اليدوية. الأحدث بين birthtime وmtime (النسخ يحفظ mtime قديماً، والنفق قد يحفظ
   // birthtime قديماً)؛ لمس الملف لا يفعل إلا تأخير النافذة (اتجاه آمن). تعذّر قراءة الوقت ⇒ لا طباعة.
-  let windowStartMs = Infinity;
-  if (flagPresent) {
-    try {
-      const st = statFlag(path.join(stateDir, FLAG_NAME));
-      const t = Math.max(Number(st.birthtimeMs) > 0 ? Number(st.birthtimeMs) : 0, Number(st.mtimeMs) > 0 ? Number(st.mtimeMs) : 0);
-      if (t > 0) windowStartMs = t;
-    } catch { /* يبقى Infinity */ }
-    if (!Number.isFinite(windowStartMs)) report.dryRunReasons.push("flag_unreadable");
-    else report.windowStartAt = new Date(windowStartMs).toISOString();
-  }
-  // اكتمال الحفظ = أحدث DtCreated/DtModified في أسطر الفاتورة (updatedAt)، لا لحظة اكتشافها ولا بدء الحفظ وحده.
-  const savedBeforeWindow = (savedCompleteAt) => {
-    const t = Date.parse(savedCompleteAt || "");
-    return !Number.isFinite(t) || t < windowStartMs;
-  };
+  const windowStartMs = flagPresent ? flagWindowStartMs(statFlag, path.join(stateDir, FLAG_NAME)) : Infinity;
+  if (flagPresent && !Number.isFinite(windowStartMs)) report.dryRunReasons.push("flag_unreadable");
+  if (Number.isFinite(windowStartMs)) report.windowStartAt = new Date(windowStartMs).toISOString();
+  const savedBeforeWindow = (t) => savedBeforeWindowStart(t, windowStartMs);
   if (gate.ledgerMode !== "enforce") report.dryRunReasons.push("ledger_not_enforced");
   const printEnabled = report.dryRunReasons.length === 0;
   if (printEnabled) report.printMode = "print";
