@@ -1658,6 +1658,8 @@ function invoicesIncompleteWarning(report = state.customerInvoicesReport) {
   return `تقرير الفواتير غير مكتمل: ${count} مستند في الإداري رُفض ولم يُعرض${nums ? ` (${nums}${count > 5 ? "…" : ""})` : ""}. بقية الفواتير سليمة ومعروضة، ولا يُبنى أي رقم للمستند المرفوض.`;
 }
 
+const EDARI_LEDGER_SPLIT_REFUSAL = "هذا القيد من دفتر الأمين المجمّد، والفواتير من الإداري: لا تُربط فاتورة إداري بقيد أمين، ولم يُصدَّر أي PDF. صدّر الفاتورة من قائمة الفواتير، فرصيداها من دفتر الإداري.";
+
 function customerInvoicesIncompleteNote(nameOrItem) {
   const entry = customerInvoiceEntryFor(nameOrItem);
   const n = Number(entry?.refusedBills || 0);
@@ -14310,6 +14312,12 @@ function bindMovementDocButtons(app) {
           exportMovementReceipt(base, item, debit, storedDocNew, "payment");
           return;
         }
+        // دفتر الحركات هنا دفتر الأمين المجمّد. فاتورة الإداري لا تُربط بقيد أمين بالتاريخ والمبلغ: أرصدتها
+        // من دفتر الإداري وحده (gen-invoice-doc ← edariInvoiceDocFields)، وإلا صدر للفاتورة نفسها مستندان مختلفان.
+        if (customerInvoicesFromEdari()) {
+          showNoticeNow("error", EDARI_LEDGER_SPLIT_REFUSAL);
+          return;
+        }
         // الزبون يُمرَّر كعنصر (يحمل customerGuid) لا كاسم — الاسم في تقرير الفواتير
         // مصدره حقل نصّي آخر في الأمين وقد يتخلّف عن اسم الحساب بعد أي تعديل.
         const invs = customerInvoicesFor(item).filter((x) => !x.isReturn);
@@ -14373,7 +14381,9 @@ function bindMovementDocButtons(app) {
         // مرتجع المبيعات يُقيَّد دائناً كالدفعة تماماً — يُعرف بربطه القطعي بفاتورة المرتجع
         // (creditMovementKind) لا بالتاريخ والمبلغ، ويُصدَّر بأصنافه وأرصدة قيده هو.
         const kind = creditMovementKind(item, { date: el.dataset.date, credit, billGuid: el.dataset.billGuid, docPrev: el.dataset.docPrev, docNew: el.dataset.docNew }, el.dataset.ledgerLinked === "1");
-        if (kind.kind === "return") {
+        if (kind.kind === "return" && isEdariInvoice(kind.invoice)) {
+          showNoticeNow("error", EDARI_LEDGER_SPLIT_REFUSAL);
+        } else if (kind.kind === "return") {
           const retMatch = kind.invoice;
           const opts = { ...base, cur: "$", type: "return", amount: retMatch.total || credit, no: retMatch.number ? String(retMatch.number) : docNumber("RET"), lines: retMatch.lines || [] };
           // أرصدة القيد المخزَّنة وحدها — لا الرصيد الحالي أبداً.

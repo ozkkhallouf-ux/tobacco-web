@@ -67,6 +67,8 @@ const PATTERNS = {
   returnLedgerBalances: /function returnLedgerBalances\(inv, docPrev, docNew\) \{[\s\S]*?\n\}\n/,
   EDARI_BALANCE_TOLERANCE: /const EDARI_BALANCE_TOLERANCE = [^\n]*\n/,
   isEdariInvoice: /function isEdariInvoice\(inv\) \{[\s\S]*?\n\}\n/,
+  customerInvoicesFromEdari: /function customerInvoicesFromEdari\(report = state\.customerInvoicesReport\) \{[\s\S]*?\n\}\n/,
+  EDARI_LEDGER_SPLIT_REFUSAL: /const EDARI_LEDGER_SPLIT_REFUSAL = [^\n]*\n/,
   edariInvoiceDocFields: /function edariInvoiceDocFields\(inv\) \{[\s\S]*?\n\}\n/,
   applyReturnLedger: /function applyReturnLedger\(opts, inv, docPrev, docNew\) \{[\s\S]*?\n\}\n/,
   balanceText: /function balanceText\(bal, cur, money = formatMoney\) \{[\s\S]*?\n\}\n/,
@@ -135,12 +137,12 @@ const MV_1095_796 = mv({ debit: 796, docPrev: 3649, docNew: 4445, balance: 5454.
 
 // ===== مُشغّل المعالجَين =====
 
-function harness({ movements, invoices, account = CUST.balance }) {
+function harness({ movements, invoices, account = CUST.balance, provider = "", creditKind = null }) {
   const notices = [];
   const exported = [];
   const handlers = {};
   const report = { summary: { fromDate: "2026-07-24", syncedAt: "2026-10-24T15:53:00Z" }, items: [{ name: CUST.name, customerGuid: CUST_GUID, movements }] };
-  const invoicesReport = { items: [{ name: CUST.name, customerGuid: CUST_GUID, invoices }] };
+  const invoicesReport = { ...(provider ? { summary: { provider } } : {}), items: [{ name: CUST.name, customerGuid: CUST_GUID, invoices }] };
   const item = { ...CUST, balance: account };
   const sandbox = {
     console, Intl,
@@ -168,7 +170,7 @@ function harness({ movements, invoices, account = CUST.balance }) {
     smartNameMatch: (list, getName, name) => list.find((x) => getName(x) === name) || null,
     movementReturnLink: () => null,
     movementDocTypeFromButton: (kind) => (kind === "payment_out" ? "payment" : "invoice"),
-    creditMovementKind: () => ({ kind: "receipt" }),
+    creditMovementKind: () => creditKind || ({ kind: "receipt" }),
     exportMovementReceipt: () => { exported.push({ receipt: true }); },
     applyReturnLedgerForBill: () => {},
     showNoticeNow: (type, text) => { notices.push({ type, text }); },
@@ -189,7 +191,7 @@ function harness({ movements, invoices, account = CUST.balance }) {
     sandbox, notices, exported,
     // زر «📄 فاتورة PDF» على سطر الدفتر — نفس سمات data-* التي يرسمها customerDetailsPanel.
     clickMovement: (m) => click("[data-action='gen-movement-doc']", {
-      debit: String(m.debit || 0), credit: "0", date: m.date, notes: m.notes || "",
+      debit: String(m.debit || 0), credit: String(m.credit || 0), date: m.date, notes: m.notes || "",
       balance: String(m.balance), balanceChrono: String(m.balanceChrono),
       docNew: String(m.docNew), docPrev: String(m.docPrev), billGuid: m.billGuid || ""
     }),
@@ -483,6 +485,32 @@ test("مرتجع من الإداري: الجديد = السابق − القيم
   opts = onlyExport(h);
   assert.ok(!("newBalance" in opts));
   assert.match(opts.ledgerWarning, /استرداد نقدي/);
+});
+
+test("Codex P1: تقرير الإداري ودفتر الأمين — زر سطر الدفتر لا يربط فاتورة إداري بقيد أمين بالتاريخ والمبلغ", () => {
+  // الشاهد: فاتورة الإداري 7301 (806.60، 1,200.00 ← 2,006.20) وقيد أمين بنفس اليوم والمبلغ (2,791.80 ← 3,598.00).
+  const h = harness({ movements: [...LEDGER_COMMON, MV_1095_451], invoices: [EDARI_INV], provider: "edari" });
+  h.clickMovement(LEDGER_COMMON[1]);
+  onlyRefusal(h, /لا تُربط فاتورة إداري بقيد أمين/);
+  // زر القائمة للفاتورة نفسها يبقى المسار الوحيد، بأرصدة الإداري.
+  h.clickInvoice(EDARI_INV);
+  assert.equal(h.exported.length, 1);
+  assert.deepEqual([h.exported[0].prevBalance, h.exported[0].newBalance], [1200, 2006.2]);
+});
+
+test("Codex P1: مرتجع من الإداري لا يأخذ رصيدَي قيد دائن في دفتر الأمين", () => {
+  const ret = { ...EDARI_INV, guid: "edari:13902", number: "55", isReturn: true, total: 100, discount: 0, prevBalance: 500, newBalance: 400 };
+  const credit = mv({ credit: 100, docPrev: 3649, docNew: 3549, balance: 3549, balanceChrono: 3549, lineKind: "return" });
+  const h = harness({ movements: [...LEDGER_COMMON, credit], invoices: [ret], provider: "edari", creditKind: { kind: "return", invoice: ret } });
+  h.clickMovement(credit);
+  onlyRefusal(h, /لا تُربط فاتورة إداري بقيد أمين/);
+});
+
+test("قبل التفعيل (تقرير أمين): زر سطر الدفتر كما كان", () => {
+  const h = harness({ movements: [...LEDGER_COMMON, MV_1095_451], invoices: [INV_1091, INV_1092] });
+  h.clickMovement(LEDGER_COMMON[1]);
+  const opts = onlyExport(h);
+  assert.deepEqual([opts.no, opts.prevBalance, opts.newBalance], ["1091", 2791.8, 3598]);
 });
 
 // ===== 5) لا سقوط إلى التاريخ وحده أو المبلغ وحده في المصدر =====
