@@ -18,6 +18,8 @@ function Assert-True([bool]$Condition, [string]$Message) {
     if ($Condition) { Write-Host "  ok  : $Message" } else { [void]$failures.Add($Message); Write-Host "  FAIL: $Message" }
 }
 function Invoke-Xp([string[]]$ArgList) {
+    # 5.1 wraps a child's stderr in ErrorRecords; under 'Stop' the first one would abort the test itself.
+    $ErrorActionPreference = 'Continue'
     $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $script @ArgList 2>&1
     [pscustomobject]@{ Code = $LASTEXITCODE; Text = (($out | ForEach-Object { "$_" }) -join "`n") }
 }
