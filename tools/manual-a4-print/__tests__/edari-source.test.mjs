@@ -54,6 +54,8 @@ function baseSnapshot() {
     ],
     items_raw: ITEMS,
     accounts_raw: ACCOUNTS,
+    // File17n: سعر الصرف الذي يضبطه المستخدم في الإداري (Equal = دولار لكل وحدة)؛ الليرة = العملة 2.
+    currency_rates: [{ Seq: 1, Curr: 1, Equal: 1 / 1475 }, { Seq: 2, Curr: 2, Equal: 1 / 12000 }],
   };
 }
 
@@ -193,14 +195,14 @@ test("الإداري: رقم مكرر يعرض كل السجلات للاختي�
   assert.deepEqual(log.readAll().map((e) => [e.event, e.source]), [["search", "edari"]]);
 });
 
-test("الإداري: «فاتورة طريق» بالليرة بالقالب نفسه — الافتراضي 12,000، وملف السعر 14,000، وهاتف بطاقة الإداري، بلا دولار ولا رصيد", async () => {
+test("الإداري: فاتورة بالليرة بسعر الصرف المحدد في الإداري (File17n) — فاتورة عادية بلا «فاتورة طريق» ولا «مستند غير محاسبي»، وهاتف بطاقة الإداري، بلا دولار ولا رصيد", async () => {
   const { app, box, cfg } = makeEdariApp();
   await searchAndRemember(app, 500);
   const p = await app.preview("edari:11", "A4");
   let text = textOf(box.html);
-  assert.match(text, /فاتورة طريق/);
-  assert.match(text, /مستند غير محاسبي/);
-  assert.match(text, /3,720,000 ل\.س 7,440,000 ل\.س/, "كرتونتان × 310 $ × 12,000");
+  assert.match(text, /فاتورة/);
+  assert.doesNotMatch(box.html, /فاتورة طريق|مستند غير محاسبي|للتسليم فقط|تقريبي/, "طلب عمر 2026-12-10: لا شريط ولا كلمة «طريق»");
+  assert.match(text, /3,720,000 ل\.س 7,440,000 ل\.س/, "كرتونتان × 310 $ × 12,000 (سعر الإداري في اللقطة)");
   assert.match(text, /74,400 ل\.س 744,000 ل\.س/, "10 كروز × 6.2 $ × 12,000");
   assert.match(text, /8,184,000 ل\.س/, "الإجمالي = مجموع أسطر الليرة");
   assert.match(box.html, /<div class="ph" dir="ltr">0944 123 456<\/div>/);
@@ -214,14 +216,54 @@ test("الإداري: «فاتورة طريق» بالليرة بالقالب ن
   assert.equal(p.invoice.customerPhone, true);
   assert.doesNotMatch(JSON.stringify(p), /0944|682|8,184,000|8184000/);
 
+  // ملف سعر الطريق لا أثر له على مسار الإداري: السعر من الإداري وحده.
   fs.mkdirSync(path.dirname(cfg.roadRateFile), { recursive: true });
   fs.writeFileSync(cfg.roadRateFile, JSON.stringify({ schema: "ozk.road-invoice-rate.v1", sypPerUsd: 14000 }));
   await app.preview("edari:11", "A4");
-  text = textOf(box.html);
-  assert.match(text, /4,340,000 ل\.س 8,680,000 ل\.س/);
-  assert.match(text, /9,548,000 ل\.س/);
+  assert.match(textOf(box.html), /8,184,000 ل\.س/);
   fs.writeFileSync(cfg.roadRateFile, "{bad");
-  await assert.rejects(app.preview("edari:11", "A4"), (e) => e.status === 409 && /سعر فاتورة الطريق/.test(e.message));
+  await app.preview("edari:11", "A4");
+  assert.match(textOf(box.html), /8,184,000 ل\.س/);
+});
+
+test("الإداري: سعر الليرة يتبع ما يضبطه المستخدم في الإداري (1/15,500)، وغيابه أو تكراره أو خروجه عن المدى ⇒ رفض صريح بلا سعر احتياطي", async () => {
+  const withRates = (rates) => () => ({ ...baseSnapshot(), currency_rates: rates });
+  const live = makeEdariApp({ snapFn: withRates([{ Seq: 1, Curr: 1, Equal: 1 / 1475 }, { Seq: 2, Curr: 2, Equal: 0.0000645161290322581 }]) });
+  await searchAndRemember(live.app, 500);
+  await live.app.preview("edari:11", "A4");
+  const text = textOf(live.box.html);
+  assert.match(text, /4,805,000 ل\.س 9,610,000 ل\.س/, "كرتونتان × 310 $ × 15,500");
+  assert.match(text, /96,100 ل\.س 961,000 ل\.س/, "10 كروز × 6.2 $ × 15,500");
+  assert.match(text, /10,571,000 ل\.س/);
+
+  const bad = [
+    ["بلا جدول الأسعار", () => { const s = baseSnapshot(); delete s.currency_rates; return s; }],
+    ["بلا صف الليرة", withRates([{ Seq: 1, Curr: 1, Equal: 1 / 1475 }])],
+    ["صفّا ليرة", withRates([{ Seq: 2, Curr: 2, Equal: 1 / 15500 }, { Seq: 3, Curr: 2, Equal: 1 / 15000 }])],
+    ["صفر", withRates([{ Seq: 2, Curr: 2, Equal: 0 }])],
+    ["فارغ", withRates([{ Seq: 2, Curr: 2, Equal: null }])],
+    ["أقل من المدى", withRates([{ Seq: 2, Curr: 2, Equal: 1 / 100 }])],
+    ["أكثر من المدى", withRates([{ Seq: 2, Curr: 2, Equal: 1 / 90000 }])],
+  ];
+  for (const [why, snapFn] of bad) {
+    const x = makeEdariApp({ snapFn });
+    await searchAndRemember(x.app, 500);
+    await assert.rejects(x.app.preview("edari:11", "A4"), (e) => e.status === 409 && /سعر صرف الليرة غير مقروء من الإداري/.test(e.message), why);
+    assert.equal(x.box.html, "", `${why}: لا شيء يُرسم`);
+  }
+  // «الفاتورة الأصلية» بعملتها لا تحتاج سعر الليرة.
+  const noRate = makeEdariApp({ snapFn: withRates([]) });
+  await searchAndRemember(noRate.app, 500);
+  await noRate.app.preview("edari:11", "A4", "original");
+});
+
+test("edariSypPerUsd: 1/Equal لصف العملة 2 وحده، مقرّب لثلاث خانات", () => {
+  const { edariSypPerUsd } = edariLib;
+  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: 0.0000645161290322581 }]), 15500);
+  assert.equal(edariSypPerUsd([{ Curr: "2", Equal: "0.0000645161290322581" }, { Curr: 1, Equal: 1 / 1475 }]), 15500);
+  assert.equal(edariSypPerUsd([{ Curr: 1, Equal: 1 / 1475 }]), null);
+  assert.equal(edariSypPerUsd(null), null);
+  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: -1 }]), null);
 });
 
 test("الإداري: الفاتورة المنقولة من الأمين وفاتورة ما قبل التحويل تُرفضان برسالة واضحة ولا تُرسم", async () => {
@@ -247,8 +289,8 @@ test("الإداري: الوسم يُحجب حتى لو رُفضت الفاتو�
   const a = makeEdariApp({ snapFn: snap });
   const m = await searchAndRemember(a.app, 500);
   assert.match(m.find((x) => x.guid === "edari:12").blockReason, /منقولة من الأمين/);
-  // الربط الملتزم في المستودع: حقول الطباعة null ⇒ لا شيء قابل للطباعة.
-  const b = makeEdariApp({ mapping: mappingFile });
+  // حقل طباعة غير مثبت (null) ⇒ لا شيء قابل للطباعة.
+  const b = makeEdariApp({ mapping: { ...mappingFile, print: { ...mappingFile.print, paidField: null } } });
   const mb = await searchAndRemember(b.app, 500);
   assert.match(mb.find((x) => x.guid === "edari:11").blockReason, /حقول الطباعة .* غير مثبتة/);
   assert.match(mb.find((x) => x.guid === "edari:12").blockReason, /منقولة من الأمين/);
@@ -332,4 +374,45 @@ test("قراءة اللقطة: مجلد داخل جذر البحث يُقرأ ث
   const outside = edariLib.createSnapshotLookup({ script: "s", alias: "a", outRoot: root, run: (_e, _a, _o, cb) => cb(null, os.tmpdir()) });
   await assert.rejects(outside(500), /outside the lookup root/);
   await assert.rejects(lookup(0), /bad number/);
+});
+
+// نص مرئي فقط: بلا style ولا بيانات مضمّنة (الخط base64 قد يحوي أرقاماً بالصدفة).
+function visibleText(html) {
+  let v = html;
+  for (let prev = ""; prev !== v; ) { prev = v; v = v.replace(/<style[\s\S]*?<\/style>/g, ""); }
+  return textOf(v.replace(/data:[^"')]+/g, ""));
+}
+
+// ─── «الفاتورة الأصلية» بعملتها مع الرصيد (قرار المالك 2026-12-10) ─────────────
+const ledgerRow = (o) => ({ Seq: 1, Num: 1, Date: "2026-12-05T00:00:00+03:00", Acc: 700, Two: 4100, Dept: true, Am: 682, Equal: 1, Curr: 0, BillKind: 4, BillSeq: 11, BillNum: 500, UnPosted: false, DtCreated: "2026-12-05T10:00:00+03:00", ...o });
+
+test("الإداري: «الفاتورة الأصلية» بالدولار بقيمها كما هي، والرصيد من دفتر الإداري عند الفاتورة، وبلا دفتر ⇒ غير متاح", async () => {
+  const withLedger = () => ({ ...baseSnapshot(), ledger_raw: [ledgerRow({})] });
+  const { app, box } = makeEdariApp({ snapFn: withLedger });
+  await searchAndRemember(app, 500);
+  const p = await app.preview("edari:11", "A4", "original");
+  assert.equal(p.mode, "original");
+  const text = visibleText(box.html);
+  assert.doesNotMatch(text, /فاتورة طريق|ل\.س/, "لا تحويل إلى الليرة");
+  assert.match(text, /إجمالي الفاتورة \$ 682/, "إجمالي الفاتورة بالدولار كما في الإداري");
+  assert.match(text, /الرصيد الحالي للزبون \$ 500/, "الرصيد عند الفاتورة من دفتر الإداري (Tot1 − Tot2)");
+  for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
+
+  const bare = makeEdariApp();
+  await searchAndRemember(bare.app, 500);
+  await bare.app.preview("edari:11", "A4", "original");
+  assert.doesNotMatch(visibleText(bare.box.html), /\$ 500/, "بلا دفتر لا رصيد «الآن»");
+});
+
+test("الإداري: «الفاتورة الأصلية» للحساب النقدي بلا رصيد؛ ملف نقدي تالف ⇒ رفض؛ الأمين ⇒ رفض؛ نوع غير معروف ⇒ 400", async () => {
+  const dir = tmp();
+  const nb = path.join(dir, "no-balance.json");
+  fs.writeFileSync(nb, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: ["700"] }));
+  const { app, box } = makeEdariApp({ snapFn: () => ({ ...baseSnapshot(), ledger_raw: [ledgerRow({})] }), over: { noBalancePartiesFile: nb } });
+  await searchAndRemember(app, 500);
+  await app.preview("edari:11", "A4", "original");
+  assert.doesNotMatch(visibleText(box.html), /الرصيد الحالي للزبون \$ 500/);
+  fs.writeFileSync(nb, "{bad");
+  await assert.rejects(app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /الحسابات النقدية/.test(e.message));
+  await assert.rejects(app.preview("edari:11", "A4", "usd"), (e) => e.status === 400);
 });

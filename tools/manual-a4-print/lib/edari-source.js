@@ -69,7 +69,12 @@ function fromByNumberSnapshot(snap) {
   for (const k of ["invoice_heads_by_number", "invoice_lines_by_number", "items_raw", "accounts_raw"]) {
     if (!Array.isArray(snap[k])) throw new Error(`edari lookup: ${k} missing`);
   }
-  return { invoice_heads_raw: snap.invoice_heads_by_number, invoice_lines_changed: snap.invoice_lines_by_number, items_raw: snap.items_raw, accounts_raw: snap.accounts_raw };
+  const raw = { invoice_heads_raw: snap.invoice_heads_by_number, invoice_lines_changed: snap.invoice_lines_by_number, items_raw: snap.items_raw, accounts_raw: snap.accounts_raw };
+  // دفتر القيود (File12n) يثبت رصيد الزبون عند الفاتورة لـ«الفاتورة الأصلية»؛ غيابه ⇒ «الرصيد غير متاح»، لا رصيد «الآن».
+  if (Array.isArray(snap.ledger_raw)) raw.ledger_raw = snap.ledger_raw;
+  // أسعار الصرف التي يضبطها المستخدم في الإداري (File17n): سعر الليرة لفاتورة A4 بالليرة. غيابها ⇒ رفض لا تخمين.
+  if (Array.isArray(snap.currency_rates)) raw.currency_rates = snap.currency_rates;
+  return raw;
 }
 
 // يشغّل edari-snapshot.ps1 (PowerShell 5.1) بعملية مستقلة، يقرأ اللقطة ثم يحذف مجلدها (فيها أسماء زبائن).
@@ -188,17 +193,37 @@ function buildEdariHeaders(raw, mapping, { number, cutoverAt = null } = {}) {
       printable: block === "",
       blockReason: block,
       refusedReason: reason,
-      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName } : null,
+      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName, sypPerUsd: edariSypPerUsd(raw.currency_rates) } : null,
     };
   });
 }
 
-// ─── «فاتورة طريق» بالليرة من فاتورة الإداري الموحّدة ─────────────────────────
+// ─── سعر الليرة المحدد في الإداري (طلب عمر 2026-12-10 11:16Z) ─────────────────────
+// File17n صف العملة 2 (الليرة السورية): Equal = دولار لكل ليرة، فالسعر = 1 / Equal (مثبت على الجهاز: 1/15,500،
+// وهو نفسه Equa في كل فاتورة مفرق بالليرة اليوم). صف غائب أو مكرر أو خارج 5,000–50,000 ⇒ null، فترفض الفاتورة
+// بالليرة صراحةً بدل أي سعر احتياطي. ليرة واحدة تُقرَّب لثلاث خانات ضد كسور 1/Equal العائمة.
+const SYP_CURR = "2";
+const EDARI_SYP_MIN = 5000;
+const EDARI_SYP_MAX = 50000;
+function edariSypPerUsd(rows) {
+  if (!Array.isArray(rows)) return null;
+  const syp = rows.filter((r) => str(r && r.Curr) === SYP_CURR);
+  if (syp.length !== 1) return null;
+  const equal = Number(syp[0].Equal);
+  if (!(equal > 0)) return null;
+  const rate = Math.round((1 / equal) * 1000) / 1000;
+  return rate >= EDARI_SYP_MIN && rate <= EDARI_SYP_MAX ? rate : null;
+}
+
+// ─── الفاتورة بالليرة من فاتورة الإداري الموحّدة ─────────────────────────
 // القاعدة نفسها لمسار الأمين: أسعار الأسطر تُعرض فقط إذا طابق مجموعها إجمالي الفاتورة، والتحويل على الخادم.
-function edariRoadInvoice(header, sypPerUsd) {
+// السعر: سعر الليرة المحدد في الإداري نفسه (header.edari.sypPerUsd من File17n)، لا ملف سعر الطريق ولا افتراضي.
+// فاتورة بالليرة ⇒ مبالغها كما هي. سعر غير مقروء ⇒ رفض صريح.
+function edariRoadInvoice(header) {
   if (!header || !header.edari) throw sypError("الفاتورة غير قابلة للطباعة.");
-  const { canonical, partyAccount, itemName } = header.edari;
+  const { canonical, partyAccount, itemName, sypPerUsd } = header.edari;
   const iso = str(canonical.currency).toUpperCase();
+  if (iso === "USD" && !(sypPerUsd > 0)) throw sypError("سعر صرف الليرة غير مقروء من الإداري — لا تُطبع بالليرة.");
   // الإداري يحفظ فواتير الجملة بالدولار (عملة الأساس) أو بالليرة؛ غيرهما رفض.
   const k = sypFactor(iso, iso === "USD" ? 1 : NaN, sypPerUsd);
   if (consistencyIssues(canonical).some((i) => i.code === "NON_POSITIVE_QTY" || i.code === "NEGATIVE_PRICE")) {
@@ -218,6 +243,49 @@ function edariRoadInvoice(header, sypPerUsd) {
   return sypFromPricedItems(head, pm.items, k, pm.customerPhone);
 }
 
+// ─── الفاتورة الأصلية من الإداري (خيار المستخدم، 2026-12-10) ─────────────────────
+// بعملة الفاتورة وقيمها المحاسبية كما هي (لا تحويل)، بنموذج الطباعة نفسه للطباعة الآلية A4 (toPrintModel)،
+// ويرسمه الخادم بالقالب الرسمي نفسه (invoice-html.js بخياراته الافتراضية).
+// الرصيد: من دفتر الإداري عند الفاتورة وحده (partyAccount.atInvoice، قاعدة balanceFor مع requireProof في
+// accounting-provider/workers/edari-print-preview.js)، وإلا «غير متاح» بدل رصيد «الآن»؛ الحسابات النقدية (noBalance)
+// بلا سطر رصيد. لا سعر صرف هنا: فاتورة الدولار بالدولار، وفاتورة الليرة بالليرة وسعرها في رأسها.
+function provenBalance(canonical, partyAccount, noBalance) {
+  if (noBalance && noBalance.has(str(partyAccount && partyAccount.seq))) return { found: false, hidden: true };
+  const proof = partyAccount && partyAccount.atInvoice;
+  if (!proof || !proof.proven) return { found: false, reason: (proof && proof.reason) || "balance_unproven_no_ledger" };
+  const toInv = (usd) => (str(canonical.currency).toUpperCase() === "USD" ? usd : usd * canonical.rate);
+  const current = toInv(proof.currentBase);
+  return { found: true, value: current, current, previous: toInv(proof.previousBase), source: "ledger" };
+}
+
+const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";
+function readNoBalanceParties(file) {
+  const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  if (!raw || raw.schema !== NO_BALANCE_SCHEMA || !Array.isArray(raw.parties)) throw new Error(`no-balance parties: ${NO_BALANCE_SCHEMA} with parties[] required`);
+  const seqs = raw.parties.map((x) => str(x));
+  if (seqs.some((x) => !/^\d+$/.test(x))) throw new Error("no-balance parties: Edari Seq numbers only");
+  return new Set(seqs);
+}
+
+function edariOriginalInvoice(header, { noBalance = null } = {}) {
+  if (!header || !header.edari) throw printRefusal("الفاتورة غير قابلة للطباعة.");
+  const { canonical, partyAccount, itemName } = header.edari;
+  if (consistencyIssues(canonical).some((i) => i.code === "NON_POSITIVE_QTY" || i.code === "NEGATIVE_PRICE")) {
+    throw printRefusal("أسطر الفاتورة في الإداري غير صالحة للطباعة (كمية أو سعر غير صحيح).");
+  }
+  try {
+    return toPrintModel(canonical, { itemName, partyPhone: partyAccount && partyAccount.phone, balance: provenBalance(canonical, partyAccount, noBalance) });
+  } catch {
+    throw printRefusal("تعذّر تجهيز الفاتورة من الإداري (اسم صنف أو رقم ناقص) — لا تُطبع.");
+  }
+}
+
+function printRefusal(message) {
+  const e = new Error(message);
+  e.code = "PRINT_REFUSED";
+  return e;
+}
+
 function mappingReady(mapping) {
   try { assertPrintMapping(mapping); return true; } catch { return false; }
 }
@@ -229,11 +297,12 @@ function createEdariFlow({ lookup, mapping = COMMITTED_MAPPING }) {
     mappingReady: () => mappingReady(mapping),
     search: async (number, { cutoverAt = null } = {}) => buildEdariHeaders(fromByNumberSnapshot(await lookup(number)), mapping, { number, cutoverAt }),
     roadInvoice: edariRoadInvoice,
+    originalInvoice: edariOriginalInvoice,
   };
 }
 
 module.exports = {
   DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
   resolvePrintSource, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
-  buildEdariHeaders, edariRoadInvoice, damascusDate, createEdariFlow,
+  buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties,
 };

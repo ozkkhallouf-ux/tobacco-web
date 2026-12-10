@@ -18,6 +18,7 @@
 | الملف | الجدول | يغذّي |
 |---|---|---|
 | `accounts_raw.sql` | File11n (دليل الحسابات) | balances, parties, accounts |
+| `currency_rates.sql` | File17n (أسعار الصرف التي يضبطها المستخدم: Curr، Equal = دولار لكل وحدة) | by_number ← سعر الليرة لفاتورة A4 بالليرة (أداة A4) |
 | `ledger_raw.sql` | File12n (قيود اليومية) | ledger ← getLedger, getReceiptsChangedSince, getCashMovement، ومصاريف getDailyProfit |
 | `stock_by_store_asof.sql` | file14n (حركات المخزون قبل تاريخ التجميد، `"Date" < ?`) | مقارنة الظل عند نقطة التجميد: `-Profile freeze -Since <تاريخ التجميد>` (قرار المالك 2026-12-10) |
 | `invoice_heads_by_number.sql` | File15n (رؤوس الفواتير) برقم واحد | أداة A4 اليدوية: `-Profile by_number -Number <رقم>` |

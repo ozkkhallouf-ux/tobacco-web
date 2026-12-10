@@ -108,3 +108,16 @@ test("a refused record (domain without an Edari shadow) is reported per domain",
   assert.match(r.domains.supabase_sync.error, /domain_has_no_shadow/);
   assert.equal(r.status, "error");
 });
+
+test("--only records the named domains alone; an unknown domain is refused before any login", async () => {
+  const f = fakeRpc();
+  const reconcile = rec({ edariCash: [{ key: "136|2026-12-06", value: 49 }] });
+  const r = await recordCutoverEvidence({ reconcile, getRpc: f.getRpc, now: NOW, only: ["invoices"] });
+  assert.deepEqual(Object.keys(r.domains), ["invoices"]);
+  assert.equal(r.clean, true, "the historical cash diff is not part of an invoices-only record");
+  assert.deepEqual(f.calls.map((c) => c.args.p_domain), ["invoices"]);
+  const g = fakeRpc();
+  await assert.rejects(recordCutoverEvidence({ reconcile, getRpc: g.getRpc, now: NOW, only: ["reports_profit"] }), (e) => e.code === "EVIDENCE_REFUSED" && /no evidence for reports_profit/.test(e.message));
+  await assert.rejects(recordCutoverEvidence({ reconcile, getRpc: g.getRpc, now: NOW, only: [] }), /no domain named/);
+  assert.equal(g.calls.length, 0);
+});

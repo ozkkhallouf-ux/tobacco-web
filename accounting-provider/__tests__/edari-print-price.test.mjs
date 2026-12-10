@@ -112,8 +112,8 @@ const line = (o) => ({ Seq: 1, BillSeq: 1, Kind: 4, Book: 1, Mat: 10, Mst: 1, Qu
 const SNAP = { invoice_heads_changed: [head()], invoice_lines_changed: [line()] };
 const itemName = (id) => (REF.items_raw.find((r) => String(r.Seq) === id) || {}).Name1;
 
-test("print source: refuses to build anything while a print field is unproven (committed mapping)", () => {
-  assert.throws(() => buildCanonicalInvoices(SNAP, REF, mappingFile), (e) => e.code === "PRINT_UNMAPPED" && e.missing.includes("paidField"));
+test("print source: refuses to build anything while a print field is unproven", () => {
+  assert.throws(() => buildCanonicalInvoices(SNAP, REF, { ...mappingFile, print: { ...mappingFile.print, paidField: null } }), (e) => e.code === "PRINT_UNMAPPED" && e.missing.includes("paidField"));
   assert.throws(() => assertPrintMapping({ print: { ...PRINT, qtyIn: "carton" } }), (e) => e.code === "PRINT_UNMAPPED");
 });
 

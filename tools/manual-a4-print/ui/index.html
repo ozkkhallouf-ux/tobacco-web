@@ -67,6 +67,10 @@
           <select id="paper"></select>
         </div>
         <div>
+          <label for="mode">نوع الطباعة</label>
+          <select id="mode"></select>
+        </div>
+        <div>
           <label for="copies">عدد النسخ</label>
           <input id="copies" type="number" min="1" value="1">
         </div>
@@ -119,6 +123,7 @@
       maxCopies = health.maxCopies || 5;
       $("copies").max = maxCopies;
       $("paper").innerHTML = (health.papers || ["A4"]).map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+      $("mode").innerHTML = Object.entries(health.printModes || { syp: "بالليرة السورية" }).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
       const pr = health.printer || {};
       const pills = [];
       if (health.printSource === "edari") {
@@ -193,7 +198,7 @@
     if (!selected) return;
     resetPreview();
     const gen = previewGen;
-    const want = { guid: selected.guid, paper: $("paper").value, mode: "syp" };
+    const want = { guid: selected.guid, paper: $("paper").value, mode: $("mode").value || "syp" };
     msg("previewMsg", "warn", "جارٍ توليد المعاينة…");
     try {
       const p = await api("/api/preview", want);
@@ -204,7 +209,7 @@
       const notes = [];
       notes.push(`المعاينة: ${p.pages} صفحة ${esc(p.paper)}`);
       if (!p.fontOk) notes.push("<b>تحذير: خط Cairo لم يُضمَّن — الطباعة ممنوعة</b>");
-      notes.push("فاتورة طريق بالليرة السورية — بلا رصيد ولا مدفوع");
+      notes.push(p.mode === "original" ? "الفاتورة الأصلية بعملتها وقيمها كما في الإداري، مع الرصيد إن ثبت من دفتر الإداري" : "فاتورة بالليرة السورية بسعر الصرف المحدد في الإداري — بلا رصيد ولا مدفوع");
       if (!p.invoice.customerPhone) notes.push("لا رقم هاتف مسجّل لهذا الزبون");
       if (p.autoPrint && p.autoPrint.autoPrintedAt) notes.push(`<b>طُبعت تلقائياً على Canon في ${esc(fmtTime(p.autoPrint.autoPrintedAt))}</b>`);
       if (p.previousPrints && p.previousPrints.length) notes.push(`<b>طُبعت يدوياً على هذا الجهاز ${p.previousPrints.length} مرة، آخرها ${esc(fmtTime(p.previousPrints[p.previousPrints.length - 1].at))}</b>`);
@@ -215,6 +220,7 @@
     }
   }
   $("paper").addEventListener("change", loadPreview);
+  $("mode").addEventListener("change", loadPreview);
 
   function askConfirm(text) {
     return new Promise((resolve) => {
