@@ -53,7 +53,9 @@ function buildVoucherHtml(voucher, balance) {
 <title>${esc(v.title)} رقم ${esc(v.number)}</title>
 <style>${font.css}</style>
 <style>
-  :root { --ink:#000; --muted:#333; --line:#000; --gold:#b8892a; }
+  /* ألوان الفاتورة المعتمدة نفسها (invoice-html.js): ذهبي، كريمي، أحمر للمبلغ، أزرق للختم (طلب المالك 2026-12-10). */
+  :root { --gold:#b8892a; --ink:#221808; --muted:#6b5535; --line:#c8b890; --cream:#faf6ec; --card:#ece6d4;
+          --red:#c0271f; --blue:#16357a; }
   * { box-sizing:border-box; }
   html,body { margin:0; padding:0; background:#fff; color:var(--ink); font-family:${font.stack}; line-height:${font.lineHeight}; }
   .wrap { max-width:720px; margin:0 auto; padding:14px; }
@@ -64,22 +66,22 @@ function buildVoucherHtml(voucher, balance) {
   .brand small { display:block; font-weight:400; font-size:11px; color:var(--muted); }
   .reg-line { text-align:center; font-size:12px; font-weight:700; color:var(--muted); margin-bottom:12px; }
   .title { text-align:center; margin:4px 0 14px; }
-  .title h1 { display:inline-block; margin:0; font-size:24px; font-weight:900; border:2px solid var(--ink);
+  .title h1 { display:inline-block; margin:0; font-size:24px; font-weight:900; border:2px solid var(--gold); color:var(--gold);
               border-radius:10px; padding:4px 26px; letter-spacing:.5px; }
-  .meta { display:grid; grid-template-columns:repeat(3,1fr); border:1.5px solid var(--line); border-radius:8px;
+  .meta { display:grid; grid-template-columns:repeat(3,1fr); border:1.5px solid var(--line); border-radius:8px; background:var(--cream);
           margin-bottom:14px; }
   .meta div { padding:8px 10px; font-size:13px; text-align:center; }
   .meta div + div { border-right:1px solid var(--line); }
   .meta b { font-size:15px; }
   table.f { width:100%; border-collapse:collapse; font-size:14px; margin-bottom:14px; }
-  table.f th { width:30%; text-align:right; padding:9px 10px; border:1px solid var(--line); font-weight:700; background:#fff; }
+  table.f th { width:30%; text-align:right; padding:9px 10px; border:1px solid var(--line); font-weight:700; background:var(--card); }
   table.f td { padding:9px 10px; border:1px solid var(--line); }
-  td.amount { font-size:20px; font-weight:900; }
+  td.amount { font-size:20px; font-weight:900; color:var(--red); }
   td.words { font-weight:700; }
   .code { color:var(--muted); font-size:12px; margin-right:6px; }
   .bal { width:100%; border-collapse:collapse; font-size:13.5px; margin-bottom:6px; }
   .bal th, .bal td { border:1px solid var(--line); padding:8px 10px; text-align:center; }
-  .bal th { font-weight:700; }
+  .bal th { font-weight:700; background:var(--card); }
   .bal td { font-weight:900; }
   .side { font-weight:700; font-size:12px; }
   .na { color:var(--muted); font-weight:700; }
@@ -88,12 +90,12 @@ function buildVoucherHtml(voucher, balance) {
   .sign div { text-align:center; font-size:13px; font-weight:700; }
   .sign div span { display:block; border-top:1.5px dotted var(--ink); margin-top:44px; padding-top:6px; }
   .bottom { display:flex; justify-content:space-between; align-items:flex-end; margin-top:24px; gap:12px; }
-  .seal { border:2.5px solid var(--ink); outline:1.5px solid var(--ink); outline-offset:3px; border-radius:12px;
+  .seal { border:2.5px solid var(--blue); outline:1.5px solid var(--blue); outline-offset:3px; border-radius:12px; color:var(--blue); opacity:.9;
           padding:9px 20px; text-align:center; transform:rotate(-5deg); line-height:1.45; display:inline-block; }
   .seal .s-name { font-size:15px; font-weight:900; } .seal .s-sub { font-size:12px; font-weight:700; }
   .seal .s-logo { font-size:18px; font-weight:900; letter-spacing:1px; margin:2px 0; }
   .seal .s-info { font-size:10.5px; font-weight:700; }
-  .seal .s-addr { font-size:11px; font-weight:700; border-top:1px solid var(--ink); margin-top:4px; padding-top:3px; }
+  .seal .s-addr { font-size:11px; font-weight:700; border-top:1px solid var(--blue); margin-top:4px; padding-top:3px; }
   .foot { margin-top:18px; border-top:1px solid var(--line); padding-top:8px; display:flex; justify-content:space-between;
           font-size:11px; color:var(--muted); flex-wrap:wrap; gap:6px; }
   .wm { display:none; }
