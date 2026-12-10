@@ -13,6 +13,8 @@
 //      من اتصال جديد والمقارنة بالقيمة (price-write-runner + edari-price-write.ps1 -LivePlanFile).
 //
 //   node accounting-provider/workers/edari-price-live.js --alias edari2026 --report <out.json> [--apply] [--max 200]
+//   prices_write ظلّه الإداري (الأمين أساسي): الأمر نفسه يسجّل دليل الظل وحده (shadowEvidenceCycle)، بلا كتابة.
+//   [--no-record] يحسب الدليل ولا يسجّله.
 //   البيئة: SUPABASE_URL، TOBACCO_SUPABASE_PUBLIC_KEY، ACCOUNTING_WORKER_EMAIL، ACCOUNTING_WORKER_PASSWORD
 //   (من ملف أسرار العامل على الجهاز؛ لا تُطبع ولا تُكتب في التقرير).
 
@@ -27,6 +29,7 @@ const { loadEdariAccess } = require("../lib/worker-gate");
 const { workerRole } = require("../lib/domain-modes");
 const { createSupabaseWriteLease } = require("../lib/supabase-write-lease");
 const { createEdariPriceTarget, screenEntry } = require("../adapters/edari-odbc/price-target");
+const { planPriceBatch, diffAgainstCurrent } = require("../lib/price-write-plan");
 
 const SCRIPT = path.join(__dirname, "..", "..", "tools", "edari-write", "edari-price-write.ps1");
 const MAPPING = require("../config/edari-odbc.mapping.json");
@@ -116,6 +119,39 @@ async function runCycle({ rpc, io, modesLoaded, apply, maxBatch = 200, token, ex
   return report;
 }
 
+// دليل الظل لمجال prices_write (الإداري ظلّ والأمين أساسي): بلا قفل ولا دفعة ولا كتابة إطلاقاً.
+// «الفرق» في مجال كتابة = ما كان الكاتب سيغيّره في الإداري الآن (toWrite)، فصفر = الإداري مطابق للموقع
+// في كل ما يكتبه العامل. المستبعد بقاعدة (استثناء المالك، عامل مختلف، بلا سعر) لا يكتبه العامل أبداً،
+// فيُسجَّل في by_kind للمراجعة ولا يدخل المجموع؛ أي فرق قابل للكتابة يدخل المجموع ويمنع التبديل (الهجرة 38).
+// القاعدة تحكم: accounting_shadow_record_run ترفض مجالاً بلا ظل إداري، وresolve_switch يقرر.
+async function shadowEvidenceCycle({ rpc, io, modesLoaded, exclusions = (MAPPING.priceExclusions || {}).items || [], record = true }) {
+  if (modesLoaded.state !== "ok" || workerRole(modesLoaded.modes, "prices_write", "edari") !== "shadow") {
+    return { status: "idle_not_shadow", modesState: modesLoaded.state };
+  }
+  const feed = await rpc("accounting_edari_price_feed", {});
+  const cards = await io.readCards([...new Set((feed || []).map((r) => String(r.item_code || "").trim()).filter(Boolean))]);
+  const { rows, mapResult, screened } = prepareRows(feed, cards, { exclusions, currency: MAPPING.priceCurrency });
+  if (!mapResult.ok) return { status: "identity_map_invalid", errors: mapResult.errors.slice(0, 10) };
+  const target = createEdariPriceTarget({ io, mapping: MAPPING });
+  const plan = planPriceBatch(rows, mapResult);
+  const ids = [...new Set(plan.entries.map((e) => e.itemId))];
+  const before = ids.length ? await target.readPrices(ids) : [];
+  const toWrite = diffAgainstCurrent(plan.entries, before);
+  const byKind = { would_write: toWrite.length, planned: plan.entries.length, plan_skipped: (plan.skipped || []).length };
+  for (const sc of screened) {
+    const k = `screened_${String(sc.reason).split(/[,:]/)[0].toLowerCase()}`;
+    byKind[k] = (byKind[k] || 0) + 1;
+  }
+  const total = toWrite.length + (plan.skipped || []).length;
+  const sample = [
+    ...toWrite.slice(0, 40).map((e) => ({ kind: "would_write", itemId: e.itemId, level: e.level, unit1: e.unit1, unit2: e.unit2 })),
+    ...screened.slice(0, 20).map((x) => ({ kind: "screened", code: x.code, reason: x.reason })),
+  ];
+  const report = { status: total === 0 ? "shadow_clean" : "shadow_diffs", total, byKind, sample };
+  if (record) report.runId = await rpc("accounting_shadow_record_run", { p_domain: "prices_write", p_total: total, p_by_kind: byKind, p_sample: sample });
+  return report;
+}
+
 async function supabaseRpcFromEnv(env = process.env) {
   const url = String(env.SUPABASE_URL || "https://dyxbirfpxeocqffnfdeb.supabase.co").replace(/\/$/, "");
   const key = env.TOBACCO_SUPABASE_PUBLIC_KEY, email = env.ACCOUNTING_WORKER_EMAIL, password = env.ACCOUNTING_WORKER_PASSWORD;
@@ -136,8 +172,18 @@ async function main(argv) {
   const apply = argv.includes("--apply");
   const maxBatch = Math.min(200, Number(arg("max", 200)));
   const modesLoaded = loadModes(arg("modes", DEFAULT_PATH), loadEdariAccess());
+  const role = modesLoaded.state === "ok" ? workerRole(modesLoaded.modes, "prices_write", "edari") : "idle";
+  // الإداري ظلّ: دليل قراءة فقط (لا قفل ولا كتابة، و--apply يُتجاهل)، يُسجَّل بحساب العامل.
+  if (role === "shadow") {
+    const rpc = await supabaseRpcFromEnv();
+    const io = createLivePsIo(arg("alias"), { apply: false, maxBatch, levels: [MAPPING.priceLevels.wholesale, MAPPING.priceLevels.retail].filter(Boolean) });
+    const ev = await shadowEvidenceCycle({ rpc, io, modesLoaded, record: !argv.includes("--no-record") });
+    const out = arg("report");
+    if (out) fs.writeFileSync(out, JSON.stringify(ev, null, 1));
+    return { status: ev.status, total: ev.total, byKind: ev.byKind, runId: ev.runId || null };
+  }
   // الأوضاع أولاً: إن لم يكن الإداري هدف الكتابة فلا تسجيل دخول ولا قراءة ولا كتابة.
-  if (modesLoaded.state !== "ok" || workerRole(modesLoaded.modes, "prices_write", "edari") !== "produce") {
+  if (role !== "produce") {
     return { status: "idle_not_active_target", modesState: modesLoaded.state };
   }
   const rpc = await supabaseRpcFromEnv();
@@ -151,4 +197,4 @@ async function main(argv) {
 if (require.main === module) {
   main(process.argv.slice(2)).then((s) => console.log(JSON.stringify(s)), (e) => { console.error(e.message); process.exit(2); });
 }
-module.exports = { createLivePsIo, prepareRows, runCycle, main, supabaseRpcFromEnv };
+module.exports = { createLivePsIo, prepareRows, runCycle, shadowEvidenceCycle, main, supabaseRpcFromEnv };
