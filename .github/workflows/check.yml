@@ -411,6 +411,11 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-EdariAutoPrintSnapshot.ps1
 
+      # سجل المراقب لا يُسقطه ولا يُضيّع سطراً: قارئ يحجز الملف (نافذة 2026-12-10 19:01Z) ⇒ السطر ينتظر ثم يُكتب.
+      - name: Edari autoprint - watcher log never stops the watcher
+        shell: powershell
+        run: .\tools\tests\Test-EdariAutoPrintWatcherLog.ps1
+
       # أرشيف إيصالات الكاشير الثابت (ozk-print-bridge/OzkReceiptArchive.psm1): JSON قانوني ثابت البايتات،
       # نسخة لا تُستبدل، مراحل التسليم دون استنتاج ورقي، سلسلة بصمات تكشف العبث، وكتّاب متزامنون. بيانات وهمية.
       - name: Cashier receipt archive - immutable copy, stages and tamper evidence test

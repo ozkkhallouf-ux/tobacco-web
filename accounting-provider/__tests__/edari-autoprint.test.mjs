@@ -7,7 +7,8 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, snapshotPlan, acceptPreTaken, createSnapshotTaker, PRETAKEN_MAX_AGE_MS } = require("../workers/edari-autoprint.js");
+const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, snapshotPlan, acceptPreTaken, createSnapshotTaker, PRETAKEN_MAX_AGE_MS, staleSave, DEFAULT_MAX_SAVE_AGE_MINUTES, summary } = require("../workers/edari-autoprint.js");
+const { renameWithRetry } = require("../workers/edari-sync-state.js");
 const { assertReadOnlySelect } = require("../adapters/edari-odbc/sql-guard.js");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source.js");
 const { renderDocuments } = require("../workers/edari-print-preview.js");
@@ -84,7 +85,10 @@ function memLedger({ supabasePrintAuto = "edari" } = {}) {
   return { rpc, rows, calls };
 }
 
-function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoaded = modes(), ledger = memLedger(), snaps = [], failTimes = 0, fallback = null } = {}) {
+// fixtures are saved at 07:00Z, the print window opened at 06:30Z and the clock reads 07:10Z; the stale-save guard
+// (default 5 min after the save completes) has its own tests below, so the older tests run with a 60-minute limit
+// to keep testing what they were written for.
+function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoaded = modes(), ledger = memLedger(), snaps = [], failTimes = 0, fallback = null, maxSaveAgeMinutes = 60, windowStart = "2026-12-05T06:30:00.000Z" } = {}) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-"));
   if (flag) fs.writeFileSync(path.join(stateDir, FLAG_NAME), "");
   const printed = [];
@@ -100,6 +104,7 @@ function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoade
       receipt: async (artifact) => { if (fails-- > 0) throw new Error("printer offline"); printed.push(["receipt", path.basename(artifact)]); return { job: printed.length }; },
     },
     now: () => new Date("2026-12-05T07:10:00Z"),
+    maxSaveAgeMinutes, windowStart,
   };
   return { deps, stateDir, printed, ledger, snapshotCalls, push: (...r) => queue.push(...r), cycle: () => runCycle(deps) };
 }
@@ -745,4 +750,171 @@ test("speed: --plan reads state files only; idle modes ⇒ read=false (no Edari 
   const r = await main(["--state-dir", state, "--mapping", mapFile, "--modes", path.join(dir, "missing-modes.json"), "--plan"]);
   assert.deepEqual(r, { status: "plan", plan: { read: false } });
   assert.deepEqual(fs.readdirSync(state), [], "no lock, no state written");
+});
+
+const at = (iso) => () => new Date(iso);
+const savedAt = (local) => ({ DtCreated: local }); // fixtures write Damascus time (+03:00)
+
+test("stale guard (owner 2026-12-10 19:05Z, invoice 7229): saved before the print window opened ⇒ never printed, whatever its age", async () => {
+  const h = harness({ snaps: [baselineRaw()], windowStart: "2026-12-05T07:05:00.000Z", maxSaveAgeMinutes: 60 });
+  await h.cycle();
+  h.push(incRaw([sale(2)])); // save started and completed 07:00Z, five minutes before the watcher started
+  h.deps.now = at("2026-12-05T07:05:30Z");
+  const r = await h.cycle();
+  assert.equal(r.status, "ok");
+  assert.deepEqual(r.printed, []);
+  assert.deepEqual(r.dryRun, []);
+  assert.deepEqual(h.printed, []);
+  assert.deepEqual(h.ledger.calls, [], "a stale invoice never reaches the dedupe ledger");
+  assert.deepEqual(r.stale.map((x) => [x.number, x.reason, x.action]), [["102", "stale_saved_before_window", "manual_reprint_only"]]);
+  assert.equal(r.skipped.stale_saved_before_window, 1);
+  assert.equal(summary(r).stale, 1);
+  h.push(incRaw([sale(2)], "2026-12-05T10:06:00+03:00"));
+  await h.cycle();
+  assert.equal(h.printed.length, 0, "the next cycles never print it either");
+});
+
+test("stale guard: watcher restart — printed before stays printed once, saved while stopped stays manual, saved after the restart prints", async () => {
+  const h = harness({ snaps: [baselineRaw()], windowStart: "2026-12-05T06:30:00.000Z", maxSaveAgeMinutes: undefined });
+  delete h.deps.maxSaveAgeMinutes; // worker default (5 min)
+  await h.cycle();
+  h.deps.now = at("2026-12-05T07:01:00Z");
+  h.push(incRaw([sale(2)], "2026-12-05T10:00:00+03:00")); // A: 07:00Z, first window
+  assert.deepEqual((await h.cycle()).printed.map((p) => p.number), ["102"]);
+  // watcher stopped; B saved at 07:02Z; watcher restarted at 07:05Z (new run, new window, same state files)
+  h.deps.windowStart = "2026-12-05T07:05:00.000Z";
+  h.deps.now = at("2026-12-05T07:05:10Z");
+  h.push(incRaw([sale(2), sale(3, {}, savedAt("2026-12-05T10:02:00+03:00"))], "2026-12-05T10:02:00+03:00"));
+  const r = await h.cycle();
+  assert.deepEqual(r.printed, [], "A is not printed again, B was saved while nothing watched");
+  assert.deepEqual(r.stale.map((x) => [x.number, x.reason]), [["103", "stale_saved_before_window"]]);
+  // C saved after the restart
+  h.deps.now = at("2026-12-05T07:08:05Z");
+  h.push(incRaw([sale(4, {}, savedAt("2026-12-05T10:08:00+03:00"))], "2026-12-05T10:08:00+03:00"));
+  const c = await h.cycle();
+  assert.deepEqual(c.printed.map((p) => p.number), ["104"]);
+  assert.deepEqual(h.printed.map((p) => p[1]), ["wholesale-102-2.html", "wholesale-104-4.html"], "each printed exactly once");
+});
+
+test("stale guard: connection lost and back — a save inside the window prints only if seen within 5 minutes of completing", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  delete h.deps.maxSaveAgeMinutes;
+  await h.cycle();
+  h.deps.now = at("2026-12-05T07:13:00Z"); // back 3 minutes after the 07:10Z save
+  h.push(incRaw([sale(2, {}, savedAt("2026-12-05T10:10:00+03:00"))], "2026-12-05T10:10:00+03:00"));
+  assert.deepEqual((await h.cycle()).printed.map((p) => p.number), ["102"]);
+  h.deps.now = at("2026-12-05T07:31:00Z"); // back 20 minutes after the 07:11Z save
+  h.push(incRaw([sale(3, {}, savedAt("2026-12-05T10:11:00+03:00"))], "2026-12-05T10:11:00+03:00"));
+  const late = await h.cycle();
+  assert.deepEqual(late.printed, []);
+  assert.deepEqual(late.stale.map((x) => [x.number, x.reason]), [["103", "stale_saved_too_long_ago"]]);
+  assert.equal(h.printed.length, 1);
+});
+
+test("stale guard on retries (Codex 48b5c441): a failed print retried after a restart or a long outage stays manual", async () => {
+  const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+  delete h.deps.maxSaveAgeMinutes;
+  await h.cycle();
+  h.deps.now = at("2026-12-05T07:01:00Z"); // saved 07:00Z, print fails at 07:01Z
+  h.push(incRaw([sale(2)], "2026-12-05T10:00:00+03:00"));
+  assert.equal((await h.cycle()).failed.length, 1);
+  // watcher restarted at 07:20Z: new window, invoice saved before it and 20 minutes old
+  h.deps.windowStart = "2026-12-05T07:20:00.000Z";
+  h.deps.now = at("2026-12-05T07:21:00Z");
+  h.push(fullRaw([H1, H2]));
+  const r = await h.cycle();
+  assert.equal(r.retried, 0);
+  assert.deepEqual(r.printed, []);
+  assert.deepEqual(r.stale.map((x) => [x.number, x.reason, x.action]), [["102", "stale_saved_before_window", "manual_reprint_only"]]);
+  assert.deepEqual(r.abandoned.map((a) => a.reason), ["stale_saved_before_window_manual_print_needed"]);
+  assert.equal(h.ledger.rows.size, 0, "never claimed in the ledger");
+  h.push(fullRaw([H1, H2]));
+  assert.deepEqual((await h.cycle()).printed, [], "abandoned for good");
+  assert.equal(h.printed.length, 0);
+});
+
+test("stale guard on retries: same window, outage longer than the limit ⇒ manual; within the limit ⇒ retried once", async () => {
+  for (const [back, printed] of [["2026-12-05T07:04:00Z", 1], ["2026-12-05T07:09:00Z", 0]]) {
+    const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+    delete h.deps.maxSaveAgeMinutes;
+    await h.cycle();
+    h.deps.now = at("2026-12-05T07:01:00Z");
+    h.push(incRaw([sale(2)], "2026-12-05T10:00:00+03:00"));
+    await h.cycle();
+    h.deps.now = at(back);
+    h.push(fullRaw([H1, H2]));
+    const r = await h.cycle();
+    assert.equal(h.printed.length, printed, back);
+    if (!printed) assert.deepEqual(r.stale.map((x) => x.reason), ["stale_saved_too_long_ago"]);
+  }
+});
+
+test("stale guard: completion time counts for the age, start time for the window; timings carry both", async () => {
+  const h = harness({ snaps: [baselineRaw()], windowStart: "2026-12-05T07:05:00.000Z" });
+  delete h.deps.maxSaveAgeMinutes;
+  await h.cycle();
+  // started before the window (07:04Z), completed after (07:06Z) ⇒ manual only
+  const straddle = sale(2, {}, savedAt("2026-12-05T10:04:00+03:00"));
+  straddle[1].push(line({ Seq: 21, BillSeq: 2, DtCreated: "2026-12-05T10:06:00+03:00" }));
+  h.deps.now = at("2026-12-05T07:06:10Z");
+  h.push(incRaw([straddle], "2026-12-05T10:06:00+03:00"));
+  const r = await h.cycle();
+  assert.deepEqual(r.stale.map((x) => [x.number, x.reason]), [["102", "stale_saved_before_window"]]);
+  // started 07:06Z, last line 07:09Z, seen 07:13Z: 4 minutes after completion ⇒ prints; timings from both points
+  const slow = sale(3, {}, savedAt("2026-12-05T10:06:00+03:00"));
+  slow[1].push(line({ Seq: 31, BillSeq: 3, DtCreated: "2026-12-05T10:09:00+03:00" }));
+  h.deps.now = at("2026-12-05T07:13:00Z");
+  h.push(incRaw([slow], "2026-12-05T10:09:00+03:00"));
+  const p = await h.cycle();
+  assert.deepEqual(p.printed.map((x) => x.number), ["103"]);
+  const t = p.printed[0].timings;
+  assert.equal(t.fromSaveStartMs, 7 * 60000);
+  assert.equal(t.fromSaveCompleteMs, 4 * 60000);
+});
+
+test("stale guard: no window start (not run by the watcher) ⇒ dry run, nothing reaches the ledger or the printer", async () => {
+  const h = harness({ snaps: [baselineRaw()], windowStart: null });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  const r = await h.cycle();
+  assert.equal(r.printMode, "dry_run");
+  assert.ok(r.dryRunReasons.includes("no_window_start"));
+  assert.deepEqual(r.stale.map((x) => x.reason), ["stale_no_window_start"]);
+  assert.deepEqual(h.printed, []);
+  assert.deepEqual(h.ledger.calls, []);
+});
+
+test("stale guard rules: unreadable time ⇒ no paper; limit capped at 60 minutes; bad setting ⇒ 5", () => {
+  const now = new Date("2026-12-05T07:10:00Z");
+  const w = { windowStart: "2026-12-05T06:00:00Z" };
+  assert.equal(staleSave({ createdAt: null, updatedAt: null }, now, w), "stale_unknown_save_time");
+  assert.equal(staleSave({ createdAt: "not a date" }, now, w), "stale_unknown_save_time");
+  assert.equal(staleSave({ createdAt: "2026-12-05T07:06:00Z" }, now, {}), "stale_no_window_start");
+  assert.equal(staleSave({ createdAt: "2026-12-05T07:06:00Z" }, now, w), null);
+  assert.equal(staleSave({ createdAt: "2026-12-05T07:04:59Z" }, now, w), "stale_saved_too_long_ago");
+  assert.equal(staleSave({ createdAt: "2026-12-05T07:00:00Z", updatedAt: "2026-12-05T07:09:00Z" }, now, w), null, "completion counts for the age");
+  assert.equal(staleSave({ createdAt: "2026-12-05T06:00:00Z" }, now, { ...w, maxMinutes: 100000 }), "stale_saved_too_long_ago", "capped at 60");
+  assert.equal(staleSave({ createdAt: "2026-12-05T07:06:00Z" }, now, { ...w, maxMinutes: "x" }), null);
+  assert.equal(staleSave({ createdAt: "2026-12-05T05:59:59Z", updatedAt: "2026-12-05T07:09:00Z" }, now, w), "stale_saved_before_window");
+  assert.equal(DEFAULT_MAX_SAVE_AGE_MINUTES, 5);
+});
+
+test("state files: a reader holding print-log.json (EPERM/EBUSY on Windows) delays the atomic swap, never skips it", () => {
+  let n = 0;
+  const flaky = () => { n++; if (n < 3) { const e = new Error("busy"); e.code = n === 1 ? "EPERM" : "EBUSY"; throw e; } };
+  assert.equal(renameWithRetry("a", "b", { renameSync: flaky, waitMs: 1 }), 3);
+  const other = () => { const e = new Error("gone"); e.code = "ENOENT"; throw e; };
+  assert.throws(() => renameWithRetry("a", "b", { renameSync: other, waitMs: 1 }), /gone/, "other errors are not retried");
+  const always = () => { const e = new Error("held"); e.code = "EACCES"; throw e; };
+  assert.throws(() => renameWithRetry("a", "b", { renameSync: always, waitMs: 1, tries: 4 }), /held/, "gives up and fails the cycle as before");
+});
+
+test("watcher log: shared append, retried, kept in memory on failure and flushed later or to a side file; window start passed to plan and cycle", () => {
+  const ps = fs.readFileSync(new URL("../../tools/edari-read/run-edari-autoprint.ps1", import.meta.url), "utf8");
+  assert.doesNotMatch(ps, /Add-Content -LiteralPath \$logFile/);
+  assert.match(ps, /\[IO\.FileShare\]::ReadWrite -bor \[IO\.FileShare\]::Delete/);
+  assert.match(ps, /\$script:logPending\.Add\(/);
+  assert.match(ps, /function Close-WorkerLog[\s\S]{0,600}\.pending-/);
+  assert.match(ps, /\$baseArgs \+= @\('--window-start', \$windowStart\)/);
+  assert.match(ps, /Close-WorkerLog\r?\n\s+\$mutex\.ReleaseMutex\(\)/);
 });
