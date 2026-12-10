@@ -137,6 +137,7 @@ if ($Watch) {
     # One resident watcher per machine; a second start (the task's repeat trigger) exits at once.
     $mutex = New-Object System.Threading.Mutex($false, 'Global\OZK_EdariAutoPrintWatch')
     if (-not $mutex.WaitOne(0)) { Write-Output 'WATCH already running'; exit 0 }
+    $conn = $null
     try {
         . (Join-Path $PSScriptRoot 'edari-read-lib.ps1')
         $alias = 'edari2026'
@@ -148,6 +149,11 @@ if ($Watch) {
         $lastCycle = [Diagnostics.Stopwatch]::StartNew()
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Write-WorkerLog ('WATCH start alias={0} pollMs={1} settleMs={2} backstopS={3}' -f $alias, $PollMilliseconds, $SettleMilliseconds, $BackstopSeconds)
+        function Close-WatchConnection($Connection) {
+            if ($null -eq $Connection) { return }
+            try { $Connection.Close(); $Connection.Dispose() }
+            catch { Write-WorkerLog ('WATCH close ignored: ' + (Protect-EdariErrorText -Text ([string]$_.Exception.Message))) }
+        }
         function Get-ProbeValue {
             $rows = Invoke-EdariSelect -Connection $script:conn -Sql $probeSql -TimeoutSeconds 10 -MaxRows 1
             if ($rows.Count -lt 1) { return '' }
@@ -188,7 +194,7 @@ if ($Watch) {
                 Start-Sleep -Milliseconds $PollMilliseconds
             } catch {
                 $msg = Protect-EdariErrorText -Text ([string]$_.Exception.Message)
-                if ($null -ne $conn) { try { $conn.Close(); $conn.Dispose() } catch { } }
+                Close-WatchConnection $conn
                 $conn = $null; $script:conn = $null
                 $backoff = [Math]::Min(30, [Math]::Max(1, $backoff * 2))
                 if ($backoff -eq 16) { $backoff = 15 }
@@ -198,7 +204,7 @@ if ($Watch) {
         }
         Write-WorkerLog 'WATCH stop'
     } finally {
-        if ($null -ne $conn) { try { $conn.Close(); $conn.Dispose() } catch { } }
+        if ($null -ne $conn) { Close-WatchConnection $conn }
         $mutex.ReleaseMutex(); $mutex.Dispose()
     }
     exit 0
