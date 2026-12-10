@@ -51,7 +51,12 @@ param(
   # Rollback only: allows new = 0 (restoring a card that had no price). Requires expectedOld on every line.
   [switch]$AllowZero,
   [int]$MaxBatch = 200,
-  [string]$ReportPath
+  [string]$ReportPath,
+  # For a separate powershell.exe process only (the Node worker passes it): print, flush, then end the process
+  # with [Environment]::Exit. Live test 2026-12-10: about one run in six printed its full result and then never
+  # exited (driver unload at shutdown), which hung the worker cycle. Never pass it when dot-sourcing or calling
+  # this script with & from another script: it would end the caller's process too.
+  [switch]$ExitProcess
 )
 
 Set-StrictMode -Version 2.0
@@ -148,7 +153,9 @@ if ($ReadNums) {
       } finally { $r.Close(); $cmd.Dispose() }
     }
   } finally { $conn.Close(); $conn.Dispose() }
-  Write-Output (ConvertTo-Json -InputObject @($cards) -Depth 3 -Compress)
+  $cardsJson = ConvertTo-Json -InputObject @($cards) -Depth 3 -Compress
+  if ($ExitProcess) { [Console]::Out.WriteLine($cardsJson); [Console]::Out.Flush(); [Environment]::Exit(0) }
+  Write-Output $cardsJson
   return
 }
 if ($live) {
@@ -274,5 +281,7 @@ $report.ms = $sw.ElapsedMilliseconds
 $report.allVerified = (@($report.lines | Where-Object { -not $_.verified }).Count -eq 0)
 $json = $report | ConvertTo-Json -Depth 6
 if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, $json, (New-Object System.Text.UTF8Encoding($false))) }
+$exitCode = if ($report.status -eq 'failed_rolled_back' -or -not $report.allVerified) { 2 } else { 0 }
+if ($ExitProcess) { [Console]::Out.WriteLine($json); [Console]::Out.Flush(); [Environment]::Exit($exitCode) }
 Write-Output $json
-if ($report.status -eq 'failed_rolled_back' -or -not $report.allVerified) { exit 2 }
+if ($exitCode -ne 0) { exit $exitCode }
