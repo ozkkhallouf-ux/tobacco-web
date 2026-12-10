@@ -33,12 +33,12 @@ function Read-Log { if (Test-Path -LiteralPath $logFile) { return @([IO.File]::R
 
 try {
   Write-WorkerLog 'one'
-  Assert 'plain write' ((Read-Log).Count -eq 1 -and (Read-Log)[0].EndsWith(' one'))
+  Assert 'plain write' (@(Read-Log).Count -eq 1 -and @(Read-Log)[0].EndsWith(' one'))
 
   # tail-like reader: read access, shares read/write
   $tail = [IO.File]::Open($logFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
   try { Write-WorkerLog 'two' } finally { $tail.Dispose() }
-  Assert 'a sharing reader never blocks a line' ((Read-Log).Count -eq 2 -and $script:logPending.Count -eq 0)
+  Assert 'a sharing reader never blocks a line' (@(Read-Log).Count -eq 2 -and $script:logPending.Count -eq 0)
 
   # reader that blocks writers (shares read only): no throw, the line waits
   $lock = [IO.File]::Open($logFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -47,7 +47,7 @@ try {
   Assert 'a blocking reader never throws' (-not $threw)
   Assert 'the blocked line waits in memory' ($script:logPending.Count -eq 1)
   Write-WorkerLog 'four'
-  $lines = Read-Log
+  $lines = @(Read-Log)
   Assert 'waiting line goes out first, nothing lost' ($lines.Count -eq 4 -and $lines[2].EndsWith(' three') -and $lines[3].EndsWith(' four') -and $script:logPending.Count -eq 0)
 
   # still blocked at exit: side file
@@ -58,7 +58,7 @@ try {
   } finally { $lock.Dispose() }
   $side = @(Get-ChildItem -LiteralPath $dir -Filter 'worker-2026-12.pending-*.log')
   Assert 'exit while blocked writes a side file' ($side.Count -eq 1 -and ([IO.File]::ReadAllText($side[0].FullName)).Contains(' five') -and $script:logPending.Count -eq 0)
-  Assert 'the main log was not touched while blocked' ((Read-Log).Count -eq 4)
+  Assert 'the main log was not touched while blocked' (@(Read-Log).Count -eq 4)
 } finally {
   Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
