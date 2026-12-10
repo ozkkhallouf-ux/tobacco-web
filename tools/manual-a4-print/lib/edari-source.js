@@ -273,11 +273,32 @@ function edariOriginalInvoice(header, { noBalance = null } = {}) {
   if (consistencyIssues(canonical).some((i) => i.code === "NON_POSITIVE_QTY" || i.code === "NEGATIVE_PRICE")) {
     throw printRefusal("أسطر الفاتورة في الإداري غير صالحة للطباعة (كمية أو سعر غير صحيح).");
   }
+  const balance = provenBalance(canonical, partyAccount, noBalance);
+  let pm;
   try {
-    return toPrintModel(canonical, { itemName, partyPhone: partyAccount && partyAccount.phone, balance: provenBalance(canonical, partyAccount, noBalance) });
+    pm = toPrintModel(canonical, { itemName, partyPhone: partyAccount && partyAccount.phone, balance });
   } catch {
     throw printRefusal("تعذّر تجهيز الفاتورة من الإداري (اسم صنف أو رقم ناقص) — لا تُطبع.");
   }
+  // فاتورة الدولار التفصيلية (طلب المالك 2026-12-10): أسعار الأسطر وإجمالياتها من الإداري كما هي، ويجب أن يطابق
+  // مجموعها إجمالي الفاتورة، وإلا رفض صريح بدل أسعار لا تفسّر الإجمالي (لا أسعار الموقع ولا الأسعار الحالية أبداً).
+  const sum = pm.items.reduce((a, it) => a + it.lineTotal, 0);
+  if (!Number.isFinite(sum) || Math.abs(sum - Number(canonical.total)) > TOLERANCE) {
+    throw printRefusal("تعذّر إثبات أسعار الأسطر من الإداري (مجموعها لا يطابق إجمالي الفاتورة) — لا تُطبع.");
+  }
+  // الرصيد السابق والجديد من دفتر الإداري عند الفاتورة. قيد التطابق: السابق + المتبقي من الفاتورة = الجديد
+  // (أثر الفاتورة على الحساب)؛ أي فرق ⇒ «غير متاح» للرصيدين بدل رقمين لا يتسقان.
+  if (pm.customerBalanceFound && Number.isFinite(balance.previous)) {
+    const remaining = Number(canonical.total) - Number(canonical.discount || 0) + Number(canonical.extra || 0) - Number(canonical.paid || 0);
+    const tol = str(canonical.currency).toUpperCase() === "USD" ? 0.02 : 0.02 * Number(canonical.rate || 1);
+    if (Math.abs(balance.previous + remaining - balance.current) <= tol) {
+      pm.customerPreviousBalance = Math.round((balance.previous + Number.EPSILON) * 100) / 100;
+    } else {
+      pm.customerBalanceFound = false;
+      pm.customerBalance = null;
+    }
+  }
+  return pm;
 }
 
 function printRefusal(message) {

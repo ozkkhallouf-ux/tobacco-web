@@ -46,7 +46,10 @@ try {
 // يوصل الفاتورة أي سعر بالدولار. لا خيار آخر.
 // syp: «فاتورة طريق» بالليرة (قرار 2026-12-03). original: الفاتورة الأصلية بعملتها مع الرصيد، من الإداري وحده
 // (قرار المالك 2026-12-10: اختيار المستخدم بين الدولار والليرة دون تغيير القيم المحاسبية).
-const PRINT_MODES = Object.freeze({ syp: "بالليرة السورية", original: "الفاتورة الأصلية بعملتها مع الرصيد" });
+// تسميات الواجهة (طلب المالك 2026-12-10، تنظيم الواجهة): syp = «فاتورة الطريق» بالليرة — الورقة نفسها المعتمدة على
+// الفاتورة 7179 بلا أي تغيير؛ original = «فاتورة بالدولار» التفصيلية: أسعار الأصناف وإجمالياتها من الإداري، والرصيد
+// السابق والمدفوع والمتبقي والرصيد الجديد (buildInvoiceHtml بـusdDetail). المفتاحان كما كانا كي يبقى السجل متصلاً.
+const PRINT_MODES = Object.freeze({ original: "فاتورة بالدولار", syp: "فاتورة الطريق (بالليرة)" });
 
 // دفتر هواتف الزبائن من بطاقات الإداري (عامل المزوّد edari-phone-book.js): ملف محلي
 // { schema, phones: { <cu000.GUID>: "09…" } }. غيابه أو تلفه ⇒ لا سطر هاتف، والطباعة تستمر.
@@ -101,8 +104,9 @@ const DEFAULTS = {
   edariPort: 16000,
   edariSnapshotScript: path.join(APP_DIR, "..", "edari-read", "edari-snapshot.ps1"),
   edariLookupTimeoutMs: 120_000,
-  // حسابات نقدية بلا سطر رصيد في «الفاتورة الأصلية» (ozk.no-balance-parties.v1، أرقام Seq في الإداري). null ⇒ لا استثناء.
-  noBalancePartiesFile: null,
+  // حسابات نقدية بلا سطر رصيد في فاتورة الدولار والسندات (ozk.no-balance-parties.v1، أرقام Seq في الإداري)، الملف نفسه
+  // لعامل الطباعة التلقائية. ملف غائب أو تالف ⇒ رفض فاتورة الدولار والسند (لا رصيد لحساب نقدي بالخطأ). null ⇒ لا استثناء.
+  noBalancePartiesFile: path.join(process.env.ProgramData || os.homedir(), "OZK-TOBACCO", "EdariAutoPrint", "no-balance-parties.json"),
 };
 
 const AMEEN_SOURCE = Object.freeze({ source: "ameen", state: "missing", warning: null });
@@ -564,8 +568,8 @@ function createApp(deps) {
     if (modeName !== "original") return roadInvoice(() => edari.roadInvoice(header), { roadMark: false });
     try {
       const inv = edari.originalInvoice(header, { noBalance: noBalanceParties() });
-      // القالب الرسمي بخياراته الافتراضية، كما يرسمه العامل الآلي (edari-print-preview.renderDocuments).
-      return { inv, html: buildInvoiceHtml(inv) };
+      // القالب الرسمي نفسه بتفصيل الدولار: أعمدة سعر الوحدة والإجمالي، ومبالغ بمنزلتين، وصفوف الرصيد السابق والجديد.
+      return { inv, html: buildInvoiceHtml(inv, { usdDetail: true }) };
     } catch (err) {
       if (err && err.code === "PRINT_REFUSED") throw httpError(409, err.message);
       throw err;
