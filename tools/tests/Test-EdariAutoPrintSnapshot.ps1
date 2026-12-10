@@ -28,7 +28,8 @@ function New-FakeRows([object[]]$Rows) {
   $list = [System.Collections.Generic.List[System.Collections.Generic.Dictionary[string,object]]]::new()
   foreach ($r in $Rows) {
     $d = [System.Collections.Generic.Dictionary[string,object]]::new()
-    foreach ($k in $r.Keys) { $d[$k] = $r[$k] }
+    # Pipeline values ($_) arrive wrapped in a PSObject; the compiled reader stores plain .NET values.
+    foreach ($k in $r.Keys) { $v = $r[$k]; if ($null -ne $v) { $v = $v.psobject.BaseObject }; $d[$k] = $v }
     $list.Add($d)
   }
   return , $list
