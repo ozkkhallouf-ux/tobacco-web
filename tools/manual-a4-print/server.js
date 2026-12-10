@@ -44,7 +44,9 @@ try {
 
 // نوع الطباعة (طلب عمر 2026-12-03): الأداة «فاتورة طريق» بالليرة السورية وحدها، كي لا يرى الموظف الذي
 // يوصل الفاتورة أي سعر بالدولار. لا خيار آخر.
-const PRINT_MODES = Object.freeze({ syp: "بالليرة السورية" });
+// syp: «فاتورة طريق» بالليرة (قرار 2026-12-03). original: الفاتورة الأصلية بعملتها مع الرصيد، من الإداري وحده
+// (قرار المالك 2026-12-10: اختيار المستخدم بين الدولار والليرة دون تغيير القيم المحاسبية).
+const PRINT_MODES = Object.freeze({ syp: "بالليرة السورية (فاتورة طريق)", original: "الفاتورة الأصلية بعملتها مع الرصيد" });
 
 // دفتر هواتف الزبائن من بطاقات الإداري (عامل المزوّد edari-phone-book.js): ملف محلي
 // { schema, phones: { <cu000.GUID>: "09…" } }. غيابه أو تلفه ⇒ لا سطر هاتف، والطباعة تستمر.
@@ -99,6 +101,8 @@ const DEFAULTS = {
   edariPort: 16000,
   edariSnapshotScript: path.join(APP_DIR, "..", "edari-read", "edari-snapshot.ps1"),
   edariLookupTimeoutMs: 120_000,
+  // حسابات نقدية بلا سطر رصيد في «الفاتورة الأصلية» (ozk.no-balance-parties.v1، أرقام Seq في الإداري). null ⇒ لا استثناء.
+  noBalancePartiesFile: null,
 };
 
 const AMEEN_SOURCE = Object.freeze({ source: "ameen", state: "missing", warning: null });
@@ -554,8 +558,26 @@ function createApp(deps) {
 
   // فاتورة الإداري: هاتف الزبون من بطاقته في الإداري نفسها (File11n.Address، مصدر دفتر الهواتف ذاته)،
   // بلا رصيد ولا مدفوع.
-  function edariInvoiceFor(header) {
-    return roadInvoice((rate) => edari.roadInvoice(header, rate));
+  function edariInvoiceFor(header, modeName) {
+    if (modeName !== "original") return roadInvoice((rate) => edari.roadInvoice(header, rate));
+    try {
+      const inv = edari.originalInvoice(header, { noBalance: noBalanceParties() });
+      // القالب الرسمي بخياراته الافتراضية، كما يرسمه العامل الآلي (edari-print-preview.renderDocuments).
+      return { inv, html: buildInvoiceHtml(inv) };
+    } catch (err) {
+      if (err && err.code === "PRINT_REFUSED") throw httpError(409, err.message);
+      throw err;
+    }
+  }
+
+  // يُقرأ عند كل معاينة كي يتبع تعديل الملف بلا إعادة تشغيل. ملف مُعدّ لا يُقرأ ⇒ رفض (لا رصيد لحساب نقدي بالخطأ).
+  function noBalanceParties() {
+    if (!cfg.noBalancePartiesFile) return null;
+    try {
+      return edariLib.readNoBalanceParties(cfg.noBalancePartiesFile);
+    } catch {
+      throw httpError(409, "ملف الحسابات النقدية (بلا رصيد) غير مقروء — لا تُطبع الفاتورة الأصلية.");
+    }
   }
 
   async function edariHeaderByGuid(guid, src) {
@@ -578,7 +600,8 @@ function createApp(deps) {
       : (model.isGuid(guid) ? await headerByGuid(guid) : null);
     if (!header) throw httpError(404, "الفاتورة غير موجودة");
     if (!header.printable) throw httpError(409, header.blockReason);
-    const { inv, html } = fromEdari ? edariInvoiceFor(header) : await invoiceFor(header, guid);
+    if (modeName === "original" && !fromEdari) throw httpError(409, "الفاتورة الأصلية بعملتها متاحة من الإداري وحده؛ الأمين مجمّد.");
+    const { inv, html } = fromEdari ? edariInvoiceFor(header, modeName) : await invoiceFor(header, guid);
     const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
     const token = guard.issue(guid, { paper: paper.label, number: header.number, mode: modeName });
     const pdfPath = path.join(previewDir, `${token}.pdf`);
