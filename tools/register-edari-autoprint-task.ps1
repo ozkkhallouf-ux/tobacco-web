@@ -16,12 +16,17 @@
 # comes out seconds after the invoice is posted (owner 2026-12-10 11:06Z); 0 = one cycle,
 # MultipleInstances IgnoreNew, 4 minute limit, through the deploy-gate launcher
 # so deploying.flag and the writer allowlist apply.
+# -Watch (owner 2026-12-10 13:26Z, instant print): the task instead starts the resident
+# watcher (run-edari-autoprint.ps1 -Watch, one open read-only connection, 1 s probe) at boot
+# and every 5 minutes if it is not running; each run lives up to 24 h, then the next start
+# takes over. Same launcher, flag, ledger and gates.
 #
 # Remove:  Unregister-ScheduledTask -TaskName "TOBACCO Edari AutoPrint" -Confirm:$false
 # ============================================================
 param(
     [int]$IntervalMinutes = 1,
     [ValidateRange(0, 60)][int]$LoopSeconds = 10,
+    [switch]$Watch,
     [string]$Launcher = "C:\ProgramData\OZK-TOBACCO\DeployGate\run-repo-task.ps1",
     [string]$UserId = "$env:USERDOMAIN\$env:USERNAME",
     [switch]$WhatIf
@@ -34,9 +39,10 @@ $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) $scriptRel
 if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { throw "missing $scriptPath" }
 if ($IntervalMinutes -lt 1) { throw "IntervalMinutes must be 1 or more." }
 $arg = "-NoProfile -ExecutionPolicy Bypass -File `"$Launcher`" -Script `"$scriptRel`" -Print"
-if ($LoopSeconds -gt 0) { $arg += " -LoopSeconds $LoopSeconds -LoopBudgetSeconds 50" }
+if ($Watch) { $arg += " -Watch -WatchMinutes 1440" }
+elseif ($LoopSeconds -gt 0) { $arg += " -LoopSeconds $LoopSeconds -LoopBudgetSeconds 50" }
 if ($WhatIf) {
-    Write-Host ("WHATIF {0}: every {1} min as {2} (S4U): powershell.exe {3}" -f $taskName, $IntervalMinutes, $UserId, $arg)
+    Write-Host ("WHATIF {0}: every {1} min{4} as {2} (S4U): powershell.exe {3}" -f $taskName, $IntervalMinutes, $UserId, $arg, $(if ($Watch) { ' + at boot (watcher)' } else { '' }))
     exit 0
 }
 
@@ -47,9 +53,19 @@ if (-not (Test-Path -LiteralPath $Launcher -PathType Leaf)) { throw "deploy-gate
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw "task already exists: review it before replacing." }
 
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
+$limit = New-TimeSpan -Minutes 4
+if ($Watch) {
+    if ($IntervalMinutes -lt 5) { $IntervalMinutes = 5 }
+    $limit = New-TimeSpan -Hours 25
+    $trigger = @(
+        (New-ScheduledTaskTrigger -AtStartup),
+        (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes))
+    )
+} else {
+    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
+}
 $settings = New-ScheduledTaskSettingsSet `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 4) `
+    -ExecutionTimeLimit $limit `
     -MultipleInstances IgnoreNew `
     -StartWhenAvailable `
     -AllowStartIfOnBatteries `

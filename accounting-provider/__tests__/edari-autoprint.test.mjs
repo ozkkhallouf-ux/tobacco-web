@@ -536,3 +536,26 @@ test("committed mapping: SYP retail (curr 2, Equa = 1/rate) prints in SYP with i
   const usd = buildCanonicalInvoices(incRaw([sale(2, { Equa: 2, Payment: 0, TotPayed: 0 })]), REF, M);
   assert.match(usd.refused[0].reason, /USD invoice with Equa/);
 });
+
+test("autoprint watch: resident, read-only probe, settles before the cycle, yields to deploys, one instance", () => {
+  const root = new URL("../../", import.meta.url);
+  const read = (p) => fs.readFileSync(new URL(p, root), "utf8");
+  const run = read("tools/edari-read/run-edari-autoprint.ps1");
+  const probe = read("tools/edari-read/queries/autoprint_probe.sql").trim();
+  assert.equal(probe, "SELECT MAX(Seq) AS MaxLine FROM file14n");
+  assert.match(run, /Assert-EdariReadOnlySelect -Sql \$probeSql/);
+  assert.match(run, /Invoke-EdariSelect -Connection \$script:conn -Sql \$probeSql -TimeoutSeconds 10 -MaxRows 1/);
+  // no trigger, no file watcher: the only Edari access is the guarded SELECT and the unchanged cycle.
+  assert.doesNotMatch(run, /FileSystemWatcher|CREATE\s+TRIGGER/i);
+  assert.match(run, /Mutex\(\$false, 'Global\\OZK_EdariAutoPrintWatch'\)/);
+  assert.match(run, /if \(-not \$mutex\.WaitOne\(0\)\) \{ Write-Output 'WATCH already running'; exit 0 \}/);
+  assert.match(run, /if \(\$DeployFlagPath -and \(Test-Path -LiteralPath \$DeployFlagPath\)\) \{[^}]*break \}/);
+  assert.match(run, /\} while \(\$value -ne \$before -and \$settle\.Elapsed\.TotalSeconds -lt 5\)/);
+  assert.match(run, /\$results = @\(Invoke-AutoPrintCycle\)[\s\S]{0,400}\$lastCycle\.Restart\(\)/);
+  assert.match(run, /\[ValidateRange\(250, 10000\)\]\[int\]\$PollMilliseconds = 1000/);
+  assert.match(run, /\$backoff = \[Math\]::Min\(30, \[Math\]::Max\(1, \$backoff \* 2\)\)/);
+  const reg = read("tools/register-edari-autoprint-task.ps1");
+  assert.match(reg, /if \(\$Watch\) \{ \$arg \+= " -Watch -WatchMinutes 1440" \}/);
+  assert.match(reg, /New-ScheduledTaskTrigger -AtStartup/);
+  assert.match(reg, /-MultipleInstances IgnoreNew/);
+});
