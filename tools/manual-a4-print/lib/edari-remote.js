@@ -89,34 +89,50 @@ function createRemoteServeHandler({ lookup, resolveSource, token, allowFrom, noB
     return { source: s.source === "edari" ? "edari" : "off", cutoverAt: s.source === "edari" ? s.cutoverAt || null : null };
   }
 
+  // البوابة قبل أي قراءة: العنوان، ثم الرمز، ثم حدّ الدقيقة. يرجع [status, body] للرفض أو null للمرور.
+  function gate(req, ip) {
+    if (!allowed(ip)) { log({ event: "remote_refused", ip, reason: "ip" }); return [403, { error: "forbidden" }]; }
+    if (!tokenMatches(req.headers.authorization, token)) { log({ event: "remote_refused", ip, reason: "token" }); return [401, { error: "unauthorized" }]; }
+    const t = now();
+    if (t - windowStart >= 60_000) { windowStart = t; count = 0; }
+    return ++count > maxPerMinute ? [429, { error: "too_many_requests" }] : null;
+  }
+
+  async function readNumber(req) {
+    try { return JSON.parse(await readBody(req)).number; } catch (e) { throw Object.assign(new Error("bad"), { reply: [e && e.status === 413 ? 413 : 400, { error: "bad_request" }] }); }
+  }
+
+  async function byNumber(req, ip) {
+    const number = await readNumber(req);
+    if (!Number.isInteger(number) || number < 1 || number > 999999999) return [400, { error: "bad_number" }];
+    const src = sourceNow();
+    if (src.source !== "edari") return [409, { error: "print_manual_off", ...src }];
+    // قارئ واحد في كل مرة: اللقطة PowerShell + NexusDB، ولا داعي لتوازٍ على خادم الإنتاج.
+    const run = busy.then(() => lookup(number));
+    busy = run.catch(() => {});
+    const snapshot = await run;
+    const nb = noBalance();
+    log({ event: "remote_lookup", ip, number });
+    return [200, { schema: SCHEMA, ...src, noBalance: nb ? [...nb] : null, snapshot }];
+  }
+
+  async function route(req, ip, key) {
+    const refused = gate(req, ip);
+    if (refused) return refused;
+    if (key === "GET /edari/ping") return [200, { schema: SCHEMA, ...sourceNow() }];
+    if (key === "POST /edari/by-number") return byNumber(req, ip);
+    return [404, { error: "not_found" }];
+  }
+
   return async function handle(req, res) {
     const ip = plainIp(req.socket && req.socket.remoteAddress);
-    const route = `${req.method} ${String(req.url || "").split("?")[0]}`;
+    const key = `${req.method} ${String(req.url || "").split("?")[0]}`;
     try {
-      if (!allowed(ip)) { log({ event: "remote_refused", ip, reason: "ip" }); return send(res, 403, { error: "forbidden" }); }
-      if (!tokenMatches(req.headers.authorization, token)) { log({ event: "remote_refused", ip, reason: "token" }); return send(res, 401, { error: "unauthorized" }); }
-      const t = now();
-      if (t - windowStart >= 60_000) { windowStart = t; count = 0; }
-      if (++count > maxPerMinute) return send(res, 429, { error: "too_many_requests" });
-
-      if (route === "GET /edari/ping") return send(res, 200, { schema: SCHEMA, ...sourceNow() });
-      if (route !== "POST /edari/by-number") return send(res, 404, { error: "not_found" });
-
-      let number;
-      try { number = JSON.parse(await readBody(req)).number; } catch (e) { return send(res, e && e.status === 413 ? 413 : 400, { error: "bad_request" }); }
-      if (!Number.isInteger(number) || number < 1 || number > 999999999) return send(res, 400, { error: "bad_number" });
-      const src = sourceNow();
-      if (src.source !== "edari") return send(res, 409, { error: "print_manual_off", ...src });
-
-      // قارئ واحد في كل مرة: اللقطة PowerShell + NexusDB، ولا داعي لتوازٍ على خادم الإنتاج.
-      const run = busy.then(() => lookup(number));
-      busy = run.catch(() => {});
-      const snapshot = await run;
-      const nb = noBalance();
-      log({ event: "remote_lookup", ip, number });
-      return send(res, 200, { schema: SCHEMA, ...src, noBalance: nb ? [...nb] : null, snapshot });
+      const [status, body] = await route(req, ip, key);
+      return send(res, status, body);
     } catch (err) {
-      log({ event: "remote_error", ip, route, error: String(err && err.message || err).slice(0, 200) });
+      if (err && err.reply) return send(res, err.reply[0], err.reply[1]);
+      log({ event: "remote_error", ip, route: key, error: String(err && err.message || err).slice(0, 200) });
       return send(res, 503, { error: "edari_unavailable" });
     }
   };
