@@ -214,6 +214,61 @@ try {
       cases++;
     }
   }
+
+  // ٤) التقسيم المرن (flowPages) لفاتورتي الأداة اليدوية: الدولار (usdDetail) والطريق (بالأسعار بلا أسطر الحساب).
+  // قرار عمر 2026-12-10 14:59Z يلغي لهما قاعدة 12-02/12-03: الأسطر تملأ كل ورقة، ثم الإجمالي، ثم الحسم/التدوير/الصافي
+  // سطراً سطراً، ثم كتلة لا تُشطر: أسطر الرصيد معاً + صفة البيع + الختم + التذييل. يجوز أن تخلو الورقة الأخيرة من الأصناف.
+  const FLOW_MARK = `<style>.closing > .row, .closing > .row b { color:#ff0000 !important; }</style>`;
+  const EARLY = "1 0 0 rg";
+  const flowHtml = (n, { road = false, long = false, flow = true } = {}) => {
+    const inv = invoice(n, { discount: true, longItems: long, prices: true });
+    if (road) inv.currencyIso = "SYP"; else inv.customerPreviousBalance = 100;
+    return buildInvoiceHtml(inv, road ? { linePrices: true, accountRows: false, flowPages: flow } : { usdDetail: true, flowPages: flow });
+  };
+  async function flowLayout(html) {
+    await page.setContent(html.replace("</head>", `${MARK_CSS}${FLOW_MARK}</head>`), { waitUntil: "load" });
+    await page.evaluate(() => document.fonts.ready);
+    const pdf = await page.pdf(pdfOptions(PAPERS.A4));
+    return pageContents(pdf).map((c) => {
+      const has = (v) => new RegExp(`(^|\\s)${v}(\\s|$)`).test(c);
+      return { row: has(MARK.row), early: has(EARLY), sums: has(MARK.sums), seal: has(MARK.seal), foot: has(MARK.foot) };
+    });
+  }
+  // الخيار مطفأ ⇒ الناتج حرفياً كما كان (الطباعة التلقائية والأرشفة على قاعدة الذيل).
+  assert.equal(buildInvoiceHtml(invoice(17), { flowPages: false }), buildInvoiceHtml(invoice(17)));
+  assert.equal(buildInvoiceHtml(invoice(17), { flowPages: "yes" }), buildInvoiceHtml(invoice(17)), "الخيار صريح true فقط");
+  // الحالات الـ22 في طلب عمر وما حولها: عدد الأوراق لا يزيد أبداً عن قاعدة الذيل، والعدد المتوقع مثبّت.
+  const EXPECT = { usd: { 10: 1, 16: 2, 17: 2, 18: 2, 20: 2, 30: 2, 50: 3, 100: 4 }, road: { 10: 1, 16: 1, 17: 1, 18: 2, 20: 2, 30: 2, 50: 3, 100: 4 } };
+  for (const road of [false, true]) {
+    for (const n of [1, 5, 10, 16, 17, 18, 20, 25, 30, 40, 50, 60, 100]) {
+      for (const long of [false, true]) {
+        const label = `${road ? "طريق" : "دولار"} ${n} صنفاً${long ? " بأسماء طويلة" : ""}`;
+        const pages = await flowLayout(flowHtml(n, { road, long }));
+        const tail = await flowLayout(flowHtml(n, { road, long, flow: false }));
+        assert.ok(pages.length <= tail.length, `${label}: ${pages.length} ورقة > ${tail.length} بقاعدة الذيل`);
+        const kind = road ? "road" : "usd";
+        if (!long && EXPECT[kind][n]) assert.equal(pages.length, EXPECT[kind][n], `${label}: عدد الأوراق`);
+        const last = pages[pages.length - 1];
+        assert.ok(last.seal && last.foot, `${label}: الختم والتذييل في الورقة الأخيرة`);
+        assert.ok(last.sums, `${label}: أسطر الملخص والرصيد مع الختم`);
+        pages.forEach((pg, i) => {
+          assert.ok(pg.row || pg.early || pg.sums || pg.seal, `${label}: الورقة ${i + 1} ليست فارغة`);
+          assert.equal(pg.foot, pg.seal, `${label}: الورقة ${i + 1} الختم والتذييل لا ينفصلان`);
+          if (i < pages.length - 1) assert.ok(!pg.seal && !pg.sums, `${label}: الورقة ${i + 1} لا رصيد ولا ختم قبل الأخيرة`);
+        });
+        assert.equal(pages.filter((pg) => pg.sums).length, 1, `${label}: أسطر الملخص والرصيد في ورقة واحدة`);
+        cases++;
+      }
+    }
+  }
+  // ملء الورقة: فاتورة الدولار 17 و18 و20 صنفاً — الحسم والصافي يتبعان الجدول في الورقة الأولى، والرصيد والختم في الثانية.
+  for (const n of [17, 18, 20]) {
+    const pages = await flowLayout(flowHtml(n));
+    assert.deepEqual(pages.map((pg) => [pg.row, pg.early, pg.sums]), [[true, true, false], [false, false, true]], `دولار ${n}: توزيع الأوراق`);
+  }
+  // طريق 17 صنفاً: ورقة واحدة كاملة؛ 18: كل الأصناف في الأولى والخاتمة وحدها في الثانية.
+  assert.equal((await flowLayout(flowHtml(17, { road: true }))).length, 1);
+  assert.deepEqual((await flowLayout(flowHtml(18, { road: true }))).map((pg) => pg.row), [true, false]);
 } finally {
   await browser.close();
 }

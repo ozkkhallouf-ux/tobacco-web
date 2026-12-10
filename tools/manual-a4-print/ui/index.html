@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OZK - طباعة فواتير A4</title>
+<title>OZK - طباعة المستندات</title>
 <style>
   :root { --gold:#b8892a; --ink:#221808; --muted:#6b5535; --line:#c8b890; --cream:#faf6ec;
           --card:#ffffff; --red:#c0271f; --green:#1d7a3a; --blue:#16357a; --bg:#f3eee1; }
@@ -40,17 +40,40 @@
   .modal .actions { display:flex; gap:10px; justify-content:flex-start; margin-top:16px; }
   table.log { width:100%; border-collapse:collapse; font-size:12px; }
   table.log td { border-bottom:1px solid #eee; padding:3px; }
+  /* قسمان واضحان (طلب المالك 2026-12-10): المستندات الرسمية A4، والكاشير 80mm. */
+  .tabs { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:12px; }
+  .tabs button { font-weight:700; padding:10px; }
+  .tabs button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .doctypes { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px; }
+  .doctypes button { padding:12px 8px; font-weight:700; font-size:16px; }
+  .doctypes button.on { background:var(--gold); color:#fff; border-color:var(--gold); }
+  .doctypes small { display:block; font-weight:400; font-size:11.5px; margin-top:2px; }
+  .sect-h { font-size:13px; color:var(--muted); margin:0 0 8px; font-weight:700; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 10px; font-size:14px; }
+  .kv b { direction:ltr; text-align:right; }
 </style>
 </head>
 <body>
 <header>
-  <h1>OZK - طباعة فواتير A4</h1>
+  <h1>OZK - طباعة المستندات</h1>
   <div class="st" id="status"><span class="pill">جارٍ الفحص…</span></div>
 </header>
 <main>
   <section class="panel">
+    <div class="tabs">
+      <button type="button" id="tabA4" class="on">المستندات الرسمية A4</button>
+      <button type="button" id="tabCashier">الكاشير 80mm</button>
+    </div>
+    <div id="a4Section">
+    <div class="sect-h">اختر نوع المستند — تُطبع على Canon G3410</div>
+    <div class="doctypes" id="docTypes">
+      <button type="button" data-doc="usd" class="on">فاتورة بالدولار<small>أسعار الأصناف والرصيد</small></button>
+      <button type="button" data-doc="road">فاتورة الطريق<small>بالليرة — القالب المعتمد</small></button>
+      <button type="button" data-doc="receipt">سند قبض<small>من الإداري</small></button>
+      <button type="button" data-doc="payment">سند دفع<small>من الإداري</small></button>
+    </div>
     <form id="searchForm" autocomplete="off">
-      <label for="num">رقم الفاتورة</label>
+      <label for="num" id="numLabel">رقم الفاتورة</label>
       <div class="row">
         <input id="num" type="text" inputmode="numeric" pattern="\d*" maxlength="9" autofocus>
         <button class="primary" id="searchBtn" type="submit">بحث</button>
@@ -67,10 +90,6 @@
           <select id="paper"></select>
         </div>
         <div>
-          <label for="mode">نوع الطباعة</label>
-          <select id="mode"></select>
-        </div>
-        <div>
           <label for="copies">عدد النسخ</label>
           <input id="copies" type="number" min="1" value="1">
         </div>
@@ -79,9 +98,22 @@
       <button class="print" id="printBtn" disabled>طباعة</button>
       <div id="printMsg"></div>
     </div>
+    </div>
+
+    <div id="cashierSection" style="display:none">
+      <div class="sect-h">فواتير المفرق — تُطبع على طابعة الكاشير XPRINTER XP-T80Q وحدها</div>
+      <label for="cashNum">إعادة طباعة فاتورة مفرق برقمها</label>
+      <div class="row">
+        <input id="cashNum" type="text" inputmode="numeric" maxlength="9" disabled>
+        <button class="primary" id="cashBtn" type="button" disabled>إعادة طباعة</button>
+      </div>
+      <div id="cashReprintMsg"></div>
+      <label style="margin-top:14px">حالة مراقبة الطباعة التلقائية</label>
+      <div id="cashStatus"><div class="msg warn">جارٍ القراءة…</div></div>
+    </div>
   </section>
   <section class="panel" id="previewPanel">
-    <div class="empty" id="emptyPreview">ابحث عن فاتورة واختر السجل الصحيح لعرض المعاينة هنا</div>
+    <div class="empty" id="emptyPreview">اختر نوع المستند وأدخل رقمه، ثم اختر السجل الصحيح لعرض المعاينة هنا</div>
     <iframe id="pdf" style="display:none" title="معاينة الفاتورة"></iframe>
   </section>
 </main>
@@ -106,6 +138,14 @@
   // رقم جيل المعاينة: كل اختيار أو تغيير ورق أو بحث جديد يرفعه، فتُهمَل استجابة
   // معاينة أقدم وصلت متأخرة ولا تحلّ رمزها محلّ رمز الاختيار الحالي.
   let previewGen = 0;
+  // نوع المستند المختار: usd/road فاتورة (وضعا الخادم original/syp)، receipt/payment سند.
+  let docType = "usd";
+  const DOCS = {
+    usd: { label: "رقم الفاتورة", mode: "original", noun: "فاتورة" },
+    road: { label: "رقم الفاتورة", mode: "syp", noun: "فاتورة" },
+    receipt: { label: "رقم سند القبض", mode: "voucher", noun: "سند قبض", voucher: true },
+    payment: { label: "رقم سند الدفع", mode: "voucher", noun: "سند دفع", voucher: true },
+  };
 
   async function api(path, body) {
     const opt = body ? { method: "POST", headers: { "Content-Type": "application/json", "X-OZK": "1" }, body: JSON.stringify(body) } : {};
@@ -123,7 +163,9 @@
       maxCopies = health.maxCopies || 5;
       $("copies").max = maxCopies;
       $("paper").innerHTML = (health.papers || ["A4"]).map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
-      $("mode").innerHTML = Object.entries(health.printModes || { syp: "بالليرة السورية" }).map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
+      if (!(health.printModes && health.printModes.original)) document.querySelector('[data-doc="usd"]').disabled = true;
+      if (!health.vouchers) document.querySelectorAll('[data-doc="receipt"],[data-doc="payment"]').forEach((b) => { b.disabled = true; });
+      if (health.cashierReprint && !health.cashierReprint.available) msg("cashReprintMsg", "warn", esc(health.cashierReprint.reason));
       const pr = health.printer || {};
       const pills = [];
       if (health.printSource === "edari") {
@@ -159,11 +201,14 @@
     ev.preventDefault();
     const n = $("num").value.trim();
     msg("searchMsg"); $("matches").innerHTML = ""; $("printBox").style.display = "none"; selected = null; resetPreview();
-    if (!/^\d{1,9}$/.test(n)) return msg("searchMsg", "err", "أدخل رقم فاتورة صحيحاً (أرقام فقط).");
+    const doc = DOCS[docType];
+    if (!/^\d{1,9}$/.test(n)) return msg("searchMsg", "err", `أدخل رقم ${doc.noun} صحيحاً (أرقام فقط).`);
     $("searchBtn").disabled = true;
     try {
-      const r = await api("/api/search?number=" + encodeURIComponent(n));
-      if (!r.matches.length) return msg("searchMsg", "warn", `لا توجد فاتورة بالرقم ${esc(n)}.`);
+      const r = doc.voucher
+        ? await api(`/api/voucher/search?type=${encodeURIComponent(docType)}&number=${encodeURIComponent(n)}`)
+        : await api("/api/search?number=" + encodeURIComponent(n));
+      if (!r.matches.length) return msg("searchMsg", "warn", doc.voucher ? `لا يوجد قيد بالرقم ${esc(n)} في الإداري.` : `لا توجد فاتورة بالرقم ${esc(n)}.`);
       const printable = r.matches.filter((m) => m.printable);
       msg("searchMsg", r.matches.length > 1 ? "warn" : "ok",
         r.matches.length > 1 ? `الرقم ${esc(n)} موجود في ${r.matches.length} سجلات — اختر السجل الصحيح حسب النوع والتاريخ والزبون.` : "وُجدت فاتورة واحدة.");
@@ -171,7 +216,7 @@
         <div class="match ${m.printable ? "" : "blocked"}" data-i="${i}">
           <div class="t">${esc(m.typeName)} · رقم ${esc(m.number)}</div>
           <div class="m">التاريخ: ${esc(m.date)} · الزبون: ${esc(m.customer || "—")}</div>
-          <div class="m">الأصناف: ${esc(m.lineCount)}${m.isPosted ? "" : " · <b>غير مرحّلة</b>"}</div>
+          <div class="m">${doc.voucher ? "أسطر القيد" : "الأصناف"}: ${esc(m.lineCount)}${m.isPosted ? "" : " · <b>غير مرحّلة</b>"}</div>
           ${m.printable ? "" : `<div class="m" style="color:var(--red)">${esc(m.blockReason)}</div>`}
         </div>`).join("");
       document.querySelectorAll(".match").forEach((el) => el.addEventListener("click", () => {
@@ -198,7 +243,7 @@
     if (!selected) return;
     resetPreview();
     const gen = previewGen;
-    const want = { guid: selected.guid, paper: $("paper").value, mode: $("mode").value || "syp" };
+    const want = { guid: selected.guid, paper: DOCS[docType].voucher ? "A4" : $("paper").value, mode: DOCS[docType].mode };
     msg("previewMsg", "warn", "جارٍ توليد المعاينة…");
     try {
       const p = await api("/api/preview", want);
@@ -209,8 +254,15 @@
       const notes = [];
       notes.push(`المعاينة: ${p.pages} صفحة ${esc(p.paper)}`);
       if (!p.fontOk) notes.push("<b>تحذير: خط Cairo لم يُضمَّن — الطباعة ممنوعة</b>");
-      notes.push(p.mode === "original" ? "الفاتورة الأصلية بعملتها وقيمها كما في الإداري، مع الرصيد إن ثبت من دفتر الإداري" : "فاتورة بالليرة السورية بسعر الصرف المحدد في الإداري — بلا رصيد ولا مدفوع");
-      if (!p.invoice.customerPhone) notes.push("لا رقم هاتف مسجّل لهذا الزبون");
+      if (p.mode === "voucher") {
+        notes.push(`${esc(DOCS[docType].noun)} من دفتر الإداري — المبلغ بعملة الصندوق كما قُيّد، والأرصدة بالدولار عند السند`);
+        if (p.balance === "unavailable") notes.push("<b>الرصيد السابق والجديد غير متاحين لهذا الحساب (يظهر «غير متاح» على الورقة)</b>");
+        if (p.balance === "hidden") notes.push("حساب نقدي — بلا سطر رصيد");
+        if (!p.invoice.isPosted) notes.push("<b>السند غير مرحّل في الإداري</b>");
+      } else {
+        notes.push(p.mode === "original" ? "فاتورة بالدولار: أسعار الأصناف وإجمالياتها كما في الإداري، والرصيد السابق والجديد إن ثبتا من دفتر الإداري" : "فاتورة الطريق بالليرة السورية بسعر الصرف المحدد في الإداري — بلا رصيد ولا مدفوع");
+        if (!p.invoice.customerPhone) notes.push("لا رقم هاتف مسجّل لهذا الزبون");
+      }
       if (p.autoPrint && p.autoPrint.autoPrintedAt) notes.push(`<b>طُبعت تلقائياً على Canon في ${esc(fmtTime(p.autoPrint.autoPrintedAt))}</b>`);
       if (p.previousPrints && p.previousPrints.length) notes.push(`<b>طُبعت يدوياً على هذا الجهاز ${p.previousPrints.length} مرة، آخرها ${esc(fmtTime(p.previousPrints[p.previousPrints.length - 1].at))}</b>`);
       msg("previewMsg", p.fontOk ? "ok" : "err", notes.join("<br>"));
@@ -220,7 +272,52 @@
     }
   }
   $("paper").addEventListener("change", loadPreview);
-  $("mode").addEventListener("change", loadPreview);
+  // تبديل نوع المستند: بين نوعي الفاتورة تُعاد المعاينة للفاتورة المختارة نفسها؛ مع السند يبدأ بحث جديد.
+  function setDoc(next) {
+    const wasVoucher = DOCS[docType].voucher, isVoucher = DOCS[next].voucher;
+    docType = next;
+    document.querySelectorAll("#docTypes button").forEach((b) => b.classList.toggle("on", b.dataset.doc === next));
+    $("numLabel").textContent = DOCS[next].label;
+    $("paper").disabled = Boolean(isVoucher);
+    if (selected && !wasVoucher && !isVoucher) return loadPreview();
+    msg("searchMsg"); $("matches").innerHTML = ""; $("printBox").style.display = "none"; selected = null; resetPreview();
+    $("num").focus();
+  }
+  document.querySelectorAll("#docTypes button").forEach((b) => b.addEventListener("click", () => { if (!b.disabled) setDoc(b.dataset.doc); }));
+
+  // ─── قسم الكاشير 80mm: حالة المراقبة قراءة فقط ───
+  const STATE_AR = { pending: "بانتظار", deferred: "مؤجلة", dispatching: "قيد الإرسال", printed: "طُبعت", in_doubt: "غير مؤكدة", failed: "فشلت", abandoned: "متروكة", cancelled: "ملغاة", skipped: "متخطاة", unknown: "غير معروفة" };
+  async function loadCashier() {
+    try {
+      const s = await api("/api/cashier/status");
+      if (!s.configured) return msg("cashStatus", "warn", "مسار الطباعة التلقائية غير مضبوط على هذا الجهاز.");
+      if (!s.logFound) return msg("cashStatus", s.enabled ? "err" : "warn", s.enabled ? "التشغيل مفعّل لكن سجل الطباعة غير مقروء." : "الطباعة التلقائية للمفرق غير مفعّلة على هذا الجهاز.");
+      const c = s.counts || {};
+      const rows = [
+        ["التشغيل", s.enabled ? "مفعّل" : "غير مفعّل"],
+        ["آخر دورة فحص كاملة", s.lastFullPassAt ? `${fmtTime(s.lastFullPassAt)}${s.ageMinutes != null ? ` (منذ ${s.ageMinutes} دقيقة)` : ""}` : "—"],
+        ["آخر فاتورة طُبعت", s.lastPrintedAt ? fmtTime(s.lastPrintedAt) : "—"],
+        ["طُبعت", c.printed || 0], ["غير مؤكدة", c.in_doubt || 0], ["فشلت", c.failed || 0], ["بانتظار", (c.pending || 0) + (c.deferred || 0) + (c.dispatching || 0)],
+      ];
+      const recent = (s.recent || []).map((r) => `<tr><td>${esc(r.number)}</td><td>${esc(STATE_AR[r.state] || r.state)}</td><td>${esc(r.at ? fmtTime(r.at) : "")}</td></tr>`).join("");
+      const kind = !s.enabled ? "warn" : (c.in_doubt || c.failed) ? "err" : "ok";
+      $("cashStatus").innerHTML = `<div class="msg ${kind}"><div class="kv">${rows.map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join("")}</div></div>`
+        + (recent ? `<table class="log"><tr><td><b>الفاتورة</b></td><td><b>الحالة</b></td><td><b>الوقت</b></td></tr>${recent}</table>` : "");
+    } catch (e) {
+      msg("cashStatus", "err", esc(e.message));
+    }
+  }
+  let cashTimer = null;
+  function showTab(which) {
+    const a4 = which === "a4";
+    $("tabA4").classList.toggle("on", a4); $("tabCashier").classList.toggle("on", !a4);
+    $("a4Section").style.display = a4 ? "" : "none"; $("cashierSection").style.display = a4 ? "none" : "";
+    $("previewPanel").style.display = a4 ? "" : "none";
+    clearInterval(cashTimer); cashTimer = null;
+    if (!a4) { loadCashier(); cashTimer = setInterval(loadCashier, 15000); }
+  }
+  $("tabA4").addEventListener("click", () => showTab("a4"));
+  $("tabCashier").addEventListener("click", () => showTab("cashier"));
 
   function askConfirm(text) {
     return new Promise((resolve) => {
