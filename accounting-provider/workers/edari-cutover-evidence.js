@@ -12,7 +12,9 @@
 // فالفراغ ليس «صفر فرق» ولا يُسجَّل دليلاً.
 //
 //   node accounting-provider/workers/edari-cutover-evidence.js --reconcile <movement-reconcile.json>
-//        [--profit <profit-compare.json>] --report <out.json> [--dry-run 1]
+//        [--profit <profit-compare.json>] --report <out.json> [--dry-run 1] [--only invoices[,supabase_sync,...]]
+//   --only: يسجّل المجالات المسمّاة وحدها (مثلاً invoices عند مطابقة نقطة التجميد، كي لا يُسجَّل فرق صناديق
+//   تاريخي على supabase_sync). مجال مسمّى غير موجود في الأدلة ⇒ رفض قبل أي اتصال؛ ما لا يُسجَّل لا يُكتب.
 //   البيئة (للتسجيل فقط): TOBACCO_SUPABASE_PUBLIC_KEY، ACCOUNTING_WORKER_EMAIL، ACCOUNTING_WORKER_PASSWORD.
 //
 // profit-compare.json = { schema: "ozk.edari-profit-compare.v1", ameenReadAt, edariReadAt,
@@ -121,8 +123,15 @@ function summarize(byKind, sample, counts) {
 
 // يبني الأدلة ثم (إن لم يكن تشغيلاً جافاً) يسجّلها. rpc(name, args) بحساب العامل.
 // getRpc لا يُستدعى إلا بعد قبول الأدلة، فملف مرفوض لا يسجّل الدخول أصلاً.
-async function recordCutoverEvidence({ reconcile, profit = null, epsilon = 0.01, getRpc = null, dryRun = false, now = Date.now() }) {
-  const evidence = { ...fromReconcile(reconcile, now), ...(profit ? fromProfit(profit, now, epsilon) : {}) };
+async function recordCutoverEvidence({ reconcile, profit = null, epsilon = 0.01, getRpc = null, dryRun = false, now = Date.now(), only = null }) {
+  let evidence = { ...fromReconcile(reconcile, now), ...(profit ? fromProfit(profit, now, epsilon) : {}) };
+  if (only) {
+    const wanted = [...new Set(only)];
+    if (!wanted.length) throw bad("--only: no domain named");
+    const missing = wanted.filter((d) => !Object.prototype.hasOwnProperty.call(evidence, d));
+    if (missing.length) throw bad(`--only: no evidence for ${missing.join(",")}`);
+    evidence = Object.fromEntries(wanted.map((d) => [d, evidence[d]]));
+  }
   let rpc = null;
   if (!dryRun) {
     if (typeof getRpc !== "function") throw bad("worker identity required to record");
@@ -155,7 +164,7 @@ function parseArgs(argv) {
     if (!/^--[a-z-]+$/.test(k) || i + 1 >= argv.length) throw new Error(`bad argument ${k}`);
     out[k.slice(2)] = argv[++i];
   }
-  if (!out.reconcile || !out.report) throw new Error("usage: --reconcile <file> [--profit <file>] --report <file> [--dry-run 1]");
+  if (!out.reconcile || !out.report) throw new Error("usage: --reconcile <file> [--profit <file>] --report <file> [--dry-run 1] [--only <domain,...>]");
   return out;
 }
 
@@ -166,6 +175,7 @@ async function main(argv, { getRpc } = {}) {
     reconcile: readJson(a.reconcile, "reconcile"),
     profit: a.profit ? readJson(a.profit, "profit") : null,
     dryRun,
+    only: a.only == null ? null : a.only.split(",").map((d) => d.trim()).filter(Boolean),
     getRpc: getRpc || (() => require("./edari-price-live").supabaseRpcFromEnv()),
   });
   fs.mkdirSync(path.dirname(path.resolve(a.report)), { recursive: true });

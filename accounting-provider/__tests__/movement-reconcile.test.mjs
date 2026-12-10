@@ -96,3 +96,65 @@ test("worker: exit 0 clean, 2 with differences, 1 on bad input; writes both file
   assert.ok(fs.existsSync(path.join(dir, "diff", "movement-reconcile.json")));
   assert.throws(() => main(["--input", write({ ameenBills: [{}] }), "--out", path.join(dir, "bad")]), /without type/);
 });
+
+// قرار المالك 2026-12-10: الأمين مجمّد منذ 10/12، فدليل الفواتير يقارن ما قبل التجميد فقط.
+test("freezeAt: only documents and cash days before the freeze are compared; excluded rows are counted", () => {
+  const input = {
+    ameenBills: [A("مبيعات", 10)],
+    edariBills: [E("1", "أمين مبيعات 10"), E("2", "فاتورة جديدة", { date: "2026-12-10" }), E("3", "فاتورة جديدة", { date: "2026-12-11T09:00:00" })],
+    ameenCash: [{ key: "136|2026-12-09", value: 50 }],
+    edariCash: [{ key: "136|2026-12-09", value: 50 }, { key: "136|2026-12-10", value: 900 }],
+  };
+  const direct = reconcileMovements(input);
+  assert.equal(direct.clean, false);
+  assert.equal(direct.problems.edariUntagged, 2);
+  const frozen = reconcileMovements(input, { freezeAt: "2026-12-10" });
+  assert.equal(frozen.clean, true);
+  assert.equal(frozen.meta.freezeAt, "2026-12-10");
+  assert.deepEqual(frozen.counts.afterFreeze, { ameenBills: 0, edariBills: 2, ameenCash: 0, edariCash: 1 });
+  assert.equal(frozen.counts.edariBills, 1);
+});
+
+test("freezeAt: a document dated before the freeze but entered after it is still a real difference", () => {
+  const r = reconcileMovements({
+    ameenBills: [A("مبيعات", 10)],
+    edariBills: [E("1", "أمين مبيعات 10"), E("9", "فاتورة جديدة", { date: "2026-12-09" })],
+    ameenCash: [{ key: "136|2026-12-09", value: 50 }], edariCash: [{ key: "136|2026-12-09", value: 50 }],
+  }, { freezeAt: "2026-12-10" });
+  assert.equal(r.clean, false);
+  assert.deepEqual(r.bills.edariUntagged, [{ docId: "9", date: "2026-12-09" }]);
+  // بلا تاريخ صالح لا يُستبعد أبداً.
+  const undated = reconcileMovements({ ameenBills: [A("مبيعات", 10)], edariBills: [E("1", "أمين مبيعات 10"), E("8", "x", { date: "" })] }, { freezeAt: "2026-12-10" });
+  assert.equal(undated.problems.edariUntagged, 1);
+  assert.throws(() => reconcileMovements({}, { freezeAt: "10/12/2026" }), /freezeAt/);
+});
+
+test("ownerPairs: an untagged Edari document paired by the owner is compared like a tagged one, never guessed", () => {
+  const base = { ameenBills: [A("مبيعات", 1461)], edariBills: [E("7172", "ادخال يدوي")] };
+  assert.equal(reconcileMovements(base).problems.edariUntagged, 1);
+  const paired = reconcileMovements({ ...base, ownerPairs: [{ docId: "7172", ref: "ameen:main:مبيعات:1461" }] });
+  assert.equal(paired.clean, true);
+  assert.deepEqual(paired.bills.pairedByOwner, [{ docId: "7172", ref: "ameen:main:مبيعات:1461" }]);
+  assert.equal(paired.counts.pairedByOwner, 1);
+  // الفرق يبقى فرقاً بعد الربط.
+  const differ = reconcileMovements({ ameenBills: [A("مبيعات", 1461)], edariBills: [E("7172", "ادخال يدوي", { total: 90 })], ownerPairs: [{ docId: "7172", ref: "ameen:main:مبيعات:1461" }] });
+  assert.equal(differ.problems.billDiff, 1);
+  // أخطاء الإدخال: مرجع غير صالح، تكرار، مستند موسوم، مستند غير موجود.
+  assert.throws(() => reconcileMovements({ ...base, ownerPairs: [{ docId: "7172", ref: "1461" }] }), /owner pair needs/);
+  assert.throws(() => reconcileMovements({ ...base, ownerPairs: [{ docId: "7172", ref: "ameen:main:مبيعات:1461" }, { docId: "7172", ref: "ameen:main:مبيعات:1462" }] }), /repeated/);
+  assert.throws(() => reconcileMovements({ ameenBills: [A("مبيعات", 10)], edariBills: [E("1", "أمين مبيعات 10")], ownerPairs: [{ docId: "1", ref: "ameen:main:مبيعات:10" }] }), /tagged edari doc/);
+  assert.throws(() => reconcileMovements({ ...base, ownerPairs: [{ docId: "999", ref: "ameen:main:مبيعات:1461" }] }), /not in edari bills/);
+});
+
+test("worker CLI: --freeze-at reaches the reconcile and is written to the summary", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mr-freeze-"));
+  const inFile = path.join(dir, "in.json");
+  fs.writeFileSync(inFile, JSON.stringify({
+    ameenBills: [A("مبيعات", 10)], edariBills: [E("1", "أمين مبيعات 10"), E("2", "جديدة", { date: "2026-12-10" })],
+    ameenCash: [{ key: "136|2026-12-09", value: 1 }], edariCash: [{ key: "136|2026-12-09", value: 1 }],
+  }));
+  assert.equal(main(["--input", inFile, "--out", path.join(dir, "o1")]), 2);
+  assert.equal(main(["--input", inFile, "--out", path.join(dir, "o2"), "--freeze-at", "2026-12-10"]), 0);
+  const sum = JSON.parse(fs.readFileSync(path.join(dir, "o2", "summary.json"), "utf8"));
+  assert.equal(sum.meta.freezeAt, "2026-12-10");
+});
