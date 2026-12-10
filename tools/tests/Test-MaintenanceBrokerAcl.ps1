@@ -70,10 +70,15 @@ try {
     Copy-Item -LiteralPath $srcDir -Destination $tamperSrc -Recurse
     [IO.File]::AppendAllText((Join-Path $tamperSrc 'broker.ps1'), "`n# tampered`n")
     $tamperRoot = Join-Path $base 'MaintenanceTampered'
+    # the refused installs write to stderr; under 'Stop' PS 5.1 turns native stderr into a terminating error
+    $savedEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $tamperSrc 'install.ps1') -ExpectedHost $env:COMPUTERNAME -Requester ($env:COMPUTERNAME + '\' + $userName) -Root $tamperRoot -CatalogPath $catalogPath -UnlistedCatalog -ManifestSha256 $manifestSha -NoTask -Apply 2>&1 | Out-Null
-    Assert-True ($LASTEXITCODE -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $tamperRoot 'pins.json')) -and (Test-Path -LiteralPath (Join-Path $tamperRoot 'paused.flag'))) 'tampered broker.ps1 => install fails, paused, no pins'
+    $tamperExit = $LASTEXITCODE
+    Assert-True ($tamperExit -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $tamperRoot 'pins.json')) -and (Test-Path -LiteralPath (Join-Path $tamperRoot 'paused.flag'))) 'tampered broker.ps1 => install fails, paused, no pins'
     & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $srcDir 'install.ps1') -ExpectedHost $env:COMPUTERNAME -Requester ($env:COMPUTERNAME + '\' + $userName) -Root $tamperRoot -CatalogPath $catalogPath -UnlistedCatalog -ManifestSha256 ('0' * 64) -NoTask -Apply 2>&1 | Out-Null
-    Assert-True ($LASTEXITCODE -ne 0) 'wrong -ManifestSha256 => install refused'
+    $wrongExit = $LASTEXITCODE
+    $ErrorActionPreference = $savedEap
+    Assert-True ($wrongExit -ne 0) 'wrong -ManifestSha256 => install refused'
 
     Write-Host '== install (protected ACLs, no task)'
     & $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $srcDir 'install.ps1') -ExpectedHost $env:COMPUTERNAME -Requester ($env:COMPUTERNAME + '\' + $userName) -Root $root -CatalogPath $catalogPath -UnlistedCatalog -ManifestSha256 $manifestSha -NoTask -Apply
