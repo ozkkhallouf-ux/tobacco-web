@@ -65,24 +65,24 @@ try {
   $missing = @(@('lines_watermark', 'autoprint_changed_bills', 'invoice_heads_changed', 'invoice_lines_changed', 'items_raw', 'accounts_raw', 'ledger_raw') | Where-Object { $names -notcontains $_ })
   Assert 'worker file names kept' ($missing.Count -eq 0)
   foreach ($n in $names) { Assert "file $n exists" (Test-Path -LiteralPath (Join-Path $dir ($n + '.json'))) }
-  $changed = Find-Call 'DISTINCT BillSeq'
+  $changed = @(Find-Call 'DISTINCT BillSeq')
   Assert 'changed bills: since minus 2 minutes, twice' ($changed.Count -eq 1 -and $changed[0].Params.Count -eq 2 -and $changed[0].Params[0] -eq $since.AddMinutes(-2) -and $changed[0].Params[1] -eq $since.AddMinutes(-2))
-  $heads = Find-Call '^SELECT \* FROM File15n WHERE Seq IN \(\?, \?\)$'
+  $heads = @(Find-Call '^SELECT \* FROM File15n WHERE Seq IN \(\?, \?\)$')
   Assert 'heads: only the two bills' ($heads.Count -eq 1 -and ($heads[0].Params -join ',') -eq '13808,13809')
-  $lines = Find-Call 'FROM file14n l WHERE l\.BillSeq IN \(\?, \?\)$'
+  $lines = @(Find-Call 'FROM file14n l WHERE l\.BillSeq IN \(\?, \?\)$')
   Assert 'lines: only the two bills' ($lines.Count -eq 1)
-  Assert 'items: only items of those bills' ((Find-Call '^SELECT \* FROM File13n WHERE Seq IN \(SELECT Mat FROM file14n WHERE BillSeq IN \(\?, \?\)\)$').Count -eq 1)
-  Assert 'accounts: the parties of those bills' ((Find-Call '^SELECT \* FROM File11n WHERE Seq IN \(SELECT Two FROM File15n WHERE Seq IN \(\?, \?\)\)$').Count -eq 1)
-  $ledger = Find-Call 'FROM File12n'
+  Assert 'items: only items of those bills' (@(Find-Call '^SELECT \* FROM File13n WHERE Seq IN \(SELECT Mat FROM file14n WHERE BillSeq IN \(\?, \?\)\)$').Count -eq 1)
+  Assert 'accounts: the parties of those bills' (@(Find-Call '^SELECT \* FROM File11n WHERE Seq IN \(SELECT Two FROM File15n WHERE Seq IN \(\?, \?\)\)$').Count -eq 1)
+  $ledger = @(Find-Call 'FROM File12n')
   Assert 'ledger: whole journal of the credit customer only (no-balance 219 skipped)' ($ledger.Count -eq 1 -and $ledger[0].Sql -eq 'SELECT * FROM File12n WHERE Acc IN (?)' -and ($ledger[0].Params -join ',') -eq '700')
   Assert 'ledger: account parameter is an integer' ($ledger[0].Params[0] -is [int])
-  Assert 'no full tables read' ((Find-Call '^SELECT \* FROM (File12n|File13n|File11n)$').Count -eq 0)
+  Assert 'no full tables read' (@(Find-Call '^SELECT \* FROM (File12n|File13n|File11n)$').Count -eq 0)
   Assert 'manifest counts' ($m.changedBills -eq 2 -and $m.ledgerAccounts -eq 1)
 
   # 2) Only no-balance parties: the journal is not read at all.
   $script:calls.Clear(); $script:fakeBills = @(5); $script:fakeParties = @{ a = 219 }
   $dir2 = Save-EdariAutoPrintSnapshot -Connection $conn -OutRoot $tmp -Since $since -SkipLedgerAccounts @(219, 222, 147, 86)
-  Assert 'cash only: no File12n query' ((Find-Call 'File12n').Count -eq 0)
+  Assert 'cash only: no File12n query' (@(Find-Call 'File12n').Count -eq 0)
   Assert 'cash only: empty ledger file' ([IO.File]::ReadAllText((Join-Path $dir2 'ledger_raw.json')).Trim() -eq '[]')
 
   # 3) Nothing changed: no phase-2 query, empty files.
@@ -95,7 +95,7 @@ try {
   $script:calls.Clear(); $script:fakeBills = @(7); $script:fakeParties = @{ a = 700 }
   $dir4 = Save-EdariAutoPrintSnapshot -Connection $conn -OutRoot $tmp -Since $since -FullPass
   $m4 = [IO.File]::ReadAllText((Join-Path $dir4 'manifest.json')) | ConvertFrom-Json
-  Assert 'full pass: heads_raw and fingerprint read' ((Find-Call '^SELECT \* FROM File15n$').Count -eq 1 -and (Find-Call 'GROUP BY BillSeq').Count -eq 1)
+  Assert 'full pass: heads_raw and fingerprint read' (@(Find-Call '^SELECT \* FROM File15n$').Count -eq 1 -and @(Find-Call 'GROUP BY BillSeq').Count -eq 1)
   Assert 'full pass: no heads_changed' (@($m4.queries.PSObject.Properties.Name) -notcontains 'invoice_heads_changed')
 
   # 5) Catch-up above the limit: same rows through the subquery, no long parameter list.
