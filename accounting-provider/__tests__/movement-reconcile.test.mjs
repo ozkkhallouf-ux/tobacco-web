@@ -192,4 +192,11 @@ test("per-item comparison still reports a real item difference, and without item
     ameenBills: [A("مبيعات", 1, { items: [{ qty: 1 }] })], edariBills: [E("1", "أمين مبيعات 1", { items: [] })],
     ameenCash: [], edariCash: [], ameenStock: [], edariStock: [],
   }), /bill item without code/);
+  for (const bad of [null, undefined, "", "x"]) {
+    assert.throws(() => reconcileMovements({
+      ameenBills: [A("مبيعات", 1, { lineCount: 2, qty: 5, items: [{ item: "9025", qty: bad }, { item: "9025", qty: 5 }] })],
+      edariBills: [E("1", "أمين مبيعات 1", { lines: [{ qty: 5 }], items: [{ item: "9025", qty: 5 }] })],
+      ameenCash: [], edariCash: [], ameenStock: [], edariStock: [],
+    }), /bill item without valid qty/);
+  }
 });

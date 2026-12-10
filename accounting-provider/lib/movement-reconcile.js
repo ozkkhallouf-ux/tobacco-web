@@ -82,7 +82,10 @@ function reconcileBills(ameenBills, edariBills, eps, ownerPairs = []) {
     for (const l of x.items) {
       const code = s(l && l.item);
       if (!code) throw bad(`bill item without code: ${JSON.stringify(l)}`);
-      m.set(code, (m.get(code) || 0) + n(l.qty));
+      // كمية مفقودة أو غير رقمية ⇒ خطأ إدخال صريح، لا صفر صامت (Codex P2: `|| 0` كان يمحو NaN السابق).
+      const q = l.qty === null || l.qty === undefined || l.qty === "" ? NaN : Number(l.qty);
+      if (!Number.isFinite(q)) throw bad(`bill item without valid qty: ${JSON.stringify(l)}`);
+      m.set(code, (m.has(code) ? m.get(code) : 0) + q);
     }
     return m;
   };
