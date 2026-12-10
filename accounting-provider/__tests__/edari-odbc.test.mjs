@@ -57,7 +57,7 @@ const FIX = {
 const MAP = { books: { 3: { kind: "sale", channel: "wholesale" } }, priceLevels: { wholesale: 1, retail: null } };
 const run = (fx = FIX) => async (name) => structuredClone(fx[name]);
 
-test("committed mapping: every book has evidence; wholesale = SellPr1 from the item card; print fields unproven", () => {
+test("committed mapping: every book has evidence; wholesale = SellPr1 from the item card; print fields proven with evidence", () => {
   for (const [k, b] of Object.entries(mappingFile.books)) {
     assert.match(k, /^\d:\d$/);
     assert.ok(b.evidence, `${k}: evidence`);
@@ -69,7 +69,11 @@ test("committed mapping: every book has evidence; wholesale = SellPr1 from the i
   assert.match(mappingFile.priceLevelsEvidence, /نصف الجملة» = SellPr2/);
   assert.match(mappingFile.priceLevelsEvidence, /0005/);
   assert.equal(mappingFile.itemIdentity.edariId, "File13n.Num");
-  for (const k of ["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]) assert.equal(mappingFile.print[k], null, k);
+  for (const k of ["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]) assert.notEqual(mappingFile.print[k], null, k);
+  // 2026-12-10: الليرة = عملة 2 (الفاتورة 7206)، والمدفوع من Payment، والدليل مكتوب.
+  assert.deepEqual(mappingFile.print.currencyByCurr, { 0: "USD", 2: "SYP" });
+  assert.equal(mappingFile.print.paidField, "Payment");
+  assert.match(mappingFile.print.evidence, /7206/);
   assert.deepEqual(Object.keys(mappingFile.stores), ["1", "2", "3", "4"]);
 });
 

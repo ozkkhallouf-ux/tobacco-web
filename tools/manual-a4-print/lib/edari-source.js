@@ -69,7 +69,10 @@ function fromByNumberSnapshot(snap) {
   for (const k of ["invoice_heads_by_number", "invoice_lines_by_number", "items_raw", "accounts_raw"]) {
     if (!Array.isArray(snap[k])) throw new Error(`edari lookup: ${k} missing`);
   }
-  return { invoice_heads_raw: snap.invoice_heads_by_number, invoice_lines_changed: snap.invoice_lines_by_number, items_raw: snap.items_raw, accounts_raw: snap.accounts_raw };
+  const raw = { invoice_heads_raw: snap.invoice_heads_by_number, invoice_lines_changed: snap.invoice_lines_by_number, items_raw: snap.items_raw, accounts_raw: snap.accounts_raw };
+  // دفتر القيود (File12n) يثبت رصيد الزبون عند الفاتورة لـ«الفاتورة الأصلية»؛ غيابه ⇒ «الرصيد غير متاح»، لا رصيد «الآن».
+  if (Array.isArray(snap.ledger_raw)) raw.ledger_raw = snap.ledger_raw;
+  return raw;
 }
 
 // يشغّل edari-snapshot.ps1 (PowerShell 5.1) بعملية مستقلة، يقرأ اللقطة ثم يحذف مجلدها (فيها أسماء زبائن).
@@ -218,6 +221,49 @@ function edariRoadInvoice(header, sypPerUsd) {
   return sypFromPricedItems(head, pm.items, k, pm.customerPhone);
 }
 
+// ─── الفاتورة الأصلية من الإداري (خيار المستخدم، 2026-12-10) ─────────────────────
+// بعملة الفاتورة وقيمها المحاسبية كما هي (لا تحويل)، بنموذج الطباعة نفسه للطباعة الآلية A4 (toPrintModel)،
+// ويرسمه الخادم بالقالب الرسمي نفسه (invoice-html.js بخياراته الافتراضية).
+// الرصيد: من دفتر الإداري عند الفاتورة وحده (partyAccount.atInvoice، قاعدة balanceFor مع requireProof في
+// accounting-provider/workers/edari-print-preview.js)، وإلا «غير متاح» بدل رصيد «الآن»؛ الحسابات النقدية (noBalance)
+// بلا سطر رصيد. لا سعر صرف هنا: فاتورة الدولار بالدولار، وفاتورة الليرة بالليرة وسعرها في رأسها.
+function provenBalance(canonical, partyAccount, noBalance) {
+  if (noBalance && noBalance.has(str(partyAccount && partyAccount.seq))) return { found: false, hidden: true };
+  const proof = partyAccount && partyAccount.atInvoice;
+  if (!proof || !proof.proven) return { found: false, reason: (proof && proof.reason) || "balance_unproven_no_ledger" };
+  const toInv = (usd) => (str(canonical.currency).toUpperCase() === "USD" ? usd : usd * canonical.rate);
+  const current = toInv(proof.currentBase);
+  return { found: true, value: current, current, previous: toInv(proof.previousBase), source: "ledger" };
+}
+
+const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";
+function readNoBalanceParties(file) {
+  const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+  if (!raw || raw.schema !== NO_BALANCE_SCHEMA || !Array.isArray(raw.parties)) throw new Error(`no-balance parties: ${NO_BALANCE_SCHEMA} with parties[] required`);
+  const seqs = raw.parties.map((x) => str(x));
+  if (seqs.some((x) => !/^\d+$/.test(x))) throw new Error("no-balance parties: Edari Seq numbers only");
+  return new Set(seqs);
+}
+
+function edariOriginalInvoice(header, { noBalance = null } = {}) {
+  if (!header || !header.edari) throw printRefusal("الفاتورة غير قابلة للطباعة.");
+  const { canonical, partyAccount, itemName } = header.edari;
+  if (consistencyIssues(canonical).some((i) => i.code === "NON_POSITIVE_QTY" || i.code === "NEGATIVE_PRICE")) {
+    throw printRefusal("أسطر الفاتورة في الإداري غير صالحة للطباعة (كمية أو سعر غير صحيح).");
+  }
+  try {
+    return toPrintModel(canonical, { itemName, partyPhone: partyAccount && partyAccount.phone, balance: provenBalance(canonical, partyAccount, noBalance) });
+  } catch {
+    throw printRefusal("تعذّر تجهيز الفاتورة من الإداري (اسم صنف أو رقم ناقص) — لا تُطبع.");
+  }
+}
+
+function printRefusal(message) {
+  const e = new Error(message);
+  e.code = "PRINT_REFUSED";
+  return e;
+}
+
 function mappingReady(mapping) {
   try { assertPrintMapping(mapping); return true; } catch { return false; }
 }
@@ -229,11 +275,12 @@ function createEdariFlow({ lookup, mapping = COMMITTED_MAPPING }) {
     mappingReady: () => mappingReady(mapping),
     search: async (number, { cutoverAt = null } = {}) => buildEdariHeaders(fromByNumberSnapshot(await lookup(number)), mapping, { number, cutoverAt }),
     roadInvoice: edariRoadInvoice,
+    originalInvoice: edariOriginalInvoice,
   };
 }
 
 module.exports = {
   DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
   resolvePrintSource, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
-  buildEdariHeaders, edariRoadInvoice, damascusDate, createEdariFlow,
+  buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, damascusDate, createEdariFlow, readNoBalanceParties,
 };

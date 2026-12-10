@@ -147,7 +147,7 @@ test("business view: same snapshot data through both providers => identical; a s
   assert.deepEqual(failBoth.failedBoth, ["x"]);
 });
 
-// فواتير بيع وهمية بتعيين الطباعة المرشّح (كما في edari-autoprint.test.mjs؛ تعيين المستودع يبقى print = null).
+// فواتير بيع وهمية بتعيين الطباعة المرشّح (كما في edari-autoprint.test.mjs).
 const PRINT_MAP = {
   unitByOUnt: { 0: "unit1", 1: "unit1", 2: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 0: "USD", 2: "SYP" },
   amountsIn: "invoice", paidField: "none", extraField: "none",
@@ -195,11 +195,11 @@ test("sync + print parity: same invoices => identical fingerprints and A4/80mm o
   const d = cmp.compareBusiness(vA, await view(rawD));
   assert.equal(d.sections.sync.equal, false, "fingerprint differs => the worker would see a changed invoice");
 
-  // بلا --print-mapping لا قسم طباعة؛ وتعيين المستودع (print = null) يُرفض صراحةً لا يُخمَّن.
+  // بلا --print-mapping لا قسم طباعة؛ وتعيين بحقل طباعة غير مثبت (null) يُرفض صراحةً لا يُخمَّن.
   const noPrint = await businessView({ snapshotDir: writeSnapshot(salesRaw()), date: "2026-12-02" });
   assert.equal(noPrint.print, null);
   const nullMap = path.join(path.dirname(mapFile), "null-mapping.json");
-  fs.writeFileSync(nullMap, JSON.stringify(mapping));
+  fs.writeFileSync(nullMap, JSON.stringify({ ...mapping, print: { ...mapping.print, paidField: null } }));
   const refused = await businessView({ snapshotDir: writeSnapshot(salesRaw()), date: "2026-12-02", printInputs: { mapping: nullMap } });
   assert.equal(refused.print.ok, false);
 });
