@@ -27,7 +27,13 @@ param(
   #               Each '?' in these queries is bound to -Number instead of -Since.
   # voucher_by_number: one journal entry number (File12n.Num) for the receipt/payment vouchers of the manual A4
   #               tool: the entry's lines + the journal (balance before/after) + accounts. '?' bound to -Number.
-  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze')][string]$Profile = 'full',
+  # autoprint_scoped: the incremental queries, then ONLY the reference rows those invoices need, written under
+  #               the usual names: accounts_raw = File11n rows of the invoice parties (head.Two), items_raw =
+  #               File13n rows of the invoice items (line.Mat), ledger_raw = every File12n row of those parties
+  #               (all their history: the balance proof needs the whole account). Templates in queries\scoped\
+  #               ('IN (?)' expanded to one '?' per key, 200 keys per statement). Same rows the full tables
+  #               would give for those accounts/items, without reading the other ~23k journal lines.
+  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze', 'autoprint_scoped')][string]$Profile = 'full',
   [string[]]$Query,
   # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
   # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
@@ -55,12 +61,29 @@ $profiles = @{
   ledger      = @('accounts_raw', 'ledger_raw')
   by_number   = @('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw', 'currency_rates')
   voucher_by_number = @('voucher_lines_by_number', 'ledger_raw', 'accounts_raw')
+  autoprint_scoped  = @('lines_watermark', 'invoice_heads_changed', 'invoice_lines_changed')
 }
+# autoprint_scoped reference reads: output name -> template + where its keys come from.
+# SELECT * on purpose, like accounts_raw/items_raw/ledger_raw: projecting Arabic text columns (Name1, Address)
+# by name fails on NexusDB/Devart ("Source string data is too wide") and CAST corrupts them. Checked read-only
+# on OZK2026 2026-12-10: no column of these tables matches /pass/i.
+$scopedRefs = [ordered]@{
+  accounts_raw = @{ file = 'accounts_by_seq'; from = 'invoice_heads_changed'; field = 'Two' }
+  items_raw    = @{ file = 'items_by_seq'; from = 'invoice_lines_changed'; field = 'Mat' }
+  ledger_raw   = @{ file = 'ledger_by_acc'; from = 'invoice_heads_changed'; field = 'Two' }
+}
+$scopedChunk = 200
 $numberProfile = $Profile -in @('by_number', 'voucher_by_number')
 # -File passes '-Query a,b,c' as one string: split on commas (callers such as the Edari autoprint worker).
 $Query = @($Query | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($Query.Count -eq 0) { $Query = $profiles[$Profile] }
-if ($Profile -eq 'incremental' -and $Since -le [datetime]'1900-01-02') { throw "incremental needs -Since (the previous watermark)" }
+if ($Profile -in @('incremental', 'autoprint_scoped') -and $Since -le [datetime]'1900-01-02') { throw "$Profile needs -Since (the previous watermark)" }
+$scoped = $Profile -eq 'autoprint_scoped'
+if ($scoped) {
+  # The reference reads need their source queries; a custom -Query list cannot drop them.
+  foreach ($need in @('invoice_heads_changed', 'invoice_lines_changed')) { if ($Query -notcontains $need) { throw "autoprint_scoped needs query $need" } }
+  foreach ($out in $scopedRefs.Keys) { if ($Query -contains $out) { throw "autoprint_scoped reads $out itself (scoped); do not pass it in -Query" } }
+}
 if ($Profile -eq 'freeze' -and ($Since -le [datetime]'1900-01-02' -or $Since.TimeOfDay -ne [TimeSpan]::Zero)) { throw "freeze needs -Since = the freeze date at local midnight" }
 if ($numberProfile -and ($Number -lt 1 -or $Number -gt 999999999)) { throw "by_number needs -Number between 1 and 999999999" }
 
@@ -76,6 +99,51 @@ foreach ($name in $Query) {
   $sql = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8).Trim()
   Assert-EdariReadOnlySelect -Sql $sql
   $sqlByName[$name] = $sql
+}
+$scopedSql = [ordered]@{}
+if ($scoped) {
+  foreach ($out in $scopedRefs.Keys) {
+    $file = Join-Path (Join-Path $queryDir 'scoped') ($scopedRefs[$out].file + '.sql')
+    if (-not (Test-Path -LiteralPath $file)) { throw "query file missing: $file" }
+    $sql = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8).Trim()
+    Assert-EdariReadOnlySelect -Sql $sql
+    # Exactly one placeholder, written 'IN (?)': the only thing the expansion below rewrites.
+    $marks = ([regex]::Matches((Remove-EdariSqlLiterals -Sql $sql), '\?')).Count
+    if ($marks -ne 1 -or ([regex]::Matches($sql, 'IN \(\?\)')).Count -ne 1) { throw "scoped query $($scopedRefs[$out].file) must hold exactly one 'IN (?)'" }
+    $scopedSql[$out] = $sql
+  }
+}
+
+# Distinct positive integer keys of one field (head.Two / line.Mat). Null or 0 = no account/item: skipped.
+# Anything that is not a whole number stops the snapshot (never guess a key).
+function Get-EdariScopedKeys {
+  param([object[]]$Rows, [string]$Field)
+  $set = New-Object 'System.Collections.Generic.SortedSet[int]'
+  foreach ($r in $Rows) {
+    $v = $r[$Field]
+    if ($null -eq $v) { continue }
+    $s = ([string]$v).Trim()
+    if ($s -notmatch '^-?\d{1,10}$') { throw "autoprint_scoped: $Field is not a whole number" }
+    $n = [long]$s
+    if ($n -le 0) { continue }
+    if ($n -gt [int]::MaxValue) { throw "autoprint_scoped: $Field out of range" }
+    [void]$set.Add([int]$n)
+  }
+  return , ([int[]]@($set))
+}
+
+# One template, many keys: 'IN (?)' becomes 'IN (?,?,...)', $scopedChunk keys per statement.
+# The expanded text is checked again by Invoke-EdariSelectJson (single SELECT, '?' count = keys).
+function Invoke-EdariScopedSelect {
+  param([System.Data.Common.DbConnection]$Connection, [string]$Template, [int[]]$Keys, [int]$Chunk)
+  $all = New-Object 'System.Collections.Generic.List[System.Collections.Generic.Dictionary[string,object]]'
+  for ($i = 0; $i -lt $Keys.Count; $i += $Chunk) {
+    $part = @($Keys[$i..([Math]::Min($i + $Chunk, $Keys.Count) - 1)])
+    $sql = $Template.Replace('IN (?)', 'IN (' + ((@('?') * $part.Count) -join ',') + ')')
+    $rows = Invoke-EdariSelectJson -Connection $Connection -Sql $sql -Parameters ([object[]]$part)
+    $all.AddRange($rows)
+  }
+  return , $all
 }
 
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
@@ -93,6 +161,8 @@ $Since = $Since.AddTicks(-($Since.Ticks % [TimeSpan]::TicksPerSecond))
 $sinceSafe = if ($Since -le [datetime]'1900-01-02' -or $Profile -eq 'freeze') { $Since } else { $Since.AddMinutes(-2) }
 $manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; profile = $Profile; alias = $(if ($Alias) { $Alias } else { 'sandbox-embedded' }); utcOffsetNow = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).ToString(); since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
 if ($numberProfile) { $manifest.number = $Number }
+if ($scoped) { $manifest.scoped = $true }
+$rowsByName = @{}
 
 $conn = $(if ($SandboxDataPath) { Open-EdariSandboxConnection -DataPath $SandboxDataPath } else { Open-EdariConnection -Alias $Alias -Port $Port })
 try {
@@ -108,6 +178,19 @@ try {
     [IO.File]::WriteAllText($path, $json, $utf8)
     $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     $manifest.queries[$name] = [ordered]@{ rows = $rows.Count; ms = $sw.ElapsedMilliseconds; sha256 = $hash }
+    if ($scoped) { $rowsByName[$name] = $rows }
+  }
+  # Same connection, after the invoice rows: read only what those invoices reference.
+  foreach ($out in $scopedSql.Keys) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $ref = $scopedRefs[$out]
+    $keys = Get-EdariScopedKeys -Rows @($rowsByName[$ref.from]) -Field $ref.field
+    $rows = if ($keys.Count -gt 0) { Invoke-EdariScopedSelect -Connection $conn -Template $scopedSql[$out] -Keys $keys -Chunk $scopedChunk } else { @() }
+    $json = $serializer.Serialize(@($rows))
+    $path = Join-Path $outDir ($out + '.json')
+    [IO.File]::WriteAllText($path, $json, $utf8)
+    $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    $manifest.queries[$out] = [ordered]@{ rows = @($rows).Count; ms = $sw.ElapsedMilliseconds; sha256 = $hash; scoped = $true; keys = $keys.Count }
   }
 } finally {
   $conn.Close()

@@ -552,7 +552,7 @@ test("autoprint watch: resident, read-only probe, settles before the cycle, yiel
   assert.match(run, /if \(\$DeployFlagPath -and \(Test-Path -LiteralPath \$DeployFlagPath\)\) \{[^}]*break \}/);
   assert.match(run, /\} while \(\$value -ne \$before -and \$settle\.Elapsed\.TotalSeconds -lt 5\)/);
   assert.match(run, /\$results = @\(Invoke-AutoPrintCycle\)[\s\S]{0,400}\$lastCycle\.Restart\(\)/);
-  assert.match(run, /\[ValidateRange\(250, 10000\)\]\[int\]\$PollMilliseconds = 1000/);
+  assert.match(run, /\[ValidateRange\(250, 10000\)\]\[int\]\$PollMilliseconds = 500/);
   assert.match(run, /\$backoff = \[Math\]::Min\(30, \[Math\]::Max\(1, \$backoff \* 2\)\)/);
   const reg = read("tools/register-edari-autoprint-task.ps1");
   assert.match(reg, /if \(\$Watch\) \{ \$arg \+= " -Watch -WatchMinutes 1440" \}/);
@@ -611,4 +611,75 @@ test("autoprint: real printing without the no-balance (cash accounts) list is re
   const m = await main(["--config", cfgFile, "--state-dir", state, "--print"]);
   assert.equal(m.status, "refused_no_balance_parties_missing");
   assert.equal(fs.existsSync(state), false);
+});
+
+test("autoprint scoped snapshot: a normal cycle reads only the changed invoices' accounts, items and full account ledgers; baseline/full/opt-out keep the old reads; missing reference tables fail closed", async () => {
+  const { createSnapshotTaker, SCOPED_QUERIES } = require("../workers/edari-autoprint.js");
+  assert.deepEqual(SCOPED_QUERIES, ["lines_watermark", "invoice_heads_changed", "invoice_lines_changed"]);
+  const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ozk-scoped-"));
+  let n = 0;
+  const calls = [];
+  // يحاكي edari-snapshot.ps1: يكتب لقطة بالجداول المطلوبة في -Query، ويضيف جداول المرجع المحصورة لملف autoprint_scoped.
+  const fakeRun = (drop = []) => (exe, args) => {
+    calls.push(args);
+    const at = (k) => args[args.indexOf(k) + 1];
+    const names = at("-Query").split(",");
+    if (at("-Profile") === "autoprint_scoped") names.push("accounts_raw", "items_raw", "ledger_raw");
+    const dir = path.join(outRoot, `snap-${++n}`);
+    fs.mkdirSync(dir);
+    const queries = {};
+    for (const q of names.filter((x) => !drop.includes(x))) { queries[q] = { rows: 0 }; fs.writeFileSync(path.join(dir, `${q}.json`), "[]"); }
+    fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", finishedAt: new Date().toISOString(), queries }));
+    return { status: 0, stdout: `${dir}\n` };
+  };
+  const arg = (a, k) => a[a.indexOf(k) + 1];
+  try {
+    const take = createSnapshotTaker({ alias: "edari2026", outRoot, run: fakeRun() });
+    const s = await take({ baseline: false, cursor: 41, fullPass: false });
+    let a = calls.at(-1);
+    assert.equal(arg(a, "-Profile"), "autoprint_scoped");
+    assert.equal(arg(a, "-Since"), "41");
+    assert.equal(arg(a, "-Query"), SCOPED_QUERIES.join(","));
+    for (const t of ["accounts_raw", "items_raw", "ledger_raw", "invoice_lines_changed"]) assert.ok(Array.isArray(s.raw[t]), t);
+    s.cleanup();
+    assert.equal(fs.readdirSync(outRoot).length, 0, "snapshot removed after the cycle");
+
+    await take({ baseline: false, cursor: 41, fullPass: true });
+    a = calls.at(-1);
+    assert.equal(arg(a, "-Profile"), "incremental");
+    assert.equal(arg(a, "-Query"), FULL_QUERIES.join(","));
+
+    await take({ baseline: true, cursor: 0, fullPass: true });
+    assert.equal(arg(calls.at(-1), "-Profile"), "fingerprint");
+    assert.equal(arg(calls.at(-1), "-Query"), BASELINE_QUERIES.join(","));
+
+    const off = createSnapshotTaker({ alias: "edari2026", outRoot, run: fakeRun(), scoped: false });
+    await off({ baseline: false, cursor: 7, fullPass: false });
+    assert.equal(arg(calls.at(-1), "-Profile"), "incremental");
+    assert.equal(arg(calls.at(-1), "-Query"), INCREMENTAL_QUERIES.join(","));
+
+    for (const t of ["ledger_raw", "accounts_raw", "items_raw"]) {
+      const before = fs.readdirSync(outRoot).length;
+      const bad = createSnapshotTaker({ alias: "edari2026", outRoot, run: fakeRun([t]) });
+      await assert.rejects(bad({ baseline: false, cursor: 7, fullPass: false }), new RegExp(`scoped ${t} missing`));
+      assert.equal(fs.readdirSync(outRoot).length, before, `${t}: refused snapshot is not left on disk`);
+    }
+  } finally {
+    fs.rmSync(outRoot, { recursive: true, force: true });
+  }
+});
+
+test("autoprint scoped snapshot: the PowerShell profile reads reference tables only for the changed keys, through parameterised templates without password columns", () => {
+  const root = new URL("../../", import.meta.url);
+  const ps = fs.readFileSync(new URL("tools/edari-read/edari-snapshot.ps1", root), "utf8");
+  assert.match(ps, /autoprint_scoped/);
+  assert.ok(/^[\x00-\x7F]*$/.test(ps), "edari-snapshot.ps1 stays ASCII");
+  const dir = new URL("tools/edari-read/queries/scoped/", root);
+  const want = { "accounts_by_seq.sql": /FROM File11n WHERE Seq IN \(\?\)/, "items_by_seq.sql": /FROM File13n WHERE Seq IN \(\?\)/, "ledger_by_acc.sql": /FROM File12n WHERE Acc IN \(\?\)/ };
+  for (const [f, re] of Object.entries(want)) {
+    const sql = fs.readFileSync(new URL(f, dir), "utf8");
+    assert.match(sql, re, f);
+    assert.doesNotMatch(sql, /pass/i, f);
+    assert.doesNotMatch(sql, /\b(insert|update|delete|drop|alter|create)\b/i, f);
+  }
 });

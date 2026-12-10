@@ -29,7 +29,7 @@
 # exit code. Default 0 = one cycle (unchanged behaviour).
 # -Watch (owner 2026-12-10 13:26Z: print the moment the invoice is saved, not on a poll cycle):
 # stay resident with ONE open read-only Edari connection and ask a single tiny question every
-# -PollMilliseconds (default 1000): SELECT MAX(Seq) FROM file14n (queries/autoprint_probe.sql,
+# -PollMilliseconds (default 500; was 1000 before the 2026-12-10 speedup): SELECT MAX(Seq) FROM file14n (queries/autoprint_probe.sql,
 # primary key, guarded like every other Edari read). When it moves, wait until it is stable for
 # -SettleMilliseconds (the save is complete: head and all its lines written), then run one cycle at
 # once. The cycle is the unchanged worker, so every gate still applies (modes, flag, ledger enforce,
@@ -54,7 +54,7 @@ param(
     [ValidateRange(0, 60)][int]$LoopSeconds = 0,
     [ValidateRange(1, 230)][int]$LoopBudgetSeconds = 50,
     [switch]$Watch,
-    [ValidateRange(250, 10000)][int]$PollMilliseconds = 1000,
+    [ValidateRange(250, 10000)][int]$PollMilliseconds = 500,
     [ValidateRange(0, 3000)][int]$SettleMilliseconds = 300,
     [ValidateRange(5, 600)][int]$BackstopSeconds = 30,
     [ValidateRange(0, 10080)][int]$WatchMinutes = 0,

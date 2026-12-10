@@ -58,6 +58,12 @@ function loadPrintLog(file) {
 
 function bump(map, key) { map[key] = (map[key] || 0) + 1; }
 
+// أزمنة المراحل بالميلي ثانية: من بداية الحفظ (DtCreated) ومن لحظة الكشف حتى تأكيد الطباعة الحقيقي.
+function stageTimes(e) {
+  const ms = (a, b) => { const x = Date.parse(a), y = Date.parse(b); return Number.isFinite(x) && Number.isFinite(y) ? y - x : null; };
+  return { savedToConfirmedMs: ms(e.savedAt, e.printedAt), detectedToConfirmedMs: ms(e.detectedAt, e.printedAt), dispatchToConfirmedMs: ms(e.dispatchAt, e.printedAt) };
+}
+
 function validateTargets(t) {
   const targets = { ...DEFAULT_TARGETS, ...t };
   for (const [k, v] of Object.entries(targets)) if (!TARGETS.includes(v)) throw new Error(`targets.${k} must be one of ${TARGETS}`);
@@ -136,7 +142,7 @@ async function runCycle(deps) {
       e.state = "printed";
       e.printedAt = now().toISOString();
       ok = true;
-      report.printed.push({ key, number: e.number, target: e.target });
+      report.printed.push({ key, number: e.number, target: e.target, ...stageTimes(e) });
     } catch (err) {
       markDispatchFailure(key, e, err, report);
     }
@@ -168,7 +174,11 @@ async function runCycle(deps) {
   for (const w of Object.values(awaitingNow)) {
     if (w.sinceCursor && readCursor && Date.parse(w.sinceCursor) < Date.parse(readCursor)) readCursor = w.sinceCursor;
   }
+  // قياس المراحل (لا يغيّر أي قرار): زمن القراءة والبناء، ولكل فاتورة مطبوعة: الحفظ ← الكشف ← الإرسال ← التأكيد.
+  const cycleStartedAt = now();
+  const snapT0 = Date.now();
   const snapshot = await takeSnapshot({ baseline: !sync.baselinedAt, cursor: readCursor, fullPass });
+  report.timing = { cycleStartedAt: cycleStartedAt.toISOString(), snapshotMs: Date.now() - snapT0, snapshotKind: !sync.baselinedAt ? "baseline" : fullPass ? "full" : "incremental" };
   try {
     const adv = advance(sync, snapshot.raw, { now: now().toISOString() });
     if (adv.baseline) {
@@ -220,7 +230,9 @@ async function runCycle(deps) {
     }
     const candidates = [...adv.added, ...adv.changed.filter((rawId) => awaiting[String(rawId).trim().toLowerCase()])];
     if (candidates.length) {
+      const buildT0 = Date.now();
       const built = buildCanonicalInvoices(snapshot.raw, snapshot.ref || snapshot.raw, mapping, { retailSypRateFallback });
+      report.timing.buildMs = Date.now() - buildT0;
       const byDoc = new Map(built.printable.map((x) => [x.canonical.docId, x]));
       const refusedByDoc = new Map(built.refused.map((r) => [String(r.docId).toLowerCase(), r]));
       const suppressedByDoc = new Map(built.suppressed.map((r) => [String(r.docId).toLowerCase(), r]));
@@ -259,6 +271,7 @@ async function runCycle(deps) {
           docId: c.docId, number: c.number, channel: c.channel, target, artifact, firstSeenAt: now().toISOString(), attempts: 0,
           // بصمة المزامنة لحظة الرسم: أي إعادة لاحقة تشترط بقاءها كما هي (لا ورق لفاتورة حُذفت أو تغيّرت بعد الرسم).
           syncFp: adv.state.fingerprints[String(c.docId).trim()] || null,
+          savedAt: c.createdAt || null, detectedAt: cycleStartedAt.toISOString(),
           sypRateSource: item.sypRate ? item.sypRate.source : undefined,
           ledgerDoc: { docType: "invoice", docId: c.docId, docKey: accountingDocKey(c), docDate: c.date, createdAt: c.createdAt, migrated: c.migratedFromAmeen, fingerprint: fingerprint(c) },
         };
@@ -283,24 +296,36 @@ async function runCycle(deps) {
 const INCREMENTAL_QUERIES = ["lines_watermark", "invoice_heads_changed", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw"];
 const FULL_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw"];
 const BASELINE_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint"];
+// الدورة التزايدية المحصورة: نفس مجموعة INCREMENTAL_QUERIES منطقياً، لكن items_raw/accounts_raw/ledger_raw
+// تُقرأ في الملف الشخصي autoprint_scoped لمفاتيح الفواتير المتغيّرة وحدها (حساب الزبون Two، مادة السطر Mat،
+// وكل حركات دفتر ذلك الحساب Acc) بدل الجداول كاملة. كل حركات الحساب تُقرأ، فإثبات الرصيد لا يتغيّر.
+const SCOPED_QUERIES = ["lines_watermark", "invoice_heads_changed", "invoice_lines_changed"];
+const SCOPED_REF_TABLES = ["items_raw", "accounts_raw", "ledger_raw"];
 
-function createSnapshotTaker({ alias, outRoot, run = spawnSync }) {
+function createSnapshotTaker({ alias, outRoot, run = spawnSync, scoped = true }) {
   if (!/^[A-Za-z0-9_]{1,60}$/.test(String(alias || ""))) throw new Error("bad alias");
   const script = path.join(REPO, "tools", "edari-read", "edari-snapshot.ps1");
   const { loadSnapshot } = require("./edari-shadow-sync");
   return async ({ baseline, cursor, fullPass }) => {
-    const queries = baseline ? BASELINE_QUERIES : fullPass ? FULL_QUERIES : INCREMENTAL_QUERIES;
+    const useScoped = !baseline && !fullPass && scoped !== false;
+    const queries = baseline ? BASELINE_QUERIES : fullPass ? FULL_QUERIES : useScoped ? SCOPED_QUERIES : INCREMENTAL_QUERIES;
     const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Alias", alias, "-OutRoot", outRoot, "-Query", queries.join(",")];
     if (baseline) args.push("-Profile", "fingerprint");
-    else args.push("-Profile", "incremental", "-Since", String(cursor));
+    else args.push("-Profile", useScoped ? "autoprint_scoped" : "incremental", "-Since", String(cursor));
     const r = run("powershell.exe", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, windowsHide: true });
     if (r.error) throw r.error;
     if (r.status !== 0) throw new Error(`edari snapshot failed: ${String(r.stderr || r.stdout).slice(0, 400)}`);
     const dir = String(r.stdout).trim().split(/\r?\n/).pop();
     if (!dir || path.resolve(path.dirname(dir)) !== path.resolve(outRoot)) throw new Error("edari snapshot: unexpected output folder");
-    const { raw } = loadSnapshot(dir);
+    const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
+    let raw;
+    try {
+      ({ raw } = loadSnapshot(dir));
+      // إغلاق آمن: لقطة محصورة بلا جداول المرجع تعني رفض الدورة لا طباعة بلا إثبات رصيد.
+      if (useScoped) for (const t of SCOPED_REF_TABLES) if (!Array.isArray(raw[t])) throw new Error(`edari snapshot: scoped ${t} missing`);
+    } catch (e) { cleanup(); throw e; }
     // اللقطة تحمل أسماء وأرصدة: لا تبقى على القرص بعد الدورة.
-    return { raw, ref: raw, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+    return { raw, ref: raw, cleanup };
   };
 }
 
@@ -452,7 +477,7 @@ async function main(argv) {
     }
     const report = await runCycle({
       mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, rpc, dispatch,
-      takeSnapshot: createSnapshotTaker({ alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots") }),
+      takeSnapshot: createSnapshotTaker({ alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), scoped: cfg.scopedSnapshot !== false }),
       noBalance: readNoBalanceParties(cfg.noBalancePartiesFile || null),
       retailSypRateFallback: cfg.retailSypRateFallback || null,
       targets: cfg.targets, fullPassMinutes: cfg.fullPassMinutes || 10,
@@ -477,4 +502,4 @@ if (require.main === module) {
   }, (e) => { console.error(e.message); process.exit(e.code === "LOCK_HELD" ? 4 : 2); });
 }
 
-module.exports = { FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, loadPrintLog, runCycle, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+module.exports = { FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, SCOPED_QUERIES, loadPrintLog, runCycle, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
