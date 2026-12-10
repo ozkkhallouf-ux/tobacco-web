@@ -217,3 +217,64 @@ test("Ameen shadow SQL files: one read-only SELECT each, nothing the deploy gate
   assert.ok(gate.pauseTasks.includes("TOBACCO Edari Shadow"));
   for (const w of ["tools/edari-read/run-edari-shadow.ps1", "accounting-provider/workers/edari-shadow-run.js"]) assert.ok(gate.writerScripts.includes(w), w);
 });
+
+// ── المقارنة عند نقطة التجميد (قرار المالك 2026-12-10): الأمين مجمّد والإداري يتحرك بعده ──
+function writeFreezeRoot(fx, finishedAt, since, profile = "freeze") {
+  const root = tmp();
+  const dir = path.join(root, finishedAt.replace(/[-:]/g, "").replace(/\.\d+/, ""));
+  fs.mkdirSync(dir, { recursive: true });
+  const queries = {};
+  for (const [k, rows] of Object.entries(fx)) { fs.writeFileSync(path.join(dir, `${k}.json`), JSON.stringify(rows)); queries[k] = { rows: rows.length }; }
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", profile, since, startedAt: finishedAt, finishedAt, queries }));
+  return root;
+}
+const ledgerLine = (seq, date, debit, am) => ({ Seq: seq, Num: String(seq), Date: date, Acc: 820001, Two: 7001, Dept: debit, Am: am, Equal: 1, Curr: "1", BillKind: 0, BillSeq: null, BillNum: null, UnPosted: false, DtCreated: null, DtModified: null, Exp1: "" });
+// بعد التجميد باع الإداري 3 قطع (المخزون الحالي 2) وسجّل على الزبون فاتورة 15 (الرصيد الحالي 35 بدل 20).
+const FREEZE_FX = {
+  ...RAW,
+  accounts_raw: [{ Seq: 82, Num: "82", Name1: "زبائن", SubCount: 1, Tot1: 0, Tot2: 0 }, { Seq: 820001, Num: "820001", Name1: "زبون تجربة", Master: 82, SubCount: 0, Tot1: 45, Tot2: 10 }],
+  stock_by_store: [{ Mat: 900001, Mst: 1, Qty: 2 }],
+  stock_by_store_asof: [{ Mat: 900001, Mst: 1, Qty: 5 }],
+  ledger_raw: [ledgerLine(1, "2026-12-08T00:00:00", true, 20), ledgerLine(2, "2026-12-10T00:00:00", true, 15)],
+};
+
+test("freeze point: Edari as of the freeze date equals the frozen Ameen ⇒ 0 diffs; prices skipped; direct compare would differ", async () => {
+  const f = setup({ fx: FREEZE_FX });
+  f.snapshotRoot = writeFreezeRoot(FREEZE_FX, "2026-12-02T03:55:00Z", "2026-12-10T00:00:00");
+  const rpc = fakeRpc();
+  const r = await cli.runShadowCycle({ ...f, modesLoaded: shadowModes(["stock", "receivables", "items_prices_read"]), edariAccess: VERIFIED, getRpc: rpc.getRpc, now: NOW, freezeAt: "2026-12-10" });
+  assert.equal(r.status, "ok", JSON.stringify(r));
+  assert.equal(r.domains.stock.total, 0, JSON.stringify(r.domains.stock.sample));
+  assert.equal(r.domains.receivables.total, 0, JSON.stringify(r.domains.receivables.sample));
+  assert.equal(r.domains.items_prices_read.status, "skipped_frozen");
+  const recorded = rpc.calls.filter(([n]) => n === "accounting_shadow_record_run").map(([, a]) => a.p_domain).sort();
+  assert.deepEqual(recorded, ["receivables", "stock"], "prices are never recorded in freeze mode");
+  assert.ok(!rpc.calls.some(([n, a]) => n === "accounting_provider_report_status" && a.p_domain === "items_prices_read"));
+  // نفس اللقطة بلا نقطة تجميد: الفرق الحقيقي بعد التجميد يظهر (3 قطع و15).
+  const direct = await cli.runShadowCycle({ ...f, modesLoaded: { state: "missing", modes: null }, edariAccess: UNVERIFIED, getRpc: fakeRpc().getRpc, now: NOW });
+  assert.equal(direct.domains.stock.total, 1);
+  assert.equal(direct.domains.receivables.total, 1);
+});
+
+test("freeze point: a movement dated before the freeze but entered after shows as a real diff (never hidden)", async () => {
+  const fx = { ...FREEZE_FX, accounts_raw: [FREEZE_FX.accounts_raw[0], { ...FREEZE_FX.accounts_raw[1], Tot1: 52 }], ledger_raw: [...FREEZE_FX.ledger_raw, ledgerLine(3, "2026-12-09T00:00:00", true, 7)] };
+  const f = setup({ fx });
+  f.snapshotRoot = writeFreezeRoot(fx, "2026-12-02T03:55:00Z", "2026-12-10T00:00:00");
+  const r = await cli.runShadowCycle({ ...f, modesLoaded: { state: "missing", modes: null }, edariAccess: UNVERIFIED, getRpc: fakeRpc().getRpc, now: NOW, freezeAt: "2026-12-10" });
+  assert.equal(r.domains.receivables.total, 1);
+  assert.equal(r.domains.receivables.sample[0].kind, "value");
+});
+
+test("freeze point: refuses a non-freeze snapshot or another freeze date (no record)", async () => {
+  for (const [profile, since, why] of [["balances", "2026-12-10T00:00:00", /needs a -Profile freeze/], ["freeze", "2026-12-09T00:00:00", /freeze date 2026-12-09 is not 2026-12-10/]]) {
+    const f = setup({ fx: FREEZE_FX });
+    f.snapshotRoot = writeFreezeRoot(FREEZE_FX, "2026-12-02T03:55:00Z", since, profile);
+    const rpc = fakeRpc();
+    const r = await cli.runShadowCycle({ ...f, modesLoaded: shadowModes(["stock"]), edariAccess: VERIFIED, getRpc: rpc.getRpc, now: NOW, freezeAt: "2026-12-10" });
+    assert.notEqual(r.status, "ok");
+    assert.match(String(r.error), why);
+    assert.ok(!rpc.calls.some(([n]) => n === "accounting_shadow_record_run"), "nothing recorded");
+  }
+  assert.throws(() => cli.parseArgs(["--ameen", "a", "--identity-map", "b", "--report", "c", "--snapshot", "d", "--freeze-at", "10/12/2026"]), /--freeze-at: yyyy-mm-dd/);
+  assert.equal(cli.parseArgs(["--ameen", "a", "--identity-map", "b", "--report", "c", "--snapshot", "d", "--freeze-at", "2026-12-10"])["freeze-at"], "2026-12-10");
+});
