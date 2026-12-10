@@ -1189,7 +1189,9 @@ function Invoke-CashierAgentTicket {
         $result = & $Print @printArgs
     } catch {
         # خطأ غير متوقع خارج Invoke-CashierReprint: الحكم من الحجز والسجل، لا افتراض.
-        $state = Get-CashierRequestStatus $Root $ticket.RequestId -IgnoreAgentTickets
+        # نوع الاستثناء يُسجَّل (بلا نص الرسالة) كي يُعرف السبب لاحقاً بدل «غير مؤكد» بلا أثر.
+        [void](Write-CashierReprintLog $Root ([pscustomobject]@{ event = "agent_print_exception"; requestId = $ticket.RequestId; kind = [string]$ticket.Kind; errorType = $_.Exception.GetType().FullName }))
+        $state =Get-CashierRequestStatus $Root $ticket.RequestId -IgnoreAgentTickets
         if ($state.Status -eq "not_received") { $result = [pscustomobject]@{ Status = "failed"; Message = $script:CashierAgentMessages.interrupted_before_print; Confirmation = "" } }
         else { $result = [pscustomobject]@{ Status = "uncertain"; Message = $script:CashierAgentMessages.interrupted_uncertain; Confirmation = "" } }
     }

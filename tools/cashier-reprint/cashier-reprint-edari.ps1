@@ -274,10 +274,16 @@ function Invoke-CashierEdariReceiptTicket {
     try { $rendererHash = & $RendererCheck $edari }
     catch { return (Complete "blocked" ([string]$_.Exception.Message) @{ reason = "renderer_not_pinned" }) }
 
-    $receiptDir = Join-Path $Root "edari\receipts"
-    if (-not (Test-Path -LiteralPath $receiptDir -PathType Container)) { [void](New-Item -ItemType Directory -Path $receiptDir -Force) }
-    $receiptPath = Join-Path $receiptDir (([guid]$Ticket.RequestId).ToString("N") + ".json")
-    [IO.File]::WriteAllText($receiptPath, [string]$Ticket.ReceiptJson, (New-Object Text.UTF8Encoding($false)))
+    # كتابة النموذج قبل أي اتصال بالطابعة: فشلها (صلاحية المجلد مثلاً، 2026-12-10) يعني يقيناً أن لا ورقة خرجت،
+    # فيُحسم failed بسببه المسجَّل بدل أن يصير «غير مؤكد» في العامل، ويُعاد لاحقاً بمعرّف جديد بأمان.
+    try {
+        $receiptDir = Join-Path $Root "edari\receipts"
+        if (-not (Test-Path -LiteralPath $receiptDir -PathType Container)) { [void](New-Item -ItemType Directory -Path $receiptDir -Force) }
+        $receiptPath = Join-Path $receiptDir (([guid]$Ticket.RequestId).ToString("N") + ".json")
+        [IO.File]::WriteAllText($receiptPath, [string]$Ticket.ReceiptJson, (New-Object Text.UTF8Encoding($false)))
+    } catch {
+        return (Complete "failed" "تعذّر تجهيز الإيصال على جهاز الطابعة، ولم تُرسل أي ورقة. يمكن إعادة المحاولة بأمان بعد الإصلاح." @{ reason = "receipt_write_failed"; errorType = $_.Exception.GetType().FullName })
+    }
 
     $extra = @{}
     $lock = Enter-CashierInvoiceLock $Root ("edari-receipt-" + [string]$number)
