@@ -1184,9 +1184,11 @@ test("القالب المشترك: بلا الخيار الناتج حرفياً
   const watcher = fs.readFileSync(path.join(dir, "../ameen-autoprint/watcher.js"), "utf8");
   assert.match(watcher, /buildInvoiceHtml\(inv\);/, "watcher.js: الاستدعاء بلا خيار");
   assert.doesNotMatch(watcher, /linePrices/, "watcher.js: لا يطلب الأسعار");
-  // اليدوية: «فاتورة طريق» بالليرة وحدها (طلب عمر 2026-12-03)، بالأسعار وبلا أسطر الحساب (المدفوع/المتبقي/الرصيد).
+  // اليدوية: «فاتورة طريق» بالليرة (طلب عمر 2026-12-03)، بالأسعار وبلا أسطر الحساب (المدفوع/المتبقي/الرصيد).
   const manual = fs.readFileSync(path.join(dir, "../manual-a4-print/server.js"), "utf8");
-  assert.equal((manual.match(/buildInvoiceHtml\(/g) || []).length, 2, "server.js: فحص الخط في health + فاتورة الليرة فقط");
+  // و«الفاتورة الأصلية» من الإداري (قرار عمر 2026-12-10): القالب بلا أي خيار، حرفياً كالطباعة التلقائية.
+  assert.equal((manual.match(/buildInvoiceHtml\(/g) || []).length, 3, "server.js: فحص الخط في health + فاتورة الليرة + الفاتورة الأصلية");
+  assert.match(manual, /html: buildInvoiceHtml\(inv\) \}/, "server.js: الفاتورة الأصلية بالقالب الافتراضي بلا خيار");
   assert.deepEqual(manual.match(/linePrices[^)]*/g), ["linePrices: true, accountRows: false, roadInvoice: true }"], "server.js: الأسعار في خيار الليرة وحده");
 });
 

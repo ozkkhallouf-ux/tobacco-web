@@ -247,8 +247,8 @@ test("الإداري: الوسم يُحجب حتى لو رُفضت الفاتو�
   const a = makeEdariApp({ snapFn: snap });
   const m = await searchAndRemember(a.app, 500);
   assert.match(m.find((x) => x.guid === "edari:12").blockReason, /منقولة من الأمين/);
-  // الربط الملتزم في المستودع: حقول الطباعة null ⇒ لا شيء قابل للطباعة.
-  const b = makeEdariApp({ mapping: mappingFile });
+  // حقل طباعة غير مثبت (null) ⇒ لا شيء قابل للطباعة.
+  const b = makeEdariApp({ mapping: { ...mappingFile, print: { ...mappingFile.print, paidField: null } } });
   const mb = await searchAndRemember(b.app, 500);
   assert.match(mb.find((x) => x.guid === "edari:11").blockReason, /حقول الطباعة .* غير مثبتة/);
   assert.match(mb.find((x) => x.guid === "edari:12").blockReason, /منقولة من الأمين/);

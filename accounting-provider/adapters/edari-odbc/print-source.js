@@ -115,8 +115,14 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       const migration = ameenMigration(rh.remarks);
       let currency = p.currencyByCurr[str(rh.curr)];
       if (!currency) throw new Error(`currency code ${str(rh.curr)} unmapped`);
-      let rate = num(rh.Equa) || 1;
-      let conv = (x) => (p.amountsIn === "base" ? r6(x / rate) : x);
+      // Equa في الإداري = دولار لكل وحدة من عملة الفاتورة (الفاتورة 7206 بالليرة: Equa = 1/15,500، 2026-12-10).
+      // السعر الموحّد (canonical.rate) = وحدات عملة الفاتورة لكل دولار، كما في سعر بيان المفرق وفي balanceFor،
+      // فهو مقلوب Equa. المبالغ بعملة الأساس (amountsIn base) تُحوَّل إلى عملة الفاتورة بالضرب به.
+      const equa = num(rh.Equa);
+      if (!(equa > 0)) throw new Error(`exchange rate Equa ${str(rh.Equa)} invalid`);
+      let rate = String(currency).toUpperCase() === "USD" ? 1 : 1 / equa;
+      if (String(currency).toUpperCase() === "USD" && Math.abs(equa - 1) > 1e-9) throw new Error(`USD invoice with Equa ${equa}`);
+      let conv = (x) => (p.amountsIn === "base" ? r6(x * rate) : x);
       let sypRate;
       // فواتير المفرق في الإداري محفوظة بالدولار (curr=0, Equa=1)، وسعر الليرة الفعلي مكتوب في البيان
       // وحده («ل.س. سعر 16000»، 6,716 فاتورة، phase N). الإيصال يُطبع بالليرة كما اليوم، فتُحوَّل
@@ -141,6 +147,11 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         currency = "SYP";
         rate = syp;
         conv = (x) => r6(x * syp);
+      }
+      // حقل تحقق متقاطع للمدفوع (TotPayed): اختلافه عن حقل المدفوع ⇒ رفض بدل طباعة مدفوع/متبقٍّ غير مؤكد.
+      if (p.paidField !== "none" && p.paidCrossCheck && rh[p.paidCrossCheck] != null
+          && Math.abs(num(rh[p.paidField]) - num(rh[p.paidCrossCheck])) > 0.005) {
+        throw refusal("PAID_MISMATCH", `${p.paidField} ${num(rh[p.paidField])} differs from ${p.paidCrossCheck} ${num(rh[p.paidCrossCheck])}`);
       }
       const party = accounts.get(str(rh.Two));
       if (!party) throw new Error(`party account ${str(rh.Two)} not found`);

@@ -103,14 +103,18 @@ function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoade
   return { deps, stateDir, printed, ledger, snapshotCalls, push: (...r) => queue.push(...r), cycle: () => runCycle(deps) };
 }
 
-test("autoprint: the committed mapping stays unproven ⇒ PRINT_UNMAPPED before any snapshot or lock", async () => {
+test("autoprint: an unproven print mapping ⇒ PRINT_UNMAPPED before any snapshot or lock", async () => {
+  const unproven = { ...mappingFile, print: { ...mappingFile.print, currencyByCurr: null, paidField: null } };
   const h = harness({ snaps: [] });
-  const r = await runCycle({ ...h.deps, mapping: mappingFile });
+  const r = await runCycle({ ...h.deps, mapping: unproven });
   assert.equal(r.status, "refused_print_unmapped");
   assert.ok(r.missing.includes("currencyByCurr"));
   assert.equal(h.snapshotCalls.length, 0);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-main-"));
-  const m = await main(["--state-dir", dir]);
+  const mapDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-map-"));
+  const mapFile = path.join(mapDir, "mapping.json");
+  fs.writeFileSync(mapFile, JSON.stringify(unproven));
+  const m = await main(["--state-dir", dir, "--mapping", mapFile]);
   assert.equal(m.status, "refused_print_unmapped");
   assert.deepEqual(fs.readdirSync(dir), [], "no lock, no state, no files while unmapped");
 });
@@ -397,11 +401,12 @@ test("print source: migrated retail without a rate is suppressed (not refused); 
 });
 
 test("print source: a retail invoice entered in Edari's SYP currency prints in SYP from its head, no remark needed", () => {
-  const syp = buildCanonicalInvoices(incRaw([sale(2, { Book: 0, curr: 2, Equa: 15000, Total: 300000, remarks: "" }, { Price: 150000 })]), REF, MAPPING);
+  // Equa = دولار لكل ليرة (الفاتورة 7206 الحقيقية: 1/15,500)، والسعر الموحّد مقلوبها.
+  const syp = buildCanonicalInvoices(incRaw([sale(2, { Book: 0, curr: 2, Equa: 1 / 15000, Total: 300000, remarks: "" }, { Price: 150000 })]), REF, MAPPING);
   assert.deepEqual(syp.refused, []);
   const c = syp.printable[0].canonical;
   assert.equal(c.currency, "SYP");
-  assert.equal(c.rate, 15000);
+  assert.ok(Math.abs(c.rate - 15000) < 1e-6);
   assert.equal(c.total, 300000);
   assert.equal(syp.printable[0].sypRate, undefined, "no remark rule for a SYP-currency invoice");
   // amounts follow amountsIn: base ⇒ the same head converts with Equa
@@ -506,4 +511,23 @@ test("autoprint balance: unproven ⇒ BalanceFound false (no ledger, invoice not
 test("autoprint cycle reads the ledger with every printing snapshot", () => {
   for (const q of [INCREMENTAL_QUERIES, FULL_QUERIES]) assert.ok(q.includes("ledger_raw"));
   assert.ok(!BASELINE_QUERIES.includes("ledger_raw"));
+});
+
+// ---- الربط الملتزم على شكل الفاتورة 7206 الحقيقية (2026-12-10، قيم وهمية بالبنية نفسها) ----
+test("committed mapping: SYP retail (curr 2, Equa = 1/rate) prints in SYP with its discount and Payment; TotPayed mismatch refuses", () => {
+  const M = { books: mappingFile.books, print: mappingFile.print };
+  const h = { Book: 0, curr: 2, Equa: 1 / 15500, Total: 833590, DisCnt: 590, Payment: 833000, TotPayed: 833000, remarks: "" };
+  const built = buildCanonicalInvoices(incRaw([sale(2, h, { Quant: 10, Price: 83359 })]), REF, M);
+  assert.deepEqual(built.refused, []);
+  const c = built.printable[0].canonical;
+  assert.equal(c.currency, "SYP");
+  assert.ok(Math.abs(c.rate - 15500) < 1e-6, "canonical rate = SYP per USD = 1/Equa");
+  assert.equal(c.total, 833590);
+  assert.equal(c.discount, 590);
+  assert.equal(c.paid, 833000);
+  const bad = buildCanonicalInvoices(incRaw([sale(2, { ...h, TotPayed: 800000 }, { Quant: 10, Price: 83359 })]), REF, M);
+  assert.equal(bad.refused[0].code, "PAID_MISMATCH");
+  // دولار بـEqua غير 1 ⇒ رفض بدل تحويل مجهول.
+  const usd = buildCanonicalInvoices(incRaw([sale(2, { Equa: 2, Payment: 0, TotPayed: 0 })]), REF, M);
+  assert.match(usd.refused[0].reason, /USD invoice with Equa/);
 });

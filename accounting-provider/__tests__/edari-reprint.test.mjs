@@ -89,7 +89,7 @@ test("resolve: wholesale invoice never reaches the thermal printer; unknown numb
 });
 
 test("resolve: unproven print mapping refuses instead of guessing", () => {
-  assert.equal(ER.resolveReceipt(base({ mapping: mappingFile })).Status, "unmapped");
+  assert.equal(ER.resolveReceipt(base({ mapping: { ...mappingFile, print: { ...mappingFile.print, currencyByCurr: null, paidField: null } } })).Status, "unmapped");
 });
 
 test("prepare: ledger off ⇒ receipt JSON for the live 80mm renderer, no RPC", async () => {

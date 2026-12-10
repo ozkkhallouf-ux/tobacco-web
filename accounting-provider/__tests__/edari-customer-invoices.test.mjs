@@ -22,8 +22,8 @@ const approved = (entity, ameenId, edariId) => ({ entity, ameenId, edariId, stat
 const MAP = idmap.validateMap([approved("party", "cust-guid-1", "700"), approved("item", "item-guid-10", "10"), approved("item", "item-guid-11", "11")]);
 const base = { ref: REF, mapping: PMAP, mapResult: MAP, fromDate: "2026-11-01", now: new Date("2026-12-02T12:00:00Z") };
 
-test("customer invoices: refused while any print field is unproven (committed mapping)", () => {
-  assert.throws(() => buildEdariCustomerInvoices({ ...base, mapping: mappingFile, snap: { invoice_heads_changed: [head()], invoice_lines_changed: [line()] } }), (e) => e.code === "PRINT_UNMAPPED");
+test("customer invoices: refused while any print field is unproven", () => {
+  assert.throws(() => buildEdariCustomerInvoices({ ...base, mapping: { ...mappingFile, print: { ...mappingFile.print, currencyByCurr: null, paidField: null } }, snap: { invoice_heads_changed: [head()], invoice_lines_changed: [line()] } }), (e) => e.code === "PRINT_UNMAPPED");
 });
 
 test("customer invoices: Ameen v2 shape with Ameen ids; retail stays in the invoice currency (no SYP conversion)", () => {
