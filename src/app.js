@@ -2055,6 +2055,10 @@ function edariInvoiceDocFields(inv) {
   const proven = inv?.balanceProof === "edari_ledger" && Number.isFinite(prev) && Number.isFinite(next)
     && inv?.prevBalance !== null && inv?.newBalance !== null && inv?.prevBalance !== "" && inv?.newBalance !== "";
   if (!proven) {
+    // غياب إثبات الرصيد لا يُبطل حسم الفاتورة ودفعتها المثبتين في رأسها: يُطبعان سطرين مستقلين بلا أي رصيد.
+    if (discount > 0.009) fields.discount = discount;
+    if (!isRet && payment > 0.009) fields.payment = payment;
+    if (fields.discount || fields.payment) fields.headerAmountsOnly = true;
     return { fields, warning: "رصيد الحساب عند هذه الفاتورة غير مثبت من دفتر الإداري — لم يُطبع أي رصيد." };
   }
   const expected = isRet ? prev - total + discount : prev + total - discount - payment;
@@ -8090,8 +8094,22 @@ function voucherLedgerRows(v) {
     voucherSingleBalanceRows(rows, v, cur, balCur, isInv, isRet, balLabel);
   } else if (v.accountBalance !== undefined && v.accountBalance !== null && v.accountBalance !== "") {
     voucherAccountBalanceRow(rows, v, balCur);
+  } else if ((isInv || isRet) && v.headerAmountsOnly) {
+    voucherHeaderAmountRows(rows, v, cur, isRet);
   }
   return rows;
+}
+
+// فاتورة إداري رصيدها غير مثبت: الحسم والدفعة من رأس الفاتورة نفسها يُطبعان بلا أي سطر رصيد
+// (لا سابق ولا جديد)، كي لا تخرج نسخة الزبون ناقصة مالياً.
+function voucherHeaderAmountRows(rows, v, cur, isRet) {
+  const money = isRet ? formatMoney : formatInvoiceMoney;
+  if (Number(v.discount || 0) > 0.009) {
+    rows.push({ label: isRet ? "حسم على المرتجع" : "الحسم", value: `${money(v.discount)} ${cur}` });
+  }
+  if (!isRet && Number(v.payment || 0) > 0.009) {
+    rows.push({ label: "دفعة من الزبون على الفاتورة", value: `${money(v.payment)} ${cur}` });
+  }
 }
 
 // رصيد حساب الزبون معروضاً **مستقلاً تماماً** عن هذا المستند. يُستعمل وحده حين

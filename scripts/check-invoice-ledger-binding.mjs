@@ -74,6 +74,7 @@ const PATTERNS = {
   balanceText: /function balanceText\(bal, cur, money = formatMoney\) \{[\s\S]*?\n\}\n/,
   voucherLedgerRows: /function voucherLedgerRows\(v\) \{[\s\S]*?\n\}\n/,
   voucherAccountBalanceRow: /function voucherAccountBalanceRow\(rows, v, balCur\) \{[\s\S]*?\n\}\n/,
+  voucherHeaderAmountRows: /function voucherHeaderAmountRows\(rows, v, cur, isRet\) \{[\s\S]*?\n\}\n/,
   voucherInvoiceBalanceRows: /function voucherInvoiceBalanceRows\(rows, v, cur, balCur, isRet\) \{[\s\S]*?\n\}\n/,
   pushInvoiceRoundingDrift: /function pushInvoiceRoundingDrift\(rows, v, cur, balCur, isRet\) \{[\s\S]*?\n\}\n/,
   voucherSingleBalanceRows: /function voucherSingleBalanceRows\(rows, v, cur, balCur, isInv, isRet, balLabel\) \{[\s\S]*?\n\}\n/,
@@ -471,6 +472,26 @@ test("فاتورة الإداري: أرصدة لا تُغلق ⇒ لا PDF؛ ر�
   assert.ok(!("prevBalance" in opts) && !("newBalance" in opts) && !("accountBalance" in opts), "رقم رصيد بلا إثبات");
   assert.match(opts.ledgerWarning, /غير مثبت من دفتر الإداري/);
   assert.ok(!/الرصيد السابق|الرصيد الجديد|رصيد الحساب/.test(visible(pdf(h, opts))));
+});
+
+test("Codex P1: فاتورة إداري برصيد غير مثبت تحتفظ بحسمها ودفعتها (100$، حسم 10$، دفعة 50$) بلا أي رصيد", () => {
+  const inv = { ...EDARI_INV, total: 100, discount: 10, payment: 50, balanceProof: "unproven", prevBalance: undefined, newBalance: undefined };
+  const h = harness({ movements: LEDGER_COMMON, invoices: [inv] });
+  h.clickInvoice(inv);
+  const opts = onlyExport(h);
+  assert.deepEqual([opts.discount, opts.payment, opts.headerAmountsOnly], [10, 50, true]);
+  assert.ok(!("prevBalance" in opts) && !("newBalance" in opts));
+  assert.deepEqual(ledgerRows(pdf(h, opts)).filter((r) => r[0] !== "التاريخ"), [
+    ["الحسم", "10.00 $"], ["دفعة من الزبون على الفاتورة", "50.00 $"]
+  ]);
+  assert.ok(!/الرصيد السابق|الرصيد الجديد|رصيد الحساب/.test(visible(pdf(h, opts))));
+  // بلا حسم ولا دفعة: كما كان، لا سطر سوى التاريخ.
+  const bare = { ...inv, discount: 0, payment: 0 };
+  const h2 = harness({ movements: LEDGER_COMMON, invoices: [bare] });
+  h2.clickInvoice(bare);
+  const o2 = onlyExport(h2);
+  assert.ok(!("headerAmountsOnly" in o2));
+  assert.deepEqual(ledgerRows(pdf(h2, o2)).filter((r) => r[0] !== "التاريخ"), []);
 });
 
 test("مرتجع من الإداري: الجديد = السابق − القيمة + الحسم؛ واسترداد نقدي على المرتجع ⇒ بلا رصيد", () => {
