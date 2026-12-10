@@ -203,6 +203,18 @@ try {
         [void][Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$perr)
         Assert-True (@($perr).Count -eq 0) ('parses: ' + $f.Name + ' ' + ((@($perr) | ForEach-Object { $_.Message }) -join '; '))
     }
+    $notifier = Join-Path $repoRoot 'tools\maintenance-broker\protected\send-telegram-protected.ps1'
+    $envOk = Join-Path $root 'env-ok.env'; Write-TestFile $envOk "SUPABASE_URL=https://example-ref.supabase.co`nSUPABASE_SERVICE_KEY=dummy-not-a-key  # comment`nPATH=C:\evil"
+    $saved = $env:SUPABASE_SERVICE_KEY; $env:SUPABASE_SERVICE_KEY = $null
+    $out = (& $notifier -Message 'x' -EnvFile $envOk -DryRun 2>&1 6>&1 | Out-String)
+    Assert-True ($out -match 'DRYRUN READY \(service-key\) host=example-ref\.supabase\.co') ('notifier dry run reads .env as data: ' + $out.Trim())
+    Assert-True ($env:PATH -notmatch 'C:\\evil') 'notifier never sets environment variables from .env'
+    $out = (& $notifier -Message 'x' -EnvFile (Join-Path $root 'missing.env') -DryRun 2>&1 6>&1 | Out-String)
+    Assert-True ($out -match 'DRYRUN NOT READY' -and $out -notmatch 'NOTIFY OK') 'notifier without credentials is NOT READY and never claims OK'
+    $env:SUPABASE_SERVICE_KEY = 'from-environment'
+    $out = (& $notifier -Message 'x' -EnvFile (Join-Path $root 'missing.env') -DryRun 2>&1 6>&1 | Out-String)
+    Assert-True ($out -match 'DRYRUN READY \(service-key\)') 'notifier falls back to the environment like the repo script'
+    $env:SUPABASE_SERVICE_KEY = $saved
     $shipped = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\maintenance-broker\catalog.ozk2026.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-True ([string]$shipped.expectedHost -eq 'OZK2026') 'shipped catalogue host'
     Assert-True ($shipped.actions.'install-component'.enabled -eq $false) 'install-component disabled in phase 1'

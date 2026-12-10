@@ -17,7 +17,9 @@ param(
     [string]$EventType = 'windows',
     [string]$DedupeKey = '',
     [int]$DedupeMinutes = 60,
-    [string]$EnvFile = 'C:\Users\LOQ\Documents\OZK-TOBACCO\tobacco-web\tools\.env'
+    [string]$EnvFile = 'C:\Users\LOQ\Documents\OZK-TOBACCO\tobacco-web\tools\.env',
+    # Checks configuration only (which credential would be used, URL): no network call, nothing sent.
+    [switch]$DryRun
 )
 try {
     $values = @{}
@@ -30,10 +32,23 @@ try {
             $values[$name] = ($parts[1] -replace '\s+#.*$', '').Trim().Trim('"').Trim("'")
         }
     }
+    # Like the repo script: a name missing from .env falls back to the process/user environment
+    # (setup-ameen-sync-env.ps1 stores them there). Read only; nothing is set.
+    foreach ($name in @('SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'TOBACCO_SUPABASE_PUBLIC_KEY', 'TOBACCO_SYNC_EMAIL', 'TOBACCO_SYNC_PASSWORD')) {
+        if (-not $values[$name]) { $v = [Environment]::GetEnvironmentVariable($name); if ($v) { $values[$name] = $v.Trim() } }
+    }
     $url = [string]$values['SUPABASE_URL']
     if (-not $url -or $url -notmatch '^https://[a-z0-9-]+\.supabase\.co/?$') { $url = 'https://dyxbirfpxeocqffnfdeb.supabase.co' }
     $key = [string]$values['SUPABASE_SERVICE_KEY']
     $token = $key
+    if ($DryRun) {
+        $mode = 'none'
+        if ($key) { $mode = 'service-key' } elseif ($values['TOBACCO_SUPABASE_PUBLIC_KEY'] -and $values['TOBACCO_SYNC_EMAIL'] -and $values['TOBACCO_SYNC_PASSWORD']) { $mode = 'sync-login' }
+        $envSeen = Test-Path -LiteralPath $EnvFile
+        if ($mode -eq 'none') { Write-Host ('TELEGRAM-NOTIFY DRYRUN NOT READY: no service key and no sync credentials (envFile found=' + $envSeen + ')') }
+        else { Write-Host ('TELEGRAM-NOTIFY DRYRUN READY (' + $mode + ') host=' + ([uri]$url).Host + ' envFile found=' + $envSeen) }
+        exit 0
+    }
     if (-not $key) {
         $pub = [string]$values['TOBACCO_SUPABASE_PUBLIC_KEY']; $email = [string]$values['TOBACCO_SYNC_EMAIL']; $pass = [string]$values['TOBACCO_SYNC_PASSWORD']
         if (-not ($pub -and $email -and $pass)) { Write-Host 'TELEGRAM-NOTIFY SKIPPED: no service key and no sync credentials'; exit 0 }
