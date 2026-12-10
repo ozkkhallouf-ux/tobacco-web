@@ -57,6 +57,12 @@ function Write-Log([string]$Dir, [string]$Text) {
 function Set-RunLevel([string]$Name, [string]$Level) {
     $t = Get-OneTask $Name
     $full = $t.TaskPath + $t.TaskName
+    # A task that stores a password (LogonType Password) cannot change RunLevel without that
+    # password: schtasks then tries a logon with an empty one, which fails AND counts as a failed
+    # logon for the account (lockout risk). Never attempt it; the owner changes these by hand.
+    if ([string]$t.Principal.LogonType -eq 'Password') {
+        return @{ ok = $false; now = [string]$t.Principal.RunLevel; output = 'SKIPPED: LogonType Password needs the account password (owner step); no logon attempted' }
+    }
     $out = cmd.exe /c ('schtasks.exe /Change /TN "' + $full + '" /RL ' + $Level + ' < NUL 2>&1')
     $now = (Get-OneTask $Name).Principal.RunLevel
     $want = 'Highest'; if ($Level -eq 'LIMITED') { $want = 'Limited' }
