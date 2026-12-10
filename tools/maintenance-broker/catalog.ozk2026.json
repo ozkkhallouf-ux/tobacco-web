@@ -36,6 +36,8 @@
       }
     },
     "install-component": {
+      "enabled": false,
+      "note": "phase 2: disabled until DeployGate writes a protected SHA256 manifest of the deployed tree (the repo tree is writable by LOQ and OZKSync)",
       "script": "install-component.ps1",
       "timeoutSeconds": 900,
       "params": {

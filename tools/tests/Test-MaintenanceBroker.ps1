@@ -193,6 +193,20 @@ try {
         if (($lines[$i] | ConvertFrom-Json).prev -ne (Get-TextSha256 $lines[$i - 1])) { $chainOk = $false }
     }
     Assert-True ($chainOk -and $lines.Count -gt 10) ('chain intact over ' + $lines.Count + ' lines')
+
+    Write-Host 'every broker script parses on 5.1; shipped catalogue is valid'
+    foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tools\maintenance-broker') -Recurse -Filter '*.ps1')) {
+        $perr = $null
+        [void][Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$perr)
+        Assert-True (@($perr).Count -eq 0) ('parses: ' + $f.Name + ' ' + ((@($perr) | ForEach-Object { $_.Message }) -join '; '))
+    }
+    $shipped = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\maintenance-broker\catalog.ozk2026.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-True ([string]$shipped.expectedHost -eq 'OZK2026') 'shipped catalogue host'
+    Assert-True ($shipped.actions.'install-component'.enabled -eq $false) 'install-component disabled in phase 1'
+    Assert-True ($shipped.actions.'service-control'.enabled -eq $false) 'service-control disabled'
+    foreach ($a in $shipped.actions.PSObject.Properties) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $repoRoot ('tools\maintenance-broker\actions\' + $a.Value.script))) ('action script exists: ' + $a.Name)
+    }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }

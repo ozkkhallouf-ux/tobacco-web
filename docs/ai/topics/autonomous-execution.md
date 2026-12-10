@@ -14,7 +14,7 @@
 | 4 | موافقة بيئة GitHub `windows-production` | مراجع مطلوب (عمر) مقصود في تصميم البوابة | **لا يُلتف عليه** | Claude يستطيع تقنياً الموافقة بتوكن عمر، لكن ذلك انتحال لموافقة بشرية وتجاوز لحماية GitHub، فهو ممنوع. البديل: ضغطة واحدة لكل إصدار Windows من تطبيق GitHub، أو قرار عمر بإزالة المراجع والاكتفاء بفحوص البوابة (أضعف) |
 | 5 | تشغيل DeployGate (DryRun/Deploy/AckRestart/Rollback) كمسؤول | UAC مفعّل (`EnableLUA=1`, `ConsentPromptBehaviorAdmin=5`)، وجلسة Claude على OZK2026 تعمل كـLOQ بمستوى Medium، والبوابة محمية للمدير وحده | نعم | وسيط الصيانة (القسم 5): أفعال مسمّاة تعمل كـSYSTEM بلا UAC، بلا منفذ أوامر عام |
 | 6 | إعادة تشغيل المهام بعد النشر | البوابة لا تعيد تشغيل شيء بنفسها (تصميم)، والمهام محمية | نعم | فعل `task-control` للمهام المسمّاة في الكتالوج فقط |
-| 7 | تثبيت مكوّنات ProgramData (أداة A4...) | الكتابة في ProgramData تحتاج مديراً | نعم | فعل `install-component`: من شجرة الإصدار المعتمد فقط، والمثبّت نفسه يأخذ نسخة احتياطية ويتحقق ويسترجع |
+| 7 | تثبيت مكوّنات ProgramData (أداة A4...) | الكتابة في ProgramData تحتاج مديراً | نعم | فعل `install-component` (**معطّل في المرحلة الأولى**، انظر القسم 5) |
 | 8 | رفض مصنّف auto mode لكتابة الإنتاج | قيد منصة Claude Code | **لا** | عمر يضيف قاعدة allow محددة بالحرف لـ`submit-request.ps1` وحده. Claude لا يعدّل إعداداته بنفسه، والرفض يبقى توقفاً نهائياً حتى رد عمر |
 | 9 | OZKUSER: SSH بكلمة مرور يكتبها عمر | لا قناة بمفتاح مقيّد | نعم بعد الإعداد | وسيط على OZKUSER + قناة SSH بمفتاح مخصص بـ`ForceCommand` إلى `submit-request.ps1` (لا shell). القسم 6 |
 | 10 | هجرات Supabase | أداة التأكيد لا تظهر لعمر، فالمسار ملف ذري يطلبه عمر | نعم بتفويض المهمة | `execute_sql` بملف ذري بحارس وتسجيل داخل المعاملة ولقطة قبل/تحقق بعد، **ما لم تمسّ بيانات محاسبية** |
@@ -67,7 +67,7 @@
 | البصمات | `pins.json` تحمل SHA256 لكل ملف فعل وقت التثبيت. ملف معدّل يعني رفض `PIN_MISMATCH` |
 | التدقيق | `audit.jsonl` بسلسلة بصمات (`prev` = SHA256 للسطر السابق)، وفيه الوقت والجهاز والمعرّف والفعل والوسائط والنتيجة وبصمة السكربت والسبب. النتيجة التفصيلية في `results\<id>.json` يقرؤها LOQ |
 | الحمايات | اسم الجهاز يطابق `expectedHost`، قفل حصري، رفض المعرّف المكرر، مهلة لكل فعل، و`paused.flag` يوقف كل شيء فوراً |
-| التحديث | تعديل الكتالوج أو الأفعال خطوة مدير (عمر) بـ`install.ps1`، لا من المستودع. أما `install-component` فيثق بشجرة الإصدار المعتمد وحدها (HEAD = `lastDeployedSha` في البوابة، والشجرة نظيفة) |
+| التحديث | تعديل الكتالوج أو الأفعال خطوة مدير (عمر) بـ`install.ps1`، لا من المستودع. `install-component` **معطّل** (`enabled: false`): شجرة المستودع قابلة للكتابة من LOQ وOZKSync، فالتحقق من HEAD والشجرة النظيفة لا يمنع تعديل ملف بين الفحص والتشغيل (TOCTOU) ولا العبث بـ`.git`. المرحلة الثانية: البوابة تكتب بيان SHA256 محمياً للشجرة المنشورة، والفعل يتحقق منه |
 
 **الكتالوج الأول (OZK2026)** — كل شيء آخر غير موجود:
 
@@ -75,7 +75,7 @@
 |---|---|---|
 | `deploy-gate` | يشغّل البوابة المثبّتة: DryRun، Deploy، AckRestart، Rollback، Recover | كل فحوص البوابة كما هي. لا Initialize ولا Unpin |
 | `task-control` | Restart/Start/Stop لمهمة واحدة | 14 مهمة قراءة/مزامنة مسمّاة في الكتالوج. مستثناة: كتّاب الأمين (Approved Prices Pull)، النسخ الاحتياطي، Documents Archive، Daily Git Pull، مهام الإداري. التفعيل والتعطيل يبقيان قرار عمر. لا يغيّر إجراء المهمة ولا حسابها ولا مشغّلها |
-| `install-component` | DryRun/Apply/ApplyStopServer/Rollback لمكوّن | `ManualA4Print` اليوم. من الإصدار المعتمد فقط |
+| `install-component` | DryRun/Apply/ApplyStopServer/Rollback لمكوّن | **معطّل** حتى المرحلة الثانية (بيان بصمات محمي من البوابة) |
 | `collect-diagnostics` | لقطة قراءة فقط بصلاحية مرتفعة (المهام، حالة البوابة) | لا كتابة |
 | `service-control` | Start/Stop/Restart لخدمة | **معطّل** (`enabled: false`) حتى يعتمد عمر قائمة. الدنغل `AmnHLKeyService*` و`EdariNXServer` وNexusDB خارج الكتالوج نهائياً |
 
@@ -94,24 +94,99 @@ OZK2026 أو الـMac: حساب محلي غير مدير مخصص (`ozkmaint`) 
 `PermitTTY no` و`AllowTcpForwarding no`. أي أمر آخر يُتجاهل. يحتاج فحص قراءة على OZKUSER قبل
 التصميم النهائي، ولا يُستعمل مفتاح `khalil_codex_ed25519` إطلاقاً (التوصية: إلغاؤه).
 
-## 7. الإعداد الأولي — ينفّذه عمر بنفسه مرة واحدة
+## 7. الإعداد الأولي — ينفّذه عمر بنفسه، بالترتيب، بعد اعتماد نتائج الاختبارات
 
-**GitHub (من المتصفح):**
-1. Codex: تفعيل «Automatic reviews» لهذا المستودع من إعدادات Codex.
-2. قاعدة `main-protection-with-admin-bypass`: حذف bypass دور المدير (أو جعله يدوياً للطوارئ فقط)، كي لا يستطيع أي دمج آلي تجاوز الفحوص. يمكن لعمر إعادة إضافته عند الطوارئ.
-3. قرار بيئة `windows-production`: إبقاء المراجع المطلوب (موصى به) أو إزالته.
+كل خطوة مستقلة، ولكل خطوة رجوع. القراءة أولاً، ثم ما يحتاج Administrator. لا خطوة تُدخل كلمة مرور على loq.
 
-**OZK2026 (PowerShell كمسؤول، نقرة UAC واحدة):**
-1. إغلاق مسارات رفع الصلاحية القائمة قبل أي صلاحية جديدة (القسم 9).
-2. `install.ps1 -ExpectedHost OZK2026 -Requester LOQ` (معاينة) ثم بـ`-Apply`.
-3. نسخ `submit-request.ps1` إلى مجلد الوسيط (يُنسخ ضمن التثبيت).
-4. مراجعة `C:\ProgramData\ssh\administrators_authorized_keys` وقرار `PasswordAuthentication`.
+### 7.1 قراءة فقط (لا تغيّر شيئاً)
 
-**إعدادات Claude Code على OZK2026 (عمر يحرّرها بنفسه):**
-1. حذف قواعد allow الواسعة من `settings.local.json` في المستودع: `schtasks *` و`icacls *` و`wevtutil sl *`، وإضافتها إلى deny.
-2. إضافة allow واحدة بالحرف لمسار `submit-request.ps1`.
+**OZK2026 — PowerShell عادي:**
+```powershell
+hostname   # يجب OZK2026
+cd C:\Users\LOQ\Documents\OZK-TOBACCO\tobacco-web\tools\maintenance-broker
+powershell -NoProfile -ExecutionPolicy Bypass -File .\remediate-elevated-tasks.ps1            # يرفض بلا مدير: متوقّع
+powershell -NoProfile -ExecutionPolicy Bypass -File .\host-readonly-audit.ps1 -Out C:\OZK-MIG\audit-ozk2026.json
+```
 
-**إعدادات المشروع:** استبدال بند Production Safety بالنص في القسم 8.
+**OZKUSER — PowerShell عادي (قراءة فقط، لا ينقل شيئاً من OZK2026):** انسخ الملف وحده
+`tools\maintenance-broker\host-readonly-audit.ps1` إلى `C:\OZK-MIG\` ثم:
+```powershell
+hostname
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\OZK-MIG\host-readonly-audit.ps1 -Out C:\OZK-MIG\audit-ozkuser.json
+```
+النتيجة تُرسل إلى Claude لتصميم كتالوج OZKUSER. لا مفاتيح تُطبع (تعليق المفتاح فقط).
+
+### 7.2 GitHub (من حساب عمر)
+
+1. **Codex:** إعدادات Codex ← هذا المستودع ← تفعيل «Automatic reviews». بلا رجوع لازم (تعطيله بالمكان نفسه).
+2. **حذف bypass المدير من قاعدة main `21808376`** (نسخة القاعدة قبل التغيير محفوظة في
+   `/mnt/project-files/autonomous-execution/`). يُنفّذ من أي طرفية فيها `gh` بحساب عمر:
+   ```bash
+   gh api repos/ozkkhallouf-ux/tobacco-web/rulesets/21808376 > ruleset-main-before.json
+   jq '{name,target,enforcement,conditions,rules,bypass_actors:[]}' ruleset-main-before.json \
+     | gh api -X PUT repos/ozkkhallouf-ux/tobacco-web/rulesets/21808376 --input -
+   gh api repos/ozkkhallouf-ux/tobacco-web/rulesets/21808376 --jq '[.bypass_actors, .current_user_can_bypass]'   # المتوقّع: [] و never
+   ```
+   **الرجوع:**
+   ```bash
+   jq '{name,target,enforcement,conditions,rules,bypass_actors}' ruleset-main-before.json \
+     | gh api -X PUT repos/ozkkhallouf-ux/tobacco-web/rulesets/21808376 --input -
+   ```
+   **مسار الطوارئ بعد الحذف (مُتحقَّق منه):** الـbypass يخص الدفع والدمج فقط؛ تعديل القواعد صلاحية
+   المدير ولا يحتاجه. فعند عطل يمنع إصلاحاً عاجلاً (فحص معطّل في GitHub مثلاً) يفتح عمر
+   Settings ← Rules ← القاعدة، ويجعل Enforcement «Disabled» أو يعيد الـbypass بأمر الرجوع، يدمج
+   الإصلاح عبر PR، ثم يعيد القاعدة فوراً. لا workflow في المستودع يدفع إلى main
+   (`ozk-autorepair` يدفع إلى `autorepair/*` فقط، و`windows-release` إلى `windows-production` بقواعده
+   المستقلة `24129918` و`25566085`)، فالحذف لا يكسر أي أتمتة.
+3. **بيئة `windows-production`:** تبقى بمراجع بشري مطلوب (قرار عمر). لا تغيير.
+
+### 7.3 OZK2026 — Administrator (نقرة UAC واحدة لنافذة PowerShell كمسؤول)
+
+**الخطوة A — إغلاق مسارات رفع الصلاحية (قبل الوسيط، شرط 3):**
+```powershell
+hostname   # OZK2026
+cd C:\Users\LOQ\Documents\OZK-TOBACCO\tobacco-web\tools\maintenance-broker
+powershell -NoProfile -ExecutionPolicy Bypass -File .\remediate-elevated-tasks.ps1          # معاينة
+powershell -NoProfile -ExecutionPolicy Bypass -File .\remediate-elevated-tasks.ps1 -Apply   # تنفيذ
+```
+ما تفعله: نسخة XML لكل مهمة معنية في `C:\ProgramData\OZK-TOBACCO\Maintenance-prep\tasks-<وقت>\`،
+تثبيت المُشعِر المحمي، تحويل `-NotifyScript` لمهمتي النسخ الاحتياطي إليه (تبقيان Highest)، وتحويل
+4 مهام إلى Limited. لا تعطيل ولا تشغيل ولا إيقاف لأي مهمة، ولا كلمة مرور: إن طلب Windows كلمة مرور
+LOQ لمهمة تُترك كما هي وتُذكر بالسجل. **التحقق:** بعد الدورة التالية لكل مهمة
+`Get-ScheduledTaskInfo -TaskName '<اسم>' | Select LastRunTime,LastTaskResult` = `0`، ورسالة النسخ
+الاحتياطي تصل Telegram كالمعتاد بعد 23:00. **الرجوع:**
+`.\remediate-elevated-tasks.ps1 -Rollback 'C:\ProgramData\OZK-TOBACCO\Maintenance-prep\tasks-<وقت>'`.
+
+**الخطوة B — تثبيت الوسيط (بعد نجاح A ونجاح اختبارات PS 5.1):**
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ExpectedHost OZK2026 -Requester LOQ          # معاينة
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -ExpectedHost OZK2026 -Requester LOQ -Apply
+```
+**الخطوة C — إثبات الأذونات (PowerShell عادي غير مرتفع، حساب LOQ، شرط 4):**
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\OZK-TOBACCO\Maintenance\probe-requester-access.ps1
+```
+المتوقّع: كل سطر OK أو DENIED كما هو مكتوب، ورمز خروج 0. أي GAP = توقف وإبلاغ. الطلب التجريبي
+يُرفض من الوسيط خلال دقيقة بـ`UNKNOWN_ACTION` ويظهر في `audit.jsonl`.
+
+**الخطوة D — أول طلب حقيقي:**
+```powershell
+powershell -NoProfile -File C:\ProgramData\OZK-TOBACCO\Maintenance\submit-request.ps1 -Action collect-diagnostics -Param @{ Scope = 'gate' } -Reason 'first run' -Wait 180
+```
+**إيقاف فوري في أي وقت:** `install.ps1 -Disable -Apply` (يعطّل المهمة ويكتب `paused.flag`، لا يحذف شيئاً).
+
+**الخطوة E — SSH (قرار عمر):** مراجعة `C:\ProgramData\ssh\administrators_authorized_keys`، وجعل
+`PasswordAuthentication no` في `C:\ProgramData\ssh\sshd_config` ثم `Restart-Service sshd` (الوصول الحالي
+بالمفتاح لا يتأثر؛ اختبر `ssh ozk2026 hostname` من الـMac في نافذة جديدة قبل إغلاق القديمة).
+
+### 7.4 إعدادات Claude Code على OZK2026 (يحرّرها عمر بنفسه)
+
+1. من `tobacco-web\.claude\settings.local.json` احذف من allow: `schtasks *` و`icacls *` و`wevtutil sl *`، وأضفها إلى deny.
+2. أضف allow واحدة بالحرف: `powershell -NoProfile -File C:\ProgramData\OZK-TOBACCO\Maintenance\submit-request.ps1 *`.
+
+### 7.5 تعليمات المشروع
+
+استبدال بند Production Safety بالنص في القسم 8 (من إعدادات المشروع)، وتأكيد CLAUDE.md القسم 1.0 بالدمج.
 
 ## 8. النص المقترح لتعليمات المشروع (بديل البند 5)
 
@@ -131,22 +206,38 @@ OZK2026 أو الـMac: حساب محلي غير مدير مخصص (`ozkmaint`) 
 - رفض الحماية أو المصنّف = توقف حتى رد عمر الجديد، بلا إعادة صياغة للأمر.
 ```
 
-## 9. مخاطر قائمة على OZK2026 (فحص قراءة 2026-12-10)
+## 9. مخاطر قائمة على OZK2026 وخطة معالجتها (فحص قراءة 2026-12-10، جولتان)
 
-يجب إغلاقها قبل تفعيل أي صلاحية جديدة، لأن كلاً منها طريق لرفع الصلاحية من حساب غير مدير:
+LOQ مدير، وجلسة Claude عليه Medium. فأي مهمة لـLOQ بـRunLevel Highest تشغّل ملفاً يستطيع LOQ (أو
+OZKSync) تعديله = رفع صلاحية صامت. مهام OZKSync المعلّمة Highest **ليست** مساراً (OZKSync مستخدم
+عادي، وHighest لا يرفع إلا حساباً مديراً). نتائج الجولة الثانية للمهام العشر المرتفعة:
 
-1. «TOBACCO Documents Archive» (LOQ) تعمل Highest من `C:\Users\LOQ\.copilot\repos\tobacco-web` (نسخة قديمة c9b860d يملكها LOQ).
-2. «OZK Ameen Verified Backup» و«OZK Ameen Backup Health Monitor» تعملان Highest وتمرّران `-NotifyScript` من المستودع القابل للتعديل من LOQ وOZKSync.
-   ومهمة «TOBACCO Invoice Series Push» (OZKSync، Highest) تُراجع كذلك.
-3. مهام `run-repo-task` المرتفعة تشغّل سكربتات من مستودع فيه Modify لـOZKSync وSIDين مجهولين.
-4. `C:\ProgramData\OZK` يرث Write للمستخدمين، فلا يصلح لأي شيء يعمل مرتفعاً.
-5. قواعد allow الواسعة في `.claude/settings.local.json` على الجهاز (`schtasks *`، `icacls *`، `wevtutil sl *`): الأخيرة تسمح بتعطيل سجلات الأحداث.
-6. `sshd` يقبل كلمة المرور (`PasswordAuthentication yes`)، وSSH بمفتاح لحساب LOQ المدير يعطي صلاحية كاملة بلا UAC: قناة مدير قائمة يجب أن تبقى للمالك وحده.
-7. ملاحظات تشغيلية بلا تغيير: `deploy-gate.lock` يحمل pid 15008 غير موجود (قفل متروك محتمل)، و`AmnHLKeyService` عالقة في Start Pending (لا تُلمس)، و«OZK Drive Invoice Archive (DryRun)» يعمل فعلياً بـ`-AllowedModes live`.
+| المهمة | الحساب | ما الخطر | المعالجة |
+|---|---|---|---|
+| OZK Ameen Verified Backup | LOQ (S4U) | `-NotifyScript` من المستودع | R2: مُشعِر محمي في `ProgramData\OZK-TOBACCO\Backup\notify\`؛ تبقى Highest (تكتب حالة النسخ المحمية وتستعمل Integrated Security) |
+| OZK Ameen Backup Health Monitor | LOQ (S4U) | كذلك | R2 |
+| TOBACCO Documents Archive | LOQ (Password) | تعمل من `.copilot\repos` (نسخة قديمة يملكها LOQ) | R1: Limited (لا عملية تحتاج مديراً) |
+| TOBACCO Ameen Item Snapshot Refresh | LOQ (Password) | `run-repo-task` وأبناؤه بلا بصمة | R1 |
+| TOBACCO Sales Line Items Push | LOQ (Password) | كذلك | R1 |
+| OZK-PriceListSync | LOQ | معطّلة | R1 (لا تُفعَّل) |
+
+- **R1** و**R2**: `remediate-elevated-tasks.ps1` (القسم 7.3 A) بنسخة XML ورجوع.
+- **R3 (اختياري، قرار عمر):** إزالة SIDين مجهولين من ACL المستودع، ثم تضييق Modify لـOZKSync إلى ما
+  تحتاجه مهامه (يحتاج جرداً منفصلاً قبل أي تغيير).
+- `C:\ProgramData\OZK` يرث Write للمستخدمين: لا يُستعمل لأي شيء يعمل مرتفعاً (الوسيط في `OZK-TOBACCO\Maintenance` بـACL محمية).
+
+**مخاطر متبقية تُعرض على عمر (لا تُعالج آلياً):**
+1. **UAC بمستوى 5** (`ConsentPromptBehaviorAdmin=5`): عملية مدير بسلامة Medium تستطيع تجاوز UAC
+   بصمت عبر برامج Windows ذاتية الرفع. التوصية: «Always notify» (`ConsentPromptBehaviorAdmin=2`)، وهو
+   **تشديد لا تعطيل**؛ أو تشغيل جلسة Claude بحساب عادي مستقبلاً. القرار لعمر. الوسيط لا يعتمد على هذا.
+2. **SSH:** مفتاح LOQ يعطي مديراً كاملاً بلا UAC. يبقى قناة المالك وحده، و`PasswordAuthentication yes` يُغلق (7.3 E).
+3. قواعد allow الواسعة في `.claude/settings.local.json` (`schtasks *`، `icacls *`، `wevtutil sl *`؛ الأخيرة تسمح بتعطيل سجلات الأحداث): 7.4.
+4. ملاحظات بلا تغيير: `deploy-gate.lock` يحمل pid 15008 غير موجود (قفل متروك محتمل)، `AmnHLKeyService`
+   عالقة Start Pending (لا تُلمس)، «OZK Drive Invoice Archive (DryRun)» يعمل فعلياً `-AllowedModes live`.
 
 ## 10. ما لا يمكن إزالته (قيود منصة)
 
-- Codex لا يراجع تلقائياً بعد كل push. البديل: Claude ينشر `@codex review` من حساب عمر بالتفويض.
+- Codex لا يراجع تلقائياً بعد كل push. البديل: Claude ينشر `@codex review` من حساب عمر داخل مهمة اعتمدها عمر فقط (التعليق يظهر باسمه).
 - موافقة بيئة GitHub تبقى بشرية ما دام المراجع مطلوباً.
 - مصنّف auto mode في Claude Code قد يرفض أمراً ولو كان مشمولاً. الرفض لا يُلتف عليه. البديل: قواعد allow محددة يضيفها عمر.
 - مطالبات Remote Control أو موافقة المجلد تظهر عند أول استعمال لمجلد جديد فقط.
@@ -154,5 +245,5 @@ OZK2026 أو الـMac: حساب محلي غير مدير مخصص (`ozkmaint`) 
 
 ## الملفات والفحوص
 
-- `tools/maintenance-broker/`: `broker.ps1`، `submit-request.ps1`، `install.ps1`، `actions/*.ps1`، `catalog.ozk2026.json`.
-- `tools/tests/Test-MaintenanceBroker.ps1` في وظيفة `توافق Windows PowerShell 5.1`.
+- `tools/maintenance-broker/`: `broker.ps1`، `submit-request.ps1`، `install.ps1`، `probe-requester-access.ps1`، `host-readonly-audit.ps1`، `remediate-elevated-tasks.ps1`، `protected/send-telegram-protected.ps1`، `actions/*.ps1`، `catalog.ozk2026.json`.
+- `tools/tests/Test-MaintenanceBroker.ps1` و`Test-MaintenanceBrokerAcl.ps1` (مستخدم محلي غير مدير مؤقت يثبت حدود ACL فعلياً) في وظيفة `توافق Windows PowerShell 5.1`.
