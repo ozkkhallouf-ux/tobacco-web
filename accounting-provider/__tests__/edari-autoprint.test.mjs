@@ -811,6 +811,44 @@ test("stale guard: connection lost and back — a save inside the window prints 
   assert.equal(h.printed.length, 1);
 });
 
+test("stale guard on retries (Codex 48b5c441): a failed print retried after a restart or a long outage stays manual", async () => {
+  const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+  delete h.deps.maxSaveAgeMinutes;
+  await h.cycle();
+  h.deps.now = at("2026-12-05T07:01:00Z"); // saved 07:00Z, print fails at 07:01Z
+  h.push(incRaw([sale(2)], "2026-12-05T10:00:00+03:00"));
+  assert.equal((await h.cycle()).failed.length, 1);
+  // watcher restarted at 07:20Z: new window, invoice saved before it and 20 minutes old
+  h.deps.windowStart = "2026-12-05T07:20:00.000Z";
+  h.deps.now = at("2026-12-05T07:21:00Z");
+  h.push(fullRaw([H1, H2]));
+  const r = await h.cycle();
+  assert.equal(r.retried, 0);
+  assert.deepEqual(r.printed, []);
+  assert.deepEqual(r.stale.map((x) => [x.number, x.reason, x.action]), [["102", "stale_saved_before_window", "manual_reprint_only"]]);
+  assert.deepEqual(r.abandoned.map((a) => a.reason), ["stale_saved_before_window_manual_print_needed"]);
+  assert.equal(h.ledger.rows.size, 0, "never claimed in the ledger");
+  h.push(fullRaw([H1, H2]));
+  assert.deepEqual((await h.cycle()).printed, [], "abandoned for good");
+  assert.equal(h.printed.length, 0);
+});
+
+test("stale guard on retries: same window, outage longer than the limit ⇒ manual; within the limit ⇒ retried once", async () => {
+  for (const [back, printed] of [["2026-12-05T07:04:00Z", 1], ["2026-12-05T07:09:00Z", 0]]) {
+    const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+    delete h.deps.maxSaveAgeMinutes;
+    await h.cycle();
+    h.deps.now = at("2026-12-05T07:01:00Z");
+    h.push(incRaw([sale(2)], "2026-12-05T10:00:00+03:00"));
+    await h.cycle();
+    h.deps.now = at(back);
+    h.push(fullRaw([H1, H2]));
+    const r = await h.cycle();
+    assert.equal(h.printed.length, printed, back);
+    if (!printed) assert.deepEqual(r.stale.map((x) => x.reason), ["stale_saved_too_long_ago"]);
+  }
+});
+
 test("stale guard: completion time counts for the age, start time for the window; timings carry both", async () => {
   const h = harness({ snaps: [baselineRaw()], windowStart: "2026-12-05T07:05:00.000Z" });
   delete h.deps.maxSaveAgeMinutes;

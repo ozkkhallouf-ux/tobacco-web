@@ -241,6 +241,18 @@ async function runCycle(deps) {
           persistLog();
           continue;
         }
+        // حارس التقادم نفسه على الإعادة (مراجعة Codex على 48b5c441): محاولة فشلت أو تأجّلت ثم أُعيد تشغيل المراقب أو
+        // عاد الاتصال بعد دقائق لا تُطبع إن سبق حفظها بداية هذه النافذة أو مضى على اكتماله أكثر من الحد.
+        const staleRetry = staleSave({ createdAt: e.savedAt, updatedAt: e.savedCompleteAt }, now(), { windowStart, maxMinutes: maxSaveAgeMinutes });
+        if (staleRetry) {
+          e.state = "abandoned";
+          e.reason = staleRetry;
+          bump(report.skipped, staleRetry);
+          report.stale.push({ docId: e.docId, number: e.number, savedAt: e.savedAt || null, savedCompleteAt: e.savedCompleteAt || null, windowStart, reason: staleRetry, action: "manual_reprint_only" });
+          report.abandoned.push({ key, number: e.number, reason: `${staleRetry}_manual_print_needed` });
+          persistLog();
+          continue;
+        }
         // لقطة غير كاملة (لا تكشف الحذف) ⇒ لا إعادة الآن ولا تُحتسب محاولة؛ النافذة الزمنية تحسم إن طال ذلك.
         if (!adv.full) { bump(report.skipped, "retry_waits_full_pass"); continue; }
         const current = adv.state.fingerprints[String(e.docId).trim()];
