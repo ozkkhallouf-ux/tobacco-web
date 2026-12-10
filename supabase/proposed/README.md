@@ -440,6 +440,17 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 الحارس يرفض إن لم يجد نص 32 حرفياً. `shadow-readiness-check.sql` يعرض القاعدة المطبَّقة (32 أو 38).
 التراجع: `38-shadow-evidence-rollback.sql` يعيد نص 32 حرفاً بحرف (مختبر)، ولا يمسّ الأوضاع ولا نتائج الظل.
 
+## 39: فواتير الزبائن تتبع مجال invoices لا receivables (2026-12-10، قرار المالك) — **مقترحة، غير مطبَّقة**
+
+`39-customer-invoices-domain.sql` يغيّر سطراً واحداً في `accounting_edari_publish_report`:
+`when 'customer_invoices' then 'receivables'` ⇒ `'invoices'`. الجسم الجديد يُبنى من الجسم الحي نفسه (`prosrc`)
+باستبدال هذا السطر وحده، والحارس يرفض إن لم يوجد السطر مرة واحدة بالضبط أو تغيّرت خصائص الدالة. لا يمسّ الأوضاع
+ولا الصلاحيات ولا حارس العامل. السبب: فواتير الدولار من الإداري قبل تحويل الذمم؛ كل فاتورة تحمل رصيدَيها من دفتر الإداري
+فلا يحتاج الموقع دفتر الأمين لها. يُطبَّق مع نشر `tools/push-customer-invoices.ps1` المحدّثة وتفعيل الناشر معاً —
+التفاصيل والترتيب في `docs/ai/topics/edari-customer-invoices.md`.
+التراجع: `39-customer-invoices-domain-rollback.sql` — يرفض ما دام `invoices` و`receivables` على مزوّدين مختلفين، ولا يحذف صفاً.
+الاختبار: `scripts/check-accounting-provider-sql.mjs` (Postgres مؤقت).
+
 ## ظل مجالات القطع (invoices، supabase_sync، reports_profit) — ملفا لصق، غير مطبَّقين
 
 عامل الظل الدوري يغطي مجالات القراءة الثلاثة وحدها، فلم يكن لهذه المجالات أي مسار دليل، ولا تستطيع

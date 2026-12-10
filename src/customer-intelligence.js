@@ -401,9 +401,13 @@
     for (const group of items) {
       const groupName = text(group?.name);
       const groupGuid = normalizeGuid(group?.customerGuid ?? group?.customer_guid);
+      // تقرير الإداري: زبون بلا ربط معتمد بحساب أمين مفتاحه "edari-party:<Seq>" (ليس GUID). لا يُطابق بالاسم
+      // مع زبون أمين — مطابقة الاسم تخمين قد تنسب مبيعات زبون لآخر — فمفتاح اسمه هو مفتاحه نفسه.
+      const rawGroupKey = text(group?.customerGuid ?? group?.customer_guid).toLowerCase();
+      const groupNameKey = rawGroupKey.startsWith("edari-party:") ? rawGroupKey : normalizeName(groupName);
       if (group?.truncated === true) {
         if (groupGuid) truncatedGuids.add(groupGuid);
-        else truncatedNameKeys.add(normalizeName(groupName));
+        else truncatedNameKeys.add(groupNameKey);
       }
       const invoices = Array.isArray(group?.invoices) ? group.invoices : [];
 
@@ -439,7 +443,7 @@
         rows.push({
           customerName: groupName,
           customerGuid: guid,
-          nameKey: normalizeName(groupName),
+          nameKey: groupNameKey,
           day,
           date: dayNumberToKey(day),
           isReturn,

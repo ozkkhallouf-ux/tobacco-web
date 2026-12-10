@@ -1619,8 +1619,15 @@ function customerInvoiceEntryFor(nameOrItem) {
     const byGuid = entries.find((entry) => normGuid(entry?.customerGuid) === guid);
     if (byGuid) return byGuid;
   }
+  // تقرير الإداري: المعرّف وحده. زبون الإداري غير المربوط بحساب أمين معتمد مفتاحه "edari-party:<Seq>"،
+  // ومطابقته بالاسم مع بطاقة أمين تخمين قد يُلصق فواتير زبون بزبون آخر وتُصدَّر له. فلا احتياط بالاسم هنا.
+  if (customerInvoicesFromEdari()) return null;
   // الاسم — التقارير القديمة (وفواتير بلا حساب زبون).
   return (name ? smartNameMatch(entries, (entry) => entry.name, name) : null) || null;
+}
+
+function customerInvoicesFromEdari(report = state.customerInvoicesReport) {
+  return String(report?.summary?.provider || "").toLowerCase() === "edari";
 }
 
 // فواتير زبون محدّد مع محتوياتها (من تقرير ameen_customer_invoices) — مجموعته
@@ -1677,7 +1684,7 @@ function customerInvoicesStatus(nameOrItem) {
 function customerInvoicesEmptyText(nameOrItem) {
   const { status, lag } = customerInvoicesStatus(nameOrItem);
   const windowDays = Math.max(1, Number(state.customerInvoicesReport?.summary?.periodDays || 60));
-  if (status === "no_report") return "لم تصل مزامنة تفاصيل الفواتير من الأمين بعد.";
+  if (status === "no_report") return "لم تصل مزامنة تفاصيل الفواتير بعد.";
   // حالة «ok»: للزبون فواتير في التقرير لكن ليس المطلوبة — تُستدعى من مسار فشل
   // التصدير، فلا يجوز أن تقول «لا توجد فواتير» وهي موجودة.
   if (status === "ok") {
@@ -1687,6 +1694,12 @@ function customerInvoicesEmptyText(nameOrItem) {
   }
   if (status === "stale") {
     return `مزامنة تفاصيل الفواتير أقدم من دفتر الحساب بـ${lag} دقيقة — أي فاتورة أُدخلت بعدها تظهر في الحركات ولا تظهر هنا حتى المزامنة التالية.`;
+  }
+  if (customerInvoicesFromEdari() && !customerIdentity(nameOrItem).guid) {
+    return "فواتير الإداري تُربط بالزبون بمعرّف حسابه وحده، وهذا الزبون بلا معرّف — لا تُنسب له فواتير بالاسم.";
+  }
+  if (customerInvoicesFromEdari()) {
+    return `لا فواتير دولار لهذا الزبون في الإداري خلال آخر ${windowDays} يوماً، أو أن حسابه لم يُربط بعد بحسابه في الإداري — فواتير غير المربوطين تظهر في «الفواتير السابقة» باسمهم في الإداري.`;
   }
   return `لا توجد فواتير لهذا الزبون خلال آخر ${windowDays} يوماً.`;
 }
@@ -1949,6 +1962,68 @@ function applyReturnLedger(opts, inv, docPrev, docNew) {
   opts.newBalance = r.newBalance;
   if (r.discount > 0.009) opts.discount = r.discount;
   return opts;
+}
+
+// ===== فاتورة من الإداري (summary.provider = "edari"، guid "edari:<Seq>") =====
+// رصيدا «قبل/بعد» يأتيان مع الفاتورة نفسها من دفتر الإداري (balanceProof = "edari_ledger"، يثبتهما المنتِج
+// بأسطر قيد الفاتورة في File12n)، لا من دفتر الأمين المجمّد ولا من بطاقة زبون مطابقة بالاسم: فاتورة الإداري
+// لا قيد لها في دفتر الأمين، ومطابقة الاسم قد تُلصق رصيد زبون آخر بورقة تُسلَّم للزبون.
+// المعادلة يجب أن تُغلق بالأرقام نفسها التي ستُطبع، وإلا لا مستند:
+//   بيع:    الجديد = السابق + القيمة − الحسم − دفعة الزبون
+//   مرتجع:  الجديد = السابق − القيمة + الحسم (دفعة/استرداد على المرتجع غير مثبت المعنى ⇒ بلا رصيد، كمسار الأمين)
+// بلا إثبات (unproven): الفاتورة تُصدَّر بلا أي سطر رصيد — الصمت أصدق من رقم بلا دليل.
+const EDARI_BALANCE_TOLERANCE = 0.02;
+
+function isEdariInvoice(inv) {
+  return String(inv?.provider || "").toLowerCase() === "edari" || String(inv?.guid || "").toLowerCase().startsWith("edari:");
+}
+
+// رقم الأمين القديم لفاتورة منقولة: الإداري أعاد ترقيم كل المنقول، والزبون يحمل أوراقاً بأرقام الأمين.
+function invoiceAmeenRefNote(inv) {
+  const ref = String(inv?.ameenRef || "").trim();
+  return inv?.migratedFromAmeen && ref ? ` (رقم الأمين القديم ${ref})` : "";
+}
+
+// سطر مصدر تقرير الفواتير: الإداري أم الأمين، وما لم يُربط بحساب أمين معتمد (يُعرض مستقلاً لا يُلصق بزبون آخر).
+function invoicesSourceNote(report = state.customerInvoicesReport) {
+  const summary = report?.summary || {};
+  if (String(summary.provider || "").toLowerCase() !== "edari") return "";
+  const unmapped = Array.isArray(summary.unmappedParties) ? summary.unmappedParties.length : 0;
+  const nonUsd = Number(summary.excludedNonUsd || 0);
+  const parts = ["المصدر: الإداري — فواتير الدولار وحدها، بأرقام الإداري."];
+  if (unmapped > 0) parts.push(`${unmapped} زبون بلا ربط معتمد بحساب الأمين: فواتيرهم تظهر في هذه القائمة باسمهم في الإداري، ولا تُربط ببطاقة أي زبون آخر.`);
+  if (nonUsd > 0) parts.push(`${nonUsd} فاتورة بعملة غير الدولار (مفرق الليرة) غير معروضة هنا.`);
+  return parts.join(" ");
+}
+
+function edariInvoiceDocFields(inv) {
+  const total = Number(inv?.total || 0);
+  const discount = Math.max(0, roundPrice(Number(inv?.discount || 0)));
+  const payment = Math.max(0, roundPrice(Number(inv?.payment || 0)));
+  const isRet = inv?.isReturn === true;
+  const fields = {};
+  if (isRet && payment > 0.009) {
+    return { fields, warning: "على المرتجع دفعة/استرداد نقدي، ودلالته المحاسبية غير مثبتة — لم يُطبع أي رصيد." };
+  }
+  const prev = Number(inv?.prevBalance);
+  const next = Number(inv?.newBalance);
+  const proven = inv?.balanceProof === "edari_ledger" && Number.isFinite(prev) && Number.isFinite(next)
+    && inv?.prevBalance !== null && inv?.newBalance !== null && inv?.prevBalance !== "" && inv?.newBalance !== "";
+  if (!proven) {
+    return { fields, warning: "رصيد الحساب عند هذه الفاتورة غير مثبت من دفتر الإداري — لم يُطبع أي رصيد." };
+  }
+  const expected = isRet ? prev - total + discount : prev + total - discount - payment;
+  if (Math.abs(expected - next) > EDARI_BALANCE_TOLERANCE) {
+    return {
+      fields,
+      refusal: `أرصدة الفاتورة ${inv?.number || ""} في دفتر الإداري لا تُغلق مع قيمتها وحسمها ودفعتها (فرق ${formatMoney(roundPrice(next - expected))}). لم يُصدَّر أي PDF كي لا يحمل المستند رقماً خاطئاً.`
+    };
+  }
+  fields.prevBalance = roundPrice(prev);
+  fields.newBalance = roundPrice(next);
+  if (discount > 0.009) fields.discount = discount;
+  if (!isRet && payment > 0.009) fields.payment = payment;
+  return { fields };
 }
 
 // مسار «تصدير فاتورة المرتجع» من قوائم الفواتير: قيد المرتجع بمعرّف فاتورته، ثم أرصدته.
@@ -9950,7 +10025,7 @@ function reportsPage() {
           ${identityWarnMarkup}
           ${selInvoices.map((inv) => `
             <details class="acc-group" style="margin:6px 0">
-              <summary class="acc-summary"><span class="acc-title">${inv.isReturn ? "🔁 مرتجع" : "🧾 فاتورة"} ${escapeHtml(inv.number || "")} — ${escapeHtml(inv.date || "")}</span><span class="acc-count" style="${inv.isReturn ? "color:#16794f" : ""}">${escapeHtml(formatMoney(inv.total || 0))} $</span></summary>
+              <summary class="acc-summary"><span class="acc-title">${inv.isReturn ? "🔁 مرتجع" : "🧾 فاتورة"} ${escapeHtml(inv.number || "")}${escapeHtml(invoiceAmeenRefNote(inv))} — ${escapeHtml(inv.date || "")}</span><span class="acc-count" style="${inv.isReturn ? "color:#16794f" : ""}">${escapeHtml(formatMoney(inv.total || 0))} $</span></summary>
               <div class="acc-body">
                 <table class="dm-table" style="width:100%">
                   <thead><tr><th>المادة</th><th>الكمية</th><th>سعر الوحدة</th></tr></thead>
@@ -11056,7 +11131,7 @@ function salesHistoryPanel() {
           <strong>${escapeHtml(inv.customer || "بلا اسم")} ${badge}</strong>
           <span dir="ltr">${escapeHtml(formatMoney(inv.total))} $</span>
         </div>
-        <small>فاتورة رقم <b dir="ltr">${escapeHtml(inv.number || "—")}</b> · ${escapeHtml(inv.date || "بلا تاريخ")} · ${escapeHtml(String(inv.lines.length))} صنف</small>
+        <small>فاتورة رقم <b dir="ltr">${escapeHtml(inv.number || "—")}</b>${escapeHtml(invoiceAmeenRefNote(inv))} · ${escapeHtml(inv.date || "بلا تاريخ")} · ${escapeHtml(String(inv.lines.length))} صنف</small>
         <details style="margin-top:6px">
           <summary>عرض الأصناف</summary>
           ${linesHtml}
@@ -11083,6 +11158,8 @@ function salesHistoryPanel() {
   const identityNote = identityWarn
     ? `<p class="muted" style="margin-top:-6px">⚠ ${escapeHtml(identityWarn)}</p>`
     : "";
+  const sourceText = invoicesSourceNote();
+  const sourceNote = sourceText ? `<p class="muted" style="margin-top:-6px">${escapeHtml(sourceText)}</p>` : "";
 
   const body = !state.customerInvoicesReport
     ? '<p class="muted">لم تصل مزامنة الفواتير من الأمين بعد. جرّب بعد دقائق.</p>'
@@ -11100,7 +11177,7 @@ function salesHistoryPanel() {
       </div>
       <h2>📄 الفواتير السابقة</h2>
       <p class="muted">فواتير المبيعات والمرتجعات المسجّلة في الأمين خلال آخر ${escapeHtml(periodDays)} يوماً — بما فيها ما أُصدر من برنامج الأمين مباشرةً.</p>
-      ${syncNote}${identityNote}
+      ${syncNote}${sourceNote}${identityNote}
       <label class="inv-label" style="max-width:340px">بحث
         <input class="inv-input-main" id="sales-history-q" value="${escapeHtml(state.salesHistoryQuery)}" placeholder="اسم الزبون أو رقم الفاتورة" dir="auto" autocomplete="off">
       </label>
@@ -15093,14 +15170,17 @@ function render() {
           return;
         }
         const invoiceTotal = inv.total || 0;
+        const edari = isEdariInvoice(inv);
         // حساب الزبون: بالاسم المعروض، فإن كان اسماً قديماً لا حساب له فبإثبات
         // الدفتر لمجموعته. المستند يحمل بعدها **اسم الحساب الحالي** لا النصّ
         // القديم على رأس الفاتورة — الورقة تذهب للزبون، فاسمه فيها يجب أن يكون
         // اسمه اليوم، ورصيدا «قبل/بعد» يجب أن يُقرآ من دفتره هو.
-        const custItem = smartNameMatch(latestCustomerBalanceItems(), (it) => it.name, cust);
+        // فاتورة الإداري: الاسم من مجموعتها في تقرير الإداري (اسم الحساب فيه اليوم)، ولا مطابقة
+        // بالاسم مع بطاقات الأمين.
+        const custItem = edari ? null : smartNameMatch(latestCustomerBalanceItems(), (it) => it.name, cust);
         // اسم المستند من الحساب متى وُجد، وإلا فنصّ الفاتورة كما سجّله الأمين.
         // لا نستنتج حساباً لاسم لا حساب له — الاستنتاج هنا ينسب فاتورة لزبون بالتخمين.
-        const custName = (custItem && custItem.name) || cust;
+        const custName = edari ? ((byGuid && byGuid.entry && byGuid.entry.name) || cust) : ((custItem && custItem.name) || cust);
         const opts = {
           type: inv.isReturn ? "return" : "invoice",
           name: custName,
@@ -15110,6 +15190,13 @@ function render() {
           no: inv.number ? String(inv.number) : docNumber(inv.isReturn ? "RET" : "INV"),
           lines: inv.lines || []
         };
+        if (edari) {
+          // رصيدا «قبل/بعد» من دفتر الإداري مع الفاتورة نفسها؛ لا ربط بدفتر الأمين (edariInvoiceDocFields).
+          const doc = edariInvoiceDocFields(inv);
+          if (doc.refusal) { showNoticeNow("error", doc.refusal); return; }
+          exportVoucherPdf({ ...opts, ...doc.fields, ...(doc.warning ? { ledgerWarning: doc.warning } : {}) });
+          return;
+        }
         // الرصيد قبل/بعد الفاتورة من قيدها في دفتر الأمين — رصيدا سند القيد (docPrev/docNew)
         // لا رصيد ترتيب-الكشف. الربط بالمعرّف أو بتطابق واحد لواحد بنفس اليوم والمبلغ
         // (bindSaleInvoiceLedger)؛ ربط ملتبس أو فاتورة عُدّلت ولم يلحقها الدفتر ⇒ لا مستند.

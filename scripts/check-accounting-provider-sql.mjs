@@ -37,6 +37,8 @@ const reportPublish = readFileSync(new URL("../supabase/proposed/37-edari-report
 const reportPublishRollback = readFileSync(new URL("../supabase/proposed/37-edari-report-publish-rollback.sql", import.meta.url), "utf8");
 const shadowDays = readFileSync(new URL("../supabase/proposed/38-shadow-evidence.sql", import.meta.url), "utf8");
 const shadowDaysRollback = readFileSync(new URL("../supabase/proposed/38-shadow-evidence-rollback.sql", import.meta.url), "utf8");
+const invoicesDomain = readFileSync(new URL("../supabase/proposed/39-customer-invoices-domain.sql", import.meta.url), "utf8");
+const invoicesDomainRollback = readFileSync(new URL("../supabase/proposed/39-customer-invoices-domain-rollback.sql", import.meta.url), "utf8");
 // ملفات لصق الظل الرسمي لمجالات القراءة (ليست هجرات): بدء، إيقاف، جاهزية.
 const shadowStart = readFileSync(new URL("../supabase/proposed/shadow-start-read-domains.sql", import.meta.url), "utf8");
 const pricesWriteSwitch = readFileSync(new URL("../supabase/proposed/prices-write-shadow-then-cutover.sql", import.meta.url), "utf8");
@@ -1481,6 +1483,65 @@ async function runDbTests() {
       asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
       sql("delete from accounting_shadow_compare_runs where domain = 'stock'; update accounting_provider_modes set shadow_provider = null, shadow_since = null where domain = 'stock';");
       sql("update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
+    });
+    // ---- الهجرة 39: فواتير الزبائن تتبع مجال invoices (تفعيل الفواتير قبل الذمم، قرار المالك 2026-12-10) ----
+    const v39 = () => sql("select count(*) from supabase_migrations.schema_migrations where version = '20261210200000';");
+    const pubSrc = () => sql("select prosrc from pg_proc where oid = 'public.accounting_edari_publish_report(text,text,jsonb)'::regprocedure;");
+    const pubAcl = () => sql("select coalesce(proacl::text, '') || '|' || prosecdef::text || '|' || coalesce(array_to_string(proconfig, ','), '') from pg_proc where oid = 'public.accounting_edari_publish_report(text,text,jsonb)'::regprocedure;");
+    // مجال الفواتير يجرّ المُصدِرات معه (accounting_provider_modes_validate): تحديث واحد للخمسة كما في الإنتاج.
+    const INV_GROUP = "('invoices','print_auto','print_manual','reprint','archive')";
+    const invToEdari = () => sql(`update accounting_provider_modes set primary_provider = 'edari', cutover_at = now() - interval '1 minute', approved_by_email = 'owner@test.invalid', approved_at = now() where domain in ${INV_GROUP};`);
+    const invToAmeen = () => sql(`update accounting_provider_modes set primary_provider = 'ameen', cutover_at = null, approved_by_email = null, approved_at = null where domain in ${INV_GROUP};`);
+    const invPayload = () => ({ report_date: today(), summary: { payloadVersion: 2, provider: "edari", currency: "USD" }, items: [{ name: "زبون", customerGuid: "g1", invoices: [] }] });
+    test("الهجرة 39: تشترط 37، وتغيّر سطر المجال وحده في الجسم الحي، والصلاحيات كما هي", () => {
+      assert.equal(f37(), "0");
+      assert.match(sqlError(invoicesDomain) || "", /migration 37 is not applied/);
+      sql(reportPublish);
+      const before = pubSrc();
+      const acl = pubAcl();
+      sql(invoicesDomain);
+      assert.equal(v39(), "1");
+      const after = pubSrc();
+      assert.equal(after, before.replace("when 'customer_invoices' then 'receivables'", "when 'customer_invoices' then 'invoices'"), "سطر واحد فقط");
+      assert.notEqual(after, before);
+      assert.equal(pubAcl(), acl, "الصلاحيات وsecurity definer وsearch_path كما في 37");
+      assert.match(sqlError(invoicesDomain) || "", /already registered/, "التطبيق الثاني يرفض");
+      sql("delete from supabase_migrations.schema_migrations where version = '20261210200000';");
+      assert.match(sqlError(invoicesDomain) || "", /expected exactly one/, "الجسم الحي ليس جسم 37 ⇒ رفض");
+      sql("insert into supabase_migrations.schema_migrations (version, name, statements) values ('20261210200000', 'customer_invoices_follow_invoices_domain', array['x']);");
+    });
+    test("الهجرة 39: الفواتير تُنشر بمجال invoices والذمم على الأمين؛ الأرصدة والكشف يبقيان على الذمم", () => {
+      sql("update accounting_provider_edari_access set read_verified = true, read_method = 'live server', read_evidence = 'test evidence';");
+      sql("delete from inventory_reports;");
+      toAmeen("receivables");
+      assert.match(asWorkerErr(pub("invoices", "customer_invoices", invPayload())) || "", /domain_not_edari: invoices primary is ameen/);
+      invToEdari();
+      const r = JSON.parse(asWorker(pub("invoices", "customer_invoices", invPayload())));
+      assert.deepEqual([r.published, r.domain, r.source], [true, "invoices", "ameen_customer_invoices"]);
+      assert.equal(sql("select count(*) || '|' || max(summary ->> 'provider') from inventory_reports where source = 'ameen_customer_invoices';"), "1|edari");
+      assert.match(asWorkerErr(pub("receivables", "customer_invoices", invPayload())) || "", /kind_domain_mismatch: customer_invoices belongs to invoices/);
+      assert.match(asWorkerErr(pub("receivables", "balances", { report_date: today(), summary: { source: "ameen_customer_balances" }, items: [{ key: "x" }] })) || "", /domain_not_edari: receivables/);
+      assert.match(asWorkerErr(pub("receivables", "customer_movements", { report_date: today(), summary: { periodDays: 92, fromDate: "2026-09-01" }, items: [] })) || "", /domain_not_edari: receivables/);
+      assert.match(asOwnerErr(pub("invoices", "customer_invoices", invPayload())) || "", /not_a_worker/);
+      assert.match(asAnonErr(pub("invoices", "customer_invoices", invPayload())) || "", /permission denied/);
+    });
+    test("الهجرة 39: التراجع يرفض والمجالان على مزوّدين مختلفين، ثم يعيد جسم 37 حرفياً", () => {
+      const src39 = pubSrc();
+      assert.match(sqlError(invoicesDomainRollback) || "", /invoices \(edari\) and receivables \(ameen\) are on different providers/);
+      assert.equal(pubSrc(), src39);
+      invToAmeen();
+      const rows = sql("select count(*) from inventory_reports;");
+      sql(invoicesDomainRollback);
+      assert.equal(v39(), "0");
+      assert.equal(pubSrc(), src39.replace("when 'customer_invoices' then 'invoices'", "when 'customer_invoices' then 'receivables'"));
+      assert.equal(sql("select count(*) from inventory_reports;"), rows, "لا يُحذف صف منشور");
+      assert.match(sqlError(invoicesDomainRollback) || "", /migration 39 is not applied/);
+      assert.match(sqlError(invoicesDomain + "\n" + invoicesDomainRollback) || "", /apply file ran in this same session/);
+      assert.equal(v39(), "1", "التطبيق باقٍ");
+      assert.match(sqlError(invoicesDomainRollback + "\n" + invoicesDomain) || "", /rollback ran in this same session/);
+      assert.equal(v39(), "0");
+      sql(reportPublishRollback);
+      sql("delete from inventory_reports; update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
     });
   } catch (error) {
     failed += 1;

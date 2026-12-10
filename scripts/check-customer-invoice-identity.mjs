@@ -38,6 +38,7 @@ const PATTERNS = {
   invoiceIdentityCache: /function invoiceIdentityCache\(\) \{[\s\S]*?\n\}\n/,
   orphanInvoiceEntries: /function orphanInvoiceEntries\(\) \{[\s\S]*?\n\}\n/,
   invoiceIdentityWarning: /function invoiceIdentityWarning\(\) \{[\s\S]*?\n\}\n/,
+  customerInvoicesFromEdari: /function customerInvoicesFromEdari\(report = state\.customerInvoicesReport\) \{[\s\S]*?\n\}\n/,
   customerInvoiceEntryFor: /function customerInvoiceEntryFor\(nameOrItem\) \{[\s\S]*?\n\}\n/,
   customerInvoicesFor: /function customerInvoicesFor\(nameOrItem\) \{[\s\S]*?\n\}\n/,
   invoiceByGuid: /function invoiceByGuid\(guid\) \{[\s\S]*?\n\}\n/,

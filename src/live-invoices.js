@@ -196,6 +196,13 @@
     const rows = Array.isArray(liveRows) ? liveRows : [];
     const stats = { applied: 0, added: 0, replaced: 0, removed: 0, olderThanReport: 0, outOfWindow: 0, rejected: {} };
     if (!rows.length) return { report, stats };
+    // تقرير من الإداري (summary.provider = "edari") لا يُدمج فوقه شيء من جدول ameen_invoices: ذاك جدول وكيل
+    // الأمين المجمّد، بأرقام الأمين ومعرّفاته، فدمجه يضيف فواتير أمين مكرّرة بترقيم آخر إلى جانب فواتير
+    // الإداري نفسها (الإداري أعاد ترقيم كل المنقول). الفاتورة الجديدة تصل مع التقرير التالي من الإداري.
+    if (String(report?.summary?.provider || "").toLowerCase() === "edari") {
+      stats.skippedEdariReport = rows.length;
+      return { report, stats };
+    }
 
     const syncedMs = timeMs(report?.summary?.syncedAt || report?.created_at);
     const cutoffMs = syncedMs === null ? null : syncedMs - REPORT_READ_MARGIN_MS;

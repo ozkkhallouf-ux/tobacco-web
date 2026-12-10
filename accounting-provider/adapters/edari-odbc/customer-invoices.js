@@ -5,15 +5,29 @@
 //
 // مسار فك واحد: الفواتير تأتي من buildCanonicalInvoices (print-source.js) نفسها التي تبني الطباعة،
 // فالوحدة والعملة والمدفوع والإضافة تُقرأ من قسم print في edari-odbc.mapping.json، وما دام أي حقل فيه
-// غير مثبت يُرفض البناء كله (PRINT_UNMAPPED) بدل تخمين. الفرق الوحيد: المبالغ تبقى بعملة الفاتورة كما
-// يحفظها الإداري (retailSypRate=false هنا)، لأن الموقع يعرض الفاتورة بعملتها، ولا تحويل لليرة إلا للإيصال.
+// غير مثبت يُرفض البناء كله (PRINT_UNMAPPED) بدل تخمين. المبالغ بعملة الفاتورة كما يحفظها الإداري
+// (retailSypRate=false هنا).
 //
-// الهوية: customerGuid والـitemGuid هما معرّفا الأمين عبر identity map (المعتمَد وحده)، فيبقى ربط حدود
-// الائتمان والأرصدة والأصناف على الموقع كما هو. أي فاتورة بطرف أو مادة بلا ربط معتمد توقف التقرير كله
-// (ok=false): تقرير ناقص يُخفي فواتير عن كشف الحساب بصمت.
+// **الدولار وحده (قرار المالك 2026-12-10):** الموقع يعرض الفاتورة بالدولار ونسخة الزبون منه بالدولار بقيمها
+// الأصلية. فاتورة بعملة أخرى (مفرق الليرة، العملة 2 منذ 10/12) لا تدخل التقرير إطلاقاً، وتُعدّ في
+// summary.excludedNonUsd — عرضها بعلامة $ خطأ مالي على ورقة تُسلَّم للزبون.
 //
-// guid الفاتورة هنا "edari:<Seq>" (مفتاح المستند الموحّد)، لا GUID أمين: ربطها بقيود دفتر الحساب يتطلب أن
-// يأتي الدفتر من الإداري أيضاً — يُبدَّل المجالان معاً.
+// الهوية — لا تخمين ولا خلط بين زبونين:
+//   • طرف له ربط معتمد واحد في identity map ⇒ customerGuid = معرّف الأمين، فيبقى ربط حدود الائتمان
+//     والأرصدة على الموقع كما هو.
+//   • طرف بلا ربط معتمد، أو ربطه مدموج (أكثر من حساب أمين) ⇒ customerGuid = "edari-party:<Seq>"،
+//     مفتاح بمجال أسماء مستقل لا يمكن أن يساوي GUID أمين، فلا تُلصق فواتيره ببطاقة زبون آخر ولا برصيده.
+//     يُعدّ في summary.unmappedParties ويُعلَّم identity="edari_only". (كان الطرف غير المربوط يوقف التقرير
+//     كله؛ لكن كل زبون جديد بعد تجميد الأمين لا حساب أمين له أصلاً، فكان التقرير سيبقى موقوفاً إلى الأبد.)
+//   • مادة بلا ربط معتمد ⇒ السطر يبقى باسم مادة الإداري ووحداته، itemGuid فارغ وedariItemId معبّأ. قيمة
+//     الفاتورة وكمياتها لا تعتمد على معرّف الأمين.
+//
+// الرصيد قبل/بعد الفاتورة يأتي من دفتر الإداري نفسه (invoiceBalanceProof في print-source عبر ledger_raw)،
+// لا من دفتر الأمين المجمّد: prevBalance/newBalance مع balanceProof="edari_ledger" عند الإثبات وحده.
+// بلا إثبات لا رقم (balanceProof="unproven")، والموقع يُخرج النسخة بلا سطر رصيد بدل رقم لا نثق به.
+//
+// guid الفاتورة "edari:<Seq>" (مفتاح المستند الموحّد). الفاتورة المنقولة من الأمين تحمل ameenRef (رقمها القديم)
+// لأن الإداري أعاد ترقيم كل المنقول.
 
 const { buildCanonicalInvoices } = require("./print-source");
 const { reverse } = require("../../lib/identity-map");
@@ -22,7 +36,29 @@ const s = (v) => String(v == null ? "" : v).trim();
 const r3 = (x) => Math.round(Number(x) * 1000) / 1000;
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
-// snap/ref: لقطتا الإداري (الفواتير، والمرجع الكامل). mapping: edari-odbc.mapping.json.
+const r6 = (x) => Math.round(Number(x) * 1e6) / 1e6;
+const PARTY_NS = "edari-party:";
+
+// معرّف الأمين للطرف إن كان له ربط معتمد واحد، وإلا null (UNMAPPED أو ربط مدموج). أي خطأ آخر يُرمى.
+function ameenPartyGuid(mapResult, seq) {
+  try {
+    return reverse(mapResult, "party", seq);
+  } catch (err) {
+    if (err.code === "UNMAPPED" || err.code === "AMBIGUOUS_REVERSE") return null;
+    throw err;
+  }
+}
+
+function ameenItemGuid(mapResult, itemId) {
+  try {
+    return reverse(mapResult, "item", itemId);
+  } catch (err) {
+    if (err.code === "UNMAPPED" || err.code === "AMBIGUOUS_REVERSE") return "";
+    throw err;
+  }
+}
+
+// snap/ref: لقطتا الإداري (الفواتير، والمرجع الكامل مع ledger_raw لإثبات الرصيد). mapping: edari-odbc.mapping.json.
 // mapResult: identity-map.validateMap. itemNames: Map(ameenGuid → اسم المادة في الأمين)، اختياري.
 // يرجع { ok, items, summary, problems }.
 function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, maxPerCustomer = 200, itemNames = new Map(), now = new Date() } = {}) {
@@ -34,19 +70,31 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
   const itemsBySeq = new Map((ref.items_raw || []).map((r) => [s(r.Seq).toLowerCase(), r]));
 
   const bills = [];
+  let excludedNonUsd = 0;
+  let unmappedItemLines = 0;
+  const unmappedParties = new Map();
   for (const { canonical: inv, partyAccount } of printable) {
     if (inv.date < fromDate) continue;
+    if (String(inv.currency).toUpperCase() !== "USD") { excludedNonUsd++; continue; }
     let customerGuid, lines;
     try {
-      customerGuid = reverse(mapResult, "party", partyAccount.seq);
+      customerGuid = ameenPartyGuid(mapResult, partyAccount.seq);
+      if (!customerGuid) {
+        customerGuid = `${PARTY_NS}${s(partyAccount.seq).toLowerCase()}`;
+        const u = unmappedParties.get(customerGuid) || { edariSeq: s(partyAccount.seq), name: partyAccount.name, bills: 0 };
+        u.bills++;
+        unmappedParties.set(customerGuid, u);
+      }
       lines = inv.lines.map((l) => {
-        const itemGuid = reverse(mapResult, "item", l.itemId);
-        const card = itemsBySeq.get(l.itemId) || {};
+        const itemGuid = ameenItemGuid(mapResult, l.itemId);
+        if (!itemGuid) unmappedItemLines++;
+        const card = itemsBySeq.get(s(l.itemId).toLowerCase()) || {};
         const unit2Fact = num(card.UFactor2);
         const baseQty = l.qty * l.unitFactor;
         return {
           itemGuid,
-          material: s(itemNames.get(itemGuid)) || s(card.Name1),
+          ...(itemGuid ? {} : { edariItemId: s(l.itemId) }),
+          material: (itemGuid && s(itemNames.get(itemGuid))) || s(card.Name1),
           qty: r3(baseQty),
           qtyUnits: unit2Fact > 0 ? r3(baseQty / unit2Fact) : r3(baseQty),
           price: l.price,
@@ -64,12 +112,19 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
       problems.push({ kind: err.code || "UNMAPPED", docId: inv.docId, number: inv.number, reason: err.message });
       continue;
     }
+    const proof = partyAccount.atInvoice;
+    const balance = proof && proof.proven && Number.isFinite(proof.previousBase) && Number.isFinite(proof.currentBase)
+      ? { prevBalance: r6(proof.previousBase), newBalance: r6(proof.currentBase), balanceProof: "edari_ledger" }
+      : { balanceProof: "unproven", ...(proof && proof.reason ? { balanceUnprovenReason: proof.reason } : {}) };
     bills.push({
       customerGuid, name: partyAccount.name,
       bill: {
-        number: inv.number, date: inv.date, customerGuid, currency: inv.currency.toUpperCase(),
-        currencyVal: inv.rate > 0 && inv.rate !== 1 ? inv.rate : null, guid: inv.key,
+        number: inv.number, date: inv.date, customerGuid, currency: "USD",
+        currencyVal: null, guid: inv.key,
         total: r3(inv.total), discount: r3(inv.discount), payment: r3(inv.paid), isReturn: inv.kind === "sale_return", lines,
+        provider: "edari",
+        ...(inv.migratedFromAmeen ? { migratedFromAmeen: true, ameenRef: inv.ameenRef || null } : {}),
+        ...balance,
       },
     });
   }
@@ -79,15 +134,28 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
   bills.sort((a, b) => (a.bill.date < b.bill.date ? 1 : a.bill.date > b.bill.date ? -1 : 0));
   const groups = new Map();
   for (const b of bills) {
-    if (!groups.has(b.customerGuid)) groups.set(b.customerGuid, { name: b.name, customerGuid: b.customerGuid, customerAccountGuid: "", invoices: [] });
+    if (!groups.has(b.customerGuid)) {
+      groups.set(b.customerGuid, {
+        name: b.name, customerGuid: b.customerGuid, customerAccountGuid: "",
+        identity: b.customerGuid.startsWith(PARTY_NS) ? "edari_only" : "ameen_mapped", invoices: [],
+      });
+    }
     groups.get(b.customerGuid).invoices.push(b.bill);
   }
   const items = [...groups.values()].map((g) => {
     const truncated = g.invoices.length > maxPerCustomer;
     return { ...g, invoices: truncated ? g.invoices.slice(0, maxPerCustomer) : g.invoices, truncated };
   });
-  const summary = { payloadVersion: 2, provider: "edari", fromDate, customers: items.length, bills: bills.length, syncedAt: now.toISOString() };
+  const summary = {
+    payloadVersion: 2, provider: "edari", currency: "USD", fromDate,
+    // نافذة الموقع بالأيام كما في تقرير الأمين (summary.periodDays): من بداية النافذة إلى يوم التقرير.
+    periodDays: Math.max(1, Math.round((Date.parse(`${s(now.toISOString()).slice(0, 10)}T00:00:00Z`) - Date.parse(`${fromDate}T00:00:00Z`)) / 86400000)),
+    customers: items.length, bills: bills.length,
+    excludedNonUsd, unmappedParties: [...unmappedParties.values()], unmappedItemLines,
+    balancesProven: bills.filter((b) => b.bill.balanceProof === "edari_ledger").length,
+    syncedAt: now.toISOString(),
+  };
   return { ok: true, items, summary, problems: [] };
 }
 
-module.exports = { buildEdariCustomerInvoices };
+module.exports = { buildEdariCustomerInvoices, PARTY_NS };
