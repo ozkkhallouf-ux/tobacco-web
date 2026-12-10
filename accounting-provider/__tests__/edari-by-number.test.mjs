@@ -31,7 +31,7 @@ test("by_number: استعلامان جديدان، كل منهما SELECT واح
 });
 
 test("by_number: الملف الشخصي في edari-snapshot.ps1 يقرأ الرقم وحده ويربط كل ? بـ-Number", () => {
-  assert.match(snapshotPs, /ValidateSet\('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number'\)/);
+  assert.match(snapshotPs, /ValidateSet\('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'freeze'\)/);
   assert.match(snapshotPs, /by_number\s+= @\('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw'\)/);
   assert.match(snapshotPs, /\$bind = if \(\$Profile -eq 'by_number'\) \{ \[int\]\$Number \} else \{ \$sinceSafe \}/);
   assert.match(snapshotPs, /by_number needs -Number between 1 and 999999999/);

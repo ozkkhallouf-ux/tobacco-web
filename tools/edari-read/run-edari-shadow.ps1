@@ -48,6 +48,8 @@ param(
     [string]$ModesPath = '',
     [string]$NodeExe = 'node.exe',
     [int[]]$ResolveSwitchRequestIds = @(),
+    # Owner 2026-12-10: Ameen is frozen; compare Edari AS OF this date (yyyy-MM-dd, local) with the frozen Ameen.
+    [string]$FreezeAt = '',
     [int]$KeepSnapshots = 48
 )
 
@@ -67,6 +69,11 @@ if ($ExpectedSqlLogin -notmatch '^[A-Za-z0-9_.\\-]{1,128}$') { throw 'edari shad
 if ($ExpectedDatabase -notmatch '^[A-Za-z0-9_]{1,128}$') { throw 'edari shadow: invalid ExpectedDatabase' }
 if ($KeepSnapshots -lt 2 -or $KeepSnapshots -gt 500) { throw 'edari shadow: KeepSnapshots must be 2..500' }
 foreach ($id in $ResolveSwitchRequestIds) { if ($id -lt 1) { throw 'edari shadow: request ids must be positive' } }
+$freezeDate = $null
+if ($FreezeAt) {
+    if ($FreezeAt -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'edari shadow: FreezeAt must be yyyy-MM-dd' }
+    $freezeDate = [datetime]::ParseExact($FreezeAt, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+}
 if (-not $AmeenEnvFile) { $AmeenEnvFile = Join-Path (Split-Path -Parent $PSScriptRoot) '.env' }
 if (-not $IdentityMapFile) { $IdentityMapFile = Join-Path $StateDir 'identity-map.json' }
 
@@ -95,7 +102,11 @@ if (Test-Path -LiteralPath $ameenFile) { Remove-Item -LiteralPath $ameenFile -Fo
 # ---------------------------------------------------------------- 1. Edari snapshot
 $snapDir = ''
 try {
-    $snapDir = [string](& $snapshotScript -Alias $Alias -Profile balances -OutRoot $snapRoot | Select-Object -Last 1)
+    if ($freezeDate) {
+        $snapDir = [string](& $snapshotScript -Alias $Alias -Profile freeze -Since $freezeDate -OutRoot $snapRoot | Select-Object -Last 1)
+    } else {
+        $snapDir = [string](& $snapshotScript -Alias $Alias -Profile balances -OutRoot $snapRoot | Select-Object -Last 1)
+    }
     Write-ShadowLog ('snapshot ok ' + (Split-Path -Leaf $snapDir))
 } catch {
     Write-ShadowLog ('snapshot FAIL ' + (Get-SafeError $_))
@@ -233,6 +244,7 @@ if (Test-Path -LiteralPath $EnvFile -PathType Leaf) {
 # ("ameen: read file missing") and, in the shadow role, reports the error status.
 $nodeArgs = @($worker, '--snapshot-root', $snapRoot, '--ameen', $ameenFile, '--identity-map', $IdentityMapFile, '--report', $report)
 if ($ModesPath) { $nodeArgs += @('--modes', $ModesPath) }
+if ($FreezeAt) { $nodeArgs += @('--freeze-at', $FreezeAt) }
 if ($ResolveSwitchRequestIds.Count -gt 0) { $nodeArgs += @('--resolve-requests', (($ResolveSwitchRequestIds | ForEach-Object { [string]$_ }) -join ',')) }
 
 # Windows PowerShell 5.1 turns native stderr into a terminating error under 'Stop'; the worker

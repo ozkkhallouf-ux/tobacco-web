@@ -93,24 +93,51 @@ function compareStock(ameenRows, edariRows, mapResult) {
   return diffs;
 }
 
-async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, edariAccess, rpc, now } = {}) {
+// المقارنة عند نقطة التجميد (قرار المالك 2026-12-10): الأمين مجمّد منذ freezeAt والإداري يتحرك، فالمقارنة المباشرة لا تصل
+// صفراً أبداً. الإداري «كما كان» قبل التجميد:
+//   * المخزون: stock_by_store_asof (حركات file14n بتاريخ < freezeAt، الصيغة نفسها لـstock_by_store).
+//   * الذمم: الرصيد الرسمي الآن − أثر كل سطر قيد محتسب بتاريخ ≥ freezeAt (الرصيد = الافتتاحي + كل أسطر File12n، 385/385).
+// حركة مؤرخة قبل التجميد وأُدخلت بعده تظهر فرقاً حقيقياً (لا تُخفى). اللقطة يجب أن تكون -Profile freeze بالتاريخ نفسه.
+function assertFreezeSnapshot(manifest, raw, freezeAt) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(freezeAt))) throw new Error("snapshot: bad freezeAt");
+  if (manifest.profile !== "freeze") throw new Error("snapshot: freeze comparison needs a -Profile freeze snapshot");
+  if (String(manifest.since || "").slice(0, 10) !== freezeAt) throw new Error(`snapshot: freeze date ${String(manifest.since || "").slice(0, 10)} is not ${freezeAt}`);
+  if (!Array.isArray(raw.stock_by_store_asof) || !Array.isArray(raw.ledger_raw)) throw new Error("snapshot: freeze queries missing");
+}
+
+function stockAsOf(raw) {
+  return raw.stock_by_store_asof.map((r) => ({ itemId: String(r.Mat == null ? "" : r.Mat).trim(), storeId: String(r.Mst == null ? "" : r.Mst).trim(), qty: Number(r.Qty) || 0 }));
+}
+
+async function balancesAsOf(adapter, freezeAt) {
+  const after = new Map();
+  for (const e of await adapter.getLedger({ from: freezeAt })) {
+    after.set(e.accountId, (after.get(e.accountId) || 0) + (e.debit ? 1 : -1) * Number(e.amountUsd));
+  }
+  return (await adapter.getBalances()).map((r) => ({ ...r, balance: Math.round((r.balance - (after.get(r.accountId) || 0)) * 1e6) / 1e6 }));
+}
+
+async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, edariAccess, rpc, now, freezeAt = null } = {}) {
   const valid = validateModes(modes, edariAccess);
-  const { manifest, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
+  const { manifest, raw, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
+  if (freezeAt) assertFreezeSnapshot(manifest, raw, freezeAt);
   const adapter = createEdariOdbcAdapter({ runQuery, mapping });
   const levels = (mapping && mapping.priceLevels) || { wholesale: null, retail: null };
   const report = { snapshot: { startedAt: manifest.startedAt, finishedAt: manifest.finishedAt }, domains: {} };
+  if (freezeAt) report.freezeAt = freezeAt;
 
   const domains = {
     items_prices_read: async () => {
       const primary = new Map((await ameen.getItems()).map((r) => [r.itemId, r]));
       return compareKeyed({ entity: "item", primary, shadow: await edariItemRecords(adapter, levels), mapResult, primaryIsAmeen: true, fields: FIELDS.item });
     },
-    stock: async () => compareStock(await ameen.getStock(), await adapter.getStock(), mapResult),
+    stock: async () => compareStock(await ameen.getStock(), freezeAt ? stockAsOf(raw) : await adapter.getStock(), mapResult),
     receivables: async () => {
       // الأمين يرجع أرصدة الأطراف وحدها، والإداري يرجع كل الحسابات الورقية (صناديق، مصاريف...):
       // نحصر جهة الإداري بالأطراف وإلا صار كل حساب غير طرف extra_in_shadow. الطرف غير المربوط يبقى مكشوفاً.
       const partyIds = new Set((await adapter.getParties()).map((p) => p.partyId));
-      const shadow = new Map((await adapter.getBalances()).filter((r) => partyIds.has(r.accountId)).map((r) => [r.accountId, { balance: r.balance }]));
+      const rows = freezeAt ? await balancesAsOf(adapter, freezeAt) : await adapter.getBalances();
+      const shadow = new Map(rows.filter((r) => partyIds.has(r.accountId)).map((r) => [r.accountId, { balance: r.balance }]));
       const primary = new Map((await ameen.getBalances()).map((r) => [r.partyId, r]));
       return compareKeyed({ entity: "party", primary, shadow, mapResult, primaryIsAmeen: true, fields: [{ name: "balance", tol: MONEY_TOLERANCE }] });
     },
@@ -118,6 +145,8 @@ async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, e
 
   for (const [domain, compute] of Object.entries(domains)) {
     const role = workerRole(valid, domain, "edari");
+    // الأسعار بعد التجميد: الموقع هو المرجع ويُكتب على الإداري (prices_write)، ولا لقطة أسعار «كما كانت» في الإداري.
+    if (freezeAt && domain === "items_prices_read") { report.domains[domain] = { role, status: "skipped_frozen" }; continue; }
     let diffs;
     try {
       diffs = await compute();
@@ -146,4 +175,4 @@ async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, e
   return report;
 }
 
-module.exports = { loadSnapshot, compareStock, runEdariShadow, MAX_SNAPSHOT_AGE_MS };
+module.exports = { loadSnapshot, compareStock, runEdariShadow, assertFreezeSnapshot, MAX_SNAPSHOT_AGE_MS };

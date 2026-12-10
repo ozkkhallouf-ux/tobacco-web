@@ -23,6 +23,9 @@
 //        --identity-map <identity-candidate.json> --report <out.json> [--modes <modes.json>] [--resolve-requests 1,2]
 //   البيئة (عند الحاجة إلى Supabase فقط): TOBACCO_SUPABASE_PUBLIC_KEY، ACCOUNTING_WORKER_EMAIL، ACCOUNTING_WORKER_PASSWORD.
 //
+// --freeze-at yyyy-mm-dd (قرار المالك 2026-12-10، الأمين مجمّد): المخزون والذمم تُقارن «كما كانت» في الإداري قبل ذلك
+// التاريخ (لقطة -Profile freeze)، بالأمين المجمّد؛ items_prices_read يُتخطّى (الأسعار مصدرها الموقع). انظر edari-shadow-sync.
+//
 // الفواتير (invoices) خارج هذا العامل: runEdariShadow لا يقارن الفواتير بعد، فلا ظل رسمي لها هنا.
 
 const fs = require("fs");
@@ -127,8 +130,9 @@ function writeReport(file, report) {
 
 // دورة واحدة. getRpc: مصنع عميل Supabase بحساب العامل، لا يُستدعى إلا عند الحاجة (دور shadow أو حسم طلبات)،
 // فالتشغيل التجريبي لا يسجّل الدخول ولا يتصل بأي شيء.
-async function runShadowCycle({ snapshotDir = null, snapshotRoot = null, ameenFile, identityMapFile, modesLoaded, edariAccess = loadEdariAccess(), getRpc, now = Date.now(), resolveRequests = [], mapping = MAPPING } = {}) {
+async function runShadowCycle({ snapshotDir = null, snapshotRoot = null, ameenFile, identityMapFile, modesLoaded, edariAccess = loadEdariAccess(), getRpc, now = Date.now(), resolveRequests = [], mapping = MAPPING, freezeAt = null } = {}) {
   const report = { schema: REPORT_SCHEMA, at: new Date(now).toISOString(), status: "ok", modesState: modesLoaded ? modesLoaded.state : "missing", domains: {}, rpc: [] };
+  if (freezeAt) report.freezeAt = freezeAt;
   let rpcClient = null;
   const call = async (name, args) => {
     try {
@@ -195,7 +199,7 @@ async function runShadowCycle({ snapshotDir = null, snapshotRoot = null, ameenFi
   try {
     // الأوضاع هنا صالحة سلفاً؛ runEdariShadow يعيد التحقق ويقرر لكل مجال shadow أو dry_run.
     result = await runEdariShadow({
-      snapshotDir: dir, mapping, ameen: am.ameen, mapResult: id.mapResult, modes, edariAccess, now,
+      snapshotDir: dir, mapping, ameen: am.ameen, mapResult: id.mapResult, modes, edariAccess, now, freezeAt,
       rpc: shadowed.length ? (name, args) => call(name, args) : undefined,
     });
   } catch (err) {
@@ -210,6 +214,8 @@ async function runShadowCycle({ snapshotDir = null, snapshotRoot = null, ameenFi
   }
   for (const d of shadowed) {
     const e = report.domains[d];
+    // مجال تخطّته المقارنة عند نقطة التجميد (الأسعار مصدرها الموقع): لا نتيجة ولا حالة تُبلَّغ عنه.
+    if (e.status === "skipped_frozen") continue;
     const ok = e.status === "recorded";
     try {
       await call("accounting_provider_report_status", {
@@ -234,6 +240,7 @@ function parseArgs(argv) {
   const ids = String(out["resolve-requests"] || "").split(",").map((x) => x.trim()).filter(Boolean);
   for (const x of ids) if (!/^[1-9]\d{0,17}$/.test(x)) throw new Error("--resolve-requests: positive integer ids only");
   out.resolveRequests = ids.map(Number);
+  if (out["freeze-at"] !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(String(out["freeze-at"]))) throw new Error("--freeze-at: yyyy-mm-dd");
   return out;
 }
 
@@ -242,7 +249,7 @@ async function main(argv, { getRpc } = {}) {
   const modesLoaded = loadModes(a.modes || DEFAULT_PATH, loadEdariAccess());
   const report = await runShadowCycle({
     snapshotDir: a.snapshot || null, snapshotRoot: a["snapshot-root"] || null, ameenFile: a.ameen, identityMapFile: a["identity-map"],
-    modesLoaded, resolveRequests: a.resolveRequests,
+    modesLoaded, resolveRequests: a.resolveRequests, freezeAt: a["freeze-at"] || null,
     getRpc: getRpc || (() => require("./edari-price-live").supabaseRpcFromEnv()),
   });
   writeReport(a.report, report);
@@ -258,4 +265,4 @@ if (require.main === module) {
   }, (e) => { console.error(e.message); process.exit(2); });
 }
 
-module.exports = { READ_DOMAINS, AMEEN_SCHEMA, REPORT_SCHEMA, MAX_PAIR_SKEW_MS, latestSnapshotDir, loadAmeenRead, loadIdentityMap, runShadowCycle, main };
+module.exports = { READ_DOMAINS, AMEEN_SCHEMA, REPORT_SCHEMA, MAX_PAIR_SKEW_MS, latestSnapshotDir, loadAmeenRead, loadIdentityMap, runShadowCycle, parseArgs, main };

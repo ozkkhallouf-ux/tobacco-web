@@ -23,7 +23,7 @@ param(
   # by_number   : one invoice number for the manual A4 tool (tools/manual-a4-print): every head with that
   #               number in any book + its lines, plus items and accounts (small reference tables).
   #               Each '?' in these queries is bound to -Number instead of -Since.
-  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number')][string]$Profile = 'full',
+  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'freeze')][string]$Profile = 'full',
   [string[]]$Query,
   # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
   # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
@@ -45,6 +45,9 @@ $profiles = @{
   incremental = @('lines_watermark', 'invoice_heads_changed', 'invoice_lines_changed')
   fingerprint = @('lines_watermark', 'invoice_heads_raw', 'invoice_fingerprint')
   balances    = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
+  # Owner 2026-12-10: Ameen frozen at the cutover; the shadow compares Edari as of that date.
+  # -Since = the freeze date (local midnight); stock_by_store_asof binds it as "Date" < ?.
+  freeze      = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'stock_by_store_asof', 'ledger_raw')
   ledger      = @('accounts_raw', 'ledger_raw')
   by_number   = @('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw')
 }
@@ -52,6 +55,7 @@ $profiles = @{
 $Query = @($Query | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($Query.Count -eq 0) { $Query = $profiles[$Profile] }
 if ($Profile -eq 'incremental' -and $Since -le [datetime]'1900-01-02') { throw "incremental needs -Since (the previous watermark)" }
+if ($Profile -eq 'freeze' -and ($Since -le [datetime]'1900-01-02' -or $Since.TimeOfDay -ne [TimeSpan]::Zero)) { throw "freeze needs -Since = the freeze date at local midnight" }
 if ($Profile -eq 'by_number' -and ($Number -lt 1 -or $Number -gt 999999999)) { throw "by_number needs -Number between 1 and 999999999" }
 
 # Edari stores local wall-clock time without a zone. Each value is written with the UTC offset this
@@ -79,7 +83,8 @@ $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $serializer.MaxJsonLength = [int]::MaxValue
 if ($Since.Kind -eq [DateTimeKind]::Utc) { $Since = $Since.ToLocalTime() }
 $Since = $Since.AddTicks(-($Since.Ticks % [TimeSpan]::TicksPerSecond))
-$sinceSafe = if ($Since -le [datetime]'1900-01-02') { $Since } else { $Since.AddMinutes(-2) }
+# freeze: the exact cut date (no 2-minute overlap; "Date" < ? must not drop the last day before the freeze).
+$sinceSafe = if ($Since -le [datetime]'1900-01-02' -or $Profile -eq 'freeze') { $Since } else { $Since.AddMinutes(-2) }
 $manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; profile = $Profile; alias = $(if ($Alias) { $Alias } else { 'sandbox-embedded' }); utcOffsetNow = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).ToString(); since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
 if ($Profile -eq 'by_number') { $manifest.number = $Number }
 
