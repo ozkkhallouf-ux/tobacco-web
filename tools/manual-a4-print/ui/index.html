@@ -170,9 +170,16 @@
       const pills = [];
       if (health.printSource === "edari") {
         const e = health.edari || {};
-        pills.push(e.snapshotScript && e.mappingReady ? `<span class="pill ok">المصدر: الإداري (قراءة)</span>` : `<span class="pill bad">المصدر: الإداري — غير جاهز</span>`);
+        if (e.remote) {
+          pills.push(!e.reachable ? `<span class="pill bad">الإداري عبر OZK2026: غير متصل</span>`
+            : e.ready && e.mappingReady ? `<span class="pill ok">المصدر: الإداري عبر OZK2026 (قراءة)</span>` : `<span class="pill bad">الإداري عبر OZK2026: الطباعة اليدوية متوقفة</span>`);
+        } else {
+          pills.push(e.snapshotScript && e.mappingReady ? `<span class="pill ok">المصدر: الإداري (قراءة)</span>` : `<span class="pill bad">المصدر: الإداري — غير جاهز</span>`);
+        }
       } else if (health.printSource === "off") {
-        pills.push(`<span class="pill bad">الطباعة اليدوية متوقفة (ملف أوضاع المزوّد)</span>`);
+        pills.push(health.printSourceReason === "no_ameen_fallback"
+          ? `<span class="pill bad">لا مصدر للطباعة: لا ملف أوضاع للإداري على هذا الجهاز (الأمين مجمّد، لا رجوع إليه)</span>`
+          : `<span class="pill bad">الطباعة اليدوية متوقفة (ملف أوضاع المزوّد)</span>`);
       } else {
         pills.push(health.sql && health.sql.ok ? `<span class="pill ok">الأمين: متصل (قراءة)</span>` : `<span class="pill bad">الأمين: غير متصل</span>`);
       }
