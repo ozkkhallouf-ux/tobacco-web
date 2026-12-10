@@ -27,7 +27,10 @@ param(
   #               Each '?' in these queries is bound to -Number instead of -Since.
   # voucher_by_number: one journal entry number (File12n.Num) for the receipt/payment vouchers of the manual A4
   #               tool: the entry's lines + the journal (balance before/after) + accounts. '?' bound to -Number.
-  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze')][string]$Profile = 'full',
+  # autoprint   : the Edari autoprint worker's targeted read (edari-autoprint-snapshot.ps1): only the bills
+  #               changed since -Since, their items, party accounts and the whole journal of those parties
+  #               (balance proof). -FullPass adds all heads + fingerprints (deletion check). -Query is ignored.
+  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze', 'autoprint')][string]$Profile = 'full',
   [string[]]$Query,
   # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
   # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
@@ -37,12 +40,31 @@ param(
   # by_number only: the invoice number looked up (File15n.Num).
   [long]$Number = 0,
   # Driver lab ONLY (OZK_EDARI_LAB=1): embedded read of an isolated sandbox copy (Open-EdariSandboxConnection).
-  [string]$SandboxDataPath
+  [string]$SandboxDataPath,
+  # autoprint only: full pass (all heads + fingerprints, detects deleted invoices).
+  [switch]$FullPass,
+  # autoprint only: comma-separated Edari Seq of the cash accounts printed without any balance line
+  # (no-balance-parties.json); their journal is not read.
+  [string]$SkipLedgerAccounts = ''
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'edari-read-lib.ps1')
 if ([bool]$Alias -eq [bool]$SandboxDataPath) { throw 'edari snapshot: give exactly one of -Alias or -SandboxDataPath' }
+
+if ($Profile -eq 'autoprint') {
+  . (Join-Path $PSScriptRoot 'edari-autoprint-snapshot.ps1')
+  $conn = $(if ($SandboxDataPath) { Open-EdariSandboxConnection -DataPath $SandboxDataPath } else { Open-EdariConnection -Alias $Alias -Port $Port })
+  try {
+    $skip = @($SkipLedgerAccounts -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object { [long]$_ })
+    $dir = Save-EdariAutoPrintSnapshot -Connection $conn -OutRoot $OutRoot -Since $Since -FullPass:$FullPass -SkipLedgerAccounts $skip -Alias $(if ($Alias) { $Alias } else { 'sandbox-embedded' })
+  } finally {
+    $conn.Close()
+    $conn.Dispose()
+  }
+  Write-Output $dir
+  exit 0
+}
 
 $profiles = @{
   full        = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed', 'ledger_raw')

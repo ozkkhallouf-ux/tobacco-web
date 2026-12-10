@@ -1,0 +1,1 @@
+SELECT l.Seq, l.BillSeq, l.Kind, l.Book, l."Date", l.Mat, l.Mst, l.OtherMst, l.Quant, l.OBonus, l.Price, l.Equa, l.OUnt, l.OCurAvrg, l.DtCreated, l.DtModified, l.Version FROM file14n l WHERE l.BillSeq IN ({BILLS})

@@ -178,11 +178,14 @@ try {
             $print = { param($n, $d, $id, $from) Invoke-LocalPrint $config $Root $lookup $n $d $id $from }
             $printReceipt = { param($ticket) Invoke-CashierEdariReceiptTicket -Config $config -Root $Root -Ticket $ticket }
             $handled = 0
+            $beat = [Diagnostics.Stopwatch]::StartNew()
+            Write-CashierAgentHeartbeat $Root
             while ($true) {
-                Write-CashierAgentHeartbeat $Root
+                if ($beat.ElapsedMilliseconds -ge 1000) { Write-CashierAgentHeartbeat $Root; $beat.Restart() }
                 $handled += @(Invoke-CashierAgentPass -Config $config -Root $Root -Print $print -PrintReceipt $printReceipt).Count
                 if ($Once) { break }
-                Start-Sleep -Milliseconds 1000
+                # 200 ms (كان 1000): التقاط التذكرة أسرع (قراءة قائمة inbox فقط)؛ النبضة تبقى مرة في الثانية تقريباً.
+                Start-Sleep -Milliseconds 200
             }
             Out-Result ([pscustomobject]@{ Status = "ok"; Handled = $handled; Recovered = $recovered.Count; Inbox = $paths.Inbox }) 0
         } finally {
