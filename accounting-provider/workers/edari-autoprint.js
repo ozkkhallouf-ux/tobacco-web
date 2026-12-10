@@ -138,22 +138,11 @@ async function runCycle(deps) {
       ok = true;
       report.printed.push({ key, number: e.number, target: e.target });
     } catch (err) {
-      e.error = String((err && err.message) || err).slice(0, 300);
-      if (err && err.inDoubt) {
-        // أُرسلت ولم يثبت خروج الورقة (عالقة في الطابور، خطأ طابعة، انقطاع الرد): لا إعادة تلقائية أبداً.
-        // المطالبة تبقى «بدأ الأثر» بلا إنهاء في الدفتر ⇒ in_doubt هناك أيضاً حتى مصالحة المالك.
-        e.state = "in_doubt";
-        e.reason = (err && err.reason) || "print_unconfirmed";
-        e.reported = true;
-        report.inDoubt.push({ key, number: e.number, reason: e.reason, error: e.error });
-        persistLog();
-        return;
-      }
-      e.state = "failed";
-      report.failed.push({ key, number: e.number, error: e.error });
+      markDispatchFailure(key, e, err, report);
     }
     persistLog();
-    await gate.finish(e.ledgerDoc, claim, ok);
+    // أُرسلت ولم يثبت خروج الورقة: المطالبة تبقى «بدأ الأثر» بلا إنهاء ⇒ in_doubt في الدفتر أيضاً حتى مصالحة المالك.
+    if (e.state !== "in_doubt") await gate.finish(e.ledgerDoc, claim, ok);
   }
 
   // ما فشل أو تأجّل من دورات سابقة لا يُعاد قبل قراءة الإداري الآن (مراجعة Codex على c2b227de): الملف المرسوم
@@ -397,6 +386,21 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync) {
     err.requestId = requestId;
     throw err;
   };
+}
+
+// فشل الإرسال: مؤكد قبل الطابور ⇒ failed (إعادة لاحقة بعد مرور كامل)؛ أُرسل ولم يُؤكَّد (عالقة، خطأ طابعة،
+// انقطاع الرد) ⇒ in_doubt بلا إعادة تلقائية أبداً.
+function markDispatchFailure(key, e, err, report) {
+  e.error = String((err && err.message) || err).slice(0, 300);
+  if (err && err.inDoubt) {
+    e.state = "in_doubt";
+    e.reason = err.reason || "print_unconfirmed";
+    e.reported = true;
+    report.inDoubt.push({ key, number: e.number, reason: e.reason, error: e.error });
+    return;
+  }
+  e.state = "failed";
+  report.failed.push({ key, number: e.number, error: e.error });
 }
 
 // قفل نسخة واحدة: ملف بـPID. عملية حيّة (أو EPERM = موجودة بحساب آخر) ⇒ رفض؛ قفل عملية ميتة يُستولى عليه.
