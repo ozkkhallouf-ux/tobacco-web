@@ -150,13 +150,7 @@ async function runShadowCycle({ snapshotDir = null, snapshotRoot = null, ameenFi
   };
 
   // حسم طلبات المالك أولاً (إن طُلب صراحة): القاعدة تقرر، والنتيجة تُحفظ كما هي.
-  if (resolveRequests.length) {
-    report.resolved = [];
-    for (const id of resolveRequests) {
-      try { report.resolved.push({ id, result: await call("accounting_provider_resolve_switch", { p_request_id: id }) }); }
-      catch (err) { report.resolved.push({ id, error: errText(err) }); report.status = "error"; }
-    }
-  }
+  if (resolveRequests.length) await resolveOwnerRequests(call, report, resolveRequests);
 
   let modes;
   try { modes = effectiveModes(modesLoaded, edariAccess); }
@@ -187,12 +181,11 @@ async function runShadowCycle({ snapshotDir = null, snapshotRoot = null, ameenFi
 
   let dir;
   try { dir = snapshotDir || latestSnapshotDir(snapshotRoot); } catch (err) { return failAll("snapshot_refused", errText(err)); }
-  // حارس التزامن قبل أي مقارنة أو تسجيل: قراءتان من وقتين متباعدين ليستا مقارنة.
-  let snapFinished = NaN;
-  try { snapFinished = Date.parse(readJson(path.join(dir, "manifest.json")).finishedAt || ""); } catch { /* يرفضها loadSnapshot أدناه */ }
-  if (Number.isFinite(snapFinished)) {
-    report.pairSkewSeconds = Math.round(Math.abs(snapFinished - am.finishedMs) / 1000);
-    if (Math.abs(snapFinished - am.finishedMs) > MAX_PAIR_SKEW_MS) return failAll("pair_skew_refused", `ameen/edari reads ${report.pairSkewSeconds}s apart`);
+  // حارس التزامن قبل أي مقارنة أو تسجيل.
+  const skew = pairSkewSeconds(dir, am.finishedMs);
+  if (skew !== null) {
+    report.pairSkewSeconds = Math.round(skew);
+    if (skew * 1000 > MAX_PAIR_SKEW_MS) return failAll("pair_skew_refused", `ameen/edari reads ${report.pairSkewSeconds}s apart`);
   }
 
   let result;
@@ -212,6 +205,20 @@ async function runShadowCycle({ snapshotDir = null, snapshotRoot = null, ameenFi
     report.domains[d] = e;
     if (e.status === "error" || e.status === "record_failed") report.status = "error";
   }
+  await reportShadowStatuses(call, report, shadowed, result.snapshot.finishedAt);
+  return report;
+}
+
+async function resolveOwnerRequests(call, report, ids) {
+  report.resolved = [];
+  for (const id of ids) {
+    try { report.resolved.push({ id, result: await call("accounting_provider_resolve_switch", { p_request_id: id }) }); }
+    catch (err) { report.resolved.push({ id, error: errText(err) }); report.status = "error"; }
+  }
+}
+
+// حالة المزوّد لكل مجال في دور shadow بعد المقارنة.
+async function reportShadowStatuses(call, report, shadowed, finishedAt) {
   for (const d of shadowed) {
     const e = report.domains[d];
     // مجال تخطّته المقارنة عند نقطة التجميد (الأسعار مصدرها الموقع): لا نتيجة ولا حالة تُبلَّغ عنه.
@@ -220,12 +227,18 @@ async function runShadowCycle({ snapshotDir = null, snapshotRoot = null, ameenFi
     try {
       await call("accounting_provider_report_status", {
         p_domain: d, p_provider: "edari", p_connection: ok ? "ok" : "error",
-        p_last_sync_at: ok ? result.snapshot.finishedAt : null, p_last_source_txn_at: null,
+        p_last_sync_at: ok ? finishedAt : null, p_last_source_txn_at: null,
         p_last_error: ok ? null : (e.error || e.status), p_diff_count: Number.isInteger(e.total) ? e.total : null,
       });
     } catch { report.status = "error"; }
   }
-  return report;
+}
+
+// قراءتان من وقتين متباعدين ليستا مقارنة: فرق الثواني بين لقطة الإداري وقراءة الأمين، أو null إن تعذّر حسابه.
+function pairSkewSeconds(dir, ameenFinishedMs) {
+  let snapFinished = NaN;
+  try { snapFinished = Date.parse(readJson(path.join(dir, "manifest.json")).finishedAt || ""); } catch { /* يرفضها loadSnapshot لاحقاً */ }
+  return Number.isFinite(snapFinished) ? Math.abs(snapFinished - ameenFinishedMs) / 1000 : null;
 }
 
 function parseArgs(argv) {

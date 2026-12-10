@@ -117,6 +117,30 @@ async function balancesAsOf(adapter, freezeAt) {
   return (await adapter.getBalances()).map((r) => ({ ...r, balance: Math.round((r.balance - (after.get(r.accountId) || 0)) * 1e6) / 1e6 }));
 }
 
+// قراءات الإداري للمخزون والأرصدة: الآن، أو «كما كانت» قبل نقطة التجميد.
+function edariReads(adapter, raw, freezeAt) {
+  if (!freezeAt) return { stock: () => adapter.getStock(), balances: () => adapter.getBalances() };
+  return { stock: async () => stockAsOf(raw), balances: () => balancesAsOf(adapter, freezeAt) };
+}
+
+// نتيجة مجال واحد: في دور shadow تُسجَّل عبر القاعدة، وإلا فهي تشغيل تجريبي.
+async function recordDomain(role, domain, diffs, rpc) {
+  const sum = summarize(diffs);
+  const entry = { role, total: sum.total, byKind: sum.byKind, sample: diffs.slice(0, SAMPLE_LIMIT) };
+  if (role !== "shadow") return { ...entry, status: "dry_run" };
+  if (typeof rpc !== "function") throw new Error("rpc required in shadow mode");
+  // رفض القاعدة (مثلاً domain_has_no_shadow حين يسبق ملف الأوضاع المحلي قرار Supabase) يخصّ هذا
+  // المجال وحده: يُسجَّل سببه ولا يُسقط تسجيل بقية المجالات.
+  try {
+    entry.runId = await rpc("accounting_shadow_record_run", { p_domain: domain, p_total: sum.total, p_by_kind: sum.byKind, p_sample: entry.sample });
+    entry.status = "recorded";
+  } catch (err) {
+    entry.status = "record_failed";
+    entry.error = String((err && (err.code || err.message)) || err).slice(0, 300);
+  }
+  return entry;
+}
+
 async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, edariAccess, rpc, now, freezeAt = null } = {}) {
   const valid = validateModes(modes, edariAccess);
   const { manifest, raw, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
@@ -125,19 +149,19 @@ async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, e
   const levels = (mapping && mapping.priceLevels) || { wholesale: null, retail: null };
   const report = { snapshot: { startedAt: manifest.startedAt, finishedAt: manifest.finishedAt }, domains: {} };
   if (freezeAt) report.freezeAt = freezeAt;
+  const reads = edariReads(adapter, raw, freezeAt);
 
   const domains = {
     items_prices_read: async () => {
       const primary = new Map((await ameen.getItems()).map((r) => [r.itemId, r]));
       return compareKeyed({ entity: "item", primary, shadow: await edariItemRecords(adapter, levels), mapResult, primaryIsAmeen: true, fields: FIELDS.item });
     },
-    stock: async () => compareStock(await ameen.getStock(), freezeAt ? stockAsOf(raw) : await adapter.getStock(), mapResult),
+    stock: async () => compareStock(await ameen.getStock(), await reads.stock(), mapResult),
     receivables: async () => {
       // الأمين يرجع أرصدة الأطراف وحدها، والإداري يرجع كل الحسابات الورقية (صناديق، مصاريف...):
       // نحصر جهة الإداري بالأطراف وإلا صار كل حساب غير طرف extra_in_shadow. الطرف غير المربوط يبقى مكشوفاً.
       const partyIds = new Set((await adapter.getParties()).map((p) => p.partyId));
-      const rows = freezeAt ? await balancesAsOf(adapter, freezeAt) : await adapter.getBalances();
-      const shadow = new Map(rows.filter((r) => partyIds.has(r.accountId)).map((r) => [r.accountId, { balance: r.balance }]));
+      const shadow = new Map((await reads.balances()).filter((r) => partyIds.has(r.accountId)).map((r) => [r.accountId, { balance: r.balance }]));
       const primary = new Map((await ameen.getBalances()).map((r) => [r.partyId, r]));
       return compareKeyed({ entity: "party", primary, shadow, mapResult, primaryIsAmeen: true, fields: [{ name: "balance", tol: MONEY_TOLERANCE }] });
     },
@@ -154,23 +178,7 @@ async function runEdariShadow({ snapshotDir, mapping, ameen, mapResult, modes, e
       report.domains[domain] = { role, status: "error", error: err.code || err.message };
       continue;
     }
-    const sum = summarize(diffs);
-    const entry = { role, total: sum.total, byKind: sum.byKind, sample: diffs.slice(0, SAMPLE_LIMIT) };
-    if (role === "shadow") {
-      if (typeof rpc !== "function") throw new Error("rpc required in shadow mode");
-      // رفض القاعدة (مثلاً domain_has_no_shadow حين يسبق ملف الأوضاع المحلي قرار Supabase) يخصّ هذا
-      // المجال وحده: يُسجَّل سببه ولا يُسقط تسجيل بقية المجالات.
-      try {
-        entry.runId = await rpc("accounting_shadow_record_run", { p_domain: domain, p_total: sum.total, p_by_kind: sum.byKind, p_sample: entry.sample });
-        entry.status = "recorded";
-      } catch (err) {
-        entry.status = "record_failed";
-        entry.error = String((err && (err.code || err.message)) || err).slice(0, 300);
-      }
-    } else {
-      entry.status = "dry_run";
-    }
-    report.domains[domain] = entry;
+    report.domains[domain] = await recordDomain(role, domain, diffs, rpc);
   }
   return report;
 }
