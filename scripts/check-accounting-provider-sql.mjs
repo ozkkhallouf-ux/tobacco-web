@@ -39,6 +39,7 @@ const shadowDays = readFileSync(new URL("../supabase/proposed/38-shadow-evidence
 const shadowDaysRollback = readFileSync(new URL("../supabase/proposed/38-shadow-evidence-rollback.sql", import.meta.url), "utf8");
 // ملفات لصق الظل الرسمي لمجالات القراءة (ليست هجرات): بدء، إيقاف، جاهزية.
 const shadowStart = readFileSync(new URL("../supabase/proposed/shadow-start-read-domains.sql", import.meta.url), "utf8");
+const pricesWriteSwitch = readFileSync(new URL("../supabase/proposed/prices-write-shadow-then-cutover.sql", import.meta.url), "utf8");
 const shadowStop = readFileSync(new URL("../supabase/proposed/shadow-stop-read-domains.sql", import.meta.url), "utf8");
 const shadowReadiness = readFileSync(new URL("../supabase/proposed/shadow-readiness-check.sql", import.meta.url), "utf8");
 // ظل مجالات القطع (invoices، supabase_sync، reports_profit): نسخة حرفية من ملفي القراءة بقائمة مختلفة.
@@ -1300,6 +1301,39 @@ async function runDbTests() {
       assert.match(asWorkerErr("select accounting_shadow_record_run('prices_write', 0, '{}', '[]');") || "", /domain_has_no_shadow/);
       asWorker("select accounting_provider_report_status('stock','edari','ok', now(), null, null, null, 0);");
       assert.equal(asOwner("select count(*) from accounting_shadow_compare_runs s join accounting_provider_modes m on m.domain = s.domain and m.shadow_since = s.shadow_since where s.domain in ('items_prices_read','stock','receivables');"), "3");
+    });
+    test("ملف prices_write: ظل الإداري أولاً ثم طلب التبديل، والحسم للعامل والبوابة وحدها", () => {
+      const pwShadow = pricesWriteSwitch.split(OWNER_EMAIL_IN_FILES).join("owner@test.invalid");
+      const pwCutover = pwShadow.replace("STAGE constant text := 'shadow';", "STAGE constant text := 'cutover';");
+      assert.notEqual(pwCutover, pwShadow, "المرحلة الثانية بتغيير سطر STAGE وحده");
+      const pw = () => sql("select primary_provider || '/' || coalesce(shadow_provider, '-') from accounting_provider_modes where domain = 'prices_write';");
+      const pending = () => sql("select count(*) from accounting_provider_switch_requests where status = 'pending' and domain = 'prices_write';");
+      const accessBefore = sql("select write_verified::text || '|' || coalesce(write_method, '') || '|' || coalesce(write_evidence, '') from accounting_provider_edari_access;");
+      sql("update accounting_provider_edari_access set write_verified = false, write_method = null, write_evidence = null;");
+      assert.match(sqlError(pwShadow) || "", /read\/write access is not verified/);
+      sql("update accounting_provider_edari_access set write_verified = true, write_method = 'test-only method', write_evidence = 'fixture evidence';");
+      assert.equal(pw(), "ameen/-");
+      assert.match(sqlError(pwCutover) || "", /Edari is not the shadow yet/, "لا تبديل قبل الظل");
+      const out = sql(pwShadow).split("\n").filter(Boolean);
+      assert.equal(out.length, 1, out.join("\n"));
+      const id = Number(out[0].split("|")[0]);
+      assert.match(out[0], new RegExp(`-ResolveSwitchRequestIds ${id}$`));
+      assert.equal(pw(), "ameen/-", "الطلب لا يبدّل شيئاً");
+      assert.match(resolve(id), /"status": "applied"/);
+      assert.equal(pw(), "ameen/edari");
+      assert.match(sqlError(pwShadow) || "", /shadow already edari/);
+      assert.match(recordRun("prices_write", 0), /^\d+$/, "العامل يسجّل دليل الظل للأسعار");
+      const out2 = sql(pwCutover).split("\n").filter(Boolean);
+      const id2 = Number(out2[0].split("|")[0]);
+      assert.equal(sql(`select to_primary || '/' || coalesce(to_shadow, '-') || '/' || (cutover_at > requested_at)::text from accounting_provider_switch_requests where id = ${id2};`), "edari/-/true");
+      assert.doesNotMatch(resolve(id2), /"status": "applied"/, "موعد التحويل لم يحن: لا تبديل فوري");
+      assert.equal(pw(), "ameen/edari", "الأساسي ما زال الأمين");
+      // إعادة المجال إلى حالته الأولى للفحوص التالية.
+      sql("update accounting_provider_switch_requests set status = 'cancelled' where status = 'pending'; update accounting_provider_modes set shadow_provider = null, shadow_since = null where domain = 'prices_write'; delete from accounting_shadow_compare_runs where domain = 'prices_write';");
+      assert.equal(pending(), "0");
+      const [wv, wm, we] = accessBefore.split("|");
+      if (wv === "true") sql(`update accounting_provider_edari_access set write_verified = true, write_method = '${wm}', write_evidence = '${we}';`);
+      else sql("update accounting_provider_edari_access set write_verified = false, write_method = null, write_evidence = null;");
     });
     test("ملف الجاهزية: قراءة فقط، ويحسب شرط الأيام السبعة كما يحسبه الحسم", () => {
       const before = sql("select count(*) from accounting_shadow_compare_runs;");
