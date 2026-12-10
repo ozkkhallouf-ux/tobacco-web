@@ -22,7 +22,8 @@ param(
   # ledger      : accounts + journal entries (File12n) for parties, receipts, cash movement and expenses
   # by_number   : one invoice number for the manual A4 tool (tools/manual-a4-print): every head with that
   #               number in any book + its lines, plus items and accounts (small reference tables), and the
-  #               journal (ledger_raw, no parameter) so the original-currency invoice can prove the customer balance.
+  #               journal (ledger_raw, no parameter) so the original-currency invoice can prove the customer balance,
+  #               + the user-set exchange rates (currency_rates = File17n, no parameter) for the SYP invoice.
   #               Each '?' in these queries is bound to -Number instead of -Since.
   [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number')][string]$Profile = 'full',
   [string[]]$Query,
@@ -47,7 +48,7 @@ $profiles = @{
   fingerprint = @('lines_watermark', 'invoice_heads_raw', 'invoice_fingerprint')
   balances    = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
   ledger      = @('accounts_raw', 'ledger_raw')
-  by_number   = @('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw')
+  by_number   = @('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw', 'currency_rates')
 }
 # -File passes '-Query a,b,c' as one string: split on commas (callers such as the Edari autoprint worker).
 $Query = @($Query | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })

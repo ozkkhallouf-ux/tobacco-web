@@ -1189,7 +1189,9 @@ test("القالب المشترك: بلا الخيار الناتج حرفياً
   // و«الفاتورة الأصلية» من الإداري (قرار عمر 2026-12-10): القالب بلا أي خيار، حرفياً كالطباعة التلقائية.
   assert.equal((manual.match(/buildInvoiceHtml\(/g) || []).length, 3, "server.js: فحص الخط في health + فاتورة الليرة + الفاتورة الأصلية");
   assert.match(manual, /html: buildInvoiceHtml\(inv\) \}/, "server.js: الفاتورة الأصلية بالقالب الافتراضي بلا خيار");
-  assert.deepEqual(manual.match(/linePrices[^)]*/g), ["linePrices: true, accountRows: false, roadInvoice: true }"], "server.js: الأسعار في خيار الليرة وحده");
+  assert.deepEqual(manual.match(/linePrices[^)]*/g), ["linePrices: true, accountRows: false, roadInvoice: roadMark }"], "server.js: الأسعار في خيار الليرة وحده");
+  // شريط «فاتورة طريق» لمسار الأمين وحده؛ الإداري بسعره الرسمي فاتورة عادية (طلب عمر 2026-12-10).
+  assert.match(manual, /edari\.roadInvoice\(header\), \{ roadMark: false \}/, "server.js: فاتورة الإداري بالليرة بلا شريط الطريق");
 });
 
 test("القالب بالخيار: عمودا سعر الوحدة والإجمالي بعملة الفاتورة، وسطر الإجمالي: الكميات تحت عمودها وسعر الوحدة فارغ", () => {
