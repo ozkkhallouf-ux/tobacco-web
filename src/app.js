@@ -1630,6 +1630,42 @@ function customerInvoicesFromEdari(report = state.customerInvoicesReport) {
   return String(report?.summary?.provider || "").toLowerCase() === "edari";
 }
 
+// الأمين مجمّد للقراءة منذ تحويل المحاسبة إلى الإداري (قرار المالك 2026-12-10). ما دامت فواتير الموقع من الإداري
+// وأرصدة البطاقات ما زالت من تقرير أمين (لا يحمل summary.provider = "edari")، فرصيد البطاقة رصيدُ الأمين عند
+// التجميد لا رصيدٌ حالي: لا يشمل فواتير الإداري ولا دفعاته. يُسمّى كذلك في كل موضع يعرضه، ولا يُخلط بأرصدة
+// الفاتورة (السابق/الجديد) التي تأتي من دفتر الإداري.
+const AMEEN_FROZEN_SINCE_LABEL = "10/12/2026";
+function balancesFromFrozenAmeen(balanceReport = state.customerBalanceReports[0], invoicesReport = state.customerInvoicesReport) {
+  return !!balanceReport && customerInvoicesFromEdari(invoicesReport)
+    && String(balanceReport?.summary?.provider || "").toLowerCase() !== "edari";
+}
+function cardBalanceLabel(defaultLabel = "الرصيد الحالي") {
+  return balancesFromFrozenAmeen() ? `رصيد الأمين المجمّد (منذ ${AMEEN_FROZEN_SINCE_LABEL})` : defaultLabel;
+}
+function frozenAmeenBalanceNote() {
+  return balancesFromFrozenAmeen()
+    ? `أرصدة الزبائن هنا من الأمين المجمّد منذ ${AMEEN_FROZEN_SINCE_LABEL}، ولا تشمل فواتير الإداري ودفعاته بعده؛ فلا تُقرأ رصيداً حالياً. رصيدا «قبل/بعد» على فاتورة الإداري من دفتر الإداري نفسه.`
+    : "";
+}
+
+// تقرير فواتير الإداري الذي عُزل منه مستند مرفوض أو أكثر: الفواتير السليمة تُعرض، والنقص يُقال صراحةً.
+function invoicesIncompleteWarning(report = state.customerInvoicesReport) {
+  const summary = report?.summary || {};
+  if (!customerInvoicesFromEdari(report) || summary.complete !== false) return "";
+  const docs = Array.isArray(summary.refusedDocuments) ? summary.refusedDocuments : [];
+  const count = Number(summary.refusedCount || docs.length || 0);
+  const nums = docs.slice(0, 5).map((d) => d.number).filter(Boolean).join("، ");
+  return `تقرير الفواتير غير مكتمل: ${count} مستند في الإداري رُفض ولم يُعرض${nums ? ` (${nums}${count > 5 ? "…" : ""})` : ""}. بقية الفواتير سليمة ومعروضة، ولا يُبنى أي رقم للمستند المرفوض.`;
+}
+
+function customerInvoicesIncompleteNote(nameOrItem) {
+  const entry = customerInvoiceEntryFor(nameOrItem);
+  const n = Number(entry?.refusedBills || 0);
+  return entry?.incomplete && n > 0
+    ? `لهذا الزبون ${n} فاتورة مرفوضة في الإداري لم تُعرض — القائمة ناقصة.`
+    : "";
+}
+
 // فواتير زبون محدّد مع محتوياتها (من تقرير ameen_customer_invoices) — مجموعته
 // بهويته فقط، بلا أي استدلال. يقبل عنصر الأرصدة (مفضَّل، يحمل المعرّف) أو الاسم
 // نصّاً (توافقاً مع المسارات القديمة).
@@ -1825,11 +1861,13 @@ function fillReceiptVoucherBalance(opts, item, storedDocNew) {
     if (Number.isFinite(current)) {
       opts.currentBalance = roundPrice(current);
       opts.currentBalanceAt = reportSyncedAt(state.customerBalanceReports[0]);
+      // رصيد البطاقة من الأمين المجمّد يُسمّى كذلك على السند (cardBalanceLabel).
+      if (balancesFromFrozenAmeen()) opts.currentBalanceLabel = cardBalanceLabel();
     }
     return opts;
   }
   opts.balance = customerBalance(item);
-  opts.balanceLabel = "الرصيد الحالي";
+  opts.balanceLabel = cardBalanceLabel();
   return opts;
 }
 
@@ -7953,7 +7991,7 @@ function customerStatementPdfMarkup(item) {
     const truncNote = full.truncated ? `<p class="muted">ملاحظة: الكشف يعرض آخر الحركات ضمن الفترة لكثرتها.</p>` : "";
     const liveBalance = customerBalance(item);
     const liveNote = Math.abs(liveBalance - closing) > 0.01
-      ? `<p class="muted">الرصيد الحالي بعد آخر مزامنة: ${escapeHtml(formatMoney(liveBalance))}</p>`
+      ? `<p class="muted">${escapeHtml(cardBalanceLabel("الرصيد الحالي"))} بعد آخر مزامنة: ${escapeHtml(formatMoney(liveBalance))}</p>`
       : "";
     return `${REPORT_STYLE}<div class="ozk-rpt">
       ${header}
@@ -8135,7 +8173,7 @@ function voucherSingleBalanceRows(rows, v, cur, balCur, isInv, isRet, balLabel) 
     && Math.abs(Number(v.currentBalance) - Number(v.balance)) > 0.009) {
     const asOf = shortDateTime(v.currentBalanceAt);
     rows.push({
-      label: "الرصيد الحالي",
+      label: v.currentBalanceLabel || "الرصيد الحالي",
       value: balanceText(v.currentBalance, balCur),
       suffixHtml: ` <small>(بعد حركات لاحقة${asOf ? " — حتى " + escapeHtml(asOf) : ""})</small>`
     });
@@ -9690,7 +9728,7 @@ function customerDetailsPanel(item) {
       </div>
 
       <div class="inventory-metrics customer-detail-metrics">
-        ${inventoryMetric("الرصيد الحالي", formatMoney(customerBalance(item)), customerStatusLabel(item.status))}
+        ${inventoryMetric(cardBalanceLabel(), formatMoney(customerBalance(item)), customerStatusLabel(item.status))}
         ${inventoryMetric("الحد المسموح", customerLimit(item) > 0 ? formatMoney(customerLimit(item)) : "غير محدد", customerLimitSourceLabel(item.limitSource))}
         ${inventoryMetric("المتبقي من الحد", customerLimit(item) > 0 ? formatMoney(customerRemainingLimit(item)) : "غير محدد", "من الحد الفعال")}
         ${inventoryMetric("آخر دفعة", customerLastPaymentAmount(item) > 0 ? formatMoney(customerLastPaymentAmount(item)) : "غير متوفر", customerLastPaymentDate(item) ? formatDate(customerLastPaymentDate(item)) : "لا يوجد تاريخ")}
@@ -10012,10 +10050,12 @@ function reportsPage() {
   const selInvoices = selectedCustomerItem ? customerInvoicesFor(selectedCustomerItem) : [];
   // تحذير الانشطار يُعرض مع القائمة وبدونها: فاتورة ناقصة من كشف غير فارغ أخطر
   // من كشف فارغ، لأن الكشف يبدو مكتملاً.
-  const identityWarn = invoiceIdentityWarning();
+  const identityWarn = [invoiceIdentityWarning(), invoicesIncompleteWarning(),
+    selectedCustomerItem ? customerInvoicesIncompleteNote(selectedCustomerItem) : "", frozenAmeenBalanceNote()]
+    .filter(Boolean);
   const identityWarnMarkup = identityWarn
-    ? `<p class="muted" style="margin-top:10px">⚠ ${escapeHtml(identityWarn)}</p>`
-    : "";
+    .map((w) => `<p class="muted" style="margin-top:10px">⚠ ${escapeHtml(w)}</p>`)
+    .join("");
   const invoicesMarkup = !selectedCustomerName
     ? '<p class="muted" style="margin-top:10px">اختر زبوناً (أو اكتب اسمه) لعرض فواتيره ومحتوياتها.</p>'
     : !selInvoices.length
@@ -11047,8 +11087,8 @@ function salesCustomerPanel() {
         <strong>${escapeHtml(cust.name || typed)}</strong>
         ${limit > 0 ? `<small class="muted">الحد: ${money(limit)}</small>` : '<small class="muted">بلا حد محدّد</small>'}
       </div>
-      <div class="sales-cust-row"><span>رصيده الحالي</span><strong dir="ltr">${money(balance)} <small>${side(balance)}</small></strong></div>
-      <div class="sales-cust-row sales-cust-projected"><span>الرصيد بعد هذه الفاتورة</span><strong dir="ltr">${money(projected)} <small>${side(projected)}</small></strong></div>
+      <div class="sales-cust-row"><span>${escapeHtml(cardBalanceLabel("رصيده الحالي"))}</span><strong dir="ltr">${money(balance)} <small>${side(balance)}</small></strong></div>
+      <div class="sales-cust-row sales-cust-projected"><span>${balancesFromFrozenAmeen() ? "رصيد الأمين المجمّد + هذه الفاتورة (تقدير)" : "الرصيد بعد هذه الفاتورة"}</span><strong dir="ltr">${money(projected)} <small>${side(projected)}</small></strong></div>
       ${lastAmt > 0 ? `<div class="sales-cust-row"><span>آخر دفعة</span><strong dir="ltr">${money(lastAmt)}${lastDate ? ` — ${escapeHtml(String(lastDate).slice(0, 10))}` : ""}</strong></div>` : ""}
       ${warn}
     </div>`;
@@ -11154,15 +11194,15 @@ function salesHistoryPanel() {
           : ""
       }</p>`
     : "";
-  const identityWarn = invoiceIdentityWarning();
-  const identityNote = identityWarn
-    ? `<p class="muted" style="margin-top:-6px">⚠ ${escapeHtml(identityWarn)}</p>`
-    : "";
+  const identityNote = [invoiceIdentityWarning(), invoicesIncompleteWarning(), frozenAmeenBalanceNote()]
+    .filter(Boolean)
+    .map((w) => `<p class="muted" style="margin-top:-6px">⚠ ${escapeHtml(w)}</p>`)
+    .join("");
   const sourceText = invoicesSourceNote();
   const sourceNote = sourceText ? `<p class="muted" style="margin-top:-6px">${escapeHtml(sourceText)}</p>` : "";
 
   const body = !state.customerInvoicesReport
-    ? '<p class="muted">لم تصل مزامنة الفواتير من الأمين بعد. جرّب بعد دقائق.</p>'
+    ? '<p class="muted">لم يصل تقرير فواتير الإداري بعد. جرّب بعد دقائق.</p>'
     : (!invoices.length
         ? `<p class="muted">لا توجد فواتير خلال آخر ${escapeHtml(periodDays)} يوماً.</p>`
         : (!filtered.length
@@ -11176,7 +11216,9 @@ function salesHistoryPanel() {
         <button type="button" class="sales-mode-btn active" data-action="sales-history-close">↩ رجوع للفاتورة الحالية</button>
       </div>
       <h2>📄 الفواتير السابقة</h2>
-      <p class="muted">فواتير المبيعات والمرتجعات المسجّلة في الأمين خلال آخر ${escapeHtml(periodDays)} يوماً — بما فيها ما أُصدر من برنامج الأمين مباشرةً.</p>
+      <p class="muted">${customerInvoicesFromEdari()
+        ? `فواتير المبيعات والمرتجعات بالدولار المسجّلة في الإداري خلال آخر ${escapeHtml(periodDays)} يوماً.`
+        : `فواتير المبيعات والمرتجعات المسجّلة في الأمين خلال آخر ${escapeHtml(periodDays)} يوماً — بما فيها ما أُصدر من برنامج الأمين مباشرةً.`}</p>
       ${syncNote}${sourceNote}${identityNote}
       <label class="inv-label" style="max-width:340px">بحث
         <input class="inv-input-main" id="sales-history-q" value="${escapeHtml(state.salesHistoryQuery)}" placeholder="اسم الزبون أو رقم الفاتورة" dir="auto" autocomplete="off">

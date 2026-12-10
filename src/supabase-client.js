@@ -1057,22 +1057,16 @@
       const session = await getSupabaseSession();
       if (!session) return null;
 
-      // منذ تفعيل فواتير الإداري (الهجرة 39) يكتب المصدرَ نفسه طرفان: ناشر الإداري (summary.provider = "edari")
-      // وسكربت الأمين المجمّد إلى أن تُنشر نسخته المحدّثة على الجهاز. «الأحدث يفوز» كان سيقلب الموقع بين تقريرين
-      // بترقيمين مختلفين كل بضع دقائق، فتقرير الإداري — متى وُجد — هو المعتمد، والأمين احتياط قبل التفعيل فقط.
-      const latest = (edariOnly) => {
-        let query = client
-          .from(inventoryReportsTable)
-          .select("id, report_date, source, summary, items, created_at")
-          .eq("source", "ameen_customer_invoices");
-        if (edariOnly) query = query.eq("summary->>provider", "edari");
-        return query.order("created_at", { ascending: false }).limit(1);
-      };
-      const edari = await latest(true);
-      if (edari.error) throw new Error(translateDbError(edari.error.message));
-      if (edari.data && edari.data[0]) return edari.data[0];
-
-      const { data, error } = await latest(false);
+      // مجال الفواتير مصدره الإداري (الهجرة 39، قرار المالك 2026-12-10): يُقرأ تقرير الإداري وحده
+      // (summary.provider = "edari"، يختمه الخادم عند النشر). لا رجوع إلى تقرير الأمين المجمّد حين يغيب تقرير
+      // الإداري: الموقع يقول «لم يصل تقرير فواتير الإداري بعد» بدل عرض أرقام الأمين القديمة كأنها الحالية.
+      const { data, error } = await client
+        .from(inventoryReportsTable)
+        .select("id, report_date, source, summary, items, created_at")
+        .eq("source", "ameen_customer_invoices")
+        .eq("summary->>provider", "edari")
+        .order("created_at", { ascending: false })
+        .limit(1);
       if (error) throw new Error(translateDbError(error.message));
       return (data && data[0]) || null;
     },

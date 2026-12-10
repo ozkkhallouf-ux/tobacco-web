@@ -49,14 +49,23 @@ test("تقرير الإداري: لا يُدمج فوقه أي صف من جدو�
   assert.equal(stats.skippedEdariReport, 1);
 });
 
-test("الموقع يعتمد تقرير الإداري متى وُجد ولا يأخذ أحدث تقرير أياً كان كاتبه", () => {
+test("مجال الفواتير: تقرير الإداري وحده، بلا رجوع إلى تقرير الأمين المجمّد حين يغيب", () => {
   const fn = clientJs.slice(clientJs.indexOf("async getCustomerInvoicesReport()"), clientJs.indexOf("async listLiveAmeenInvoices("));
   assert.ok(fn.length > 100, "لم أجد getCustomerInvoicesReport");
-  assert.match(fn, /eq\("summary->>provider", "edari"\)/);
-  const edariAt = fn.indexOf("await latest(true)");
-  const anyAt = fn.indexOf("await latest(false)");
-  assert.ok(edariAt > 0 && anyAt > edariAt, "الإداري أولاً، والأحدث أياً كان احتياطاً");
-  assert.match(fn.slice(edariAt, anyAt), /return edari\.data\[0\]/);
+  const live = fn.slice(fn.indexOf("getSupabaseSession"));
+  assert.equal((live.match(/\.from\(inventoryReportsTable\)/g) || []).length, 1, "استعلام واحد لا احتياط");
+  assert.match(live, /\.eq\("summary->>provider", "edari"\)/);
+  for (const f of ["customer-credit-snapshot", "customer-inactivity-alert"]) {
+    const ts = readFileSync(new URL(`../supabase/functions/${f}/index.ts`, import.meta.url), "utf8");
+    assert.match(ts, /if \(source === "ameen_customer_invoices"\) query = query\.eq\("summary->>provider", "edari"\);/, f);
+  }
+});
+
+test("بلا تقرير لا يُختلق تقرير فواتير من صفوف وكيل الأمين", () => {
+  const { report, stats } = L.mergeLiveInvoices(null, [ameenLiveRow], {});
+  assert.equal(report, null);
+  assert.equal(stats.applied, 0);
+  assert.equal(stats.skippedNoReport, 1);
 });
 
 // دوال الموقع الحقيقية من src/app.js داخل vm.
@@ -72,18 +81,21 @@ const PATTERNS = {
   invoiceAmeenRefNote: /function invoiceAmeenRefNote\(inv\) \{[\s\S]*?\n\}\n/,
   invoicesSourceNote: /function invoicesSourceNote\(report = state\.customerInvoicesReport\) \{[\s\S]*?\n\}\n/,
   isEdariInvoice: /function isEdariInvoice\(inv\) \{[\s\S]*?\n\}\n/,
+  frozen: /const AMEEN_FROZEN_SINCE_LABEL = [\s\S]*?\nfunction frozenAmeenBalanceNote\(\) \{[\s\S]*?\n\}\n/,
+  invoicesIncompleteWarning: /function invoicesIncompleteWarning\(report = state\.customerInvoicesReport\) \{[\s\S]*?\n\}\n/,
+  customerInvoicesIncompleteNote: /function customerInvoicesIncompleteNote\(nameOrItem\) \{[\s\S]*?\n\}\n/,
 };
 const code = Object.entries(PATTERNS).map(([name, re]) => {
   const m = appJs.match(re);
   if (!m) throw new Error(`لم أجد ${name} في src/app.js`);
   return m[0];
 }).join("\n");
-function site(report, balances) {
+function site(report, balances, balanceReport = null) {
   // مطابقة اسم متسامحة كما في الموقع: تكفي البادئة المشتركة — هي ما يجعل الاسم احتياطاً خطراً.
   // (التطابق التام أولاً ثم البادئة، كترتيب smartNameMatch في الموقع.)
   const smartNameMatch = (list, getName, name) => list.find((x) => String(getName(x)) === name)
     || list.find((x) => String(getName(x)).startsWith(name) || name.startsWith(String(getName(x)))) || null;
-  const ctx = { state: { customerInvoicesReport: report }, smartNameMatch, latestCustomerBalanceItems: () => balances };
+  const ctx = { state: { customerInvoicesReport: report, customerBalanceReports: balanceReport ? [balanceReport] : [] }, smartNameMatch, latestCustomerBalanceItems: () => balances };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
   return ctx;
@@ -119,6 +131,39 @@ test("الشاشة تقول المصدر وما لم يُعرض، ورقم ال�
   assert.equal(s.invoiceAmeenRefNote({ number: "7301" }), "");
   assert.equal(s.isEdariInvoice({ guid: "edari:1" }), true);
   assert.equal(s.isEdariInvoice({ guid: G(1) }), false);
+});
+
+test("مستند مرفوض: الفواتير السليمة تُعرض، والتقرير والزبون معلَّمان «غير مكتمل» بأرقام المرفوض", () => {
+  const report = edariReport();
+  report.summary.complete = false;
+  report.summary.refusedCount = 2;
+  report.summary.refusedDocuments = [{ docId: "13950", number: "7310", code: "BOOK_UNMAPPED", reason: "BOOK_UNMAPPED" }, { docId: "13951", number: "7311", code: "REFUSED", reason: "x" }];
+  report.items[0].incomplete = true;
+  report.items[0].refusedBills = 1;
+  const mapped = { name: "أبو سامر", customerGuid: G(1) };
+  const s = site(report, [mapped]);
+  assert.match(s.invoicesIncompleteWarning(), /غير مكتمل: 2 مستند .*\(7310، 7311\)/);
+  assert.match(s.customerInvoicesIncompleteNote(mapped), /1 فاتورة مرفوضة/);
+  assert.equal(JSON.stringify(s.customerInvoicesFor(mapped).map((i) => i.number)), JSON.stringify(["7301"]), "السليمة باقية");
+  const clean = site(edariReport(), [mapped]);
+  assert.equal(clean.invoicesIncompleteWarning(), "", "تقرير بلا complete=false لا تحذير");
+  assert.equal(clean.customerInvoicesIncompleteNote(mapped), "");
+});
+
+test("رصيد البطاقة من الأمين المجمّد لا يُسمّى «الرصيد الحالي» حين تكون الفواتير من الإداري", () => {
+  const ameenBalances = { source: "ameen_customer_balances", summary: {} };
+  const s = site(edariReport(), [], ameenBalances);
+  assert.equal(s.balancesFromFrozenAmeen(), true);
+  assert.match(s.cardBalanceLabel(), /رصيد الأمين المجمّد \(منذ 10\/12\/2026\)/);
+  assert.match(s.frozenAmeenBalanceNote(), /لا تشمل فواتير الإداري ودفعاته/);
+  const edariBalances = site(edariReport(), [], { source: "ameen_customer_balances", summary: { provider: "edari" } });
+  assert.equal(edariBalances.cardBalanceLabel(), "الرصيد الحالي", "أرصدة الإداري رصيد حالي");
+  const before = site({ ...edariReport(), summary: { payloadVersion: 2 } }, [], ameenBalances);
+  assert.equal(before.cardBalanceLabel(), "الرصيد الحالي", "قبل التفعيل لا تغيير");
+  assert.equal(before.frozenAmeenBalanceNote(), "");
+  for (const use of ["opts.balanceLabel = cardBalanceLabel();", "opts.currentBalanceLabel = cardBalanceLabel();", "label: v.currentBalanceLabel || \"الرصيد الحالي\",", "inventoryMetric(cardBalanceLabel(),", "cardBalanceLabel(\"رصيده الحالي\")"]) {
+    assert.ok(appJs.includes(use), `لم يُوصل: ${use}`);
+  }
 });
 
 test("ذكاء الزبائن: مجموعة edari-party لا تُطابق بالاسم مع زبون أمين", () => {

@@ -26,10 +26,18 @@
 // لا من دفتر الأمين المجمّد: prevBalance/newBalance مع balanceProof="edari_ledger" عند الإثبات وحده.
 // بلا إثبات لا رقم (balanceProof="unproven")، والموقع يُخرج النسخة بلا سطر رصيد بدل رقم لا نثق به.
 //
+// **المستند المرفوض لا يوقف التقرير (قرار المالك 2026-12-10):** فاتورة لا يمكن فكّها بأمان (دفتر غير مربوط،
+// عملة أو سعر صرف غير صالح، ربط هوية تالف...) تُعزل وحدها: لا تدخل items ولا يُختلق لها أي رقم، وتُسجَّل في
+// summary.refusedDocuments برقمها وتاريخها وطرفها وسبب رفضها، ويصير summary.complete=false فيعرض الموقع
+// تحذيراً صريحاً بأن التقرير غير مكتمل. مجموعة الزبون صاحب المستند المرفوض (إن عُرف طرفه) تحمل refusedBills
+// وincomplete=true، فتظهر حتى لو لم تبقَ له فاتورة سليمة. المرفوض قبل بداية النافذة لا يخصّ التقرير.
+// خطأ يطال الكل (خريطة هويات غير صالحة، قسم print غير مثبت) ما زال يوقف التقرير كله.
+//
 // guid الفاتورة "edari:<Seq>" (مفتاح المستند الموحّد). الفاتورة المنقولة من الأمين تحمل ameenRef (رقمها القديم)
 // لأن الإداري أعاد ترقيم كل المنقول.
 
 const { buildCanonicalInvoices } = require("./print-source");
+const { invoices: normalizedInvoices } = require("./normalize");
 const { reverse } = require("../../lib/identity-map");
 
 const s = (v) => String(v == null ? "" : v).trim();
@@ -66,8 +74,33 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
   if (!mapResult || !mapResult.ok) return { ok: false, items: [], summary: null, problems: [{ kind: "MAP_INVALID" }] };
   const m = { ...mapping, print: { ...(mapping && mapping.print), retailSypRate: false } };
   const { printable, refused } = buildCanonicalInvoices(snap, ref, m);
-  const problems = refused.map((r) => ({ kind: "REFUSED", docId: r.docId, number: r.number, reason: r.reason }));
   const itemsBySeq = new Map((ref.items_raw || []).map((r) => [s(r.Seq).toLowerCase(), r]));
+  const headMeta = new Map(normalizedInvoices(snap).heads.map((h) => [s(h.doc_id), h]));
+  const partyKey = s(m.print && m.print.partyKey) || "Seq";
+  const accountsByKey = new Map((ref.accounts_raw || []).map((r) => [s(r[partyKey]), r]));
+  // الطرف صاحب المستند المرفوض: بالمفتاح نفسه الذي تعتمده الفواتير السليمة (معرّف أمين أو edari-party)، بلا اسم.
+  const refusedDocuments = [];
+  const refusedByGroup = new Map();
+  const isolate = ({ docId, number, code, reason, partyId, partyName }) => {
+    const meta = headMeta.get(s(docId)) || {};
+    const date = s(meta.date).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && date < fromDate) return;
+    const account = accountsByKey.get(s(partyId != null ? partyId : meta.party_id));
+    const partySeq = account ? s(account.Seq) : "";
+    let customerGuid = "";
+    if (partySeq) {
+      try { customerGuid = ameenPartyGuid(mapResult, partySeq) || `${PARTY_NS}${partySeq.toLowerCase()}`; } catch { customerGuid = `${PARTY_NS}${partySeq.toLowerCase()}`; }
+      const g = refusedByGroup.get(customerGuid) || { name: partyName || s(account.Name1), count: 0 };
+      g.count++;
+      refusedByGroup.set(customerGuid, g);
+    }
+    refusedDocuments.push({
+      docId: s(docId), number: s(number || meta.number), date: date || null, book: s(meta.book_code) || null,
+      code: s(code) || "REFUSED", reason: s(reason).slice(0, 300), partySeq: partySeq || null,
+      partyName: partyName || (account ? s(account.Name1) : null), customerGuid: customerGuid || null,
+    });
+  };
+  for (const r of refused) isolate({ docId: r.docId, number: r.number, code: r.code, reason: r.reason });
 
   const bills = [];
   let excludedNonUsd = 0;
@@ -109,7 +142,7 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
         };
       });
     } catch (err) {
-      problems.push({ kind: err.code || "UNMAPPED", docId: inv.docId, number: inv.number, reason: err.message });
+      isolate({ docId: inv.docId, number: inv.number, code: err.code || "IDENTITY", reason: err.message, partyId: partyAccount.key, partyName: partyAccount.name });
       continue;
     }
     const proof = partyAccount.atInvoice;
@@ -128,7 +161,6 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
       },
     });
   }
-  if (problems.length) return { ok: false, items: [], summary: null, problems };
 
   // الأحدث أولاً، كما يرتّب استعلام الأمين (u.Date DESC).
   bills.sort((a, b) => (a.bill.date < b.bill.date ? 1 : a.bill.date > b.bill.date ? -1 : 0));
@@ -142,6 +174,15 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
     }
     groups.get(b.customerGuid).invoices.push(b.bill);
   }
+  for (const [guid, r] of refusedByGroup) {
+    if (!groups.has(guid)) {
+      groups.set(guid, {
+        name: r.name, customerGuid: guid, customerAccountGuid: "",
+        identity: guid.startsWith(PARTY_NS) ? "edari_only" : "ameen_mapped", invoices: [],
+      });
+    }
+    Object.assign(groups.get(guid), { incomplete: true, refusedBills: r.count });
+  }
   const items = [...groups.values()].map((g) => {
     const truncated = g.invoices.length > maxPerCustomer;
     return { ...g, invoices: truncated ? g.invoices.slice(0, maxPerCustomer) : g.invoices, truncated };
@@ -153,9 +194,14 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
     customers: items.length, bills: bills.length,
     excludedNonUsd, unmappedParties: [...unmappedParties.values()], unmappedItemLines,
     balancesProven: bills.filter((b) => b.bill.balanceProof === "edari_ledger").length,
+    complete: refusedDocuments.length === 0,
+    refusedCount: refusedDocuments.length,
+    refusedDocuments: refusedDocuments.slice(0, 200),
     syncedAt: now.toISOString(),
   };
-  return { ok: true, items, summary, problems: [] };
+  // المرفوض يبقى ظاهراً في ملخص المنتِج (problems) بلا إيقاف النشر: التقرير يُنشر معلَّماً غير مكتمل.
+  const problems = refusedDocuments.map((d) => ({ kind: "REFUSED", docId: d.docId, number: d.number, reason: d.reason }));
+  return { ok: true, items, summary, problems };
 }
 
 module.exports = { buildEdariCustomerInvoices, PARTY_NS };

@@ -451,6 +451,15 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 التراجع: `39-customer-invoices-domain-rollback.sql` — يرفض ما دام `invoices` و`receivables` على مزوّدين مختلفين، ولا يحذف صفاً.
 الاختبار: `scripts/check-accounting-provider-sql.mjs` (Postgres مؤقت).
 
+## 40 — صلاحية روابط المستندات المشتركة وإلغاؤها (مقترح، غير مطبَّق)
+
+`40-shared-document-expiry-revoke.sql` يضيف إلى `shared_documents` أعمدة اختيارية `expires_at` و`revoked_at`
+و`revoked_by`. الروابط القائمة (كلها null) تعمل كما هي. `get_shared_document` يُرجع null لرابط ملغى أو منتهٍ،
+بنفس الرد لرمز غير موجود. `revoke_shared_document(uuid)` و`set_shared_document_expiry(uuid, timestamptz)`
+للموظفين وحدهم (`is_staff()`، anon مسحوب)، بلا حذف. لا صلاحية افتراضية للروابط الجديدة (قرار منفصل للمالك).
+التراجع: `40-shared-document-expiry-revoke-rollback.sql` (يعيد الدالة حرفياً؛ الملغى يعود فعّالاً).
+الاختبار: `scripts/check-shared-document-links-sql.mjs` (Postgres مؤقت).
+
 ## ظل مجالات القطع (invoices، supabase_sync، reports_profit) — ملفا لصق، غير مطبَّقين
 
 عامل الظل الدوري يغطي مجالات القراءة الثلاثة وحدها، فلم يكن لهذه المجالات أي مسار دليل، ولا تستطيع

@@ -38,7 +38,8 @@ test("customer invoices: Ameen v2 shape with Ameen ids; retail stays in the invo
   assert.equal(out.ok, true, JSON.stringify(out.problems));
   assert.deepEqual(out.summary, {
     payloadVersion: 2, provider: "edari", currency: "USD", fromDate: "2026-11-01", periodDays: 31, customers: 1, bills: 3,
-    excludedNonUsd: 0, unmappedParties: [], unmappedItemLines: 0, balancesProven: 0, syncedAt: "2026-12-02T12:00:00.000Z",
+    excludedNonUsd: 0, unmappedParties: [], unmappedItemLines: 0, balancesProven: 0,
+    complete: true, refusedCount: 0, refusedDocuments: [], syncedAt: "2026-12-02T12:00:00.000Z",
   });
   const [g] = out.items;
   assert.equal(g.customerGuid, "cust-guid-1");
@@ -110,11 +111,40 @@ test("customer invoices: migrated invoices carry the old Ameen number", () => {
   assert.ok(String(inv.ameenRef || "").includes("6969"), JSON.stringify(inv));
 });
 
-test("customer invoices: refused documents still stop the report; old invoices are skipped; invalid map refused", () => {
+test("customer invoices: a refused document is isolated — the rest publish, the report is marked incomplete with the reason", () => {
+  // فاتورة سليمة (1) + فاتورة بدفتر غير مربوط (2) لنفس الزبون + فاتورة بسعر صرف تالف (3) لزبون آخر.
+  const snap = {
+    invoice_heads_changed: [head(), head({ Seq: 2, Num: 43, Book: 99 }), head({ Seq: 3, Num: 44, Two: 701, Equa: 0 })],
+    invoice_lines_changed: [line(), line({ Seq: 2, BillSeq: 2, Book: 99 }), line({ Seq: 3, BillSeq: 3 })],
+  };
+  const out = buildEdariCustomerInvoices({ ...base, snap });
+  assert.equal(out.ok, true, JSON.stringify(out.problems));
+  assert.equal(out.summary.bills, 1);
+  assert.equal(out.summary.complete, false);
+  assert.equal(out.summary.refusedCount, 2);
+  const byNum = Object.fromEntries(out.summary.refusedDocuments.map((d) => [d.number, d]));
+  assert.equal(byNum["43"].code, "BOOK_UNMAPPED");
+  assert.equal(byNum["43"].date, "2026-12-02");
+  assert.equal(byNum["43"].customerGuid, "cust-guid-1");
+  assert.match(byNum["44"].reason, /Equa/);
+  assert.equal(byNum["44"].customerGuid, "edari-party:701");
+  // لا رقم مختلق: المرفوض لا يدخل قائمة الفواتير، ومجموعته معلَّمة غير مكتملة.
+  const g1 = out.items.find((g) => g.customerGuid === "cust-guid-1");
+  assert.equal(g1.invoices.length, 1); assert.equal(g1.invoices[0].number, "42");
+  assert.equal(g1.incomplete, true); assert.equal(g1.refusedBills, 1);
+  const g2 = out.items.find((g) => g.customerGuid === "edari-party:701");
+  assert.deepEqual(g2.invoices, []); assert.equal(g2.incomplete, true); assert.equal(g2.refusedBills, 1);
+  assert.equal(out.problems.length, 2);
+  assert.ok(out.problems.every((p) => p.kind === "REFUSED"));
+});
+
+test("customer invoices: a clean report is complete; refused documents before the window do not count; invalid map refused", () => {
   const snap = { invoice_heads_changed: [head()], invoice_lines_changed: [line()] };
-  const refused = buildEdariCustomerInvoices({ ...base, snap: { ...snap, invoice_heads_changed: [head({ Book: 99 })] } });
-  assert.equal(refused.ok, false); assert.deepEqual(refused.items, []);
-  assert.equal(refused.problems[0].kind, "REFUSED");
+  const clean = buildEdariCustomerInvoices({ ...base, snap });
+  assert.equal(clean.summary.complete, true); assert.equal(clean.summary.refusedCount, 0); assert.deepEqual(clean.summary.refusedDocuments, []);
+  assert.equal(clean.items[0].incomplete, undefined);
+  const oldRefused = buildEdariCustomerInvoices({ ...base, snap: { invoice_heads_changed: [head(), head({ Seq: 2, Num: 43, Book: 99, Date: "2026-10-01T00:00:00+03:00" })], invoice_lines_changed: [line(), line({ Seq: 2, BillSeq: 2, Book: 99 })] } });
+  assert.equal(oldRefused.summary.complete, true);
   const old = buildEdariCustomerInvoices({ ...base, snap, fromDate: "2026-12-03" });
   assert.equal(old.ok, true); assert.equal(old.summary.bills, 0);
   assert.equal(buildEdariCustomerInvoices({ ...base, snap, mapResult: idmap.validateMap([{ entity: "x" }]) }).problems[0].kind, "MAP_INVALID");

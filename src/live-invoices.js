@@ -203,6 +203,12 @@
       stats.skippedEdariReport = rows.length;
       return { report, stats };
     }
+    // بلا لقطة تقرير لا يُبنى تقرير من صفوف وكيل الأمين وحدها: مجال الفواتير مصدره الإداري، وغياب تقريره يُقال
+    // صراحةً («لم يصل تقرير فواتير الإداري بعد») بدل اختلاق قائمة من أحداث الأمين المجمّد.
+    if (!report) {
+      stats.skippedNoReport = rows.length;
+      return { report, stats };
+    }
 
     const syncedMs = timeMs(report?.summary?.syncedAt || report?.created_at);
     const cutoffMs = syncedMs === null ? null : syncedMs - REPORT_READ_MARGIN_MS;
