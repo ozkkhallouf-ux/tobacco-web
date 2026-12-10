@@ -18,6 +18,7 @@
 | الملف | الجدول | يغذّي |
 |---|---|---|
 | `accounts_raw.sql` | File11n (دليل الحسابات) | balances, parties, accounts |
+| `currency_rates.sql` | File17n (أسعار الصرف التي يضبطها المستخدم: Curr، Equal = دولار لكل وحدة) | by_number ← سعر الليرة لفاتورة A4 بالليرة (أداة A4) |
 | `ledger_raw.sql` | File12n (قيود اليومية) | ledger ← getLedger, getReceiptsChangedSince, getCashMovement، ومصاريف getDailyProfit |
 | `invoice_heads_by_number.sql` | File15n (رؤوس الفواتير) برقم واحد | أداة A4 اليدوية: `-Profile by_number -Number <رقم>` |
 | `invoice_lines_by_number.sql` | file14n (أسطر رؤوس ذلك الرقم، بأعمدة `invoice_lines_changed` نفسها) | أداة A4 اليدوية |

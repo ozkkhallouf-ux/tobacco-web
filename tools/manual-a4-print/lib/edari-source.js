@@ -72,6 +72,8 @@ function fromByNumberSnapshot(snap) {
   const raw = { invoice_heads_raw: snap.invoice_heads_by_number, invoice_lines_changed: snap.invoice_lines_by_number, items_raw: snap.items_raw, accounts_raw: snap.accounts_raw };
   // دفتر القيود (File12n) يثبت رصيد الزبون عند الفاتورة لـ«الفاتورة الأصلية»؛ غيابه ⇒ «الرصيد غير متاح»، لا رصيد «الآن».
   if (Array.isArray(snap.ledger_raw)) raw.ledger_raw = snap.ledger_raw;
+  // أسعار الصرف التي يضبطها المستخدم في الإداري (File17n): سعر الليرة لفاتورة A4 بالليرة. غيابها ⇒ رفض لا تخمين.
+  if (Array.isArray(snap.currency_rates)) raw.currency_rates = snap.currency_rates;
   return raw;
 }
 
@@ -191,17 +193,37 @@ function buildEdariHeaders(raw, mapping, { number, cutoverAt = null } = {}) {
       printable: block === "",
       blockReason: block,
       refusedReason: reason,
-      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName } : null,
+      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName, sypPerUsd: edariSypPerUsd(raw.currency_rates) } : null,
     };
   });
 }
 
-// ─── «فاتورة طريق» بالليرة من فاتورة الإداري الموحّدة ─────────────────────────
+// ─── سعر الليرة المحدد في الإداري (طلب عمر 2026-12-10 11:16Z) ─────────────────────
+// File17n صف العملة 2 (الليرة السورية): Equal = دولار لكل ليرة، فالسعر = 1 / Equal (مثبت على الجهاز: 1/15,500،
+// وهو نفسه Equa في كل فاتورة مفرق بالليرة اليوم). صف غائب أو مكرر أو خارج 5,000–50,000 ⇒ null، فترفض الفاتورة
+// بالليرة صراحةً بدل أي سعر احتياطي. ليرة واحدة تُقرَّب لثلاث خانات ضد كسور 1/Equal العائمة.
+const SYP_CURR = "2";
+const EDARI_SYP_MIN = 5000;
+const EDARI_SYP_MAX = 50000;
+function edariSypPerUsd(rows) {
+  if (!Array.isArray(rows)) return null;
+  const syp = rows.filter((r) => str(r && r.Curr) === SYP_CURR);
+  if (syp.length !== 1) return null;
+  const equal = Number(syp[0].Equal);
+  if (!(equal > 0)) return null;
+  const rate = Math.round((1 / equal) * 1000) / 1000;
+  return rate >= EDARI_SYP_MIN && rate <= EDARI_SYP_MAX ? rate : null;
+}
+
+// ─── الفاتورة بالليرة من فاتورة الإداري الموحّدة ─────────────────────────
 // القاعدة نفسها لمسار الأمين: أسعار الأسطر تُعرض فقط إذا طابق مجموعها إجمالي الفاتورة، والتحويل على الخادم.
-function edariRoadInvoice(header, sypPerUsd) {
+// السعر: سعر الليرة المحدد في الإداري نفسه (header.edari.sypPerUsd من File17n)، لا ملف سعر الطريق ولا افتراضي.
+// فاتورة بالليرة ⇒ مبالغها كما هي. سعر غير مقروء ⇒ رفض صريح.
+function edariRoadInvoice(header) {
   if (!header || !header.edari) throw sypError("الفاتورة غير قابلة للطباعة.");
-  const { canonical, partyAccount, itemName } = header.edari;
+  const { canonical, partyAccount, itemName, sypPerUsd } = header.edari;
   const iso = str(canonical.currency).toUpperCase();
+  if (iso === "USD" && !(sypPerUsd > 0)) throw sypError("سعر صرف الليرة غير مقروء من الإداري — لا تُطبع بالليرة.");
   // الإداري يحفظ فواتير الجملة بالدولار (عملة الأساس) أو بالليرة؛ غيرهما رفض.
   const k = sypFactor(iso, iso === "USD" ? 1 : NaN, sypPerUsd);
   if (consistencyIssues(canonical).some((i) => i.code === "NON_POSITIVE_QTY" || i.code === "NEGATIVE_PRICE")) {
@@ -282,5 +304,5 @@ function createEdariFlow({ lookup, mapping = COMMITTED_MAPPING }) {
 module.exports = {
   DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
   resolvePrintSource, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
-  buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, damascusDate, createEdariFlow, readNoBalanceParties,
+  buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties,
 };
