@@ -158,3 +158,38 @@ test("worker CLI: --freeze-at reaches the reconcile and is written to the summar
   const sum = JSON.parse(fs.readFileSync(path.join(dir, "o2", "summary.json"), "utf8"));
   assert.equal(sum.meta.freezeAt, "2026-12-10");
 });
+
+test("same item split over two Ameen lines but merged in Edari ⇒ matched by item, merge shown (3522 ↔ 13772)", () => {
+  const items = (rows) => rows.map(([item, qty]) => ({ item, qty }));
+  const ameenItems = items([["9025", 1], ["9025", 2], ["21004", 2], ["21004", 1], ["1001", 29]]);
+  const edariItems = items([["9025", 3], ["21004", 3], ["1001", 29]]);
+  const r = reconcileMovements({
+    ameenBills: [A("مبيعات مركز", 3522, { total: 190.19, lineCount: 5, qty: 35, items: ameenItems })],
+    edariBills: [E("13772", "أمين مبيعات مركز 3522", { total: 190.19, lines: [{ qty: 3 }, { qty: 3 }, { qty: 29 }], items: edariItems })],
+    ameenCash: [], edariCash: [], ameenStock: [], edariStock: [],
+  });
+  assert.equal(r.clean, true);
+  assert.deepEqual(r.bills.matched[0].linesMergedByItem, { ameen: 5, edari: 3 });
+});
+
+test("per-item comparison still reports a real item difference, and without items on both sides the raw line count rules", () => {
+  const it = (rows) => rows.map(([item, qty]) => ({ item, qty }));
+  const wrongItem = reconcileMovements({
+    ameenBills: [A("مبيعات", 1, { lineCount: 2, qty: 5, items: it([["9025", 2], ["21004", 3]]) })],
+    edariBills: [E("1", "أمين مبيعات 1", { items: it([["9025", 3], ["21004", 2]]) })],
+    ameenCash: [], edariCash: [], ameenStock: [], edariStock: [],
+  });
+  assert.equal(wrongItem.clean, false);
+  assert.deepEqual(wrongItem.bills.diff[0].fields, ["items"]);
+  const oneSide = reconcileMovements({
+    ameenBills: [A("مبيعات", 1, { lineCount: 3, items: it([["9025", 2], ["9025", 0], ["21004", 3]]) })],
+    edariBills: [E("1", "أمين مبيعات 1")],
+    ameenCash: [], edariCash: [], ameenStock: [], edariStock: [],
+  });
+  assert.equal(oneSide.clean, false);
+  assert.deepEqual(oneSide.bills.diff[0].fields, ["lineCount"]);
+  assert.throws(() => reconcileMovements({
+    ameenBills: [A("مبيعات", 1, { items: [{ qty: 1 }] })], edariBills: [E("1", "أمين مبيعات 1", { items: [] })],
+    ameenCash: [], edariCash: [], ameenStock: [], edariStock: [],
+  }), /bill item without code/);
+});
