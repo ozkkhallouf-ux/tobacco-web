@@ -5296,11 +5296,25 @@ function shell(content) {
           </div>
         </header>
         ${connectionNotice()}
+        ${ameenFrozenDataNotice()}
         ${notifPermissionBanner()}
         ${messagePanel()}
         ${state.loading ? loadingPanel() : content}
       </main>
     </div>
+  `;
+}
+
+// تنبيه «بيانات الأمين مجمّدة» (شرط المالك 2026-12-10: لا تُعرض بيانات قديمة على أنها محدّثة).
+// نقي: يأخذ الإعداد والجلسة صراحةً كي يُختبر. تاريخ غير صالح ⇒ لا تنبيه بتاريخ مخترع، بل نص بلا تاريخ.
+function ameenFrozenDataNotice(config = appConfig.accountingCutover, session = state.session) {
+  if (!session || !config || config.staleAmeenNotice !== true) return "";
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(config.ameenFrozenSince || ""));
+  const since = match ? ` منذ ${match[3]}/${match[2]}/${match[1]}` : "";
+  return `
+    <section class="notice-panel warning" data-ameen-frozen-notice>
+      <span><strong>بيانات الأمين متوقفة${since}.</strong> المحاسبة تتم الآن على برنامج الإداري. المخزون والأرصدة والفواتير والتقارير المعروضة هنا مأخوذة من الأمين ولا تشمل حركات الإداري، فلا تعتمدها أرقاماً حالية حتى يُعلَن ربط الإداري بالموقع. الأسعار المعتمدة هنا تبقى هي المرجع.</span>
+    </section>
   `;
 }
 
