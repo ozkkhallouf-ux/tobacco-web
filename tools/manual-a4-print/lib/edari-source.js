@@ -78,12 +78,15 @@ function fromByNumberSnapshot(snap) {
 }
 
 // يشغّل edari-snapshot.ps1 (PowerShell 5.1) بعملية مستقلة، يقرأ اللقطة ثم يحذف مجلدها (فيها أسماء زبائن).
-function createSnapshotLookup({ script, alias, port = 16000, outRoot, timeoutMs = 120_000, run = execFile }) {
+// profile: by_number (فواتير) أو voucher_by_number (سندات القبض والدفع، قيود File12n بالرقم). قائمة مغلقة.
+const LOOKUP_PROFILES = Object.freeze(["by_number", "voucher_by_number"]);
+function createSnapshotLookup({ script, alias, port = 16000, outRoot, timeoutMs = 120_000, run = execFile, profile = "by_number" }) {
+  if (!LOOKUP_PROFILES.includes(profile)) throw new Error("edari lookup: unknown profile");
   return async function lookup(number) {
     if (!Number.isInteger(number) || number < 1 || number > 999999999) throw new Error("edari lookup: bad number");
     fs.mkdirSync(outRoot, { recursive: true });
     const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-      "-Alias", String(alias), "-Profile", "by_number", "-Number", String(number), "-OutRoot", outRoot, "-Port", String(port)];
+      "-Alias", String(alias), "-Profile", profile, "-Number", String(number), "-OutRoot", outRoot, "-Port", String(port)];
     const stdout = await new Promise((resolve, reject) => {
       run("powershell.exe", args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, encoding: "utf8" }, (err, out) => (err ? reject(err) : resolve(String(out || ""))));
     });
@@ -219,6 +222,15 @@ function edariSypPerUsd(rows) {
 // القاعدة نفسها لمسار الأمين: أسعار الأسطر تُعرض فقط إذا طابق مجموعها إجمالي الفاتورة، والتحويل على الخادم.
 // السعر: سعر الليرة المحدد في الإداري نفسه (header.edari.sypPerUsd من File17n)، لا ملف سعر الطريق ولا افتراضي.
 // فاتورة بالليرة ⇒ مبالغها كما هي. سعر غير مقروء ⇒ رفض صريح.
+// حسم الإداري السالب (DisCnt < 0، مثل −0.034 في الفاتورة 7187) جبرٌ للإجمالي إلى الأعلى لا حسم: يُعرض «تدوير» موجباً
+// بدل أن يختفي سطره (القالب يطبع الحسم حين يكون موجباً وحده) فيبدو المتبقي أكبر من الإجمالي بلا تفسير. الصافي نفسه
+// (الإجمالي − الحسم + التدوير) لا يتغيّر، ولا تُمسّ أي قيمة محاسبية.
+function negativeDiscountAsExtra(m) {
+  const d = Number(m.discount || 0);
+  if (!(d < 0)) return m;
+  return { ...m, discount: 0, extra: Math.round((Number(m.extra || 0) - d) * 1e6) / 1e6 };
+}
+
 function edariRoadInvoice(header) {
   if (!header || !header.edari) throw sypError("الفاتورة غير قابلة للطباعة.");
   const { canonical, partyAccount, itemName, sypPerUsd } = header.edari;
@@ -239,7 +251,7 @@ function edariRoadInvoice(header) {
   if (!Number.isFinite(sum) || Math.abs(sum - Number(canonical.total)) > TOLERANCE) {
     throw sypError("تعذّر إثبات أسعار الأسطر من الإداري (مجموعها لا يطابق إجمالي الفاتورة) — لا تُطبع بالليرة.");
   }
-  const head = { guid: header.guid, number: header.number, date: canonical.date, customer: pm.customer, total: canonical.total, discount: canonical.discount, extra: canonical.extra };
+  const head = negativeDiscountAsExtra({ guid: header.guid, number: header.number, date: canonical.date, customer: pm.customer, total: canonical.total, discount: canonical.discount, extra: canonical.extra });
   return sypFromPricedItems(head, pm.items, k, pm.customerPhone);
 }
 
@@ -267,17 +279,41 @@ function readNoBalanceParties(file) {
   return new Set(seqs);
 }
 
+// الرصيد السابق والجديد من دفتر الإداري عند الفاتورة. قيد التطابق: السابق + المتبقي من الفاتورة = الجديد
+// (أثر الفاتورة على الحساب)؛ أي فرق ⇒ «غير متاح» للرصيدين بدل رقمين لا يتسقان.
+function linkPreviousBalance(pm, canonical, balance) {
+  if (!pm.customerBalanceFound || !Number.isFinite(balance.previous)) return;
+  const remaining = Number(canonical.total) - Number(canonical.discount || 0) + Number(canonical.extra || 0) - Number(canonical.paid || 0);
+  const tol = str(canonical.currency).toUpperCase() === "USD" ? 0.02 : 0.02 * Number(canonical.rate || 1);
+  if (Math.abs(balance.previous + remaining - balance.current) <= tol) {
+    pm.customerPreviousBalance = Math.round((balance.previous + Number.EPSILON) * 100) / 100;
+  } else {
+    pm.customerBalanceFound = false;
+    pm.customerBalance = null;
+  }
+}
+
 function edariOriginalInvoice(header, { noBalance = null } = {}) {
   if (!header || !header.edari) throw printRefusal("الفاتورة غير قابلة للطباعة.");
   const { canonical, partyAccount, itemName } = header.edari;
   if (consistencyIssues(canonical).some((i) => i.code === "NON_POSITIVE_QTY" || i.code === "NEGATIVE_PRICE")) {
     throw printRefusal("أسطر الفاتورة في الإداري غير صالحة للطباعة (كمية أو سعر غير صحيح).");
   }
+  const balance = provenBalance(canonical, partyAccount, noBalance);
+  let pm;
   try {
-    return toPrintModel(canonical, { itemName, partyPhone: partyAccount && partyAccount.phone, balance: provenBalance(canonical, partyAccount, noBalance) });
+    pm = toPrintModel(canonical, { itemName, partyPhone: partyAccount && partyAccount.phone, balance });
   } catch {
     throw printRefusal("تعذّر تجهيز الفاتورة من الإداري (اسم صنف أو رقم ناقص) — لا تُطبع.");
   }
+  // فاتورة الدولار التفصيلية (طلب المالك 2026-12-10): أسعار الأسطر وإجمالياتها من الإداري كما هي، ويجب أن يطابق
+  // مجموعها إجمالي الفاتورة، وإلا رفض صريح بدل أسعار لا تفسّر الإجمالي (لا أسعار الموقع ولا الأسعار الحالية أبداً).
+  const sum = pm.items.reduce((a, it) => a + it.lineTotal, 0);
+  if (!Number.isFinite(sum) || Math.abs(sum - Number(canonical.total)) > TOLERANCE) {
+    throw printRefusal("تعذّر إثبات أسعار الأسطر من الإداري (مجموعها لا يطابق إجمالي الفاتورة) — لا تُطبع.");
+  }
+  linkPreviousBalance(pm, canonical, balance);
+  return negativeDiscountAsExtra(pm);
 }
 
 function printRefusal(message) {
@@ -291,8 +327,10 @@ function mappingReady(mapping) {
 }
 
 // lookup(number) ⇒ لقطة by_number خام. mapping: ربط الإداري الملتزم في المستودع (لا ملف محلي بديل).
-function createEdariFlow({ lookup, mapping = COMMITTED_MAPPING }) {
+// voucherLookup(number) ⇒ لقطة voucher_by_number خام (سندات القبض والدفع، lib/voucher-source.js).
+function createEdariFlow({ lookup, voucherLookup = null, mapping = COMMITTED_MAPPING }) {
   return {
+    voucherLookup,
     isDocId: (id) => DOC_ID_RE.test(String(id || "")),
     mappingReady: () => mappingReady(mapping),
     search: async (number, { cutoverAt = null } = {}) => buildEdariHeaders(fromByNumberSnapshot(await lookup(number)), mapping, { number, cutoverAt }),
@@ -305,4 +343,5 @@ module.exports = {
   DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
   resolvePrintSource, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
   buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties,
+  negativeDiscountAsExtra,
 };

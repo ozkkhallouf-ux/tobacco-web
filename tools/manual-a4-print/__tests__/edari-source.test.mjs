@@ -79,7 +79,7 @@ function fakeAmeenThatMustNotBeUsed() {
 
 function makeEdariApp({ source = { source: "edari", state: "ok", cutoverAt: CUTOVER }, snapFn, mapping = PMAP, lookup: customLookup, over = {} } = {}) {
   const dataDir = tmp();
-  const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", roadRateFile: path.join(dataDir, "no-rate", "road-invoice-rate.json"), phoneBookFile: path.join(dataDir, "none.json"), ...over };
+  const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", roadRateFile: path.join(dataDir, "no-rate", "road-invoice-rate.json"), phoneBookFile: path.join(dataDir, "none.json"), noBalancePartiesFile: null, ...over };
   const log = createPrintLog(path.join(dataDir, "print-log.jsonl"));
   const box = { html: "" };
   const renderer = {
@@ -93,6 +93,13 @@ function makeEdariApp({ source = { source: "edari", state: "ok", cutoverAt: CUTO
   const edari = edariLib.createEdariFlow({ lookup: customLookup || fl.lookup, mapping });
   const app = server.createApp({ cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer, printer, log, guard: createPrintGuard({ log }), resolveSource: () => source, edari });
   return { app, cfg, log, box, sent, calls: fl.calls };
+}
+
+// كل المجالات على الأمين صراحةً (ملف صالح بلا تحذير): الحالة الوحيدة التي تقرأ فيها الأداة الأمين بعد التجميد.
+function modesAllAmeen() {
+  const m = modesWith("ameen");
+  m.domains.invoices = { primary: "ameen", shadow: null };
+  return m;
 }
 
 async function searchAndRemember(app, number) {
@@ -116,7 +123,7 @@ function modesWith(printManual) {
   return { version: 2, domains };
 }
 
-test("مصدر الطباعة: لا ملف ⇒ الأمين؛ ملف صالح ⇒ الإداري بوقت التحويل؛ off ⇒ متوقفة؛ تالف أو بلا إثبات وصول ⇒ الأمين مع تحذير", () => {
+test("مصدر الطباعة: ملف صالح ⇒ الإداري بوقت التحويل؛ off ⇒ متوقفة؛ غائب أو تالف ⇒ off في الأداة بلا رجوع للأمين؛ القراءة عن بُعد ⇒ الإداري", () => {
   const d = tmp();
   const f = path.join(d, "modes.json");
   assert.deepEqual(edariLib.resolvePrintSource(f, { edariAccess: ACCESS }), { source: "ameen", state: "missing", warning: null });
@@ -133,12 +140,20 @@ test("مصدر الطباعة: لا ملف ⇒ الأمين؛ ملف صالح �
   const bad = edariLib.resolvePrintSource(f, { edariAccess: ACCESS });
   assert.equal(bad.source, "ameen");
   assert.match(bad.warning, /invalid/);
-  // محلّل الخادم الافتراضي: الملف غائب ⇒ الأمين.
-  assert.equal(server.sourceResolver({ modesFile: path.join(d, "absent.json") })().source, "ameen");
+  // محلّل الخادم (الأمين مجمّد، قرار المالك 2026-12-10): ملف غائب أو تالف ⇒ off بلا رجوع تلقائي للأمين؛
+  // الأمين فقط حين يقوله ملف صالح صراحةً.
+  const absent = server.sourceResolver({ modesFile: path.join(d, "absent.json") })();
+  assert.equal(absent.source, "off");
+  assert.equal(absent.reason, "no_ameen_fallback");
+  assert.equal(server.sourceResolver({ modesFile: f })().source, "off", "ملف تالف ⇒ off");
+  fs.writeFileSync(f, JSON.stringify(modesAllAmeen()));
+  assert.equal(server.sourceResolver({ modesFile: f })().source, "ameen", "الأمين صراحةً في ملف صالح");
+  // القراءة عن بُعد مضبوطة ⇒ الإداري عبر OZK2026 مهما كان الملف المحلي.
+  assert.deepEqual(server.sourceResolver({ modesFile: path.join(d, "absent.json"), edariRemote: { url: "https://10.0.0.2:47617" } })(), server.REMOTE_SOURCE);
 });
 
 // ─── مسار الأمين بلا ملف أوضاع: نفس المخرجات بايتاً ببايت ─────────────────────
-test("الأمين بلا ملف أوضاع: البحث والسجل وHTML المعاينة مطابقة لنسخة الأداة بلا مصدر الإداري", async () => {
+test("الأمين صراحةً في ملف الأوضاع: البحث والسجل وHTML المعاينة مطابقة لنسخة الأداة بلا مصدر الإداري", async () => {
   const G = "11111111-1111-4111-8111-111111111111";
   const ameen = {
     describe: () => ({ server: "fake" }),
@@ -152,7 +167,9 @@ test("الأمين بلا ملف أوضاع: البحث والسجل وHTML ال
   };
   const run = async (withResolver) => {
     const dataDir = tmp();
-    const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", modesFile: path.join(dataDir, "absent", "modes.json"), roadRateFile: path.join(dataDir, "x.json"), phoneBookFile: path.join(dataDir, "p.json") };
+    const modesFile = path.join(dataDir, "modes.json");
+    fs.writeFileSync(modesFile, JSON.stringify(modesAllAmeen()));
+    const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", modesFile, roadRateFile: path.join(dataDir, "x.json"), phoneBookFile: path.join(dataDir, "p.json") };
     const log = createPrintLog(path.join(dataDir, "print-log.jsonl"));
     let html = "";
     const renderer = { browserPath: () => "", render: async (h, _p, out) => { html = h; fs.writeFileSync(out, "%PDF"); return { fontOk: true, pages: 1, bytes: 4 }; }, close: async () => {} };
@@ -394,14 +411,20 @@ test("الإداري: «الفاتورة الأصلية» بالدولار بق�
   assert.equal(p.mode, "original");
   const text = visibleText(box.html);
   assert.doesNotMatch(text, /فاتورة طريق|ل\.س/, "لا تحويل إلى الليرة");
-  assert.match(text, /إجمالي الفاتورة \$ 682/, "إجمالي الفاتورة بالدولار كما في الإداري");
-  assert.match(text, /الرصيد الحالي للزبون \$ 500/, "الرصيد عند الفاتورة من دفتر الإداري (Tot1 − Tot2)");
+  assert.match(text, /إجمالي الفاتورة \$ 682\.00/, "إجمالي الفاتورة بالدولار كما في الإداري، بمنزلتين");
+  // فاتورة الدولار التفصيلية (طلب المالك 2026-12-10): سعر الوحدة وإجمالي كل صنف من أسطر الإداري نفسها.
+  assert.match(text, /دخان تجريبي أزرق 2 كرتونة \$ 310\.00 \$ 620\.00/, "كرتونتان × 310 $ = 620 $");
+  assert.match(text, /دخان تجريبي أحمر 10 كروز \$ 6\.20 \$ 62\.00/, "10 كروز × 6.2 $ = 62 $");
+  assert.match(text, /الرصيد السابق للزبون \$ -182\.00 المدفوع من هذه الفاتورة \$ 0\.00 المتبقي من هذه الفاتورة \$ 682\.00 الرصيد الجديد للزبون \$ 500\.00/,
+    "السابق (500 − 682) + المتبقي 682 = الجديد 500 من دفتر الإداري (Tot1 − Tot2)");
+  assert.doesNotMatch(text, /الرصيد الحالي للزبون/, "تسمية الرصيد الجديد بدل الحالي");
   for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
 
   const bare = makeEdariApp();
   await searchAndRemember(bare.app, 500);
   await bare.app.preview("edari:11", "A4", "original");
   assert.doesNotMatch(visibleText(bare.box.html), /\$ 500/, "بلا دفتر لا رصيد «الآن»");
+  assert.match(visibleText(bare.box.html), /الرصيد السابق للزبون غير متاح .* الرصيد الجديد للزبون غير متاح/, "بلا دفتر: الرصيدان «غير متاح»");
 });
 
 test("الإداري: «الفاتورة الأصلية» للحساب النقدي بلا رصيد؛ ملف نقدي تالف ⇒ رفض؛ الأمين ⇒ رفض؛ نوع غير معروف ⇒ 400", async () => {
@@ -412,7 +435,189 @@ test("الإداري: «الفاتورة الأصلية» للحساب النق�
   await searchAndRemember(app, 500);
   await app.preview("edari:11", "A4", "original");
   assert.doesNotMatch(visibleText(box.html), /الرصيد الحالي للزبون \$ 500/);
+  assert.doesNotMatch(visibleText(box.html), /الرصيد (السابق|الجديد)/, "الحساب النقدي بلا أي سطر رصيد");
+  assert.match(visibleText(box.html), /المدفوع من هذه الفاتورة \$ 0\.00 المتبقي من هذه الفاتورة \$ 682\.00/, "المدفوع والمتبقي يبقيان");
   fs.writeFileSync(nb, "{bad");
   await assert.rejects(app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /الحسابات النقدية/.test(e.message));
   await assert.rejects(app.preview("edari:11", "A4", "usd"), (e) => e.status === 400);
+});
+
+test("حسم الإداري السالب (جبر إلى الأعلى، الفاتورة 7187) يُعرض «تدوير» موجباً والصافي كما هو", () => {
+  const f = edariLib.negativeDiscountAsExtra;
+  const m = f({ total: 351.97, discount: -0.03, extra: 0, firstPay: 0 });
+  assert.deepEqual([m.discount, m.extra], [0, 0.03]);
+  assert.equal(Math.round((m.total - m.discount + m.extra) * 100) / 100, 352);
+  const pos = { total: 100, discount: 5, extra: 0 };
+  assert.equal(f(pos), pos, "الحسم الموجب بلا مساس");
+  const { buildInvoiceHtml } = require(path.join(dir, "..", "ameen-autoprint", "invoice-html.js"));
+  const html = buildInvoiceHtml({ number: 1, date: "d", customer: "c", currencyIso: "USD", firstPay: 0, customerBalanceFound: false,
+    items: [{ name: "x", qty: 1, unit: "u", unitPrice: 351.97, lineTotal: 351.97 }], ...m }, { usdDetail: true, flowPages: true });
+  const t = html.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(t, /تدوير \$ 0\.03 الصافي \$ 352\.00/);
+  assert.match(t, /المتبقي من هذه الفاتورة \$ 352\.00/);
+  assert.doesNotMatch(t, /الحسم/);
+});
+
+// ─── القراءة عن بُعد عبر أداة OZK2026 (جهاز المحاسب، قرار المالك 2026-12-10) ──
+const remote = require(path.join(dir, "lib", "edari-remote.js"));
+const https = require("node:https");
+const { execFileSync } = require("node:child_process");
+const TOKEN = "t".repeat(20) + "0123456789abcdefXYZ_-";
+
+// شهادة ذاتية للاختبار وحده (openssl، تُولَّد في مجلد مؤقت ولا تُحفظ في المستودع).
+function selfSigned(cn = "OZK2026") {
+  const d = tmp();
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", `/CN=${cn}`,
+    "-keyout", path.join(d, "k.pem"), "-out", path.join(d, "c.pem")], { stdio: "ignore" });
+  return { key: fs.readFileSync(path.join(d, "k.pem"), "utf8"), cert: fs.readFileSync(path.join(d, "c.pem"), "utf8") };
+}
+const TLS = selfSigned();
+const OTHER_TLS = selfSigned("not-ozk2026");
+
+async function withRemoteServer(opts, fn, tls = TLS) {
+  const fl = fakeLookup();
+  const handle = remote.createRemoteServeHandler({
+    lookup: fl.lookup, token: TOKEN, allowFrom: ["127.0.0.1"],
+    resolveSource: () => ({ source: "edari", state: "ok", cutoverAt: CUTOVER }), ...opts,
+  });
+  const seen = [];
+  const srv = https.createServer({ key: tls.key, cert: tls.cert }, (req, res) => { seen.push(req.headers.authorization || ""); handle(req, res); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const url = `https://127.0.0.1:${srv.address().port}`;
+  try { return await fn({ url, calls: fl.calls, seen }); } finally { await new Promise((r) => srv.close(r)); }
+}
+
+function rawCall(url, method, p, { token = TOKEN, body } = {}) {
+  return remote.remoteRequest({ url, token, timeoutMs: 5000, certPem: TLS.cert })(method, p, body);
+}
+const remoteFlow = (url, o = {}) => remote.createRemoteEdariFlow({ url, token: TOKEN, certPem: TLS.cert, mapping: PMAP, timeoutMs: 5000, ...o });
+
+test("القراءة عن بُعد: المستمع يرفض العنوان غير المسموح والرمز الخطأ والمسار المجهول والرقم الخاطئ، ويرفض حين الطباعة اليدوية off على OZK2026", async () => {
+  await withRemoteServer({ allowFrom: ["10.9.9.9"] }, async ({ url, calls }) => {
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } })).status, 403);
+    assert.equal(calls.length, 0);
+  });
+  await withRemoteServer({}, async ({ url, calls }) => {
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { token: "x".repeat(40), body: { number: 500 } })).status, 401);
+    assert.equal((await rawCall(url, "GET", "/api/health")).status, 404);
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: "500; DROP" } })).status, 400);
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: 0 } })).status, 400);
+    assert.equal(calls.length, 0, "لا قراءة من الإداري قبل اجتياز الشروط");
+    const ok = await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.schema, remote.SCHEMA);
+    assert.equal(ok.json.cutoverAt, CUTOVER);
+    assert.deepEqual(calls, [500]);
+  });
+  await withRemoteServer({ resolveSource: () => ({ source: "off", state: "ok" }) }, async ({ url, calls }) => {
+    const r = await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } });
+    assert.equal(r.status, 409);
+    assert.equal(calls.length, 0);
+    assert.equal((await rawCall(url, "GET", "/edari/ping")).json.source, "off");
+  });
+  // حدّ الطلبات بالدقيقة.
+  await withRemoteServer({ maxPerMinute: 2 }, async ({ url }) => {
+    await rawCall(url, "GET", "/edari/ping");
+    await rawCall(url, "GET", "/edari/ping");
+    assert.equal((await rawCall(url, "GET", "/edari/ping")).status, 429);
+  });
+  assert.throws(() => remote.createRemoteServeHandler({ lookup: async () => ({}), resolveSource: () => ({}), token: TOKEN, allowFrom: [] }), /allowFrom/);
+  assert.throws(() => remote.createRemoteServeHandler({ lookup: async () => ({}), resolveSource: () => ({}), token: "short", allowFrom: ["1.1.1.1"] }), /token/);
+});
+
+test("القراءة عن بُعد: نتائج البحث والمعاينة في أداة المحاسب مطابقة لأداة OZK2026 تماماً، والتصنيف والرفض محلياً بوقت تحويل OZK2026", async () => {
+  await withRemoteServer({ noBalance: () => new Set(["700"]) }, async ({ url }) => {
+    const localApp = makeEdariApp();
+    const flow = remoteFlow(url);
+    const remoteApp = makeEdariApp({ source: server.REMOTE_SOURCE });
+    // نفس الأداة بمصدر بعيد: نستبدل التدفق فقط.
+    const app2 = server.createApp({ cfg: remoteApp.cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer: { browserPath: () => "", render: async (h, _p, out) => { remoteApp.box.html = h; fs.writeFileSync(out, "%PDF-1.4 /Type /Page"); return { fontOk: true, pages: 1, bytes: 10 }; }, close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log: remoteApp.log, guard: createPrintGuard({ log: remoteApp.log }), resolveSource: () => server.REMOTE_SOURCE, edari: flow });
+    const a = await searchAndRemember(localApp.app, 500);
+    const b = await searchAndRemember(app2, 500);
+    assert.deepEqual(b, a, "الرؤوس نفسها: المنقولة والكاشير وما قبل التحويل محجوبة بالقاعدة نفسها");
+    const target = a.find((m) => m.printable);
+    assert.ok(target);
+    await localApp.app.preview(target.guid, "A4");
+    await app2.preview(target.guid, "A4");
+    assert.equal(remoteApp.box.html, localApp.box.html, "HTML المعاينة نفسه");
+    const health = await app2.health();
+    assert.equal(health.printSource, "edari");
+    assert.equal(health.edari.remote, true);
+    assert.equal(health.edari.reachable, true);
+    assert.equal(health.edari.ready, true);
+    assert.equal(health.sql, undefined, "لا أمين في فحص جاهزية أداة المحاسب");
+  });
+});
+
+test("القراءة عن بُعد: OZK2026 لا يرد أو يرفض ⇒ رسالة واضحة، ولا رجوع للأمين أبداً", async () => {
+  const flow = remoteFlow("https://127.0.0.1:1", { timeoutMs: 2000 });
+  const { app, cfg, log } = makeEdariApp({ source: server.REMOTE_SOURCE });
+  const app2 = server.createApp({ cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer: { browserPath: () => "", render: async () => ({}), close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log, guard: createPrintGuard({ log }), resolveSource: () => server.REMOTE_SOURCE, edari: flow });
+  void app;
+  await assert.rejects(app2.search(500), (e) => /OZK2026/.test(e.message));
+  const h = await app2.health();
+  assert.equal(h.edari.reachable, false);
+  await withRemoteServer({ resolveSource: () => ({ source: "off" }) }, async ({ url }) => {
+    const off = remoteFlow(url);
+    await assert.rejects(off.search(500), (e) => e.code === "REMOTE_OFF");
+  });
+  await withRemoteServer({}, async ({ url }) => {
+    const bad = remoteFlow(url, { token: "z".repeat(40) });
+    await assert.rejects(bad.search(500), (e) => e.code === "REMOTE_DENIED");
+  });
+  // لا http أبداً، ولا اتصال بلا شهادة مثبّتة.
+  assert.throws(() => remoteFlow("http://127.0.0.1:47617"), /https/);
+  assert.throws(() => remoteFlow("https://127.0.0.1:47617", { certPem: "" }), /شهادة/);
+});
+
+test("القراءة عن بُعد: شهادة خادم لا تطابق شهادة OZK2026 المثبّتة ⇒ لا يُرسل الرمز ولا تُقرأ بيانات", async () => {
+  await withRemoteServer({}, async ({ url, calls, seen }) => {
+    await assert.rejects(remoteFlow(url).search(500), (e) => e.code === "REMOTE_UNAVAILABLE");
+    assert.deepEqual(seen, [], "لا طلب HTTP وصل الخادم المزيّف، فالرمز لم يُرسل");
+    assert.equal(calls.length, 0);
+  }, OTHER_TLS);
+});
+
+test("القراءة عن بُعد: allowFrom عناوين وشبكات IPv4 محددة فقط", () => {
+  const m = remote.ipMatcher(["100.127.19.47", "192.168.1.0/24"]);
+  assert.equal(m("100.127.19.47"), true);
+  assert.equal(m("::ffff:192.168.1.77"), true);
+  assert.equal(m("192.168.2.5"), false);
+  assert.equal(m("100.127.19.48"), false);
+  assert.equal(m("fe80::1"), false);
+  for (const bad of [[], ["0.0.0.0/0"], ["10.0.0.0/8"], ["host.local"], ["1.2.3.999"]]) assert.throws(() => remote.ipMatcher(bad));
+});
+
+test("جهاز المحاسب: فاتورة الدولار عبر OZK2026 تطابق المحلية حرفياً؛ الحساب النقدي بقائمة OZK2026؛ غياب القائمة ⇒ رفض", async () => {
+  const withLedger = () => ({ ...baseSnapshot(), ledger_raw: [ledgerRow({})] });
+  const lookup = fakeLookup(withLedger).lookup;
+  const remoteApp = (url) => {
+    const r = makeEdariApp({ source: server.REMOTE_SOURCE, over: { noBalancePartiesFile: path.join(tmp(), "absent.json") } });
+    const app = server.createApp({ cfg: r.cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer: { browserPath: () => "", render: async (h, _p, out) => { r.box.html = h; fs.writeFileSync(out, "%PDF-1.4 /Type /Page"); return { fontOk: true, pages: 1, bytes: 10 }; }, close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log: r.log, guard: createPrintGuard({ log: r.log }), resolveSource: () => server.REMOTE_SOURCE, edari: remoteFlow(url) });
+    return { app, box: r.box };
+  };
+  // قائمة OZK2026 لا تضم 700 ⇒ رصيد كامل مطابق للمحلي بلا قائمة.
+  await withRemoteServer({ lookup, noBalance: () => new Set(["999"]) }, async ({ url }) => {
+    const local = makeEdariApp({ snapFn: withLedger, over: { noBalancePartiesFile: null } });
+    await searchAndRemember(local.app, 500);
+    await local.app.preview("edari:11", "A4", "original");
+    const r = remoteApp(url);
+    await searchAndRemember(r.app, 500);
+    await r.app.preview("edari:11", "A4", "original");
+    assert.equal(r.box.html, local.box.html, "فاتورة الدولار نفسها حرفياً بالأرصدة");
+    assert.match(visibleText(r.box.html), /الرصيد الجديد للزبون \$ 500\.00/);
+  });
+  // 700 حساب نقدي في قائمة OZK2026 ⇒ بلا أي سطر رصيد.
+  await withRemoteServer({ lookup, noBalance: () => new Set(["700"]) }, async ({ url }) => {
+    const r = remoteApp(url);
+    await searchAndRemember(r.app, 500);
+    await r.app.preview("edari:11", "A4", "original");
+    assert.doesNotMatch(visibleText(r.box.html), /الرصيد (السابق|الجديد)/);
+  });
+  // OZK2026 بلا قائمة ⇒ رفض فاتورة الدولار (لا رصيد لحساب نقدي بالخطأ)، والطريق بالليرة بلا رصيد تبقى.
+  await withRemoteServer({ lookup, noBalance: () => null }, async ({ url }) => {
+    const r = remoteApp(url);
+    await searchAndRemember(r.app, 500);
+    await assert.rejects(r.app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /OZK2026/.test(e.message));
+  });
 });

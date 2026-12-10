@@ -637,7 +637,7 @@ test("speed: the targeted autoprint queries are guarded single SELECTs filtered 
   assert.match(ps, /if \(\$skip -contains \$n -or \$accIds\.Contains\(\$n\)\) \{ continue \}/);
   assert.doesNotMatch(ps, /BeginTransaction|ExecuteNonQuery/);
   const snap = fs.readFileSync(new URL("../../tools/edari-read/edari-snapshot.ps1", import.meta.url), "utf8");
-  assert.match(snap, /'by_number', 'freeze', 'autoprint'\)\]\[string\]\$Profile/);
+  assert.match(snap, /'freeze', 'autoprint'\)\]\[string\]\$Profile/);
 });
 
 test("speed: the balance proof from the party's own journal lines equals the proof from the whole journal", () => {

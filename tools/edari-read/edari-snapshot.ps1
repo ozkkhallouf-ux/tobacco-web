@@ -25,10 +25,12 @@ param(
   #               journal (ledger_raw, no parameter) so the original-currency invoice can prove the customer balance,
   #               + the user-set exchange rates (currency_rates = File17n, no parameter) for the SYP invoice.
   #               Each '?' in these queries is bound to -Number instead of -Since.
+  # voucher_by_number: one journal entry number (File12n.Num) for the receipt/payment vouchers of the manual A4
+  #               tool: the entry's lines + the journal (balance before/after) + accounts. '?' bound to -Number.
   # autoprint   : the Edari autoprint worker's targeted read (edari-autoprint-snapshot.ps1): only the bills
   #               changed since -Since, their items, party accounts and the whole journal of those parties
   #               (balance proof). -FullPass adds all heads + fingerprints (deletion check). -Query is ignored.
-  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'freeze', 'autoprint')][string]$Profile = 'full',
+  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze', 'autoprint')][string]$Profile = 'full',
   [string[]]$Query,
   # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
   # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
@@ -74,13 +76,15 @@ $profiles = @{
   freeze      = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'stock_by_store_asof', 'ledger_raw')
   ledger      = @('accounts_raw', 'ledger_raw')
   by_number   = @('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw', 'currency_rates')
+  voucher_by_number = @('voucher_lines_by_number', 'ledger_raw', 'accounts_raw')
 }
+$numberProfile = $Profile -in @('by_number', 'voucher_by_number')
 # -File passes '-Query a,b,c' as one string: split on commas (callers such as the Edari autoprint worker).
 $Query = @($Query | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($Query.Count -eq 0) { $Query = $profiles[$Profile] }
 if ($Profile -eq 'incremental' -and $Since -le [datetime]'1900-01-02') { throw "incremental needs -Since (the previous watermark)" }
 if ($Profile -eq 'freeze' -and ($Since -le [datetime]'1900-01-02' -or $Since.TimeOfDay -ne [TimeSpan]::Zero)) { throw "freeze needs -Since = the freeze date at local midnight" }
-if ($Profile -eq 'by_number' -and ($Number -lt 1 -or $Number -gt 999999999)) { throw "by_number needs -Number between 1 and 999999999" }
+if ($numberProfile -and ($Number -lt 1 -or $Number -gt 999999999)) { throw "by_number needs -Number between 1 and 999999999" }
 
 # Edari stores local wall-clock time without a zone. Each value is written with the UTC offset this
 # machine had at that moment (DST-aware), so consumers never read it as UTC by mistake.
@@ -98,7 +102,7 @@ foreach ($name in $Query) {
 
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 # Two lookups in the same second (search then preview) must never share a folder.
-if ($Profile -eq 'by_number') { $stamp = $stamp + '-n' + $Number + '-' + $PID }
+if ($numberProfile) { $stamp = $stamp + '-n' + $Number + '-' + $PID }
 $outDir = Join-Path $OutRoot $stamp
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -110,14 +114,14 @@ $Since = $Since.AddTicks(-($Since.Ticks % [TimeSpan]::TicksPerSecond))
 # freeze: the exact cut date (no 2-minute overlap; "Date" < ? must not drop the last day before the freeze).
 $sinceSafe = if ($Since -le [datetime]'1900-01-02' -or $Profile -eq 'freeze') { $Since } else { $Since.AddMinutes(-2) }
 $manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; profile = $Profile; alias = $(if ($Alias) { $Alias } else { 'sandbox-embedded' }); utcOffsetNow = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).ToString(); since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
-if ($Profile -eq 'by_number') { $manifest.number = $Number }
+if ($numberProfile) { $manifest.number = $Number }
 
 $conn = $(if ($SandboxDataPath) { Open-EdariSandboxConnection -DataPath $SandboxDataPath } else { Open-EdariConnection -Alias $Alias -Port $Port })
 try {
   foreach ($name in $sqlByName.Keys) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $marks = ([regex]::Matches((Remove-EdariSqlLiterals -Sql $sqlByName[$name]), '\?')).Count
-    $bind = if ($Profile -eq 'by_number') { [int]$Number } else { $sinceSafe }
+    $bind = if ($numberProfile) { [int]$Number } else { $sinceSafe }
     $params = @(for ($i = 0; $i -lt $marks; $i++) { $bind })
     # Compiled reader (edari-read-lib.ps1): values already converted for JSON, no per-cell PowerShell loop.
     $rows = Invoke-EdariSelectJson -Connection $conn -Sql $sqlByName[$name] -Parameters $params
