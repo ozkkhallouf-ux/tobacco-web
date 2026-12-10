@@ -222,6 +222,15 @@ function edariSypPerUsd(rows) {
 // القاعدة نفسها لمسار الأمين: أسعار الأسطر تُعرض فقط إذا طابق مجموعها إجمالي الفاتورة، والتحويل على الخادم.
 // السعر: سعر الليرة المحدد في الإداري نفسه (header.edari.sypPerUsd من File17n)، لا ملف سعر الطريق ولا افتراضي.
 // فاتورة بالليرة ⇒ مبالغها كما هي. سعر غير مقروء ⇒ رفض صريح.
+// حسم الإداري السالب (DisCnt < 0، مثل −0.034 في الفاتورة 7187) جبرٌ للإجمالي إلى الأعلى لا حسم: يُعرض «تدوير» موجباً
+// بدل أن يختفي سطره (القالب يطبع الحسم حين يكون موجباً وحده) فيبدو المتبقي أكبر من الإجمالي بلا تفسير. الصافي نفسه
+// (الإجمالي − الحسم + التدوير) لا يتغيّر، ولا تُمسّ أي قيمة محاسبية.
+function negativeDiscountAsExtra(m) {
+  const d = Number(m.discount || 0);
+  if (!(d < 0)) return m;
+  return { ...m, discount: 0, extra: Math.round((Number(m.extra || 0) - d) * 1e6) / 1e6 };
+}
+
 function edariRoadInvoice(header) {
   if (!header || !header.edari) throw sypError("الفاتورة غير قابلة للطباعة.");
   const { canonical, partyAccount, itemName, sypPerUsd } = header.edari;
@@ -242,7 +251,7 @@ function edariRoadInvoice(header) {
   if (!Number.isFinite(sum) || Math.abs(sum - Number(canonical.total)) > TOLERANCE) {
     throw sypError("تعذّر إثبات أسعار الأسطر من الإداري (مجموعها لا يطابق إجمالي الفاتورة) — لا تُطبع بالليرة.");
   }
-  const head = { guid: header.guid, number: header.number, date: canonical.date, customer: pm.customer, total: canonical.total, discount: canonical.discount, extra: canonical.extra };
+  const head = negativeDiscountAsExtra({ guid: header.guid, number: header.number, date: canonical.date, customer: pm.customer, total: canonical.total, discount: canonical.discount, extra: canonical.extra });
   return sypFromPricedItems(head, pm.items, k, pm.customerPhone);
 }
 
@@ -301,7 +310,7 @@ function edariOriginalInvoice(header, { noBalance = null } = {}) {
       pm.customerBalance = null;
     }
   }
-  return pm;
+  return negativeDiscountAsExtra(pm);
 }
 
 function printRefusal(message) {
@@ -331,4 +340,5 @@ module.exports = {
   DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
   resolvePrintSource, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
   buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties,
+  negativeDiscountAsExtra,
 };

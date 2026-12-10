@@ -424,3 +424,19 @@ test("الإداري: «الفاتورة الأصلية» للحساب النق�
   await assert.rejects(app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /الحسابات النقدية/.test(e.message));
   await assert.rejects(app.preview("edari:11", "A4", "usd"), (e) => e.status === 400);
 });
+
+test("حسم الإداري السالب (جبر إلى الأعلى، الفاتورة 7187) يُعرض «تدوير» موجباً والصافي كما هو", () => {
+  const f = edariLib.negativeDiscountAsExtra;
+  const m = f({ total: 351.97, discount: -0.03, extra: 0, firstPay: 0 });
+  assert.deepEqual([m.discount, m.extra], [0, 0.03]);
+  assert.equal(Math.round((m.total - m.discount + m.extra) * 100) / 100, 352);
+  const pos = { total: 100, discount: 5, extra: 0 };
+  assert.equal(f(pos), pos, "الحسم الموجب بلا مساس");
+  const { buildInvoiceHtml } = require(path.join(dir, "..", "ameen-autoprint", "invoice-html.js"));
+  const html = buildInvoiceHtml({ number: 1, date: "d", customer: "c", currencyIso: "USD", firstPay: 0, customerBalanceFound: false,
+    items: [{ name: "x", qty: 1, unit: "u", unitPrice: 351.97, lineTotal: 351.97 }], ...m }, { usdDetail: true, flowPages: true });
+  const t = html.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(t, /تدوير \$ 0\.03 الصافي \$ 352\.00/);
+  assert.match(t, /المتبقي من هذه الفاتورة \$ 352\.00/);
+  assert.doesNotMatch(t, /الحسم/);
+});
