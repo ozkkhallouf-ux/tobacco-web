@@ -4,6 +4,8 @@
   "expectedHost": "OZK2026",
   "actions": {
     "deploy-gate": {
+      "enabled": false,
+      "note": "phase 2: the gate runs git in a requester-writable checkout; as SYSTEM, repo config (core.fsmonitor, hooks, filters) would run requester code. Enable only after privileged git uses protected config",
       "script": "deploy-gate.ps1",
       "timeoutSeconds": 3600,
       "params": {

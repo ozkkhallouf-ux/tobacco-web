@@ -51,7 +51,7 @@
 ## 4. النشر على Windows والرجوع
 
 - الإصدار عبر `windows-release.yml` كما هو (فحص، موافقة البيئة، دفع Fast-Forward). لا تغيير على البوابة.
-- بعد وصول الإصدار: `deploy-gate` بوضع `DryRun` ثم `Deploy` عبر الوسيط، ثم `AckRestart` بعد إعادة تشغيل المكوّن المعني.
+- بعد وصول الإصدار: `deploy-gate` بوضع `DryRun` ثم `Deploy` عبر الوسيط، ثم `AckRestart` بعد إعادة تشغيل المكوّن المعني. **في المرحلة الأولى `deploy-gate` معطّل في الوسيط** (انظر القسم 5)، فيبقى تشغيل البوابة خطوة عمر اليدوية كما هي اليوم.
 - البوابة تأخذ نسخة احتياطية مع SHA256 قبل أي تبديل، و`Rollback -To <sha>` يرجع لإصدار ناجح سابق مسجَّل في `audit.jsonl`، و`Recover` يكمل تبديلاً منقطعاً. هذه آلية الرجوع الإلزامية.
 - المكوّنات المثبّتة خارج المستودع (ProgramData) تُرجَع بمثبّتها: `install-component -Mode Rollback -BackupId <id>`.
 - أي فشل لا يُصلح ضمن النطاق: رجوع، ثم تقرير لعمر.
@@ -73,7 +73,7 @@
 
 | الفعل | ما يفعله | الحدود |
 |---|---|---|
-| `deploy-gate` | يشغّل البوابة المثبّتة: DryRun، Deploy، AckRestart، Rollback، Recover | كل فحوص البوابة كما هي. لا Initialize ولا Unpin |
+| `deploy-gate` | يشغّل البوابة المثبّتة: DryRun، Deploy، AckRestart، Rollback، Recover | **معطّل في المرحلة الأولى** (ملاحظة Codex): البوابة تشغّل `git` داخل مستودع يكتبه LOQ وOZKSync، فإعدادات `.git/config` (`core.fsmonitor`، الـhooks، الـfilters) تنفّذ كود الطالب بصلاحية SYSTEM. يُفعَّل بعد أن تستعمل البوابة إعداد git محمياً (`-c core.fsmonitor= -c core.hooksPath=` وبلا filters/helpers، أو `GIT_CONFIG_NOSYSTEM` مع نسخة محمية) — تعديل البوابة نفسها مهمة منفصلة بموافقة |
 | `task-control` | Restart/Start/Stop لمهمة واحدة | 14 مهمة قراءة/مزامنة مسمّاة في الكتالوج. مستثناة: كتّاب الأمين (Approved Prices Pull)، النسخ الاحتياطي، Documents Archive، Daily Git Pull، مهام الإداري. التفعيل والتعطيل يبقيان قرار عمر. لا يغيّر إجراء المهمة ولا حسابها ولا مشغّلها |
 | `install-component` | DryRun/Apply/ApplyStopServer/Rollback لمكوّن | **معطّل** حتى المرحلة الثانية (بيان بصمات محمي من البوابة) |
 | `collect-diagnostics` | لقطة قراءة فقط بصلاحية مرتفعة (المهام، حالة البوابة) | لا كتابة |
@@ -83,7 +83,7 @@
 
 ```powershell
 powershell -NoProfile -File C:\ProgramData\OZK-TOBACCO\Maintenance\submit-request.ps1 `
-  -Action deploy-gate -Param @{ Mode = 'DryRun' } -Reason 'PR #NNN Windows release' -Wait 300
+  -Action collect-diagnostics -Param @{ Scope = 'gate' } -Reason 'check gate state' -Wait 180
 ```
 
 ## 6. OZKUSER
@@ -232,7 +232,10 @@ OZKSync) تعديله = رفع صلاحية صامت. مهام OZKSync المع�
    **تشديد لا تعطيل**؛ أو تشغيل جلسة Claude بحساب عادي مستقبلاً. القرار لعمر. الوسيط لا يعتمد على هذا.
 2. **SSH:** مفتاح LOQ يعطي مديراً كاملاً بلا UAC. يبقى قناة المالك وحده، و`PasswordAuthentication yes` يُغلق (7.3 E).
 3. قواعد allow الواسعة في `.claude/settings.local.json` (`schtasks *`، `icacls *`، `wevtutil sl *`؛ الأخيرة تسمح بتعطيل سجلات الأحداث): 7.4.
-4. ملاحظات بلا تغيير: `deploy-gate.lock` يحمل pid 15008 غير موجود (قفل متروك محتمل)، `AmnHLKeyService`
+4. **البوابة نفسها حين يشغّلها عمر مرتفعاً:** الخطر نفسه الذي أوقف `deploy-gate` في الوسيط قائم اليوم في تشغيل عمر
+   اليدوي للبوابة من نافذة مدير (git يقرأ `.git/config` من مستودع يكتبه LOQ وOZKSync). التوصية: مهمة لاحقة
+   تجعل git داخل البوابة بإعداد محمي. لا تغيير على البوابة ضمن هذا الـPR.
+5. ملاحظات بلا تغيير: `deploy-gate.lock` يحمل pid 15008 غير موجود (قفل متروك محتمل)، `AmnHLKeyService`
    عالقة Start Pending (لا تُلمس)، «OZK Drive Invoice Archive (DryRun)» يعمل فعلياً `-AllowedModes live`.
 
 ## 10. ما لا يمكن إزالته (قيود منصة)

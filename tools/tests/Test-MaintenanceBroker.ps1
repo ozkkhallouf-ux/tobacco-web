@@ -207,6 +207,7 @@ try {
     Assert-True ([string]$shipped.expectedHost -eq 'OZK2026') 'shipped catalogue host'
     Assert-True ($shipped.actions.'install-component'.enabled -eq $false) 'install-component disabled in phase 1'
     Assert-True ($shipped.actions.'service-control'.enabled -eq $false) 'service-control disabled'
+    Assert-True ($shipped.actions.'deploy-gate'.enabled -eq $false) 'deploy-gate disabled in phase 1 (git in a writable checkout)'
     foreach ($a in $shipped.actions.PSObject.Properties) {
         Assert-True (Test-Path -LiteralPath (Join-Path $repoRoot ('tools\maintenance-broker\actions\' + $a.Value.script))) ('action script exists: ' + $a.Name)
     }

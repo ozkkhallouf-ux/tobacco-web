@@ -36,9 +36,16 @@ try { $mp = Get-MpComputerStatus -ErrorAction Stop; Add ('== Defender: RealTime=
 Add ('== Firewall: ' + ((@(Get-NetFirewallProfile -ErrorAction SilentlyContinue) | ForEach-Object { $_.Name + '=' + $_.Enabled }) -join ' '))
 Add ('== ExecutionPolicy: ' + ((Get-ExecutionPolicy -List | ForEach-Object { $_.Scope.ToString() + '=' + $_.ExecutionPolicy }) -join ' '))
 
-Add '== scheduled tasks (OZK/TOBACCO/Ameen/Edari/Print/Khalil): path\name | state | user | logon | runlevel | execute args'
+Add '== scheduled tasks (OZK/TOBACCO/Ameen/Edari/Print/Khalil): path\name | state | user | logon | runlevel | execute files params (no argument values)'
 Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { ($_.TaskName + $_.TaskPath) -match 'OZK|TOBACCO|Ameen|Edari|Print|Khalil|Cashier|Bridge' -and $_.TaskPath -notmatch '^\\Microsoft\\' } | ForEach-Object {
-    $acts = @($_.Actions | ForEach-Object { $_.Execute + ' ' + ($_.Arguments -replace '(?i)(password|pwd|secret|token|key)\S*', '$1=<hidden>') }) -join ' || '
+    # Argument VALUES are never reported (a task may carry a credential as a value): only the
+    # executable, the script/program paths it references and the parameter names it passes.
+    $acts = @($_.Actions | ForEach-Object {
+        $argText = [string]$_.Arguments
+        $files = @([regex]::Matches($argText, '[A-Za-z]:\\[^"''|<>]+?\.(ps1|vbs|bat|cmd|js|exe)') | ForEach-Object { $_.Value })
+        $names = @([regex]::Matches($argText, '(?<=^|\s)[-/][A-Za-z][A-Za-z0-9]{0,40}(?=\s|$|:)') | ForEach-Object { $_.Value })
+        $_.Execute + ' files=[' + ($files -join '; ') + '] params=[' + ($names -join ' ') + ']'
+    }) -join ' || '
     Add ('  ' + $_.TaskPath + $_.TaskName + ' | ' + $_.State + ' | ' + $_.Principal.UserId + ' | ' + $_.Principal.LogonType + ' | ' + $_.Principal.RunLevel + ' | ' + $acts)
     foreach ($a in $_.Actions) {
         $paths = @([regex]::Matches(($a.Execute + ' ' + $a.Arguments), '[A-Za-z]:\\[^"''|<>]+?\.(ps1|vbs|bat|cmd|js|exe)') | ForEach-Object { $_.Value })
