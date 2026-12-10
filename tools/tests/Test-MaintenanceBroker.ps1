@@ -29,6 +29,8 @@ function Write-TestFile([string]$Path, [string]$Content) {
 }
 
 . $brokerPath -LibraryOnly
+# broker.ps1 sets StrictMode for itself; the test reads audit lines whose fields differ by event.
+Set-StrictMode -Off
 
 $psExe = (Get-Process -Id $PID).Path
 $root = Join-Path ([IO.Path]::GetTempPath()) ('ozk-broker-' + [guid]::NewGuid().ToString('N').Substring(0, 8))

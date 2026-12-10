@@ -190,11 +190,15 @@ function Invoke-BrokerAction($Paths, [string]$Id, [hashtable]$Checked, $Pins, [s
     $argList = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $scriptPath + '"'))
     foreach ($a in $Checked.args) { $argList += ('"' + $a + '"') }
     $proc = Start-Process -FilePath $Exe -ArgumentList $argList -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    # PS 5.1: without touching Handle before the process ends, ExitCode reads as $null afterwards.
+    $null = $proc.Handle
     if (-not $proc.WaitForExit($timeout * 1000)) {
         try { $proc.Kill() } catch { Write-Verbose ('kill after timeout failed: ' + $_.Exception.Message) }
         return @{ outcome = 'TIMEOUT'; detail = ('killed after ' + $timeout + 's'); exitCode = $null; sha = $sha }
     }
+    $proc.WaitForExit()
     $code = $proc.ExitCode
+    if ($null -eq $code) { return @{ outcome = 'FAIL'; detail = 'exit code unavailable'; exitCode = $null; sha = $sha } }
     if ($code -eq 0) { return @{ outcome = 'OK'; detail = ''; exitCode = $code; sha = $sha } }
     return @{ outcome = 'FAIL'; detail = ('exit ' + $code); exitCode = $code; sha = $sha }
 }
