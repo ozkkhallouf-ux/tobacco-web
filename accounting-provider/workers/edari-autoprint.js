@@ -373,6 +373,13 @@ function classifyRemoteReceipt(reply) {
   return { ok: false, inDoubt: true, reason: status === "sent" ? `sent_${confirmation || "unconfirmed"}` : (status || "no_reply") };
 }
 
+// آخر سطر JSON في مخرجات الأداة (Out-Result)، أو null.
+function lastJsonLine(stdout) {
+  const lines = String(stdout || "").split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
+  if (!lines.length) return null;
+  try { return JSON.parse(lines[lines.length - 1]); } catch { return null; }
+}
+
 function createRemoteReceiptDispatch(rcfg, run = spawnSync) {
   const script = path.join(REPO, "tools", "cashier-reprint", "cashier-reprint.ps1");
   const root = rcfg.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
@@ -380,13 +387,11 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync) {
   return async (artifact, meta = {}) => {
     if (!meta.key) throw new Error("remote receipt: invoice key required");
     const requestId = receiptRequestId(meta.key, meta.attempt);
-    const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Mode", "SendReceipt", "-Root", root, "-ReceiptPath", artifact, "-RequestId", requestId], { encoding: "utf8", timeout: timeoutMs, windowsHide: true });
-    const lines = String((r && r.stdout) || "").split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
-    let reply = null;
-    try { reply = lines.length ? JSON.parse(lines[lines.length - 1]) : null; } catch { reply = null; }
-    const verdict = (r && r.error) ? { ok: false, inDoubt: true, reason: "send_process_error" } : classifyRemoteReceipt(reply);
+    const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Mode", "SendReceipt", "-Root", root, "-ReceiptPath", artifact, "-RequestId", requestId], { encoding: "utf8", timeout: timeoutMs, windowsHide: true }) || {};
+    const reply = lastJsonLine(r.stdout) || {};
+    const verdict = r.error ? { ok: false, inDoubt: true, reason: "send_process_error" } : classifyRemoteReceipt(reply);
     if (verdict.ok) return { printer: "remote", host: reply.Host || null, requestId, confirmation: reply.Confirmation };
-    const err = new Error(`remote receipt ${verdict.reason}: ${String((reply && reply.Message) || (r && r.stderr) || "").slice(0, 200)}`);
+    const err = new Error(`remote receipt ${verdict.reason}: ${String(reply.Message || r.stderr || "").slice(0, 200)}`);
     err.inDoubt = verdict.inDoubt;
     err.reason = verdict.reason;
     err.requestId = requestId;

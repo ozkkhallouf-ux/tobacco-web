@@ -575,7 +575,7 @@ test("autoprint remote receipt (owner 13:33Z/13:37Z): printed only on a confirme
   assert.equal(a, receiptRequestId("edari:7", 1));
   assert.notEqual(a, receiptRequestId("edari:7", 2));
   const calls = [];
-  const fake = (reply, extra = {}) => (cmd, args) => { calls.push(args); return { status: 0, stdout: `noise\n${JSON.stringify(reply)}\n`, stderr: "", ...extra }; };
+  const fake = (reply, extra = {}) => (_exe, args) => { calls.push(args); return { status: 0, stdout: `noise\n${JSON.stringify(reply)}\n`, stderr: "", ...extra }; };
   const ok = await createRemoteReceiptDispatch({ cashierRoot: "C:\\R" }, fake({ Status: "sent", Confirmation: "spooler_completed", Host: "OZKUSER" }))("r.json", { key: "edari:7", attempt: 1 });
   assert.equal(ok.host, "OZKUSER");
   const args = calls.at(-1);
