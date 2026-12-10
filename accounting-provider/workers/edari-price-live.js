@@ -38,21 +38,36 @@ const IDENTITY_EVIDENCE = Object.freeze([
   { kind: "owner_decision", ref: "owner approved the full price update by this rule, 2026-12-02 13:17Z/13:40Z" },
 ]);
 
-function createLivePsIo(alias, { apply, maxBatch, levels, run = spawnSync }) {
+// مهلة كل استدعاء لـ powershell.exe (اختبار حي 2026-12-10): عملية من كل ست تقريباً تطبع نتيجتها كاملة ثم لا تُغلق
+// (تفريغ مشغّل قاعدة البيانات عند الخروج)، فعلقت دورة كتابة 11 دقيقة وانتهى قفلها. الكاتب يُنهي عمليته صراحة
+// (-ExitProcess)، وهذه المهلة شبكة أمان: الكتابة أقل من عمر القفل (300 ث) كي تُغلق الدفعة والقفل ما زال قائماً.
+const PS_READ_TIMEOUT_MS = 180 * 1000;
+const PS_WRITE_TIMEOUT_MS = 240 * 1000;
+
+function createLivePsIo(alias, { apply, maxBatch, levels, run = spawnSync, readTimeoutMs = PS_READ_TIMEOUT_MS, writeTimeoutMs = PS_WRITE_TIMEOUT_MS }) {
   if (!/^[A-Za-z0-9_]{1,60}$/.test(String(alias || ""))) throw new Error("bad --alias");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "edari-price-live-"));
-  const ps = (args) => {
-    const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    if (r.error) throw r.error;
-    return r;
+  const ps = (args, timeout) => {
+    const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, ...args, "-ExitProcess"],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout, killSignal: "SIGKILL", windowsHide: true });
+    const timedOut = Boolean(r.error && r.error.code === "ETIMEDOUT");
+    if (r.error && !timedOut) throw r.error;
+    return { ...r, timedOut };
   };
   return {
     async readCards(nums) {
       const f = path.join(tmp, "nums.json");
       fs.writeFileSync(f, JSON.stringify(nums.map(String)));
-      const r = ps(["-LiveAlias", alias, "-ReadNumsFile", f]);
+      const r = ps(["-LiveAlias", alias, "-ReadNumsFile", f], readTimeoutMs);
+      let parsed;
+      if (r.timedOut) {
+        // قراءة SELECT فقط: إن طُبعت مصفوفة JSON كاملة قبل التعليق فهي النتيجة؛ ناقصة أو فارغة ⇒ فشل صريح.
+        try { parsed = JSON.parse(String(r.stdout || "").trim()); } catch { parsed = undefined; }
+        if (!Array.isArray(parsed)) throw new Error(`live read timed out after ${readTimeoutMs} ms without complete output`);
+        return parsed;
+      }
       if (r.status !== 0) throw new Error(`live read failed: ${String(r.stderr || r.stdout).slice(0, 500)}`);
-      const parsed = JSON.parse(String(r.stdout).trim() || "[]");
+      parsed = JSON.parse(String(r.stdout).trim() || "[]");
       return Array.isArray(parsed) ? parsed : [parsed];
     },
     async writeCards(plan) {
@@ -61,8 +76,11 @@ function createLivePsIo(alias, { apply, maxBatch, levels, run = spawnSync }) {
       fs.writeFileSync(f, JSON.stringify(plan));
       const args = ["-LiveAlias", alias, "-LivePlanFile", f, "-LiveLevels", levels.join(","), "-MaxBatch", String(maxBatch), "-ReportPath", rep];
       if (apply) args.push("-Apply");
-      ps(args);
-      return fs.existsSync(rep) ? JSON.parse(fs.readFileSync(rep, "utf8").replace(/^﻿/, "")) : { status: "no_report" };
+      const r = ps(args, writeTimeoutMs);
+      // التقرير يُكتب قبل الخروج: موجود ⇒ هو الحكم (committed/rolled_back + التحقق) حتى لو عُلّقت العملية بعده.
+      // غائب بعد مهلة ⇒ لا نعرف ما حدث ⇒ in_doubt عبر price-target (لا يُعدّ لا مكتوباً ولا غير مكتوب).
+      if (fs.existsSync(rep)) return JSON.parse(fs.readFileSync(rep, "utf8").replace(/^\uFEFF/, ""));
+      return { status: r.timedOut ? "no_report_timeout" : "no_report" };
     },
   };
 }
@@ -197,4 +215,4 @@ async function main(argv) {
 if (require.main === module) {
   main(process.argv.slice(2)).then((s) => console.log(JSON.stringify(s)), (e) => { console.error(e.message); process.exit(2); });
 }
-module.exports = { createLivePsIo, prepareRows, runCycle, shadowEvidenceCycle, main, supabaseRpcFromEnv };
+module.exports = { PS_READ_TIMEOUT_MS, PS_WRITE_TIMEOUT_MS, createLivePsIo, prepareRows, runCycle, shadowEvidenceCycle, main, supabaseRpcFromEnv };
