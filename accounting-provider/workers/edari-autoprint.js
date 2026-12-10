@@ -85,9 +85,10 @@ function snapshotPlan({ sync, printLog, printEnabled, now, fullPassMinutes = 10,
 // القياس فقط (لا يدخل أي قرار طباعة).
 function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
   return {
-    savedAt: e.savedAt || null, detectedAt: detectedAt || null, snapshotMs: cycle.snapshotMs ?? null,
+    savedAt: e.savedAt || null, savedCompleteAt: e.savedCompleteAt || null, detectedAt: detectedAt || null, snapshotMs: cycle.snapshotMs ?? null,
     snapshotSource: cycle.snapshotSource || null, claimMs, dispatchMs,
-    fromSaveStartMs: sinceMs(e.savedAt, e.printedAt), fromDetectMs: sinceMs(detectedAt, e.printedAt),
+    fromSaveStartMs: sinceMs(e.savedAt, e.printedAt), fromSaveCompleteMs: sinceMs(e.savedCompleteAt, e.printedAt),
+    fromDetectMs: sinceMs(detectedAt, e.printedAt),
     remote: e.job && e.job.timing ? e.job.timing : undefined,
   };
 }
@@ -103,9 +104,9 @@ async function runCycle(deps) {
   const {
     mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", rpc = null,
     dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
-    now = () => new Date(), log = () => {}, detectedAt = null,
+    now = () => new Date(), log = () => {}, detectedAt = null, statFlag = fs.statSync,
   } = deps;
-  const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], retried: 0, skipped: {} };
+  const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], windowStartAt: null, beforeWindow: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], retried: 0, skipped: {} };
 
   try { assertPrintMapping(mapping); } catch (err) {
     if (err.code !== "PRINT_UNMAPPED") throw err;
@@ -121,6 +122,24 @@ async function runCycle(deps) {
   const flagPresent = fs.existsSync(path.join(stateDir, FLAG_NAME));
   if (!printRequested) report.dryRunReasons.push("no_print_switch");
   if (!flagPresent) report.dryRunReasons.push("flag_absent");
+  // بداية نافذة التشغيل = لحظة إنشاء/لمس ملف التفعيل (طلب المالك 19:05Z): لا ورق آلي لأي فاتورة اكتمل حفظها قبلها
+  // مهما كان عمرها — تُحال للطباعة اليدوية. الأحدث بين birthtime وmtime (النسخ يحفظ mtime قديماً، والنفق قد يحفظ
+  // birthtime قديماً)؛ لمس الملف لا يفعل إلا تأخير النافذة (اتجاه آمن). تعذّر قراءة الوقت ⇒ لا طباعة.
+  let windowStartMs = Infinity;
+  if (flagPresent) {
+    try {
+      const st = statFlag(path.join(stateDir, FLAG_NAME));
+      const t = Math.max(Number(st.birthtimeMs) > 0 ? Number(st.birthtimeMs) : 0, Number(st.mtimeMs) > 0 ? Number(st.mtimeMs) : 0);
+      if (t > 0) windowStartMs = t;
+    } catch { /* يبقى Infinity */ }
+    if (!Number.isFinite(windowStartMs)) report.dryRunReasons.push("flag_unreadable");
+    else report.windowStartAt = new Date(windowStartMs).toISOString();
+  }
+  // اكتمال الحفظ = أحدث DtCreated/DtModified في أسطر الفاتورة (updatedAt)، لا لحظة اكتشافها ولا بدء الحفظ وحده.
+  const savedBeforeWindow = (savedCompleteAt) => {
+    const t = Date.parse(savedCompleteAt || "");
+    return !Number.isFinite(t) || t < windowStartMs;
+  };
   if (gate.ledgerMode !== "enforce") report.dryRunReasons.push("ledger_not_enforced");
   const printEnabled = report.dryRunReasons.length === 0;
   if (printEnabled) report.printMode = "print";
@@ -215,6 +234,14 @@ async function runCycle(deps) {
     if (retryPending) {
       for (const [key, e] of Object.entries(printLog.entries)) {
         if (!pendingRetry(e)) continue;
+        // محاولة معلّقة من نافذة سابقة (أُعيد إنشاء ملف التفعيل بعدها) ⇒ يدوية فقط، لا ورق آلي.
+        if (savedBeforeWindow(e.savedCompleteAt || e.savedAt)) {
+          e.state = "abandoned";
+          e.reason = "saved_before_window";
+          report.abandoned.push({ key, number: e.number, reason: "saved_before_window_manual_print_needed" });
+          persistLog();
+          continue;
+        }
         const age = now().getTime() - Date.parse(e.firstSeenAt || 0);
         if ((e.attempts || 0) >= maxAttempts || !(age <= retryWindowMinutes * 60000) || !fs.existsSync(e.artifact)) {
           e.state = "abandoned";
@@ -276,6 +303,14 @@ async function runCycle(deps) {
         if (c.kind !== "sale") { bump(report.skipped, `${c.kind}_not_auto_printed`); continue; }
         const emission = emissionDecision(c, { activeProvider: "edari", cutoverAt });
         if (emission !== "emit") { delete awaiting[docId]; bump(report.suppressed, emission); continue; }
+        if (printEnabled && (savedBeforeWindow(c.updatedAt) || savedBeforeWindow(c.createdAt))) {
+          // قبل أي مطالبة في الدفتر: لا أثر محاسبي ولا ورق؛ إعادة الطباعة اليدوية وحدها.
+          // صارم: فاتورة أُنشئت قبل النافذة ثم عُدّلت داخلها تبقى يدوية أيضاً (لا ورق آلي لأي فاتورة قديمة).
+          delete awaiting[docId];
+          bump(report.suppressed, "saved_before_window");
+          report.beforeWindow.push({ docId, number: c.number, createdAt: c.createdAt || null, savedCompleteAt: c.updatedAt || null, action: "manual_reprint_only" });
+          continue;
+        }
         if (!c.posted) {
           if (!awaiting[docId]) awaiting[docId] = { number: c.number, firstSeenAt: now().toISOString(), sinceCursor: sync.cursor };
           bump(report.skipped, "awaiting_post");
@@ -291,7 +326,7 @@ async function runCycle(deps) {
         fs.writeFileSync(artifact, target === "a4" ? docs.a4Html : JSON.stringify(docs.receipt, null, 1));
         if (!printEnabled) { report.dryRun.push({ key: c.key, number: c.number, target, artifact }); continue; }
         const e = {
-          docId: c.docId, number: c.number, channel: c.channel, target, artifact, firstSeenAt: now().toISOString(), attempts: 0, savedAt: c.createdAt || null,
+          docId: c.docId, number: c.number, channel: c.channel, target, artifact, firstSeenAt: now().toISOString(), attempts: 0, savedAt: c.createdAt || null, savedCompleteAt: c.updatedAt || null,
           // بصمة المزامنة لحظة الرسم: أي إعادة لاحقة تشترط بقاءها كما هي (لا ورق لفاتورة حُذفت أو تغيّرت بعد الرسم).
           syncFp: adv.state.fingerprints[String(c.docId).trim()] || null,
           sypRateSource: item.sypRate ? item.sypRate.source : undefined,
@@ -571,6 +606,7 @@ async function main(argv) {
 function summary(r) {
   if (r.status === "plan") return r.plan;
   return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, missing: r.missing,
+    windowStartAt: r.windowStartAt || undefined, beforeWindow: (r.beforeWindow || []).length || undefined,
     snapshotMs: r.timings ? r.timings.snapshotMs : undefined, snapshotSource: r.timings ? r.timings.snapshotSource : undefined,
     timings: (r.printed || []).length ? r.printed.map((p) => ({ number: p.number, ...p.timings })) : undefined };
 }

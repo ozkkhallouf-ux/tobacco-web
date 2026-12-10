@@ -84,7 +84,7 @@ function memLedger({ supabasePrintAuto = "edari" } = {}) {
   return { rpc, rows, calls };
 }
 
-function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoaded = modes(), ledger = memLedger(), snaps = [], failTimes = 0, fallback = null } = {}) {
+function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoaded = modes(), ledger = memLedger(), snaps = [], failTimes = 0, fallback = null, windowStart = "2026-12-05T06:00:00Z" } = {}) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-"));
   if (flag) fs.writeFileSync(path.join(stateDir, FLAG_NAME), "");
   const printed = [];
@@ -94,6 +94,8 @@ function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoade
   const deps = {
     mapping: MAPPING, modesLoaded, edariAccess: ACCESS, stateDir, printRequested: print, ledgerMode, rpc: ledger.rpc,
     retailSypRateFallback: fallback,
+    // بداية نافذة التشغيل (وقت ملف التفعيل) قابلة للحقن: الاختبارات القديمة تفتحها عند التحويل.
+    statFlag: () => { const t = Date.parse(h.windowStart); return { birthtimeMs: t, mtimeMs: t }; },
     takeSnapshot: async (req) => { snapshotCalls.push(req); const raw = queue.shift(); assert.ok(raw, "unexpected snapshot"); return { raw, ref: { ...REF, ...raw } }; },
     dispatch: {
       a4: async (artifact) => { if (fails-- > 0) throw new Error("printer offline"); printed.push(["a4", path.basename(artifact)]); return { job: printed.length }; },
@@ -101,7 +103,8 @@ function harness({ flag = true, print = true, ledgerMode = "enforce", modesLoade
     },
     now: () => new Date("2026-12-05T07:10:00Z"),
   };
-  return { deps, stateDir, printed, ledger, snapshotCalls, push: (...r) => queue.push(...r), cycle: () => runCycle(deps) };
+  const h = { windowStart };
+  return { h, deps, stateDir, printed, ledger, snapshotCalls, push: (...r) => queue.push(...r), cycle: () => runCycle(deps) };
 }
 
 test("autoprint: an unproven print mapping ⇒ PRINT_UNMAPPED before any snapshot or lock", async () => {
@@ -745,4 +748,151 @@ test("speed: --plan reads state files only; idle modes ⇒ read=false (no Edari 
   const r = await main(["--state-dir", state, "--mapping", mapFile, "--modes", path.join(dir, "missing-modes.json"), "--plan"]);
   assert.deepEqual(r, { status: "plan", plan: { read: false } });
   assert.deepEqual(fs.readdirSync(state), [], "no lock, no state written");
+});
+
+// ---- نافذة التشغيل (طلب المالك 2026-12-10 19:05Z): لا ورق آلي لفاتورة اكتمل حفظها قبل بدء النافذة ----
+test("window: an invoice whose save completed before the window opened is never auto-printed (manual reprint only), whatever its age", async () => {
+  // حُفظت 07:00:00Z والنافذة فُتحت بعدها بثانية واحدة؛ ثم بعدها بساعات.
+  for (const windowStart of ["2026-12-05T07:00:01Z", "2026-12-05T07:09:00Z"]) {
+    const h = harness({ snaps: [baselineRaw()], windowStart });
+    await h.cycle();
+    h.push(incRaw([sale(2)]));
+    const r = await h.cycle();
+    assert.equal(r.printMode, "print");
+    assert.equal(r.windowStartAt, new Date(windowStart).toISOString());
+    assert.deepEqual(h.printed, [], windowStart);
+    assert.deepEqual(r.printed, []);
+    assert.deepEqual(h.ledger.calls, [], "no claim at all: the ledger is never touched for a pre-window invoice");
+    assert.equal(r.beforeWindow.length, 1);
+    assert.equal(r.beforeWindow[0].docId, "2");
+    assert.equal(Date.parse(r.beforeWindow[0].savedCompleteAt), Date.parse("2026-12-05T07:00:00Z"));
+    assert.equal(r.beforeWindow[0].action, "manual_reprint_only");
+    assert.equal(r.suppressed.saved_before_window, 1);
+    // ولا تُطبع لاحقاً في أي دورة.
+    h.push(incRaw([], "2026-12-05T10:07:00+03:00"));
+    await h.cycle();
+    assert.deepEqual(h.printed, []);
+  }
+});
+
+test("window: save completion (latest DtCreated/DtModified), not save start nor detection, decides", async () => {
+  // بدأ الحفظ داخل النافذة (DtCreated 06:59:40Z) واكتمل 07:00Z ⇒ تُطبع، والزمن يُقاس من الاكتمال.
+  const h = harness({ snaps: [baselineRaw()], windowStart: "2026-12-05T06:59:30Z" });
+  await h.cycle();
+  h.push(incRaw([sale(2, {}, { DtCreated: "2026-12-05T09:59:40+03:00", DtModified: "2026-12-05T10:00:00+03:00" })]));
+  const r = await h.cycle();
+  assert.equal(h.printed.length, 1);
+  assert.equal(Date.parse(r.printed[0].timings.savedCompleteAt), Date.parse("2026-12-05T07:00:00Z"));
+  assert.equal(r.printed[0].timings.fromSaveCompleteMs, 600000);
+  assert.equal(r.printed[0].timings.fromSaveStartMs, 620000);
+  // والعكس: اكتشاف بعد النافذة لا يكفي إن اكتمل الحفظ قبلها.
+  const h2 = harness({ snaps: [baselineRaw()], windowStart: "2026-12-05T07:00:30Z" });
+  await h2.cycle();
+  h2.push(incRaw([sale(2, {}, { DtCreated: "2026-12-05T09:59:00+03:00", DtModified: "2026-12-05T10:00:00+03:00" })]));
+  const r2 = await runCycle({ ...h2.deps, detectedAt: "2026-12-05T07:09:59Z" });
+  assert.deepEqual(h2.printed, []);
+  assert.equal(r2.suppressed.saved_before_window, 1);
+});
+
+test("window: an old invoice edited after the window opened stays manual-only (creation predates the window)", async () => {
+  // أُنشئت 06:00Z قبل النافذة (06:30Z) ثم عُدِّلت 07:00Z داخلها ⇒ لا ورق آلي؛ إعادة طباعة يدوية فقط.
+  const h = harness({ snaps: [baselineRaw()], windowStart: "2026-12-05T06:30:00Z" });
+  await h.cycle();
+  h.push(incRaw([sale(2, {}, { DtCreated: "2026-12-05T09:00:00+03:00", DtModified: "2026-12-05T10:00:00+03:00" })]));
+  const r = await h.cycle();
+  assert.deepEqual(h.printed, []);
+  assert.equal(r.suppressed.saved_before_window, 1);
+  assert.equal(r.beforeWindow.length, 1);
+  assert.equal(r.beforeWindow[0].action, "manual_reprint_only");
+  assert.equal(Date.parse(r.beforeWindow[0].createdAt), Date.parse("2026-12-05T06:00:00Z"));
+  assert.equal(Date.parse(r.beforeWindow[0].savedCompleteAt), Date.parse("2026-12-05T07:00:00Z"));
+  // ولا تعود في الدورة التالية (نفس البصمة) ولا تُطبع.
+  h.push(incRaw([sale(2, {}, { DtCreated: "2026-12-05T09:00:00+03:00", DtModified: "2026-12-05T10:00:00+03:00" })]));
+  const r2 = await h.cycle();
+  assert.deepEqual(h.printed, []);
+  assert.equal(r2.printed.length, 0);
+});
+
+test("window: an invoice inside the window prints exactly once; a watcher restart (flag re-created later) never reprints it", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  assert.equal((await h.cycle()).printed.length, 1);
+  // إعادة تشغيل المراقب وإعادة إنشاء ملف التفعيل: النافذة الجديدة بعد الفاتورة، والسجل يمنع التكرار أصلاً.
+  h.h.windowStart = "2026-12-05T07:08:00Z";
+  h.push(incRaw([sale(2)], "2026-12-05T10:06:00+03:00"));
+  const again = await h.cycle();
+  h.push(fullRaw([H1, H2]));
+  const full = await h.cycle();
+  assert.equal(h.printed.length, 1);
+  assert.deepEqual(again.printed, []);
+  assert.deepEqual(full.printed, []);
+  assert.equal([...h.ledger.rows.values()].filter((x) => x.confirmed).length, 1);
+});
+
+test("window: a failed print whose invoice predates a re-opened window is abandoned to manual print, not retried", async () => {
+  const h = harness({ snaps: [baselineRaw()], failTimes: 1 });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  assert.equal((await h.cycle()).failed.length, 1);
+  h.h.windowStart = "2026-12-05T07:05:00Z";
+  h.push(fullRaw([H1, H2]));
+  const r = await h.cycle();
+  assert.deepEqual(h.printed, []);
+  assert.equal(r.retried, 0);
+  assert.deepEqual(r.abandoned.map((a) => [a.key, a.reason]), [["edari:2", "saved_before_window_manual_print_needed"]]);
+  h.push(fullRaw([H1, H2]));
+  const later = await h.cycle();
+  assert.equal(later.retried, 0);
+  assert.deepEqual(h.printed, []);
+});
+
+test("window: an unreadable flag time or an invoice without a save time ⇒ nothing printed", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  h.deps.statFlag = () => { throw new Error("EBUSY"); };
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  const r = await h.cycle();
+  assert.ok(r.dryRunReasons.includes("flag_unreadable"));
+  assert.equal(r.printMode, "dry_run");
+  assert.deepEqual(h.printed, []);
+  assert.deepEqual(h.ledger.calls, []);
+
+  const h2 = harness({ snaps: [baselineRaw()] });
+  await h2.cycle();
+  h2.push(incRaw([sale(2, {}, { DtCreated: null, DtModified: null })]));
+  const r2 = await h2.cycle();
+  assert.deepEqual(h2.printed, []);
+  assert.deepEqual(h2.ledger.calls, []);
+});
+
+test("window: a lost connection (snapshot throws) loses no invoice and duplicates none", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  const syncFile = path.join(h.stateDir, "sync-state.json");
+  const before = fs.readFileSync(syncFile, "utf8");
+  const take = h.deps.takeSnapshot;
+  h.deps.takeSnapshot = async () => { throw new Error("connection closed"); };
+  await assert.rejects(h.cycle(), /connection closed/);
+  assert.equal(fs.readFileSync(syncFile, "utf8"), before, "cursor not advanced while disconnected");
+  h.deps.takeSnapshot = take;
+  h.push(incRaw([sale(2)]));
+  assert.equal((await h.cycle()).printed.length, 1);
+  h.push(incRaw([sale(2)], "2026-12-05T10:06:00+03:00"));
+  await h.cycle();
+  assert.equal(h.printed.length, 1);
+});
+
+test("window: the watcher's log writer tolerates readers and locks (shared append, retries, never throws, keeps lines)", () => {
+  const run = fs.readFileSync(new URL("../../tools/edari-read/run-edari-autoprint.ps1", import.meta.url), "utf8");
+  assert.ok(/^[\x00-\x7F]*$/.test(run), "ASCII only (PS 5.1)");
+  const fn = run.match(/function Write-WorkerLog\([\s\S]*?\n\}/)[0];
+  assert.doesNotMatch(fn, /Add-Content/);
+  assert.match(fn, /\[System\.IO\.FileShare\]::ReadWrite/);
+  assert.match(fn, /\[System\.IO\.FileMode\]::Append/);
+  assert.match(fn, /\$delays = @\(50, 100, 200, 400, 800\)/);
+  assert.match(fn, /\$script:pendingLog\.Clear\(\)/);
+  assert.match(fn, /\} catch \{/);
+  assert.doesNotMatch(fn, /throw/);
+  assert.doesNotMatch(run.replace(fn, ""), /Add-Content[^\n]*\$logFile/);
 });

@@ -91,9 +91,30 @@ if ($WhatIf) {
 
 if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
 $logFile = Join-Path $StateDir ('worker-{0}.log' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM'))
+# The log is shared: a reader (tail, editor, backup) may hold it open. Open for append with FileShare.ReadWrite,
+# retry briefly on a sharing violation, keep unwritten lines in memory for the next successful write, and never
+# throw: a log line must not stop the watcher (2026-12-10 19:0xZ: a reader's lock crashed it mid-window).
+$script:pendingLog = New-Object System.Collections.Generic.List[string]
 function Write-WorkerLog([string]$Text) {
     $line = '{0} {1}' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Text
-    Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
+    $script:pendingLog.Add($line)
+    if ($script:pendingLog.Count -gt 500) { $script:pendingLog.RemoveRange(0, $script:pendingLog.Count - 500) }
+    $delays = @(50, 100, 200, 400, 800)
+    for ($try = 0; $try -le $delays.Count; $try++) {
+        $fs = $null
+        try {
+            $fs = New-Object System.IO.FileStream($logFile, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes((($script:pendingLog -join "`r`n") + "`r`n"))
+            $fs.Write($bytes, 0, $bytes.Length)
+            $fs.Flush()
+            $script:pendingLog.Clear()
+            return
+        } catch {
+            if ($try -lt $delays.Count) { Start-Sleep -Milliseconds $delays[$try] }
+        } finally {
+            if ($null -ne $fs) { $fs.Dispose() }
+        }
+    }
 }
 
 $allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTING_WORKER_PASSWORD')
