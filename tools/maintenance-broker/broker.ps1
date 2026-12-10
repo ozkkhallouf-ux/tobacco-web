@@ -185,7 +185,7 @@ function Invoke-BrokerAction($Paths, [string]$Id, [hashtable]$Checked, $Pins, [s
     foreach ($a in $Checked.args) { $argList += ('"' + $a + '"') }
     $proc = Start-Process -FilePath $Exe -ArgumentList $argList -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
     if (-not $proc.WaitForExit($timeout * 1000)) {
-        try { $proc.Kill() } catch { }
+        try { $proc.Kill() } catch { Write-Verbose ('kill after timeout failed: ' + $_.Exception.Message) }
         return @{ outcome = 'TIMEOUT'; detail = ('killed after ' + $timeout + 's'); exitCode = $null; sha = $sha }
     }
     $code = $proc.ExitCode
