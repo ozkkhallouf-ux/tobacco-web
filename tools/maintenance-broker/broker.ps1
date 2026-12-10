@@ -264,7 +264,6 @@ function Invoke-BrokerCycle([string]$BrokerRoot, [int]$Max = 5, [string]$Exe = '
             $result = $null
             try {
                 if ($f.Extension -ne '.json') { $result = @{ outcome = 'REJECT'; detail = 'NOT_JSON_FILE'; exitCode = $null; sha = '' } }
-                elseif (($now - $f.LastWriteTime).TotalMinutes -gt $MaxAgeMinutes) { $result = @{ outcome = 'REJECT'; detail = 'STALE'; exitCode = $null; sha = '' } }
                 elseif ($f.Length -gt $script:MaxRequestBytes) { $result = @{ outcome = 'REJECT'; detail = 'TOO_LARGE'; exitCode = $null; sha = '' } }
                 else {
                     $req = $null
@@ -276,11 +275,15 @@ function Invoke-BrokerCycle([string]$BrokerRoot, [int]$Max = 5, [string]$Exe = '
                         if (Get-HasProperty $req 'requestedBy') { $by = [string]$req.requestedBy; if ($by.Length -gt 80) { $by = $by.Substring(0, 80) } }
                     } else { $req = $null }
                     $checked = Test-BrokerRequest $req $catalog
-                    if (-not $checked.ok) { $result = @{ outcome = 'REJECT'; detail = $checked.reason; exitCode = $null; sha = '' } }
-                    elseif ((Test-Path -LiteralPath (Join-Path $paths.Results ($id + '.json'))) -or (Test-Path -LiteralPath (Join-Path $paths.Results ($id + '.out.log')))) {
-                        $id = ''  # never overwrite the original result
+                    # Duplicate id first: a later request (valid or not) must never overwrite an earlier result.
+                    if (($id -cmatch $script:IdPattern) -and ((Test-Path -LiteralPath (Join-Path $paths.Results ($id + '.json'))) -or (Test-Path -LiteralPath (Join-Path $paths.Results ($id + '.out.log'))))) {
+                        $id = ''
                         $result = @{ outcome = 'REJECT'; detail = 'DUPLICATE_ID'; exitCode = $null; sha = '' }
-                    } else {
+                    }
+                    # Parsed before the age check so the requester gets a STALE result under its own id.
+                    elseif (($now - $f.LastWriteTime).TotalMinutes -gt $MaxAgeMinutes) { $result = @{ outcome = 'REJECT'; detail = 'STALE'; exitCode = $null; sha = '' } }
+                    elseif (-not $checked.ok) { $result = @{ outcome = 'REJECT'; detail = $checked.reason; exitCode = $null; sha = '' } }
+                    else {
                         Write-BrokerAudit $paths @{ event = 'run'; id = $id; action = $actionId; args = ($checked.args -join ' ') }
                         $result = Invoke-BrokerAction $paths $id $checked $pins $Exe
                     }

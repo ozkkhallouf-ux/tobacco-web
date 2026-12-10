@@ -135,6 +135,9 @@ try {
     Assert-True ($r.outcome -eq 'OK') 'original result untouched'
     $audit = @(Get-Content -LiteralPath (Join-Path $root 'audit.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
     Assert-True (@($audit | Where-Object { $_.detail -eq 'DUPLICATE_ID' }).Count -eq 1) 'DUPLICATE_ID audited'
+    Submit (Req 'req-valid-0001' 'no-such-action')
+    [void](Run-Cycle)
+    Assert-True ((Result 'req-valid-0001').outcome -eq 'OK') 'an invalid request reusing the id cannot overwrite the result'
 
     Write-Host 'tampered action file is refused'
     Add-Content -LiteralPath (Join-Path $root 'actions\echo.ps1') -Value '# tampered'
