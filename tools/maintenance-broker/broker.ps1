@@ -22,6 +22,10 @@
 # Before running an action the broker checks, in order:
 #   host name == catalogue.expectedHost, no paused.flag, request shape,
 #   duplicate id, action file inside actions\ and its SHA256 == pins.json.
+# A request file older than MaxRequestAgeMinutes is REJECTed as STALE (an old
+# queued request never runs later by surprise). After catalogue
+# maxConsecutiveFailures (default 3) FAIL/TIMEOUT results in a row the broker
+# writes paused.flag itself (safe stop) until the owner removes it.
 # Every decision (RUN/OK/FAIL/TIMEOUT/REJECT) is appended to audit.jsonl
 # with a hash chain (prev = SHA256 of the previous line), and the outcome is
 # written to results\<id>.json (readable by the requester).
@@ -32,7 +36,8 @@ param(
     [switch]$LibraryOnly,
     [int]$MaxRequests = 5,
     [string]$PowerShellExe = '',
-    [int]$MinFileAgeSeconds = 3
+    [int]$MinFileAgeSeconds = 3,
+    [int]$MaxRequestAgeMinutes = 15
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +59,7 @@ function Get-BrokerPaths([string]$BrokerRoot) {
         Pins       = Join-Path $r 'pins.json'
         Audit      = Join-Path $r 'audit.jsonl'
         Lock       = Join-Path $r 'broker.lock'
+        State      = Join-Path $r 'broker-state.json'
         PausedFlag = Join-Path $r 'paused.flag'
     }
 }
@@ -213,7 +219,26 @@ function Complete-BrokerRequest($Paths, [string]$Id, [string]$File, [hashtable]$
     Move-Item -LiteralPath $File -Destination $target -Force
 }
 
-function Invoke-BrokerCycle([string]$BrokerRoot, [int]$Max = 5, [string]$Exe = '', [int]$MinAge = 3) {
+# Safe stop: consecutive FAIL/TIMEOUT counter; OK resets it, REJECT leaves it as is.
+# Returns $true when the broker has just paused itself.
+function Update-BrokerFailureStreak($Paths, $Catalog, [string]$Outcome) {
+    if ($Outcome -ne 'OK' -and $Outcome -ne 'FAIL' -and $Outcome -ne 'TIMEOUT') { return $false }
+    $limit = 3
+    if (Get-HasProperty $Catalog 'maxConsecutiveFailures') { $limit = [int]$Catalog.maxConsecutiveFailures }
+    $streak = 0
+    $state = Read-BrokerJson $Paths.State
+    if ($null -ne $state -and (Get-HasProperty $state 'consecutiveFailures')) { $streak = [int]$state.consecutiveFailures }
+    if ($Outcome -eq 'OK') { $streak = 0 } else { $streak++ }
+    Write-BrokerJson $Paths.State ([pscustomobject]@{ consecutiveFailures = $streak; updatedAt = (Get-Date).ToUniversalTime().ToString('o') })
+    if ($limit -gt 0 -and $streak -ge $limit) {
+        [IO.File]::WriteAllText($Paths.PausedFlag, ('auto-paused after ' + $streak + ' consecutive failures at ' + (Get-Date).ToUniversalTime().ToString('o')), $script:Utf8NoBom)
+        Write-BrokerAudit $Paths @{ event = 'cycle'; outcome = 'AUTO_PAUSED'; detail = ('consecutive failures: ' + $streak) }
+        return $true
+    }
+    return $false
+}
+
+function Invoke-BrokerCycle([string]$BrokerRoot, [int]$Max = 5, [string]$Exe = '', [int]$MinAge = 3, [int]$MaxAgeMinutes = 15) {
     $paths = Get-BrokerPaths $BrokerRoot
     if (-not $Exe) { $Exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
     foreach ($d in @($paths.Inbox, $paths.Done, $paths.Results)) { if (-not (Test-Path -LiteralPath $d)) { return 'NO_LAYOUT' } }
@@ -235,6 +260,7 @@ function Invoke-BrokerCycle([string]$BrokerRoot, [int]$Max = 5, [string]$Exe = '
             $result = $null
             try {
                 if ($f.Extension -ne '.json') { $result = @{ outcome = 'REJECT'; detail = 'NOT_JSON_FILE'; exitCode = $null; sha = '' } }
+                elseif (($now - $f.LastWriteTime).TotalMinutes -gt $MaxAgeMinutes) { $result = @{ outcome = 'REJECT'; detail = 'STALE'; exitCode = $null; sha = '' } }
                 elseif ($f.Length -gt $script:MaxRequestBytes) { $result = @{ outcome = 'REJECT'; detail = 'TOO_LARGE'; exitCode = $null; sha = '' } }
                 else {
                     $req = $null
@@ -260,6 +286,7 @@ function Invoke-BrokerCycle([string]$BrokerRoot, [int]$Max = 5, [string]$Exe = '
             }
             if ($id -cnotmatch $script:IdPattern) { $id = '' }
             Complete-BrokerRequest $paths $id $f.FullName $result $actionId $reason $by $started
+            if (Update-BrokerFailureStreak $paths $catalog $result.outcome) { return 'AUTO_PAUSED' }
         }
         return 'DONE'
     } finally {
@@ -269,6 +296,6 @@ function Invoke-BrokerCycle([string]$BrokerRoot, [int]$Max = 5, [string]$Exe = '
 
 if (-not $LibraryOnly) {
     if (-not $Root) { $Root = Join-Path $env:ProgramData 'OZK-TOBACCO\Maintenance' }
-    $status = Invoke-BrokerCycle $Root $MaxRequests $PowerShellExe $MinFileAgeSeconds
+    $status = Invoke-BrokerCycle $Root $MaxRequests $PowerShellExe $MinFileAgeSeconds $MaxRequestAgeMinutes
     Write-Host ('broker: ' + $status)
 }

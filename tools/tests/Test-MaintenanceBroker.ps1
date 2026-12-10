@@ -160,6 +160,26 @@ try {
     [void](Run-Cycle)
     Assert-True ((Result 'req-paused-0001').outcome -eq 'OK') 'request runs once unpaused on the right host'
 
+    Write-Host 'stale request is rejected, never run late'
+    Submit (Req 'req-stale-00001' 'echo' '{ "Mode": "Run" }') 'stale.json'
+    (Get-Item -LiteralPath (Join-Path $root 'inbox\stale.json')).LastWriteTime = (Get-Date).AddMinutes(-30)
+    $before = (Get-Content -LiteralPath $marker).Count
+    [void](Run-Cycle)
+    Assert-True ((Result 'req-stale-00001').detail -eq 'STALE') 'STALE'
+    Assert-True ((Get-Content -LiteralPath $marker).Count -eq $before) 'stale request did not reach the action'
+
+    Write-Host 'safe stop after consecutive failures'
+    foreach ($n in 1..4) { Submit (Req ('req-streak-000' + $n) 'echo' '{ "Mode": "Fail" }') ('streak-' + $n + '.json'); Start-Sleep -Milliseconds 50 }
+    Assert-True ((Run-Cycle) -eq 'AUTO_PAUSED') 'broker pauses itself after 3 failures in a row'
+    Assert-True (Test-Path -LiteralPath (Join-Path $root 'paused.flag')) 'paused.flag written'
+    Assert-True ($null -eq (Result 'req-streak-0004')) 'the 4th request did not run'
+    Assert-True ((Run-Cycle) -eq 'PAUSED') 'stays paused until the owner removes the flag'
+    Remove-Item -LiteralPath (Join-Path $root 'paused.flag')
+    Remove-Item -LiteralPath (Join-Path $root 'broker-state.json')
+    [void](Run-Cycle)
+    Assert-True ((Result 'req-streak-0004').outcome -eq 'FAIL') 'queued request processed after the owner resumes'
+    Remove-Item -LiteralPath (Join-Path $root 'broker-state.json')
+
     Write-Host 'exclusive lock'
     $held = [IO.File]::Open((Join-Path $root 'broker.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     try { Assert-True ((Run-Cycle) -eq 'LOCKED') 'second broker exits LOCKED' } finally { $held.Dispose() }

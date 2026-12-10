@@ -7,6 +7,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -ExpectedHost OZK2026 -Requester LOQ
 #   # apply
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -ExpectedHost OZK2026 -Requester LOQ -Apply
+#   # after install, as LOQ (NOT elevated): prove the requester cannot change anything
+#   powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\OZK-TOBACCO\Maintenance\probe-requester-access.ps1
 #   # stop the mechanism (keeps every file and the audit log; nothing is deleted)
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -ExpectedHost OZK2026 -Disable -Apply
 #
@@ -30,6 +32,7 @@ param(
     [string]$CatalogPath = '',
     [switch]$ReplaceCatalog,
     [switch]$Disable,
+    [switch]$NoTask,
     [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -91,16 +94,19 @@ Set-ProtectedAcl $Root ($base + @(New-Rule $usrSid 'ReadAndExecute'))
 Set-ProtectedAcl (Join-Path $Root 'actions') ($base + @(New-Rule $usrSid 'ReadAndExecute'))
 Set-ProtectedAcl (Join-Path $Root 'results') ($base + @(New-Rule $usrSid 'ReadAndExecute'))
 Set-ProtectedAcl (Join-Path $Root 'done') $base
-$inboxRules = $base + @(New-Rule $ownerRights 'ReadAttributes')
+# OWNER RIGHTS strips the implicit WRITE_DAC/READ_CONTROL a file creator would otherwise keep.
+$inboxRules = $base + @(New-Rule $ownerRights 'ReadPermissions, Synchronize')
 foreach ($r in $Requester) {
     $sid = (New-Object Security.Principal.NTAccount($r)).Translate([Security.Principal.SecurityIdentifier])
-    $inboxRules += New-Rule $sid 'CreateFiles, ReadAttributes, Synchronize' ([Security.AccessControl.InheritanceFlags]::None) $none
-    $inboxRules += New-Rule $sid 'WriteData, AppendData, ReadAttributes, Synchronize' ([Security.AccessControl.InheritanceFlags]::ObjectInherit) ([Security.AccessControl.PropagationFlags]::InheritOnly)
+    # folder: add files only (no listing, no subfolders, no delete); files: write, never read back or delete
+    $inboxRules += New-Rule $sid 'CreateFiles, ReadAttributes, ReadPermissions, Traverse, Synchronize' ([Security.AccessControl.InheritanceFlags]::None) $none
+    $inboxRules += New-Rule $sid 'WriteData, AppendData, WriteAttributes, WriteExtendedAttributes, ReadAttributes, ReadPermissions, Synchronize' ([Security.AccessControl.InheritanceFlags]::ObjectInherit) ([Security.AccessControl.PropagationFlags]::InheritOnly)
 }
 Set-ProtectedAcl (Join-Path $Root 'inbox') $inboxRules
 
 Copy-Item -LiteralPath (Join-Path $src 'broker.ps1') -Destination (Join-Path $Root 'broker.ps1') -Force
 Copy-Item -LiteralPath (Join-Path $src 'submit-request.ps1') -Destination (Join-Path $Root 'submit-request.ps1') -Force
+Copy-Item -LiteralPath (Join-Path $src 'probe-requester-access.ps1') -Destination (Join-Path $Root 'probe-requester-access.ps1') -Force
 Get-ChildItem -LiteralPath (Join-Path $src 'actions') -Filter '*.ps1' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path (Join-Path $Root 'actions') $_.Name) -Force }
 $installedCatalog = Join-Path $Root 'catalog.json'
 if ($ReplaceCatalog -or -not (Test-Path -LiteralPath $installedCatalog)) { Copy-Item -LiteralPath $CatalogPath -Destination $installedCatalog -Force }
@@ -116,6 +122,7 @@ foreach ($p in $catalog.actions.PSObject.Properties) {
 $pausedFlag = Join-Path $Root 'paused.flag'
 if (Test-Path -LiteralPath $pausedFlag) { Write-Host ('note: ' + $pausedFlag + ' exists; the broker stays paused until the owner removes it') }
 
+if ($NoTask) { Write-Host ('installed without scheduled task (test mode). pins: ' + (($pins.Keys) -join ', ')); return }
 $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $action = New-ScheduledTaskAction -Execute $ps -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $Root 'broker.ps1') + '"')
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
