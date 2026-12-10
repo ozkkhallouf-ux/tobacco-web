@@ -619,6 +619,12 @@ function createApp(deps) {
 
   // يُقرأ عند كل معاينة كي يتبع تعديل الملف بلا إعادة تشغيل. ملف مُعدّ لا يُقرأ ⇒ رفض (لا رصيد لحساب نقدي بالخطأ).
   function noBalanceParties(what = "الفاتورة الأصلية") {
+    // جهاز المحاسب: القائمة من OZK2026 مع آخر قراءة (ملفه هو المرجع)؛ غيابها ⇒ رفض كغياب الملف.
+    if (edari && edari.remote) {
+      const nb = edari.noBalance();
+      if (!nb) throw httpError(409, `قائمة الحسابات النقدية (بلا رصيد) غير متاحة من OZK2026 — لا يُطبع ${what}.`);
+      return nb;
+    }
     if (!cfg.noBalancePartiesFile) return null;
     try {
       return edariLib.readNoBalanceParties(cfg.noBalancePartiesFile);
@@ -655,10 +661,12 @@ function createApp(deps) {
     try {
       snap = await flow.voucherLookup(number);
     } catch (err) {
+      if (err && /^REMOTE_/.test(String(err.code || ""))) throw httpError(err.code === "REMOTE_OFF" ? 409 : 503, err.message);
       console.error(`Edari voucher lookup: ${err && err.stack || err}`);
       throw httpError(503, "تعذّرت القراءة من الإداري — تأكد أن خادم الإداري يعمل على هذا الجهاز.");
     }
-    const items = voucherLib.classifyVouchers(snap, { number, cutoverAt: src.cutoverAt || null, fiscalYear: fiscalYear() });
+    const cutoverAt = flow.remote ? flow.cutoverAt() : src.cutoverAt || null;
+    const items = voucherLib.classifyVouchers(snap, { number, cutoverAt, fiscalYear: fiscalYear() });
     return { snap, items, src };
   }
 
@@ -1085,7 +1093,11 @@ async function serveEdariRemote() {
   });
   const log = createPrintLog(path.join(cfg.dataDir, "edari-remote-log.jsonl"));
   const handle = remote.createRemoteServeHandler({
-    lookup, resolveSource, token: remote.readTokenFile(s.tokenFile), allowFrom: s.allowFrom,
+    lookup, resolveSource,
+    voucherLookup: edariLib.createSnapshotLookup({
+      script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort, profile: "voucher_by_number",
+      outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+    }), token: remote.readTokenFile(s.tokenFile), allowFrom: s.allowFrom,
     noBalance: () => (cfg.noBalancePartiesFile ? edariLib.readNoBalanceParties(cfg.noBalancePartiesFile) : null),
     log: (e) => log.append(e),
   });

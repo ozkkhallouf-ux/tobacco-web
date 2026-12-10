@@ -587,3 +587,37 @@ test("القراءة عن بُعد: allowFrom عناوين وشبكات IPv4 م�
   assert.equal(m("fe80::1"), false);
   for (const bad of [[], ["0.0.0.0/0"], ["10.0.0.0/8"], ["host.local"], ["1.2.3.999"]]) assert.throws(() => remote.ipMatcher(bad));
 });
+
+test("جهاز المحاسب: فاتورة الدولار عبر OZK2026 تطابق المحلية حرفياً؛ الحساب النقدي بقائمة OZK2026؛ غياب القائمة ⇒ رفض", async () => {
+  const withLedger = () => ({ ...baseSnapshot(), ledger_raw: [ledgerRow({})] });
+  const lookup = fakeLookup(withLedger).lookup;
+  const remoteApp = (url) => {
+    const r = makeEdariApp({ source: server.REMOTE_SOURCE, over: { noBalancePartiesFile: path.join(tmp(), "absent.json") } });
+    const app = server.createApp({ cfg: r.cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer: { browserPath: () => "", render: async (h, _p, out) => { r.box.html = h; fs.writeFileSync(out, "%PDF-1.4 /Type /Page"); return { fontOk: true, pages: 1, bytes: 10 }; }, close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log: r.log, guard: createPrintGuard({ log: r.log }), resolveSource: () => server.REMOTE_SOURCE, edari: remoteFlow(url) });
+    return { app, box: r.box };
+  };
+  // قائمة OZK2026 لا تضم 700 ⇒ رصيد كامل مطابق للمحلي بلا قائمة.
+  await withRemoteServer({ lookup, noBalance: () => new Set(["999"]) }, async ({ url }) => {
+    const local = makeEdariApp({ snapFn: withLedger, over: { noBalancePartiesFile: null } });
+    await searchAndRemember(local.app, 500);
+    await local.app.preview("edari:11", "A4", "original");
+    const r = remoteApp(url);
+    await searchAndRemember(r.app, 500);
+    await r.app.preview("edari:11", "A4", "original");
+    assert.equal(r.box.html, local.box.html, "فاتورة الدولار نفسها حرفياً بالأرصدة");
+    assert.match(visibleText(r.box.html), /الرصيد الجديد للزبون \$ 500\.00/);
+  });
+  // 700 حساب نقدي في قائمة OZK2026 ⇒ بلا أي سطر رصيد.
+  await withRemoteServer({ lookup, noBalance: () => new Set(["700"]) }, async ({ url }) => {
+    const r = remoteApp(url);
+    await searchAndRemember(r.app, 500);
+    await r.app.preview("edari:11", "A4", "original");
+    assert.doesNotMatch(visibleText(r.box.html), /الرصيد (السابق|الجديد)/);
+  });
+  // OZK2026 بلا قائمة ⇒ رفض فاتورة الدولار (لا رصيد لحساب نقدي بالخطأ)، والطريق بالليرة بلا رصيد تبقى.
+  await withRemoteServer({ lookup, noBalance: () => null }, async ({ url }) => {
+    const r = remoteApp(url);
+    await searchAndRemember(r.app, 500);
+    await assert.rejects(r.app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /OZK2026/.test(e.message));
+  });
+});

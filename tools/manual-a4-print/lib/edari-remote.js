@@ -66,7 +66,7 @@ function ipMatcher(list) {
 // ─── OZK2026: المستمع ───────────────────────────────────────────────────────
 // lookup(number) ⇒ لقطة by_number خام (createSnapshotLookup). resolveSource() ⇒ resolvePrintSource.
 // noBalance() ⇒ Set أرقام Seq أو null. allowFrom: عناوين أو شبكات IPv4 (ipMatcher؛ لا قائمة فارغة).
-function createRemoteServeHandler({ lookup, resolveSource, token, allowFrom, noBalance = () => null, log = () => {}, maxPerMinute = 30, now = Date.now }) {
+function createRemoteServeHandler({ lookup, voucherLookup = null, resolveSource, token, allowFrom, noBalance = () => null, log = () => {}, maxPerMinute = 30, now = Date.now }) {
   if (!TOKEN_RE.test(String(token || ""))) throw new Error("edari remote: token غير صالح");
   const allowed = ipMatcher(allowFrom);
   let busy = Promise.resolve();
@@ -104,17 +104,17 @@ function createRemoteServeHandler({ lookup, resolveSource, token, allowFrom, noB
     try { return JSON.parse(await readBody(req)).number; } catch (e) { throw Object.assign(new Error("bad"), { reply: [e && e.status === 413 ? 413 : 400, { error: "bad_request" }] }); }
   }
 
-  async function byNumber(req, ip) {
+  async function byNumber(req, ip, read = lookup, what = "invoice") {
     const number = await readNumber(req);
     if (!Number.isInteger(number) || number < 1 || number > 999999999) return [400, { error: "bad_number" }];
     const src = sourceNow();
     if (src.source !== "edari") return [409, { error: "print_manual_off", ...src }];
     // قارئ واحد في كل مرة: اللقطة PowerShell + NexusDB، ولا داعي لتوازٍ على خادم الإنتاج.
-    const run = busy.then(() => lookup(number));
+    const run = busy.then(() => read(number));
     busy = run.catch(() => {});
     const snapshot = await run;
     const nb = noBalance();
-    log({ event: "remote_lookup", ip, number });
+    log({ event: "remote_lookup", ip, number, what });
     return [200, { schema: SCHEMA, ...src, noBalance: nb ? [...nb] : null, snapshot }];
   }
 
@@ -123,6 +123,7 @@ function createRemoteServeHandler({ lookup, resolveSource, token, allowFrom, noB
     if (refused) return refused;
     if (key === "GET /edari/ping") return [200, { schema: SCHEMA, ...sourceNow() }];
     if (key === "POST /edari/by-number") return byNumber(req, ip);
+    if (key === "POST /edari/voucher-by-number" && voucherLookup) return byNumber(req, ip, voucherLookup, "voucher");
     return [404, { error: "not_found" }];
   }
 
@@ -201,6 +202,7 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
   const flowFor = (lookup) => edariLib.createEdariFlow(mapping ? { lookup, mapping } : { lookup });
   const local = flowFor(null);
   let lastNoBalance = null;
+  let lastCutoverAt = null;
 
   function refusalFor(r) {
     if (r.status === 409) return new RemoteRefusal("REMOTE_OFF", "الطباعة اليدوية متوقفة في ملف أوضاع المزوّد على OZK2026.");
@@ -214,11 +216,18 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
     return { source: r.json.source, cutoverAt: r.json.cutoverAt || null };
   }
 
-  async function search(number) {
-    const r = await call("POST", "/edari/by-number", { number });
+  // لقطة خام من OZK2026 + حالته (وقت التحويل وقائمة الحسابات النقدية) مع كل قراءة.
+  async function fetchSnapshot(route, number) {
+    const r = await call("POST", route, { number });
     if (r.status !== 200 || !r.json || r.json.schema !== SCHEMA || !r.json.snapshot) throw refusalFor(r);
     if (r.json.source !== "edari") throw new RemoteRefusal("REMOTE_OFF", "الطباعة اليدوية متوقفة في ملف أوضاع المزوّد على OZK2026.");
     lastNoBalance = Array.isArray(r.json.noBalance) ? new Set(r.json.noBalance.map((x) => String(x))) : null;
+    lastCutoverAt = r.json.cutoverAt || null;
+    return r;
+  }
+
+  async function search(number) {
+    const r = await fetchSnapshot("/edari/by-number", number);
     // التصنيف والرفض محلياً بالكود نفسه وبوقت التحويل المعلن على OZK2026 (ملف أوضاعه هو المرجع).
     const snapshot = r.json.snapshot;
     return flowFor(async () => snapshot).search(number, { cutoverAt: r.json.cutoverAt || null });
@@ -230,6 +239,10 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
     isDocId: local.isDocId,
     mappingReady: local.mappingReady,
     search,
+    // سندات القبض والدفع: اللقطة الخام وحدها، والتصنيف محلياً (voucher-source.js) بوقت تحويل OZK2026.
+    voucherLookup: async (number) => (await fetchSnapshot("/edari/voucher-by-number", number)).json.snapshot,
+    cutoverAt: () => lastCutoverAt,
+    noBalance: () => lastNoBalance,
     roadInvoice: local.roadInvoice,
     // الحسابات النقدية بلا رصيد: ملف هذا الجهاز إن وُجد، وإلا قائمة OZK2026 مع آخر قراءة.
     originalInvoice: (header, opts = {}) => local.originalInvoice(header, { ...opts, noBalance: opts.noBalance || lastNoBalance }),
