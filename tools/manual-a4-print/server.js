@@ -104,10 +104,10 @@ const DEFAULTS = {
   // حسابات نقدية بلا سطر رصيد في «الفاتورة الأصلية» (ozk.no-balance-parties.v1، أرقام Seq في الإداري). null ⇒ لا استثناء.
   noBalancePartiesFile: null,
   // جهاز بلا خادم الإداري (جهاز المحاسب): القراءة عبر أداة OZK2026 (lib/edari-remote.js، قرار المالك 2026-12-10).
-  // { url: "http://<OZK2026>:47617", tokenFile, timeoutMs? }. null ⇒ لا قراءة عن بُعد.
+  // { url: "https://<OZK2026>:47617", tokenFile, certFile (شهادة OZK2026 المثبّتة), timeoutMs? }. null ⇒ لا قراءة عن بُعد.
   edariRemote: null,
   // على OZK2026 وحده: مستمع القراءة عن بُعد (`node server.js --serve-edari-remote`).
-  // { bind, port, tokenFile, allowFrom: [عناوين IP صريحة] }.
+  // { bind, port, tokenFile, pfxFile, pfxPassFile, allowFrom: [عناوين أو شبكات IPv4] } — TLS وحده.
   edariRemoteServe: null,
 };
 
@@ -939,7 +939,8 @@ function buildRealApp(cfg) {
 function createRemoteFlow(cfg) {
   const remote = require("./lib/edari-remote");
   const r = cfg.edariRemote || {};
-  return remote.createRemoteEdariFlow({ url: r.url, token: remote.readTokenFile(r.tokenFile), timeoutMs: Number(r.timeoutMs) || 130_000 });
+  if (!r.certFile) throw new Error("edariRemote.certFile مطلوب (شهادة OZK2026 المثبّتة)");
+  return remote.createRemoteEdariFlow({ url: r.url, token: remote.readTokenFile(r.tokenFile), certPem: fs.readFileSync(r.certFile, "utf8"), timeoutMs: Number(r.timeoutMs) || 130_000 });
 }
 
 // OZK2026 وحده: مستمع القراءة عن بُعد لأداة جهاز المحاسب. عملية مستقلة بلا واجهة ولا طباعة ولا أمين،
@@ -947,7 +948,7 @@ function createRemoteFlow(cfg) {
 async function serveEdariRemote() {
   const cfg = loadConfig();
   const s = cfg.edariRemoteServe;
-  if (!s || !s.bind || !s.tokenFile) throw new Error("edariRemoteServe {bind, port, tokenFile, allowFrom} مطلوب في config.json");
+  if (!s || !s.bind || !s.tokenFile || !s.pfxFile || !s.pfxPassFile) throw new Error("edariRemoteServe {bind, port, tokenFile, pfxFile, pfxPassFile, allowFrom} مطلوب في config.json");
   if (!edariLib) throw new Error(`وحدة الإداري غير متاحة: ${edariLibError && edariLibError.message}`);
   const remote = require("./lib/edari-remote");
   const resolveSource = sourceResolver({ ...cfg, edariRemote: null });
@@ -962,7 +963,10 @@ async function serveEdariRemote() {
     log: (e) => log.append(e),
   });
   const port = Number(s.port) || 47617;
-  const server = http.createServer((req, res) => { handle(req, res); });
+  // TLS وحده (لا http): شهادة OZK2026 الذاتية التي يثبّتها جهاز المحاسب.
+  const server = require("https").createServer({
+    pfx: fs.readFileSync(s.pfxFile), passphrase: fs.readFileSync(s.pfxPassFile, "utf8").trim(), minVersion: "TLSv1.2",
+  }, (req, res) => { handle(req, res); });
   server.requestTimeout = 150_000;
   server.on("error", (err) => { console.error(String(err)); process.exit(err.code === "EADDRINUSE" ? 3 : 1); });
   server.listen(port, String(s.bind), () => console.log(`OZK edari remote ${VERSION} على ${s.bind}:${port}`));
@@ -1042,7 +1046,12 @@ module.exports = {
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
-  if (argv.includes("--serve-edari-remote")) {
+  if (argv.includes("--edari-remote-ping")) {
+    // للإعداد على جهاز المحاسب: هل يقبل OZK2026 هذا الجهاز بالرمز والشهادة المثبّتة؟ (لا قراءة فواتير)
+    Promise.resolve().then(() => createRemoteFlow(loadConfig()).ping())
+      .then((p) => { console.log(JSON.stringify({ ok: true, ...p })); process.exit(p.source === "edari" ? 0 : 2); },
+        (err) => { console.error(JSON.stringify({ ok: false, code: err.code || "ERROR", message: String(err.message || err) })); process.exit(1); });
+  } else if (argv.includes("--serve-edari-remote")) {
     serveEdariRemote().catch((err) => { console.error(String(err.message || err)); process.exit(1); });
   } else if (argv.includes("--health") || argv.includes("--selftest")) {
     cli(argv).then((c) => process.exit(c), (err) => { console.error(String(err.message || err)); process.exit(1); });

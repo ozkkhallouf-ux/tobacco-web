@@ -3,6 +3,8 @@
 // «عبر أداة OZK2026». قارئ الإداري يبقى واحداً على OZK2026 بحراسه نفسها (edari-snapshot.ps1 على 127.0.0.1،
 // SELECT وحده)، وهذه الوحدة تنقل اللقطة الخام برقم الفاتورة فقط:
 //
+//   الاتصال TLS دائماً (ملاحظة Codex P1 على #493): شهادة ذاتية على OZK2026، وجهاز المحاسب يثبّتها بعينها
+//   (لا سلطة شهادات ولا اسم مضيف)، فلا يُرسل الرمز ولا تمر البيانات المالية إلا بعد التحقق منها. لا http أبداً.
 //   OZK2026: `node server.js --serve-edari-remote` ⇒ مستمع مستقل (لا واجهة ولا طباعة) يقبل طلبين فقط:
 //            GET /edari/ping و POST /edari/by-number {number}. شروطه كلها معاً: عنوان العميل في allowFrom،
 //            رمز سري (Bearer) يُقارن بزمن ثابت، طلب واحد في كل مرة، وحدّ للطلبات بالدقيقة. يرد بمصدر الطباعة
@@ -11,7 +13,7 @@
 //            التحويل، غير الجملة) وإثبات الأسعار والرصيد كلها هنا بالكود نفسه (buildEdariHeaders/edari*Invoice)،
 //            فلا يثق العميل بحكم جاهز. تعذّر الاتصال ⇒ رسالة واضحة، ولا رجوع للأمين أبداً.
 
-const http = require("http");
+const https = require("https");
 const crypto = require("crypto");
 const fs = require("fs");
 
@@ -139,15 +141,28 @@ function createRemoteServeHandler({ lookup, resolveSource, token, allowFrom, noB
 }
 
 // ─── OZKUSER: العميل ────────────────────────────────────────────────────────
-function remoteRequest({ url, token, timeoutMs }) {
+// شهادة OZK2026 المثبّتة: PEM واحدة؛ التحقق ببصمتها SHA-256 بالضبط بدل اسم المضيف (الاتصال بعنوان IP).
+function pinnedCert(certPem) {
+  let x;
+  try { x = new crypto.X509Certificate(String(certPem || "")); } catch { throw new Error("edari remote: شهادة OZK2026 غير صالحة"); }
+  const fp = x.fingerprint256;
+  return {
+    ca: x.toString(),
+    checkServerIdentity: (_host, cert) => (cert && cert.fingerprint256 === fp ? undefined : new Error("edari remote: شهادة الخادم لا تطابق شهادة OZK2026 المثبّتة")),
+  };
+}
+
+function remoteRequest({ url, token, timeoutMs, certPem }) {
   const base = new URL(url);
-  if (base.protocol !== "http:" || base.username || base.password || (base.pathname !== "/" && base.pathname !== "")) {
-    throw new Error("edari remote: url يجب أن يكون http://<عنوان>:<منفذ> فقط");
+  if (base.protocol !== "https:" || base.username || base.password || (base.pathname !== "/" && base.pathname !== "")) {
+    throw new Error("edari remote: url يجب أن يكون https://<عنوان>:<منفذ> فقط");
   }
+  const pin = pinnedCert(certPem);
   return (method, pathName, body) => new Promise((resolve, reject) => {
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body), "utf8");
-    const req = http.request({
-      host: base.hostname, port: base.port || 80, method, path: pathName, timeout: timeoutMs,
+    const req = https.request({
+      host: base.hostname, port: base.port || 443, method, path: pathName, timeout: timeoutMs,
+      ca: pin.ca, checkServerIdentity: pin.checkServerIdentity, rejectUnauthorized: true, minVersion: "TLSv1.2", agent: false,
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(payload ? { "Content-Type": "application/json", "Content-Length": payload.length } : {}) },
     }, (res) => {
       let size = 0;
@@ -172,9 +187,9 @@ class RemoteRefusal extends Error {
 }
 
 // واجهة createEdariFlow نفسها، فلا يتغيّر في الخادم إلا مصدر اللقطة.
-function createRemoteEdariFlow({ url, token, timeoutMs = 130_000, mapping, request = null }) {
+function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mapping, request = null }) {
   if (!TOKEN_RE.test(String(token || ""))) throw new Error("edari remote: token غير صالح");
-  const raw = request || remoteRequest({ url, token, timeoutMs });
+  const raw = request || remoteRequest({ url, token, timeoutMs, certPem });
   // انقطاع الشبكة أو مهلة ⇒ «غير متاح» برسالة ثابتة (التفاصيل في سجل الخادم وحده).
   const call = async (...args) => {
     try { return await raw(...args); } catch (err) {
@@ -221,4 +236,4 @@ function createRemoteEdariFlow({ url, token, timeoutMs = 130_000, mapping, reque
   };
 }
 
-module.exports = { SCHEMA, ipMatcher, readTokenFile, tokenMatches, createRemoteServeHandler, createRemoteEdariFlow, remoteRequest, RemoteRefusal };
+module.exports = { SCHEMA, ipMatcher, pinnedCert, readTokenFile, tokenMatches, createRemoteServeHandler, createRemoteEdariFlow, remoteRequest, RemoteRefusal };

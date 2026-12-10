@@ -149,7 +149,7 @@ test("مصدر الطباعة: ملف صالح ⇒ الإداري بوقت ال�
   fs.writeFileSync(f, JSON.stringify(modesAllAmeen()));
   assert.equal(server.sourceResolver({ modesFile: f })().source, "ameen", "الأمين صراحةً في ملف صالح");
   // القراءة عن بُعد مضبوطة ⇒ الإداري عبر OZK2026 مهما كان الملف المحلي.
-  assert.deepEqual(server.sourceResolver({ modesFile: path.join(d, "absent.json"), edariRemote: { url: "http://10.0.0.2:47617" } })(), server.REMOTE_SOURCE);
+  assert.deepEqual(server.sourceResolver({ modesFile: path.join(d, "absent.json"), edariRemote: { url: "https://10.0.0.2:47617" } })(), server.REMOTE_SOURCE);
 });
 
 // ─── مسار الأمين بلا ملف أوضاع: نفس المخرجات بايتاً ببايت ─────────────────────
@@ -436,24 +436,37 @@ test("الإداري: «الفاتورة الأصلية» للحساب النق�
 
 // ─── القراءة عن بُعد عبر أداة OZK2026 (جهاز المحاسب، قرار المالك 2026-12-10) ──
 const remote = require(path.join(dir, "lib", "edari-remote.js"));
-const http = require("node:http");
+const https = require("node:https");
+const { execFileSync } = require("node:child_process");
 const TOKEN = "t".repeat(20) + "0123456789abcdefXYZ_-";
 
-async function withRemoteServer(opts, fn) {
+// شهادة ذاتية للاختبار وحده (openssl، تُولَّد في مجلد مؤقت ولا تُحفظ في المستودع).
+function selfSigned(cn = "OZK2026") {
+  const d = tmp();
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", `/CN=${cn}`,
+    "-keyout", path.join(d, "k.pem"), "-out", path.join(d, "c.pem")], { stdio: "ignore" });
+  return { key: fs.readFileSync(path.join(d, "k.pem"), "utf8"), cert: fs.readFileSync(path.join(d, "c.pem"), "utf8") };
+}
+const TLS = selfSigned();
+const OTHER_TLS = selfSigned("not-ozk2026");
+
+async function withRemoteServer(opts, fn, tls = TLS) {
   const fl = fakeLookup();
   const handle = remote.createRemoteServeHandler({
     lookup: fl.lookup, token: TOKEN, allowFrom: ["127.0.0.1"],
     resolveSource: () => ({ source: "edari", state: "ok", cutoverAt: CUTOVER }), ...opts,
   });
-  const srv = http.createServer((req, res) => { handle(req, res); });
+  const seen = [];
+  const srv = https.createServer({ key: tls.key, cert: tls.cert }, (req, res) => { seen.push(req.headers.authorization || ""); handle(req, res); });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  const url = `http://127.0.0.1:${srv.address().port}`;
-  try { return await fn({ url, calls: fl.calls }); } finally { await new Promise((r) => srv.close(r)); }
+  const url = `https://127.0.0.1:${srv.address().port}`;
+  try { return await fn({ url, calls: fl.calls, seen }); } finally { await new Promise((r) => srv.close(r)); }
 }
 
 function rawCall(url, method, p, { token = TOKEN, body } = {}) {
-  return remote.remoteRequest({ url, token, timeoutMs: 5000 })(method, p, body);
+  return remote.remoteRequest({ url, token, timeoutMs: 5000, certPem: TLS.cert })(method, p, body);
 }
+const remoteFlow = (url, o = {}) => remote.createRemoteEdariFlow({ url, token: TOKEN, certPem: TLS.cert, mapping: PMAP, timeoutMs: 5000, ...o });
 
 test("القراءة عن بُعد: المستمع يرفض العنوان غير المسموح والرمز الخطأ والمسار المجهول والرقم الخاطئ، ويرفض حين الطباعة اليدوية off على OZK2026", async () => {
   await withRemoteServer({ allowFrom: ["10.9.9.9"] }, async ({ url, calls }) => {
@@ -491,7 +504,7 @@ test("القراءة عن بُعد: المستمع يرفض العنوان غي�
 test("القراءة عن بُعد: نتائج البحث والمعاينة في أداة المحاسب مطابقة لأداة OZK2026 تماماً، والتصنيف والرفض محلياً بوقت تحويل OZK2026", async () => {
   await withRemoteServer({ noBalance: () => new Set(["700"]) }, async ({ url }) => {
     const localApp = makeEdariApp();
-    const flow = remote.createRemoteEdariFlow({ url, token: TOKEN, mapping: PMAP, timeoutMs: 5000 });
+    const flow = remoteFlow(url);
     const remoteApp = makeEdariApp({ source: server.REMOTE_SOURCE });
     // نفس الأداة بمصدر بعيد: نستبدل التدفق فقط.
     const app2 = server.createApp({ cfg: remoteApp.cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer: { browserPath: () => "", render: async (h, _p, out) => { remoteApp.box.html = h; fs.writeFileSync(out, "%PDF-1.4 /Type /Page"); return { fontOk: true, pages: 1, bytes: 10 }; }, close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log: remoteApp.log, guard: createPrintGuard({ log: remoteApp.log }), resolveSource: () => server.REMOTE_SOURCE, edari: flow });
@@ -513,7 +526,7 @@ test("القراءة عن بُعد: نتائج البحث والمعاينة ف�
 });
 
 test("القراءة عن بُعد: OZK2026 لا يرد أو يرفض ⇒ رسالة واضحة، ولا رجوع للأمين أبداً", async () => {
-  const flow = remote.createRemoteEdariFlow({ url: "http://127.0.0.1:1", token: TOKEN, mapping: PMAP, timeoutMs: 2000 });
+  const flow = remoteFlow("https://127.0.0.1:1", { timeoutMs: 2000 });
   const { app, cfg, log } = makeEdariApp({ source: server.REMOTE_SOURCE });
   const app2 = server.createApp({ cfg, ameen: fakeAmeenThatMustNotBeUsed(), renderer: { browserPath: () => "", render: async () => ({}), close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log, guard: createPrintGuard({ log }), resolveSource: () => server.REMOTE_SOURCE, edari: flow });
   void app;
@@ -521,14 +534,24 @@ test("القراءة عن بُعد: OZK2026 لا يرد أو يرفض ⇒ رسا
   const h = await app2.health();
   assert.equal(h.edari.reachable, false);
   await withRemoteServer({ resolveSource: () => ({ source: "off" }) }, async ({ url }) => {
-    const off = remote.createRemoteEdariFlow({ url, token: TOKEN, mapping: PMAP, timeoutMs: 5000 });
+    const off = remoteFlow(url);
     await assert.rejects(off.search(500), (e) => e.code === "REMOTE_OFF");
   });
   await withRemoteServer({}, async ({ url }) => {
-    const bad = remote.createRemoteEdariFlow({ url, token: "z".repeat(40), mapping: PMAP, timeoutMs: 5000 });
+    const bad = remoteFlow(url, { token: "z".repeat(40) });
     await assert.rejects(bad.search(500), (e) => e.code === "REMOTE_DENIED");
   });
-  assert.throws(() => remote.createRemoteEdariFlow({ url: "https://x:1", token: TOKEN }).search, /http/);
+  // لا http أبداً، ولا اتصال بلا شهادة مثبّتة.
+  assert.throws(() => remoteFlow("http://127.0.0.1:47617"), /https/);
+  assert.throws(() => remoteFlow("https://127.0.0.1:47617", { certPem: "" }), /شهادة/);
+});
+
+test("القراءة عن بُعد: شهادة خادم لا تطابق شهادة OZK2026 المثبّتة ⇒ لا يُرسل الرمز ولا تُقرأ بيانات", async () => {
+  await withRemoteServer({}, async ({ url, calls, seen }) => {
+    await assert.rejects(remoteFlow(url).search(500), (e) => e.code === "REMOTE_UNAVAILABLE");
+    assert.deepEqual(seen, [], "لا طلب HTTP وصل الخادم المزيّف، فالرمز لم يُرسل");
+    assert.equal(calls.length, 0);
+  }, OTHER_TLS);
 });
 
 test("القراءة عن بُعد: allowFrom عناوين وشبكات IPv4 محددة فقط", () => {
