@@ -80,6 +80,9 @@ const EXECUTED_UNDER_PS51 = [
   "tools/recompute-daily-profit.ps1",
   "tools/edari-read/run-edari-report-publisher.ps1",
   "tools/register-edari-report-publisher-task.ps1",
+  // طابعة XPRINTER عبر الشبكة لطباعة الإداري الآلية (2026-12-10، مقترح غير مجدول)
+  "tools/edari-read/xprinter-network.ps1",
+  "tools/tests/Test-XprinterNetwork.ps1",
 ];
 
 const ARABIC = /[؀-ۿ]/;
