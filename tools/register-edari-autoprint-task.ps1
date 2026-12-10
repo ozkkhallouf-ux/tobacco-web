@@ -12,6 +12,8 @@
 # exists in the state directory (otherwise dry run: rendered files only).
 #
 # Task: "TOBACCO Edari AutoPrint", every minute, LOQ S4U (no stored password),
+# each run loops a cycle every -LoopSeconds (default 10) for 50 seconds, so a receipt
+# comes out seconds after the invoice is posted (owner 2026-12-10 11:06Z); 0 = one cycle,
 # MultipleInstances IgnoreNew, 4 minute limit, through the deploy-gate launcher
 # so deploying.flag and the writer allowlist apply.
 #
@@ -19,6 +21,7 @@
 # ============================================================
 param(
     [int]$IntervalMinutes = 1,
+    [ValidateRange(0, 60)][int]$LoopSeconds = 10,
     [string]$Launcher = "C:\ProgramData\OZK-TOBACCO\DeployGate\run-repo-task.ps1",
     [string]$UserId = "$env:USERDOMAIN\$env:USERNAME",
     [switch]$WhatIf
@@ -31,6 +34,7 @@ $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) $scriptRel
 if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { throw "missing $scriptPath" }
 if ($IntervalMinutes -lt 1) { throw "IntervalMinutes must be 1 or more." }
 $arg = "-NoProfile -ExecutionPolicy Bypass -File `"$Launcher`" -Script `"$scriptRel`" -Print"
+if ($LoopSeconds -gt 0) { $arg += " -LoopSeconds $LoopSeconds -LoopBudgetSeconds 50" }
 if ($WhatIf) {
     Write-Host ("WHATIF {0}: every {1} min as {2} (S4U): powershell.exe {3}" -f $taskName, $IntervalMinutes, $UserId, $arg)
     exit 0
