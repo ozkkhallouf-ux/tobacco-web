@@ -872,7 +872,7 @@ test("state files: a reader holding print-log.json (EPERM/EBUSY on Windows) dela
 });
 
 test("watcher log: shared append, retried, kept in memory on failure and flushed later or to a side file; window start passed to plan and cycle", () => {
-  const ps = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "..", "tools", "edari-read", "run-edari-autoprint.ps1"), "utf8");
+  const ps = fs.readFileSync(new URL("../../tools/edari-read/run-edari-autoprint.ps1", import.meta.url), "utf8");
   assert.doesNotMatch(ps, /Add-Content -LiteralPath \$logFile/);
   assert.match(ps, /\[IO\.FileShare\]::ReadWrite -bor \[IO\.FileShare\]::Delete/);
   assert.match(ps, /\$script:logPending\.Add\(/);
