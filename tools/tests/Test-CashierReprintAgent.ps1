@@ -332,6 +332,15 @@ try {
     $blocked = Invoke-CashierEdariReceiptTicket -Config $cfg -Root (New-AgentRoot) -Ticket (Read-CashierAgentTicketFromText $receiptJson ([guid]::NewGuid().ToString())) `
         -RendererCheck { param($e) throw "renderer changed" } -Runner { param($c, $e, $p) throw "must not run" } -JobWatcher { param($c, $j) "x" }
     Assert "رسّام غير مثبت ⇒ blocked بلا طباعة" ($blocked.Status -eq "blocked")
+    # مجلد الإيصالات غير قابل للكتابة (OZKUSER 2026-12-10): يُحسم failed بلا طباعة، لا «غير مؤكد».
+    $wroot = New-AgentRoot
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $wroot "edari"))
+    [IO.File]::WriteAllText((Join-Path $wroot "edari\receipts"), "not a folder")
+    $script:receiptRuns = 0
+    $unwritable = Invoke-CashierEdariReceiptTicket -Config $cfg -Root $wroot -Ticket (Read-CashierAgentTicketFromText $receiptJson ([guid]::NewGuid().ToString())) `
+        -RendererCheck { param($e) "rhash" } -Runner { param($c, $e, $p) $script:receiptRuns++; throw "must not run" } -JobWatcher { param($c, $j) "x" }
+    $wlog = @(Read-CashierReprintLog $wroot | Where-Object { $_.event -eq "reprint_failed" })
+    Assert "مجلد إيصالات غير قابل للكتابة ⇒ failed بلا طباعة وبسبب مسجّل" ($unwritable.Status -eq "failed" -and $script:receiptRuns -eq 0 -and $wlog.Count -eq 1 -and $wlog[0].reason -eq "receipt_write_failed")
 
     # الأمر البعيد receipt: الطول والبصمة إلزاميان، والصيغة ضيقة.
     $sha = "a" * 64
