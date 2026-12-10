@@ -61,6 +61,56 @@ function damascusDay(iso) {
   return Number.isFinite(t) ? new Date(t + 3 * 3600 * 1000).toISOString().slice(0, 10) : null;
 }
 
+const isMigrationRow = (r) => /^\s*AMN-/i.test(str(r.Remarks)) || /^\s*AMN-/i.test(str(r.Exp1))
+  || Boolean(parseAmeenMigrationTag(r.Remarks) || parseAmeenMigrationTag(r.Exp1));
+
+// بوابات الرأس بالترتيب: قيد فاتورة، منقول من الأمين، بلا تاريخ، سنة أخرى، قبل التحويل. القيد المرفوض ⇒ [النوع، السبب].
+function headerGate(own, lines, base, { cutoverAt, fiscalYear }) {
+  if (lines.some((l) => l.bill_kind !== 0)) return ["invoice", MSG.invoiceEntry];
+  // وسم النقل: بيان يبدأ بـ«AMN-» (سندات الأمين المعاد إدخالها ليلة التحويل) أو وسم «أمين <النوع> <رقم>».
+  if (own.some(isMigrationRow)) return ["migrated", MSG.migrated];
+  if (lines.some((l) => !l.date)) return ["undated", MSG.undated];
+  if (fiscalYear && lines.some((l) => str(l.date).slice(0, 4) !== String(fiscalYear))) return ["other_year", MSG.otherYear];
+  if (!cutoverAt) return ["no_cutover", MSG.noCutover];
+  const created = lines.map((l) => Date.parse(l.created_at || ""));
+  if (created.some((t) => !Number.isFinite(t))) return ["unknown_created", MSG.unknownCreated];
+  if (Math.min(...created) < Date.parse(cutoverAt) || base.date < damascusDay(cutoverAt)) return ["before_cutover", MSG.beforeCutover];
+  return null;
+}
+
+// جهتا القيد: الصندوق والطرف المقابل. صندوق مدين = قبض، دائن = دفع. أي شكل آخر ⇒ { kind, reason } مرفوض.
+function voucherSides(lines, acc, cash) {
+  if (lines.some((l) => !acc(l))) return { kind: "unknown_account", reason: MSG.unknownAccount };
+  const isCash = (l) => cash.has(str(acc(l).Num));
+  const boxLines = lines.filter(isCash);
+  const partyLines = lines.filter((l) => !isCash(l));
+  if (!boxLines.length) return { kind: "journal", reason: MSG.noBox };
+  const boxDirs = new Set(boxLines.map((l) => l.debit));
+  if (new Set(boxLines.map((l) => str(l.account_id))).size > 1 || boxDirs.size > 1) return { kind: "transfer", reason: MSG.transfer };
+  const kind = boxDirs.has(true) ? "receipt" : "payment";
+  if (!partyLines.length) return { kind, reason: MSG.noParty };
+  const oneParty = new Set(partyLines.map((l) => str(l.account_id))).size === 1;
+  if (!oneParty || partyLines.some((l) => l.debit === boxLines[0].debit)) return { kind, reason: MSG.multi };
+  const boxCurr = new Set(boxLines.map((l) => str(l.currency)));
+  const partyCurr = new Set(partyLines.map((l) => str(l.currency)));
+  if (boxCurr.size > 1 || partyCurr.size > 1) return { kind, reason: MSG.mixedCurrency };
+  const currencyIso = CURRENCY_BY_CURR[[...boxCurr][0]];
+  const partyCurrencyIso = CURRENCY_BY_CURR[[...partyCurr][0]];
+  if (!currencyIso || !partyCurrencyIso) return { kind, reason: MSG.unknownCurrency };
+  const boxUsd = sumOf(boxLines, (l) => l.amount_usd);
+  const partyUsd = sumOf(partyLines, (l) => l.amount_usd);
+  if (Math.abs(boxUsd - partyUsd) > EFFECT_TOLERANCE_USD) return { kind, reason: MSG.unbalanced };
+  return { kind, boxLines, partyLines, currencyIso, partyCurrencyIso, partyUsd };
+}
+
+const sumOf = (list, f) => list.reduce((a, l) => a + Number(f(l)), 0);
+const round6 = (x) => Math.round(x * 1e6) / 1e6;
+const accountCurrency = (a) => {
+  const c = Number(a.Acur);
+  if (c === 2) return "SYP";
+  return c === 0 ? "USD" : null;
+};
+
 // لقطة voucher_by_number ⇒ قرار لكل قيد بهذا الرقم (قيد واحد في السنة، لكن الكود لا يفترض ذلك).
 // opts: { number, cutoverAt, fiscalYear, mapping, ledgerIncludesUnposted }
 function classifyVouchers(snap, { number, cutoverAt = null, fiscalYear = null, mapping = COMMITTED_MAPPING } = {}) {
@@ -74,54 +124,22 @@ function classifyVouchers(snap, { number, cutoverAt = null, fiscalYear = null, m
   const lines = normalizeLedger({ ledger_raw: own });
   const raws = new Map(own.map((r) => [str(r.Seq), r]));
   const remarksOf = (l) => str((raws.get(l.entry_id) || {}).Remarks) || str((raws.get(l.entry_id) || {}).Exp1);
-  const block = (reason, extra = {}) => ({ printable: false, blockReason: reason, ...extra });
-
   const base = {
     number: Number(number),
     date: str(lines[0].date).slice(0, 10),
     isPosted: lines.every((l) => l.posted),
     lineCount: lines.length,
   };
-  if (lines.some((l) => l.bill_kind !== 0)) return [{ ...base, kind: "invoice", ...block(MSG.invoiceEntry) }];
-  // وسم النقل: بيان يبدأ بـ«AMN-» (سندات الأمين المعاد إدخالها ليلة التحويل) أو وسم «أمين <النوع> <رقم>».
-  if (own.some((r) => /^\s*AMN-/i.test(str(r.Remarks)) || /^\s*AMN-/i.test(str(r.Exp1)) || parseAmeenMigrationTag(r.Remarks) || parseAmeenMigrationTag(r.Exp1))) {
-    return [{ ...base, kind: "migrated", ...block(MSG.migrated) }];
-  }
-  if (lines.some((l) => !l.date)) return [{ ...base, kind: "undated", ...block(MSG.undated) }];
-  if (fiscalYear && lines.some((l) => str(l.date).slice(0, 4) !== String(fiscalYear))) return [{ ...base, kind: "other_year", ...block(MSG.otherYear) }];
-  if (!cutoverAt) return [{ ...base, kind: "no_cutover", ...block(MSG.noCutover) }];
-  const created = lines.map((l) => Date.parse(l.created_at || ""));
-  if (created.some((t) => !Number.isFinite(t))) return [{ ...base, kind: "unknown_created", ...block(MSG.unknownCreated) }];
-  if (Math.min(...created) < Date.parse(cutoverAt) || base.date < damascusDay(cutoverAt)) return [{ ...base, kind: "before_cutover", ...block(MSG.beforeCutover) }];
-
+  const refuse = (kind, reason) => [{ ...base, kind, printable: false, blockReason: reason }];
+  const gate = headerGate(own, lines, base, { cutoverAt, fiscalYear });
+  if (gate) return refuse(gate[0], gate[1]);
   const acc = (l) => accounts.get(str(l.account_id));
-  if (lines.some((l) => !acc(l))) return [{ ...base, kind: "unknown_account", ...block(MSG.unknownAccount) }];
-  const isCash = (l) => cash.has(str(acc(l).Num));
-  const boxLines = lines.filter(isCash);
-  const partyLines = lines.filter((l) => !isCash(l));
-  if (!boxLines.length) return [{ ...base, kind: "journal", ...block(MSG.noBox) }];
-  const boxIds = new Set(boxLines.map((l) => str(l.account_id)));
-  const boxDirs = new Set(boxLines.map((l) => l.debit));
-  if (boxIds.size > 1 || boxDirs.size > 1) return [{ ...base, kind: "transfer", ...block(MSG.transfer) }];
-  const kind = boxDirs.has(true) ? "receipt" : "payment";
-  if (!partyLines.length) return [{ ...base, kind, ...block(MSG.noParty) }];
-  const partyIds = new Set(partyLines.map((l) => str(l.account_id)));
-  if (partyIds.size > 1) return [{ ...base, kind, ...block(MSG.multi) }];
-  if (partyLines.some((l) => l.debit === boxLines[0].debit)) return [{ ...base, kind, ...block(MSG.multi) }];
-  const boxCurr = new Set(boxLines.map((l) => str(l.currency)));
-  const partyCurr = new Set(partyLines.map((l) => str(l.currency)));
-  if (boxCurr.size > 1 || partyCurr.size > 1) return [{ ...base, kind, ...block(MSG.mixedCurrency) }];
-  const currencyIso = CURRENCY_BY_CURR[[...boxCurr][0]];
-  const partyCurrencyIso = CURRENCY_BY_CURR[[...partyCurr][0]];
-  if (!currencyIso || !partyCurrencyIso) return [{ ...base, kind, ...block(MSG.unknownCurrency) }];
-  const sum = (list, f) => list.reduce((a, l) => a + Number(f(l)), 0);
-  const boxUsd = sum(boxLines, (l) => l.amount_usd);
-  const partyUsd = sum(partyLines, (l) => l.amount_usd);
-  if (Math.abs(boxUsd - partyUsd) > EFFECT_TOLERANCE_USD) return [{ ...base, kind, ...block(MSG.unbalanced) }];
+  const sides = voucherSides(lines, acc, cash);
+  if (sides.reason) return refuse(sides.kind, sides.reason);
 
+  const { kind, boxLines, partyLines } = sides;
   const box = acc(boxLines[0]);
   const party = acc(partyLines[0]);
-  const remarks = [...new Set(lines.map(remarksOf).filter(Boolean))].join(" — ");
   return [{
     ...base,
     kind,
@@ -134,14 +152,14 @@ function classifyVouchers(snap, { number, cutoverAt = null, fiscalYear = null, m
       date: base.date,
       fiscalYear: base.date.slice(0, 4),
       posted: base.isPosted,
-      amount: Math.round(sum(boxLines, (l) => l.amount) * 1e6) / 1e6,
-      currencyIso,
-      partyAmount: Math.round(sum(partyLines, (l) => l.amount) * 1e6) / 1e6,
-      partyCurrencyIso,
-      amountUsd: Math.round(partyUsd * 1e6) / 1e6,
+      amount: round6(sumOf(boxLines, (l) => l.amount)),
+      currencyIso: sides.currencyIso,
+      partyAmount: round6(sumOf(partyLines, (l) => l.amount)),
+      partyCurrencyIso: sides.partyCurrencyIso,
+      amountUsd: round6(sides.partyUsd),
       box: { seq: str(box.Seq), code: str(box.Num), name: str(box.Name1) },
-      party: { seq: str(party.Seq), code: str(party.Num), name: str(party.Name1), currency: Number(party.Acur) === 2 ? "SYP" : Number(party.Acur) === 0 ? "USD" : null },
-      remarks,
+      party: { seq: str(party.Seq), code: str(party.Num), name: str(party.Name1), currency: accountCurrency(party) },
+      remarks: [...new Set(lines.map(remarksOf).filter(Boolean))].join(" — "),
     },
     // للخادم وحده: لا يصل الواجهة.
     proofInput: { partySeq: str(party.Seq), officialBase: Number(party.Tot1 || 0) - Number(party.Tot2 || 0), number: String(number) },

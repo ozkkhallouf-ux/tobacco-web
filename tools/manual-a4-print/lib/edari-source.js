@@ -279,6 +279,20 @@ function readNoBalanceParties(file) {
   return new Set(seqs);
 }
 
+// الرصيد السابق والجديد من دفتر الإداري عند الفاتورة. قيد التطابق: السابق + المتبقي من الفاتورة = الجديد
+// (أثر الفاتورة على الحساب)؛ أي فرق ⇒ «غير متاح» للرصيدين بدل رقمين لا يتسقان.
+function linkPreviousBalance(pm, canonical, balance) {
+  if (!pm.customerBalanceFound || !Number.isFinite(balance.previous)) return;
+  const remaining = Number(canonical.total) - Number(canonical.discount || 0) + Number(canonical.extra || 0) - Number(canonical.paid || 0);
+  const tol = str(canonical.currency).toUpperCase() === "USD" ? 0.02 : 0.02 * Number(canonical.rate || 1);
+  if (Math.abs(balance.previous + remaining - balance.current) <= tol) {
+    pm.customerPreviousBalance = Math.round((balance.previous + Number.EPSILON) * 100) / 100;
+  } else {
+    pm.customerBalanceFound = false;
+    pm.customerBalance = null;
+  }
+}
+
 function edariOriginalInvoice(header, { noBalance = null } = {}) {
   if (!header || !header.edari) throw printRefusal("الفاتورة غير قابلة للطباعة.");
   const { canonical, partyAccount, itemName } = header.edari;
@@ -298,18 +312,7 @@ function edariOriginalInvoice(header, { noBalance = null } = {}) {
   if (!Number.isFinite(sum) || Math.abs(sum - Number(canonical.total)) > TOLERANCE) {
     throw printRefusal("تعذّر إثبات أسعار الأسطر من الإداري (مجموعها لا يطابق إجمالي الفاتورة) — لا تُطبع.");
   }
-  // الرصيد السابق والجديد من دفتر الإداري عند الفاتورة. قيد التطابق: السابق + المتبقي من الفاتورة = الجديد
-  // (أثر الفاتورة على الحساب)؛ أي فرق ⇒ «غير متاح» للرصيدين بدل رقمين لا يتسقان.
-  if (pm.customerBalanceFound && Number.isFinite(balance.previous)) {
-    const remaining = Number(canonical.total) - Number(canonical.discount || 0) + Number(canonical.extra || 0) - Number(canonical.paid || 0);
-    const tol = str(canonical.currency).toUpperCase() === "USD" ? 0.02 : 0.02 * Number(canonical.rate || 1);
-    if (Math.abs(balance.previous + remaining - balance.current) <= tol) {
-      pm.customerPreviousBalance = Math.round((balance.previous + Number.EPSILON) * 100) / 100;
-    } else {
-      pm.customerBalanceFound = false;
-      pm.customerBalance = null;
-    }
-  }
+  linkPreviousBalance(pm, canonical, balance);
   return negativeDiscountAsExtra(pm);
 }
 
