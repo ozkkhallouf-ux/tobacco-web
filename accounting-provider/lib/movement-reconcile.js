@@ -28,8 +28,8 @@ function bad(msg) {
   return e;
 }
 
-// ameenBills: [{ type, db?, number, date, total, lineCount, qty }]
-// edariBills: [{ docId, remarks, date, total, lines?: [{ qty }], lineCount?, qty? }]
+// ameenBills: [{ type, db?, number, date, total, lineCount, qty, items?: [{ item, qty }] }]
+// edariBills: [{ docId, remarks, date, total, lines?: [{ qty }], lineCount?, qty?, items?: [{ item, qty }] }]
 // ownerPairs: [{ docId, ref }] — مستند إداري أُدخل يدوياً بلا وسم، وربطه المالك صراحةً بمستند أمين (قرار مكتوب،
 // لا تخمين هنا). يُعامل كأنه موسوم بذلك المرجع ويُقارن بالحقول نفسها؛ ويظهر في pairedByOwner للشفافية.
 function reconcileBills(ameenBills, edariBills, eps, ownerPairs = []) {
@@ -72,16 +72,43 @@ function reconcileBills(ameenBills, edariBills, eps, ownerPairs = []) {
   }
   const lineCount = (x) => (Array.isArray(x.lines) ? x.lines.length : n(x.lineCount));
   const qty = (x) => (Array.isArray(x.lines) ? x.lines.reduce((t, l) => t + n(l.qty), 0) : n(x.qty));
+  // items (اختياري، على الطرفين معاً): [{ item, qty }] برمز المادة. الأمين يسمح بالمادة نفسها في سطرين، والإداري
+  // قد يدمجهما في سطر بالكمية نفسها (3522 ↔ 13772: 9025 1+2 و21004 2+1). حين يحمل الطرفان items تُقارن الكمية
+  // لكل مادة بدل عدد الأسطر الخام، فلا يُعدّ الدمج فرقاً؛ وأي مادة ناقصة أو كمية مختلفة = فرق «items». طرف بلا items
+  // ⇒ تبقى مقارنة عدد الأسطر الحرفية كما هي (لا تخفيف صامت).
+  const itemQty = (x) => {
+    if (!Array.isArray(x.items)) return null;
+    const m = new Map();
+    for (const l of x.items) {
+      const code = s(l && l.item);
+      if (!code) throw bad(`bill item without code: ${JSON.stringify(l)}`);
+      // كمية مفقودة أو غير رقمية ⇒ خطأ إدخال صريح، لا صفر صامت (Codex P2: `|| 0` كان يمحو NaN السابق).
+      const q = l.qty === null || l.qty === undefined || l.qty === "" ? NaN : Number(l.qty);
+      if (!Number.isFinite(q)) throw bad(`bill item without valid qty: ${JSON.stringify(l)}`);
+      m.set(code, (m.has(code) ? m.get(code) : 0) + q);
+    }
+    return m;
+  };
+  const sameItems = (ma, me) => {
+    if (ma.size !== me.size) return false;
+    for (const [code, q] of ma) if (!me.has(code) || !close(q, me.get(code), eps)) return false;
+    return true;
+  };
   for (const [k, a] of ameen) {
     const e = edari.get(k);
     if (!e) { out.ameenOnly.push({ ref: k, date: s(a.date) || null, total: n(a.total) }); continue; }
     edari.delete(k);
     const why = [];
     if (!close(n(a.total), n(e.total), eps)) why.push("total");
-    if (lineCount(a) !== lineCount(e)) why.push("lineCount");
+    const ia = itemQty(a), ie = itemQty(e);
+    let merged = false;
+    if (ia && ie) {
+      if (!sameItems(ia, ie)) why.push("items");
+      else if (lineCount(a) !== lineCount(e)) merged = true;
+    } else if (lineCount(a) !== lineCount(e)) why.push("lineCount");
     if (!close(qty(a), qty(e), eps)) why.push("qty");
     if (!s(a.date) || s(a.date).slice(0, 10) !== s(e.date).slice(0, 10)) why.push("date");
-    const row = { ref: k, docId: e.docId };
+    const row = merged ? { ref: k, docId: e.docId, linesMergedByItem: { ameen: lineCount(a), edari: lineCount(e) } } : { ref: k, docId: e.docId };
     if (why.length) out.diff.push({ ...row, fields: why, ameen: { total: n(a.total), lineCount: lineCount(a), qty: qty(a), date: s(a.date).slice(0, 10) }, edari: { total: n(e.total), lineCount: lineCount(e), qty: qty(e), date: s(e.date).slice(0, 10) } });
     else out.matched.push(row);
   }
