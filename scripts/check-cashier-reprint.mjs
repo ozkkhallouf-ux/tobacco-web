@@ -38,8 +38,10 @@ for (const name of ['CashierInvoiceLookupSql', 'CashierPrincipalProbeSql']) {
 // الوضع البعيد: ssh بلا كلمات سر وببصمة جهاز معروفة، وصيغة أوامر ضيقة، وطلب طباعة واحد لكل نداء.
 assert.match(lib, /"BatchMode=yes"/, 'ssh بلا كلمات سر');
 assert.match(lib, /"StrictHostKeyChecking=yes"/, 'ssh يرفض جهازاً غير معروف');
-const remotePrint = lib.slice(lib.indexOf('function Invoke-CashierRemotePrint'));
+const remotePrint = lib.slice(lib.indexOf('function New-CashierRemoteRequest'));
 assert.equal((remotePrint.match(/"print \$Number/g) || []).length, 1, 'أمر print واحد فقط لكل طلب؛ لا إعادة طباعة تلقائية');
+// الإيصال الجاهز (receipt) أمر واحد كذلك: نداء إرسال واحد بالأمر، والباقي استعلام حالة بلا طباعة.
+assert.equal((remotePrint.match(/& \$Transport \$Config \$command/g) || []).length, 1, 'نداء إرسال واحد لكل طلب (print أو receipt)');
 assert.match(lib, /\^resolve \(\\d\{1,9\}\)/, 'صيغة resolve ضيقة');
 for (const remote of ['config.remote.example.json']) {
   const c = JSON.parse(read(remote));

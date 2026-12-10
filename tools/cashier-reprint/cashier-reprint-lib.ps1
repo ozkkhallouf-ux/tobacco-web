@@ -1418,6 +1418,19 @@ function Get-CashierRemoteJson([string]$Output) {
     try { return ($line[0] | ConvertFrom-Json) } catch { return $null }
 }
 
+# الأمر البعيد وحمولته: print برقم وتاريخ، أو receipt بنموذج الإيصال على stdin (طوله وبصمته في الأمر).
+function New-CashierRemoteRequest([string]$Id, [int]$Number, [string]$Date, [string]$ReceiptJson) {
+    if (-not $ReceiptJson) {
+        if ($Date -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "الطلب البعيد يتطلب تاريخ الفاتورة المحسوم." }
+        return [pscustomobject]@{ Command = "print $Number $Date $Id $($env:COMPUTERNAME)"; Payload = [byte[]]@(); Number = $Number }
+    }
+    $receiptNumber = Assert-CashierReceiptModel ($ReceiptJson | ConvertFrom-Json)
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($ReceiptJson)
+    if ($bytes.Length -gt $script:CashierAgentReceiptMaxBytes) { throw "الإيصال أكبر من الحد المسموح." }
+    $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace("-", "").ToLowerInvariant()
+    return [pscustomobject]@{ Command = "receipt $Id $($env:COMPUTERNAME) $sha $($bytes.Length)"; Payload = $bytes; Number = $receiptNumber }
+}
+
 # طلب طباعة من جهاز بلا طابعة إلى جهاز الطابعة. لا إعادة طباعة تلقائية أبداً:
 # عند انقطاع النتيجة يُسأل جهاز الطابعة عن حالة المعرّف نفسه (قراءة فقط)، والمعرّف المكرر
 # يُرفض هناك، فلا تخرج ورقتان لطلب واحد مهما تكررت المحاولة.
@@ -1431,18 +1444,10 @@ function Invoke-CashierRemotePrint {
     $parsed = [guid]::Empty
     if (-not [guid]::TryParse($RequestId, [ref]$parsed) -or $parsed -eq [guid]::Empty) { throw "معرّف الطلب غير صالح." }
     $id = $parsed.ToString()
-    [byte[]]$payload = @()
-    if ($ReceiptJson) {
-        $Number = Assert-CashierReceiptModel ($ReceiptJson | ConvertFrom-Json)
-        $payload = (New-Object Text.UTF8Encoding($false)).GetBytes($ReceiptJson)
-        if ($payload.Length -gt $script:CashierAgentReceiptMaxBytes) { throw "الإيصال أكبر من الحد المسموح." }
-        $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($payload)).Replace("-", "").ToLowerInvariant()
-        $command = "receipt $id $($env:COMPUTERNAME) $sha $($payload.Length)"
-    } else {
-        if ($Date -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "الطلب البعيد يتطلب تاريخ الفاتورة المحسوم." }
-        $command = "print $Number $Date $id $($env:COMPUTERNAME)"
-    }
-    $log = [ordered]@{ requestId = $id; invoiceNumber = $Number; invoiceDate = $Date; target = $Config.remoteExpectedHostName }
+    $request = New-CashierRemoteRequest $id $Number $Date $ReceiptJson
+    $command = $request.Command
+    [byte[]]$payload = $request.Payload
+    $log = [ordered]@{ requestId = $id; invoiceNumber = $request.Number; invoiceDate = $Date; target = $Config.remoteExpectedHostName }
     if ($ReceiptJson) { $log.kind = "edari_receipt" }
 
     function Finish([string]$Status, [string]$Message, [string]$Confirmation = "") {
