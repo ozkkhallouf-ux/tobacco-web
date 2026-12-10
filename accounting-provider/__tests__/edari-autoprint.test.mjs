@@ -7,7 +7,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES } = require("../workers/edari-autoprint.js");
+const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId } = require("../workers/edari-autoprint.js");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source.js");
 const { renderDocuments } = require("../workers/edari-print-preview.js");
 const modesLib = require("../lib/domain-modes.js");
@@ -461,6 +461,11 @@ test("autoprint: launchers and print helper never print by themselves and stay P
   assert.match(run, /try \{\s*\$ErrorActionPreference = 'Continue'[\s\S]{0,200}& \$NodeExe @nodeArgs 2>&1/);
   assert.match(run, /\} finally \{\s*\$ErrorActionPreference = 'Stop'\s*foreach \(\$k in \$allowed\) \{ \[Environment\]::SetEnvironmentVariable\(\$k, \$null, 'Process'\) \}/);
   assert.match(run, /-not \(\$_ -is \[System\.Management\.Automation\.ErrorRecord\]\)/);
+  // حلقة سريعة (قرار المالك 11:06Z): العلم يُقرأ داخل كل دورة، والفشل ينهي الحلقة بالرمز نفسه، والافتراضي دورة واحدة.
+  assert.match(run, /function Invoke-AutoPrintCycle \{\s*\$doPrint = \[bool\]/);
+  assert.match(run, /\[ValidateRange\(0, 60\)\]\[int\]\$LoopSeconds = 0/);
+  assert.match(run, /if \(\$LoopSeconds -le 0 -or \$code -ne 0\) \{ break \}/);
+  assert.match(read("tools/register-edari-autoprint-task.ps1"), /-LoopSeconds \$LoopSeconds -LoopBudgetSeconds 50/);
   const rec = read("tools/edari-read/print-edari-receipt.ps1");
   assert.match(rec, /Send-OzkReceiptToPrinter -Receipt \$receipt -LogoPath \$logoPath -PrinterName \$PrinterName -ConfirmPhysicalPrint/);
   assert.match(rec, /if \(-not \$ConfirmPhysicalPrint\)/);
@@ -530,4 +535,80 @@ test("committed mapping: SYP retail (curr 2, Equa = 1/rate) prints in SYP with i
   // دولار بـEqua غير 1 ⇒ رفض بدل تحويل مجهول.
   const usd = buildCanonicalInvoices(incRaw([sale(2, { Equa: 2, Payment: 0, TotPayed: 0 })]), REF, M);
   assert.match(usd.refused[0].reason, /USD invoice with Equa/);
+});
+
+test("autoprint watch: resident, read-only probe, settles before the cycle, yields to deploys, one instance", () => {
+  const root = new URL("../../", import.meta.url);
+  const read = (p) => fs.readFileSync(new URL(p, root), "utf8");
+  const run = read("tools/edari-read/run-edari-autoprint.ps1");
+  const probe = read("tools/edari-read/queries/autoprint_probe.sql").trim();
+  assert.equal(probe, "SELECT MAX(Seq) AS MaxLine FROM file14n");
+  assert.match(run, /Assert-EdariReadOnlySelect -Sql \$probeSql/);
+  assert.match(run, /Invoke-EdariSelect -Connection \$script:conn -Sql \$probeSql -TimeoutSeconds 10 -MaxRows 1/);
+  // no trigger, no file watcher: the only Edari access is the guarded SELECT and the unchanged cycle.
+  assert.doesNotMatch(run, /FileSystemWatcher|CREATE\s+TRIGGER/i);
+  assert.match(run, /Mutex\(\$false, 'Global\\OZK_EdariAutoPrintWatch'\)/);
+  assert.match(run, /if \(-not \$mutex\.WaitOne\(0\)\) \{ Write-Output 'WATCH already running'; exit 0 \}/);
+  assert.match(run, /if \(\$DeployFlagPath -and \(Test-Path -LiteralPath \$DeployFlagPath\)\) \{[^}]*break \}/);
+  assert.match(run, /\} while \(\$value -ne \$before -and \$settle\.Elapsed\.TotalSeconds -lt 5\)/);
+  assert.match(run, /\$results = @\(Invoke-AutoPrintCycle\)[\s\S]{0,400}\$lastCycle\.Restart\(\)/);
+  assert.match(run, /\[ValidateRange\(250, 10000\)\]\[int\]\$PollMilliseconds = 1000/);
+  assert.match(run, /\$backoff = \[Math\]::Min\(30, \[Math\]::Max\(1, \$backoff \* 2\)\)/);
+  const reg = read("tools/register-edari-autoprint-task.ps1");
+  assert.match(reg, /if \(\$Watch\) \{ \$arg \+= " -Watch -WatchMinutes 1440" \}/);
+  assert.match(reg, /New-ScheduledTaskTrigger -AtStartup/);
+  assert.match(reg, /-MultipleInstances IgnoreNew/);
+});
+
+test("autoprint remote receipt (owner 13:33Z/13:37Z): printed only on a confirmed spooler hand-off at the accountant's XPRINTER", async () => {
+  assert.deepEqual(classifyRemoteReceipt({ Status: "sent", Confirmation: "spooler_completed" }), { ok: true });
+  for (const c of ["printer_error", "queued", "unknown", ""]) {
+    const v = classifyRemoteReceipt({ Status: "sent", Confirmation: c });
+    assert.equal(v.ok, false); assert.equal(v.inDoubt, true, `sent/${c} is in doubt, never retried`);
+  }
+  for (const s of ["uncertain", "unknown", "in_progress", "duplicate_request", "wrong_host", "error"]) assert.equal(classifyRemoteReceipt({ Status: s }).inDoubt, true, s);
+  assert.equal(classifyRemoteReceipt(null).inDoubt, true, "no reply = in doubt");
+  for (const s of ["failed", "not_received", "expired", "agent_unavailable", "blocked", "busy", "rejected"]) assert.equal(classifyRemoteReceipt({ Status: s }).inDoubt, false, s);
+  // معرّف الطلب ثابت لكل محاولة ومختلف بينها (إعادة الإرسال التقنية نفسها تُرفض هناك duplicate_request).
+  const a = receiptRequestId("edari:7", 1);
+  assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(a, receiptRequestId("edari:7", 1));
+  assert.notEqual(a, receiptRequestId("edari:7", 2));
+  const calls = [];
+  const fake = (reply, extra = {}) => (_exe, args) => { calls.push(args); return { status: 0, stdout: `noise\n${JSON.stringify(reply)}\n`, stderr: "", ...extra }; };
+  const ok = await createRemoteReceiptDispatch({ cashierRoot: "C:\\R" }, fake({ Status: "sent", Confirmation: "spooler_completed", Host: "OZKUSER" }))("r.json", { key: "edari:7", attempt: 1 });
+  assert.equal(ok.host, "OZKUSER");
+  const args = calls.at(-1);
+  assert.deepEqual(args.slice(args.indexOf("-Mode"), args.indexOf("-Mode") + 2), ["-Mode", "SendReceipt"]);
+  assert.equal(args[args.indexOf("-RequestId") + 1], a);
+  assert.equal(args[args.indexOf("-Root") + 1], "C:\\R");
+  await assert.rejects(createRemoteReceiptDispatch({}, fake({ Status: "sent", Confirmation: "printer_error" }))("r.json", { key: "edari:7", attempt: 1 }), (e) => e.inDoubt === true);
+  await assert.rejects(createRemoteReceiptDispatch({}, fake({ Status: "agent_unavailable" }))("r.json", { key: "edari:7", attempt: 1 }), (e) => e.inDoubt === false);
+  await assert.rejects(createRemoteReceiptDispatch({}, () => ({ error: new Error("ETIMEDOUT"), stdout: "" }))("r.json", { key: "edari:7", attempt: 1 }), (e) => e.inDoubt === true);
+});
+
+test("autoprint: a print sent but not confirmed is in doubt — never reprinted, ledger left unfinished (in_doubt there too)", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  h.deps.dispatch.a4 = async () => { const e = new Error("remote receipt sent_queued"); e.inDoubt = true; e.reason = "sent_queued"; throw e; };
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  const r = await h.cycle();
+  assert.deepEqual(r.inDoubt.map((x) => [x.key, x.reason]), [["edari:2", "sent_queued"]]);
+  assert.equal(r.failed.length, 0);
+  assert.ok(!h.ledger.calls.includes("accounting_emitter_finish"), "not released: the next claim answers in_doubt");
+  h.deps.dispatch.a4 = async () => { throw new Error("must not print again"); };
+  h.push(fullRaw([H1, H2]));
+  const again = await h.cycle();
+  assert.equal(again.printed.length, 0);
+  assert.equal(again.retried || 0, 0);
+});
+
+test("autoprint: real printing without the no-balance (cash accounts) list is refused before lock or snapshot", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-nb-"));
+  const cfgFile = path.join(dir, "config.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ ledgerMode: "enforce" }));
+  const state = path.join(dir, "state");
+  const m = await main(["--config", cfgFile, "--state-dir", state, "--print"]);
+  assert.equal(m.status, "refused_no_balance_parties_missing");
+  assert.equal(fs.existsSync(state), false);
 });

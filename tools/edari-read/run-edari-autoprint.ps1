@@ -21,6 +21,25 @@
 #   4. History never prints: first run = baseline only; migrated and
 #      pre-cutover invoices are suppressed; changed invoices go to manual reprint.
 #
+# -LoopSeconds N (owner 2026-12-10 11:06Z: the receipt must come out right after the invoice
+# is saved): run cycles back to back, starting one every N seconds, until -LoopBudgetSeconds
+# have passed, then exit (the minute task starts the next loop; IgnoreNew prevents overlap).
+# The flag, the env file and the cycle itself are re-checked on every cycle, so deleting
+# print-enabled.flag stops paper from the next cycle. A failed cycle ends the loop with its
+# exit code. Default 0 = one cycle (unchanged behaviour).
+# -Watch (owner 2026-12-10 13:26Z: print the moment the invoice is saved, not on a poll cycle):
+# stay resident with ONE open read-only Edari connection and ask a single tiny question every
+# -PollMilliseconds (default 1000): SELECT MAX(Seq) FROM file14n (queries/autoprint_probe.sql,
+# primary key, guarded like every other Edari read). When it moves, wait until it is stable for
+# -SettleMilliseconds (the save is complete: head and all its lines written), then run one cycle at
+# once. The cycle is the unchanged worker, so every gate still applies (modes, flag, ledger enforce,
+# migrated/pre-cutover/changed/awaiting-post rules, the Supabase emitter ledger and the local print
+# log, which survive a reboot). A backstop cycle also runs every -BackstopSeconds (posting changes
+# that add no line, retries). No trigger, no file watching, nothing written to Edari.
+# Connection lost => closed, reopened with backoff 1-2-4-8-15-30 s; -WatchMinutes 0 = until stopped.
+# One watcher per machine (named mutex); it leaves at once when the deploy gate raises
+# deploying.flag. The scheduled task starts it at boot and every 5 minutes if it is not running
+# (IgnoreNew while it runs), so it comes back after a reboot, a crash or a deploy.
 # -WhatIf: print the node command line that would run and exit (no snapshot).
 # Secrets: only when printing, the accounting worker identity is read from
 # -EnvFile (outside the repository); values are never printed or logged.
@@ -32,6 +51,14 @@ param(
     [string]$ConfigFile = '',
     [string]$NodeExe = 'node.exe',
     [switch]$Print,
+    [ValidateRange(0, 60)][int]$LoopSeconds = 0,
+    [ValidateRange(1, 230)][int]$LoopBudgetSeconds = 50,
+    [switch]$Watch,
+    [ValidateRange(250, 10000)][int]$PollMilliseconds = 1000,
+    [ValidateRange(0, 3000)][int]$SettleMilliseconds = 300,
+    [ValidateRange(5, 600)][int]$BackstopSeconds = 30,
+    [ValidateRange(0, 10080)][int]$WatchMinutes = 0,
+    [string]$DeployFlagPath = 'C:\ProgramData\OZK-TOBACCO\DeployGate\deploying.flag',
     [switch]$WhatIf
 )
 
@@ -45,12 +72,12 @@ if ($ConfigFile -eq '') { $ConfigFile = Join-Path $StateDir 'config.json' }
 if (-not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) { throw 'edari autoprint: config file missing (see tools/edari-read/edari-autoprint.config.example.json)' }
 
 $flag = Join-Path $StateDir 'print-enabled.flag'
-$doPrint = [bool]($Print -and (Test-Path -LiteralPath $flag -PathType Leaf))
-$nodeArgs = @($worker, '--config', $ConfigFile, '--state-dir', $StateDir)
-if ($doPrint) { $nodeArgs += '--print' }
+$baseArgs = @($worker, '--config', $ConfigFile, '--state-dir', $StateDir)
 
 if ($WhatIf) {
-    Write-Output ('WHATIF {0} {1}' -f $NodeExe, ($nodeArgs -join ' '))
+    $w = $baseArgs
+    if ($Print -and (Test-Path -LiteralPath $flag -PathType Leaf)) { $w += '--print' }
+    Write-Output ('WHATIF {0} {1} loopSeconds={2} watch={3} pollMs={4}' -f $NodeExe, ($w -join ' '), $LoopSeconds, [bool]$Watch, $PollMilliseconds)
     exit 0
 }
 
@@ -62,39 +89,138 @@ function Write-WorkerLog([string]$Text) {
 }
 
 $allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTING_WORKER_PASSWORD')
-if ($doPrint) {
-    # Worker identity for the emitter ledger: only these three keys are taken from the file.
-    if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-WorkerLog 'FAIL env file missing'; throw 'edari autoprint: worker env file missing' }
-    foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
-        $l = $raw.Trim()
-        if ($l -eq '' -or $l.StartsWith('#')) { continue }
-        $i = $l.IndexOf('=')
-        if ($i -lt 1) { continue }
-        $k = $l.Substring(0, $i).Trim()
-        if ($allowed -notcontains $k) { continue }
-        [Environment]::SetEnvironmentVariable($k, $l.Substring($i + 1).Trim().Trim('"'), 'Process')
+
+# One worker cycle. The flag is read here, so removing it stops paper from the next cycle.
+function Invoke-AutoPrintCycle {
+    $doPrint = [bool]($Print -and (Test-Path -LiteralPath $flag -PathType Leaf))
+    $nodeArgs = $baseArgs
+    if ($doPrint) { $nodeArgs += '--print' }
+    if ($doPrint) {
+        # Worker identity for the emitter ledger: only these three keys are taken from the file.
+        if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-WorkerLog 'FAIL env file missing'; throw 'edari autoprint: worker env file missing' }
+        foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
+            $l = $raw.Trim()
+            if ($l -eq '' -or $l.StartsWith('#')) { continue }
+            $i = $l.IndexOf('=')
+            if ($i -lt 1) { continue }
+            $k = $l.Substring(0, $i).Trim()
+            if ($allowed -notcontains $k) { continue }
+            [Environment]::SetEnvironmentVariable($k, $l.Substring($i + 1).Trim().Trim('"'), 'Process')
+        }
     }
+
+    # Under 5.1 a native command's stderr redirected with 2>&1 becomes a terminating NativeCommandError when
+    # ErrorActionPreference is Stop, and the worker writes emitter-ledger diagnostics to stderr on every claim:
+    # 'Continue' for the call itself, Node's exit code decides, and the identity is cleared whatever happens.
+    $out = @(); $code = 1
+    try {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 0
+        $raw = @(& $NodeExe @nodeArgs 2>&1)
+        $code = $LASTEXITCODE
+        # The summary is the worker's last STDOUT line; stderr records are kept out of it.
+        $out = @($raw | Where-Object { -not ($_ -is [System.Management.Automation.ErrorRecord]) } | ForEach-Object { [string]$_ })
+    } finally {
+        $ErrorActionPreference = 'Stop'
+        foreach ($k in $allowed) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') }
+    }
+
+    $summary = ($out | Select-Object -Last 1)
+    if ($null -eq $summary) { $summary = '' }
+    if ($summary.Length -gt 600) { $summary = $summary.Substring(0, 600) }
+    Write-WorkerLog ('cycle print={0} exit={1} {2}' -f $doPrint, $code, $summary)
+    Write-Output $summary
+    return [int]$code
 }
 
-# Under 5.1 a native command's stderr redirected with 2>&1 becomes a terminating NativeCommandError when
-# ErrorActionPreference is Stop, and the worker writes emitter-ledger diagnostics to stderr on every claim:
-# 'Continue' for the call itself, Node's exit code decides, and the identity is cleared whatever happens.
-$out = @(); $code = 1
-try {
-    $ErrorActionPreference = 'Continue'
-    $global:LASTEXITCODE = 0
-    $raw = @(& $NodeExe @nodeArgs 2>&1)
-    $code = $LASTEXITCODE
-    # The summary is the worker's last STDOUT line; stderr records are kept out of it.
-    $out = @($raw | Where-Object { -not ($_ -is [System.Management.Automation.ErrorRecord]) } | ForEach-Object { [string]$_ })
-} finally {
-    $ErrorActionPreference = 'Stop'
-    foreach ($k in $allowed) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') }
+if ($Watch) {
+    # One resident watcher per machine; a second start (the task's repeat trigger) exits at once.
+    $mutex = New-Object System.Threading.Mutex($false, 'Global\OZK_EdariAutoPrintWatch')
+    if (-not $mutex.WaitOne(0)) { Write-Output 'WATCH already running'; exit 0 }
+    $conn = $null
+    try {
+        . (Join-Path $PSScriptRoot 'edari-read-lib.ps1')
+        $alias = 'edari2026'
+        $cfgObj = ConvertFrom-Json ([IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8))
+        if (($cfgObj.PSObject.Properties.Name -contains 'alias') -and [string]$cfgObj.alias) { $alias = [string]$cfgObj.alias }
+        $probeSql = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'queries\autoprint_probe.sql'), [Text.Encoding]::UTF8).Trim()
+        Assert-EdariReadOnlySelect -Sql $probeSql
+        $conn = $null; $last = $null; $backoff = 0
+        $lastCycle = [Diagnostics.Stopwatch]::StartNew()
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Write-WorkerLog ('WATCH start alias={0} pollMs={1} settleMs={2} backstopS={3}' -f $alias, $PollMilliseconds, $SettleMilliseconds, $BackstopSeconds)
+        function Close-WatchConnection($Connection) {
+            if ($null -eq $Connection) { return }
+            try { $Connection.Close(); $Connection.Dispose() }
+            catch { Write-WorkerLog ('WATCH close ignored: ' + (Protect-EdariErrorText -Text ([string]$_.Exception.Message))) }
+        }
+        function Get-ProbeValue {
+            $rows = Invoke-EdariSelect -Connection $script:conn -Sql $probeSql -TimeoutSeconds 10 -MaxRows 1
+            if ($rows.Count -lt 1) { return '' }
+            return [string]$rows[0]['MaxLine']
+        }
+        while ($WatchMinutes -le 0 -or $clock.Elapsed.TotalMinutes -lt $WatchMinutes) {
+            # A deploy is starting: leave at once so the gate can drain and swap the files; the task
+            # starts the watcher again after the deploy (the launcher skips while the flag is fresh).
+            if ($DeployFlagPath -and (Test-Path -LiteralPath $DeployFlagPath)) { Write-WorkerLog 'WATCH stop (deploy in progress)'; break }
+            try {
+                if ($null -eq $conn) {
+                    $script:conn = Open-EdariConnection -Alias $alias
+                    $conn = $script:conn
+                    if ($backoff -gt 0) { Write-WorkerLog 'WATCH reconnected' }
+                    $backoff = 0
+                }
+                $value = Get-ProbeValue
+                $changed = ($null -ne $last -and $value -ne $last)
+                if ($changed -and $SettleMilliseconds -gt 0) {
+                    # Saved completely = the probe has stopped moving (head and every line written).
+                    $settle = [Diagnostics.Stopwatch]::StartNew()
+                    do {
+                        $before = $value
+                        Start-Sleep -Milliseconds $SettleMilliseconds
+                        $value = Get-ProbeValue
+                    } while ($value -ne $before -and $settle.Elapsed.TotalSeconds -lt 5)
+                }
+                $first = ($null -eq $last)
+                $last = $value
+                if ($first -or $changed -or $lastCycle.Elapsed.TotalSeconds -ge $BackstopSeconds) {
+                    $why = $(if ($first) { 'start' } elseif ($changed) { 'new-line' } else { 'backstop' })
+                    $sw = [Diagnostics.Stopwatch]::StartNew()
+                    $results = @(Invoke-AutoPrintCycle)
+                    $results | Select-Object -SkipLast 1 | ForEach-Object { Write-Output $_ }
+                    if ($changed) { Write-WorkerLog ('WATCH trigger={0} probe={1} cycleMs={2} exit={3}' -f $why, $value, $sw.ElapsedMilliseconds, $results[-1]) }
+                    $lastCycle.Restart()
+                }
+                Start-Sleep -Milliseconds $PollMilliseconds
+            } catch {
+                $msg = Protect-EdariErrorText -Text ([string]$_.Exception.Message)
+                Close-WatchConnection $conn
+                $conn = $null; $script:conn = $null
+                $backoff = [Math]::Min(30, [Math]::Max(1, $backoff * 2))
+                if ($backoff -eq 16) { $backoff = 15 }
+                Write-WorkerLog ('WATCH error (connection closed), retry in {0}s: {1}' -f $backoff, $msg)
+                Start-Sleep -Seconds $backoff
+            }
+        }
+        Write-WorkerLog 'WATCH stop'
+    } finally {
+        if ($null -ne $conn) { Close-WatchConnection $conn }
+        $mutex.ReleaseMutex(); $mutex.Dispose()
+    }
+    exit 0
 }
 
-$summary = ($out | Select-Object -Last 1)
-if ($null -eq $summary) { $summary = '' }
-if ($summary.Length -gt 600) { $summary = $summary.Substring(0, 600) }
-Write-WorkerLog ('cycle print={0} exit={1} {2}' -f $doPrint, $code, $summary)
-Write-Output $summary
+$started = [Diagnostics.Stopwatch]::StartNew()
+$code = 0
+do {
+    $cycleStart = $started.Elapsed.TotalSeconds
+    $results = @(Invoke-AutoPrintCycle)
+    $code = [int]$results[-1]
+    $results | Select-Object -SkipLast 1 | ForEach-Object { Write-Output $_ }
+    if ($LoopSeconds -le 0 -or $code -ne 0) { break }
+    $next = $cycleStart + $LoopSeconds
+    if ($next -ge $LoopBudgetSeconds) { break }
+    $wait = $next - $started.Elapsed.TotalSeconds
+    if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)) }
+} while ($started.Elapsed.TotalSeconds -lt $LoopBudgetSeconds)
 exit $code

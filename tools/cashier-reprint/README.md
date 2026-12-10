@@ -253,6 +253,24 @@ powershell -File app\cashier-reprint.ps1 -Mode Health          # فحص بلا �
 ```
 
 قيود معروفة قبل التفعيل: الإداري يُقرأ عبر loopback فقط، فالمسار يعمل حيث يجتمع الإداري والطابعة على جهاز واحد
-(الوضع `remote` يعيد `connection_failed` بأمان)؛ و`Send-OzkReceiptToPrinter` يستعمل CIM الذي قد يُرفض لحساب الخدمة؛
+(الوضع `remote` يعيد `connection_failed` بأمان؛ للطباعة عند المحاسب انظر «الإيصال الجاهز» أدناه)؛ و`Send-OzkReceiptToPrinter` يستعمل CIM الذي قد يُرفض لحساب الخدمة؛
 وحقول الطباعة في `edari-odbc.mapping.json` غير مثبتة بعد فيرفض العامل بـ`unmapped` بدل التخمين.
 الاختبار: `tools\tests\Test-CashierReprintEdari.ps1` واختبار node `edari-reprint.test.mjs`.
+
+## الإيصال الجاهز من OZK2026 إلى XPRINTER المحاسب (`SendReceipt`، قرار المالك 2026-12-10)
+
+الإداري وخادمه على OZK2026، وطابعة الكاشير على OZKUSER. لذلك لا يقرأ جهاز الطابعة الإداري إطلاقاً:
+
+1. عامل الطباعة التلقائية (`accounting-provider/workers/edari-autoprint.js`، `receipt.dispatch = "remote"`) يرسم نموذج
+   الإيصال على OZK2026 بعد كل البوابات (الأوضاع، الدفتر enforce، الترحيل، منع التكرار، إخفاء رصيد الحسابات النقدية).
+2. `cashier-reprint.ps1 -Mode SendReceipt -ReceiptPath <json> -RequestId <guid>` (الوضع `remote`) يرسل الأمر الضيق
+   `receipt <guid> <host> <sha256> <bytes>` عبر ssh المقيّد بحساب `ozk-reprint-svc`، والنموذج نفسه على stdin.
+3. `Serve` على OZKUSER يقرأ الطول المعلن بالضبط ويطابق البصمة، ثم يكتب تذكرة `edari_receipt` حصرية (حدها 256KB).
+4. العامل المحلي (جلسة المحاسب) يطبعها بالرسّام المعتمد المثبّت ببصمته (القسم `edari`: `rendererPath`
+   و`expectedRendererSha256` و`logoPath`)، مرة واحدة لكل معرّف (حجز `requests\` + قفل `edari-receipt-<رقم>`)، ثم يراقب الطابور.
+5. الرد يعود بالتأكيد. **«مطبوعة» فقط عند `spooler_completed`**. رفض مؤكد قبل الطابور (`agent_unavailable`، `expired`،
+   `failed`...) ⇒ إعادة لاحقة بمعرّف جديد. أي شيء آخر (`queued`، `printer_error`، `uncertain`، انقطاع الرد) ⇒ `in_doubt`
+   على OZK2026 وفي الدفتر، بلا إعادة تلقائية أبداً حتى يحسمها المالك.
+
+معرّف الطلب مشتق من مفتاح الفاتورة ورقم المحاولة، فإعادة الإرسال التقنية نفسها تُرفض هناك `duplicate_request`.
+عامل قديم بلا هذا الدعم يرفض التذكرة `receipt_not_supported` بلا طباعة. الاختبار: `Test-CashierReprintAgent.ps1`.

@@ -23,6 +23,7 @@
 //        [--modes <modes.json>] [--print]
 //   البيئة (للدفتر فقط، enforce): TOBACCO_SUPABASE_PUBLIC_KEY، ACCOUNTING_WORKER_EMAIL، ACCOUNTING_WORKER_PASSWORD.
 
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -131,18 +132,17 @@ async function runCycle(deps) {
     try {
       const fn = dispatch[e.target];
       if (typeof fn !== "function") throw new Error(`no dispatcher for ${e.target}`);
-      e.job = (await fn(e.artifact, { key, number: e.number, channel: e.channel })) || null;
+      e.job = (await fn(e.artifact, { key, number: e.number, channel: e.channel, attempt: e.attempts })) || null;
       e.state = "printed";
       e.printedAt = now().toISOString();
       ok = true;
       report.printed.push({ key, number: e.number, target: e.target });
     } catch (err) {
-      e.state = "failed";
-      e.error = String((err && err.message) || err).slice(0, 300);
-      report.failed.push({ key, number: e.number, error: e.error });
+      markDispatchFailure(key, e, err, report);
     }
     persistLog();
-    await gate.finish(e.ledgerDoc, claim, ok);
+    // أُرسلت ولم يثبت خروج الورقة: المطالبة تبقى «بدأ الأثر» بلا إنهاء ⇒ in_doubt في الدفتر أيضاً حتى مصالحة المالك.
+    if (e.state !== "in_doubt") await gate.finish(e.ledgerDoc, claim, ok);
   }
 
   // ما فشل أو تأجّل من دورات سابقة لا يُعاد قبل قراءة الإداري الآن (مراجعة Codex على c2b227de): الملف المرسوم
@@ -327,7 +327,9 @@ function createRealDispatch(cfg, run = spawnSync) {
     };
     out.close = () => renderer.close();
   }
-  if (cfg.receipt && cfg.receipt.printerName) {
+  if (cfg.receipt && cfg.receipt.dispatch === "remote") {
+    out.receipt = createRemoteReceiptDispatch(cfg.receipt, run);
+  } else if (cfg.receipt && cfg.receipt.printerName) {
     const script = path.join(REPO, "tools", "edari-read", "print-edari-receipt.ps1");
     out.receipt = async (artifact) => {
       const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-ReceiptPath", artifact, "-PrinterName", cfg.receipt.printerName, "-ConfirmPhysicalPrint"], { encoding: "utf8", timeout: 60000, windowsHide: true });
@@ -337,6 +339,68 @@ function createRealDispatch(cfg, run = spawnSync) {
     };
   }
   return out;
+}
+
+// 80mm عند المحاسب (قرار المالك 2026-12-10 13:33Z: الإيصال يخرج على XPRINTER الموصولة بجهاز المحاسب OZKUSER، لا على
+// OZK2026). الإيصال يُرسم هنا (خادم الإداري) ويُرسل نموذجه الجاهز عبر قناة إعادة طباعة الكاشير المجرّبة:
+// cashier-reprint.ps1 -Mode SendReceipt (ssh مقيّد بحساب ozk-reprint-svc) ← Serve ← تذكرة ← عامل الطباعة بجلسة المحاسب
+// يطبعه بالرسّام المعتمد المثبّت ببصمته ويراقب طابور Windows.
+// النجاح = تأكيد أن المهمة غادرت الطابور بلا خطأ (spooler_completed). رفض مؤكد قبل الطابور ⇒ خطأ عادي (إعادة لاحقة).
+// أي شيء آخر (أُرسل ولم يُؤكَّد، عالقة، خطأ طابعة، انقطع الرد) ⇒ inDoubt: لا إعادة تلقائية.
+const REMOTE_NOT_SENT = new Set(["failed", "not_received", "expired", "agent_unavailable", "blocked", "busy", "rejected", "not_supported", "invalid_input"]);
+
+function receiptRequestId(key, attempt) {
+  const h = crypto.createHash("sha256").update(`ozk-edari-autoprint|${key}|${attempt || 1}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+function classifyRemoteReceipt(reply) {
+  const status = String((reply && reply.Status) || "");
+  const confirmation = String((reply && reply.Confirmation) || "");
+  if (status === "sent" && confirmation === "spooler_completed") return { ok: true };
+  if (REMOTE_NOT_SENT.has(status)) return { ok: false, inDoubt: false, reason: status };
+  return { ok: false, inDoubt: true, reason: status === "sent" ? `sent_${confirmation || "unconfirmed"}` : (status || "no_reply") };
+}
+
+// آخر سطر JSON في مخرجات الأداة (Out-Result)، أو null.
+function lastJsonLine(stdout) {
+  const lines = String(stdout || "").split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
+  if (!lines.length) return null;
+  try { return JSON.parse(lines[lines.length - 1]); } catch { return null; }
+}
+
+function createRemoteReceiptDispatch(rcfg, run = spawnSync) {
+  const script = path.join(REPO, "tools", "cashier-reprint", "cashier-reprint.ps1");
+  const root = rcfg.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
+  const timeoutMs = Math.max(30, Math.min(600, Number(rcfg.timeoutSeconds) || 240)) * 1000;
+  return async (artifact, meta = {}) => {
+    if (!meta.key) throw new Error("remote receipt: invoice key required");
+    const requestId = receiptRequestId(meta.key, meta.attempt);
+    const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Mode", "SendReceipt", "-Root", root, "-ReceiptPath", artifact, "-RequestId", requestId], { encoding: "utf8", timeout: timeoutMs, windowsHide: true }) || {};
+    const reply = lastJsonLine(r.stdout) || {};
+    const verdict = r.error ? { ok: false, inDoubt: true, reason: "send_process_error" } : classifyRemoteReceipt(reply);
+    if (verdict.ok) return { printer: "remote", host: reply.Host || null, requestId, confirmation: reply.Confirmation };
+    const err = new Error(`remote receipt ${verdict.reason}: ${String(reply.Message || r.stderr || "").slice(0, 200)}`);
+    err.inDoubt = verdict.inDoubt;
+    err.reason = verdict.reason;
+    err.requestId = requestId;
+    throw err;
+  };
+}
+
+// فشل الإرسال: مؤكد قبل الطابور ⇒ failed (إعادة لاحقة بعد مرور كامل)؛ أُرسل ولم يُؤكَّد (عالقة، خطأ طابعة،
+// انقطاع الرد) ⇒ in_doubt بلا إعادة تلقائية أبداً.
+function markDispatchFailure(key, e, err, report) {
+  e.error = String((err && err.message) || err).slice(0, 300);
+  if (err && err.inDoubt) {
+    e.state = "in_doubt";
+    e.reason = err.reason || "print_unconfirmed";
+    e.reported = true;
+    report.inDoubt.push({ key, number: e.number, reason: e.reason, error: e.error });
+    return;
+  }
+  e.state = "failed";
+  report.failed.push({ key, number: e.number, error: e.error });
 }
 
 // قفل نسخة واحدة: ملف بـPID. عملية حيّة (أو EPERM = موجودة بحساب آخر) ⇒ رفض؛ قفل عملية ميتة يُستولى عليه.
@@ -367,6 +431,8 @@ async function main(argv) {
   // قرار المالك (2026-12-07): سعر ليرة المفرق من الفاتورة نفسها حصراً (عملة الليرة وسعرها في رأسها، أو البيان)،
   // بلا أي احتياطي من خارجها. إعداد يضبط retailSypRateFallback يُرفض قبل أي اتصال بدل أن يُطبع سعر غير فعلي.
   if (cfg.retailSypRateFallback) return { status: "refused_retail_syp_fallback_forbidden" };
+  // قرار المالك: الحسابات النقدية تُطبع بلا أي سطر رصيد. طباعة فعلية بلا قائمتها = رفض قبل أي اتصال (7225 طُبعت برصيد).
+  if (argv.includes("--print") && !cfg.noBalancePartiesFile) return { status: "refused_no_balance_parties_missing" };
   // قبل أي شيء آخر: بلا قسم print مثبت لا قفل ولا لقطة ولا اتصال.
   try { assertPrintMapping(mapping); } catch (err) { if (err.code === "PRINT_UNMAPPED") return { status: "refused_print_unmapped", missing: err.missing }; throw err; }
   fs.mkdirSync(stateDir, { recursive: true });
@@ -411,4 +477,4 @@ if (require.main === module) {
   }, (e) => { console.error(e.message); process.exit(e.code === "LOCK_HELD" ? 4 : 2); });
 }
 
-module.exports = { FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, loadPrintLog, runCycle, createSnapshotTaker, createRealDispatch, acquireLock, main, summary };
+module.exports = { FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, loadPrintLog, runCycle, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
