@@ -90,10 +90,45 @@ if ($WhatIf) {
 }
 
 if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+# Start of this run's print window (stale guard in the worker): an invoice whose save began before this moment is
+# never printed automatically, however recent (it was saved while nothing was watching) -> manual reprint only.
+$windowStart = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+$baseArgs += @('--window-start', $windowStart)
 $logFile = Join-Path $StateDir ('worker-{0}.log' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM'))
+# Logging never stops the watcher and never loses a line (live window 2026-12-10 19:01Z: a reader held the log,
+# Add-Content threw, the error handler's own log line threw again and the watcher exited after printing 7229).
+# The log is opened for append with shared read/write/delete, retried briefly; a line that still cannot be
+# written waits in memory and goes out ahead of the next one. On exit, anything still waiting goes to a new
+# side file (worker-<month>.pending-<pid>-<time>.log) that no reader can be holding. The print decision and
+# the duplicate guard never depend on this log (they are print-log.json and the emitter ledger).
+$script:logPending = New-Object System.Collections.Generic.List[string]
+function Write-LogBytes([string]$Path, [string]$Text) {
+    $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Text)
+    for ($try = 1; $try -le 3; $try++) {
+        $fs = $null
+        try {
+            $fs = [IO.File]::Open($Path, [IO.FileMode]::Append, [IO.FileAccess]::Write, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            $fs.Write($bytes, 0, $bytes.Length)
+            return $true
+        } catch {
+            Start-Sleep -Milliseconds 50
+        } finally {
+            if ($null -ne $fs) { $fs.Dispose() }
+        }
+    }
+    return $false
+}
 function Write-WorkerLog([string]$Text) {
-    $line = '{0} {1}' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Text
-    Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
+    $script:logPending.Add(('{0} {1}' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Text))
+    $chunk = ($script:logPending -join [Environment]::NewLine) + [Environment]::NewLine
+    if (Write-LogBytes -Path $logFile -Text $chunk) { $script:logPending.Clear() }
+}
+function Close-WorkerLog {
+    if ($script:logPending.Count -eq 0) { return }
+    $chunk = ($script:logPending -join [Environment]::NewLine) + [Environment]::NewLine
+    if (Write-LogBytes -Path $logFile -Text $chunk) { $script:logPending.Clear(); return }
+    $side = $logFile -replace '\.log$', ('.pending-{0}-{1}.log' -f $PID, (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssfffZ'))
+    if (Write-LogBytes -Path $side -Text $chunk) { $script:logPending.Clear() }
 }
 
 $allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTING_WORKER_PASSWORD')
@@ -260,6 +295,7 @@ if ($Watch) {
         Write-WorkerLog 'WATCH stop'
     } finally {
         if ($null -ne $conn) { Close-WatchConnection $conn }
+        Close-WorkerLog
         $mutex.ReleaseMutex(); $mutex.Dispose()
     }
     exit 0
@@ -278,4 +314,5 @@ do {
     $wait = $next - $started.Elapsed.TotalSeconds
     if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)) }
 } while ($started.Elapsed.TotalSeconds -lt $LoopBudgetSeconds)
+Close-WorkerLog
 exit $code

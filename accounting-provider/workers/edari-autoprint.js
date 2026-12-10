@@ -85,9 +85,9 @@ function snapshotPlan({ sync, printLog, printEnabled, now, fullPassMinutes = 10,
 // القياس فقط (لا يدخل أي قرار طباعة).
 function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
   return {
-    savedAt: e.savedAt || null, detectedAt: detectedAt || null, snapshotMs: cycle.snapshotMs ?? null,
+    savedAt: e.savedAt || null, savedCompleteAt: e.savedCompleteAt || null, detectedAt: detectedAt || null, snapshotMs: cycle.snapshotMs ?? null,
     snapshotSource: cycle.snapshotSource || null, claimMs, dispatchMs,
-    fromSaveStartMs: sinceMs(e.savedAt, e.printedAt), fromDetectMs: sinceMs(detectedAt, e.printedAt),
+    fromSaveStartMs: sinceMs(e.savedAt, e.printedAt), fromSaveCompleteMs: sinceMs(e.savedCompleteAt, e.printedAt), fromDetectMs: sinceMs(detectedAt, e.printedAt),
     remote: e.job && e.job.timing ? e.job.timing : undefined,
   };
 }
@@ -99,13 +99,31 @@ const sinceMs = (a, b) => { const x = Date.parse(a), y = Date.parse(b); return N
 //   stateDir, printRequested, ledgerMode, rpc, dispatch { a4(artifact, meta), receipt(artifact, meta) },
 //   noBalance (Set|null), retailSypRateFallback, targets, fullPassMinutes, maxAttempts, retryWindowMinutes, now(), log(),
 //   detectedAt (ISO: لحظة رأى المراقب الحفظ، للقياس فقط)
+// حارس التقادم (قرار المالك 2026-12-10 19:05Z بعد نافذة 19:01Z التي طبعت 7229 المحفوظة والمراقب متوقف):
+//   * بداية الحفظ = أقدم DtCreated بين أسطر الفاتورة (createdAt)، واكتماله = أحدث DtCreated/DtModified (updatedAt).
+//   * فاتورة بدأ حفظها قبل بدء نافذة التشغيل (windowStart = لحظة إقلاع المراقب) ⇒ لا ورق تلقائي مهما كان عمرها.
+//   * اكتمل حفظها قبل أكثر من maxSaveAgeMinutes من هذه الدورة (تأخّر/انقطاع) ⇒ لا ورق تلقائي.
+//   * لا وقت مقروء، أو لا windowStart ⇒ لا ورق (fail closed). كلها تُترك لإعادة الطباعة اليدوية.
+const DEFAULT_MAX_SAVE_AGE_MINUTES = 5;
+function staleSave(c, at, { windowStart = null, maxMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES } = {}) {
+  const limit = Number.isFinite(Number(maxMinutes)) && Number(maxMinutes) > 0 ? Math.min(Number(maxMinutes), 60) : DEFAULT_MAX_SAVE_AGE_MINUTES;
+  const start = Date.parse(c.createdAt || "");
+  const done = Date.parse(c.updatedAt || c.createdAt || "");
+  if (!Number.isFinite(start) || !Number.isFinite(done)) return "stale_unknown_save_time";
+  const ws = Date.parse(windowStart || "");
+  if (!Number.isFinite(ws)) return "stale_no_window_start";
+  if (start < ws) return "stale_saved_before_window";
+  if (at.getTime() - done > limit * 60000) return "stale_saved_too_long_ago";
+  return null;
+}
+
 async function runCycle(deps) {
   const {
     mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", rpc = null,
     dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
-    now = () => new Date(), log = () => {}, detectedAt = null,
+    now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null,
   } = deps;
-  const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], retried: 0, skipped: {} };
+  const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], stale: [], retried: 0, skipped: {} };
 
   try { assertPrintMapping(mapping); } catch (err) {
     if (err.code !== "PRINT_UNMAPPED") throw err;
@@ -122,6 +140,7 @@ async function runCycle(deps) {
   if (!printRequested) report.dryRunReasons.push("no_print_switch");
   if (!flagPresent) report.dryRunReasons.push("flag_absent");
   if (gate.ledgerMode !== "enforce") report.dryRunReasons.push("ledger_not_enforced");
+  if (!Number.isFinite(Date.parse(windowStart || ""))) report.dryRunReasons.push("no_window_start");
   const printEnabled = report.dryRunReasons.length === 0;
   if (printEnabled) report.printMode = "print";
 
@@ -282,6 +301,14 @@ async function runCycle(deps) {
           continue;
         }
         delete awaiting[docId];
+        // حارس التقادم (قرار المالك 2026-12-10 بعد نافذة 19:01Z): لا ورق تلقائي لفاتورة آخر حفظ لها أقدم من
+        // maxSaveAgeMinutes لحظة هذه الدورة — مثل فاتورة حُفظت والمراقب متوقف ثم رآها عند إقلاعه. تُترك للطباعة اليدوية.
+        const stale = staleSave(c, now(), { windowStart, maxMinutes: maxSaveAgeMinutes });
+        if (stale) {
+          bump(report.skipped, stale);
+          report.stale.push({ docId: c.docId, number: c.number, savedAt: c.createdAt || null, savedCompleteAt: c.updatedAt || null, windowStart, reason: stale, action: "manual_reprint_only" });
+          continue;
+        }
         const target = targets[c.channel] || "none";
         if (target === "none") { bump(report.skipped, `no_target_${c.channel}`); continue; }
         if (printLog.entries[c.key]) { report.duplicate++; continue; }
@@ -291,7 +318,7 @@ async function runCycle(deps) {
         fs.writeFileSync(artifact, target === "a4" ? docs.a4Html : JSON.stringify(docs.receipt, null, 1));
         if (!printEnabled) { report.dryRun.push({ key: c.key, number: c.number, target, artifact }); continue; }
         const e = {
-          docId: c.docId, number: c.number, channel: c.channel, target, artifact, firstSeenAt: now().toISOString(), attempts: 0, savedAt: c.createdAt || null,
+          docId: c.docId, number: c.number, channel: c.channel, target, artifact, firstSeenAt: now().toISOString(), attempts: 0, savedAt: c.createdAt || null, savedCompleteAt: c.updatedAt || null,
           // بصمة المزامنة لحظة الرسم: أي إعادة لاحقة تشترط بقاءها كما هي (لا ورق لفاتورة حُذفت أو تغيّرت بعد الرسم).
           syncFp: adv.state.fingerprints[String(c.docId).trim()] || null,
           sypRateSource: item.sypRate ? item.sypRate.source : undefined,
@@ -506,12 +533,13 @@ function acquireLock(file) {
 }
 
 // --plan: خطة القراءة للدورة التالية من ملفات الحالة وحدها (لا قفل، لا كتابة، لا اتصال بالإداري).
-function planOnly({ cfg, stateDir, noBalance, modesFile, print }) {
+function planOnly({ cfg, stateDir, noBalance, modesFile, print, windowStart = null }) {
   const modesLoaded = loadModes(modesFile, loadEdariAccess());
   const domains = roleFor("print_auto", "edari", modesLoaded).role === "produce" ? modesLoaded.modes.domains : null;
   const cutoverAt = domains ? (domains.invoices.cutoverAt || domains.print_auto.cutoverAt || null) : null;
   if (!cutoverAt) return { status: "plan", plan: { read: false } };
-  const printEnabled = print && fs.existsSync(path.join(stateDir, FLAG_NAME)) && (cfg.ledgerMode || "off") === "enforce";
+  // نفس شروط runCycle (ومنها windowStart) حتى تطابق خطة القراءة المسبقة خطة الدورة.
+  const printEnabled = print && fs.existsSync(path.join(stateDir, FLAG_NAME)) && (cfg.ledgerMode || "off") === "enforce" && Number.isFinite(Date.parse(windowStart || ""));
   const sync = loadState(path.join(stateDir, "sync-state.json"));
   const printLog = loadPrintLog(path.join(stateDir, "print-log.json"));
   const p = snapshotPlan({ sync, printLog, printEnabled, now: new Date(), fullPassMinutes: cfg.fullPassMinutes || 10 });
@@ -533,7 +561,7 @@ async function main(argv) {
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesFile || null);
   // --plan: خطة القراءة فقط (لا قفل، لا كتابة، لا اتصال)، كي يقرأ مراقب -Watch اللقطة باتصاله المفتوح قبل الدورة.
   // read=false ⇒ الدورة خاملة أو خط أساس، فلا قراءة مسبقة (الخمول لا يتصل بالإداري).
-  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print") });
+  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print"), windowStart: arg("window-start") });
   fs.mkdirSync(stateDir, { recursive: true });
   const release = acquireLock(path.join(stateDir, "autoprint.lock"));
   let dispatch = {};
@@ -555,9 +583,9 @@ async function main(argv) {
         alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
         preTakenDir: arg("snapshot-dir"), log: (m) => console.error(m),
       }),
-      noBalance, detectedAt: arg("detected-at"),
+      noBalance, detectedAt: arg("detected-at"), windowStart: arg("window-start"),
       retailSypRateFallback: cfg.retailSypRateFallback || null,
-      targets: cfg.targets, fullPassMinutes: cfg.fullPassMinutes || 10,
+      targets: cfg.targets, fullPassMinutes: cfg.fullPassMinutes || 10, maxSaveAgeMinutes: cfg.maxSaveAgeMinutes,
       log: (m) => console.error(typeof m === "string" ? m : JSON.stringify(m)),
     });
     fs.writeFileSync(path.join(stateDir, "last-report.json"), JSON.stringify(report, null, 1));
@@ -570,7 +598,7 @@ async function main(argv) {
 
 function summary(r) {
   if (r.status === "plan") return r.plan;
-  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, missing: r.missing,
+  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, stale: (r.stale || []).length, missing: r.missing,
     snapshotMs: r.timings ? r.timings.snapshotMs : undefined, snapshotSource: r.timings ? r.timings.snapshotSource : undefined,
     timings: (r.printed || []).length ? r.printed.map((p) => ({ number: p.number, ...p.timings })) : undefined };
 }
@@ -582,4 +610,4 @@ if (require.main === module) {
   }, (e) => { console.error(e.message); process.exit(e.code === "LOCK_HELD" ? 4 : 2); });
 }
 
-module.exports = { FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+module.exports = { FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
