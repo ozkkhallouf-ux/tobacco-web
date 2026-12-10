@@ -210,9 +210,9 @@
       return { report, stats };
     }
 
-    const syncedMs = timeMs(report?.summary?.syncedAt || report?.created_at);
+    const syncedMs = timeMs(report.summary?.syncedAt || report.created_at);
     const cutoffMs = syncedMs === null ? null : syncedMs - REPORT_READ_MARGIN_MS;
-    const fromDate = String(report?.summary?.fromDate || "").slice(0, 10);
+    const fromDate = String(report.summary?.fromDate || "").slice(0, 10);
     const catalog = buildItemCatalog(report, options.priceItems);
     const currencyOf = currencyResolver(report);
 
@@ -233,7 +233,7 @@
     }
 
     // نسخة عميقة للمستوى المعدَّل فقط: المجموعات والقوائم، لا الأسطر.
-    const entries = (Array.isArray(report?.items) ? report.items : []).map((entry) => ({
+    const entries = (Array.isArray(report.items) ? report.items : []).map((entry) => ({
       ...entry,
       invoices: Array.isArray(entry?.invoices) ? entry.invoices.slice() : []
     }));
