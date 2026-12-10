@@ -24,9 +24,10 @@ $script:fakeBills = @()
 $script:fakeParties = @{}
 $script:failOn = ''
 function New-FakeRows([object[]]$Rows) {
-  $list = New-Object 'System.Collections.Generic.List[System.Collections.Generic.Dictionary[string,object]]'
+  # ::new (not New-Object, which wraps in a PSObject): the same bare .NET List the compiled reader returns.
+  $list = [System.Collections.Generic.List[System.Collections.Generic.Dictionary[string,object]]]::new()
   foreach ($r in $Rows) {
-    $d = New-Object 'System.Collections.Generic.Dictionary[string,object]'
+    $d = [System.Collections.Generic.Dictionary[string,object]]::new()
     foreach ($k in $r.Keys) { $d[$k] = $r[$k] }
     $list.Add($d)
   }
