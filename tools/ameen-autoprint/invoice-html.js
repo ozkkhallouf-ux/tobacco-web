@@ -175,9 +175,10 @@ function detailAccountRows(inv, A, remaining) {
   return parts.join("\n      ");
 }
 
-function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInvoice = false, usdDetail = false } = {}) {
+function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInvoice = false, usdDetail = false, flowPages = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const detail = usdDetail === true;
+  const flow = flowPages === true;
   // المبالغ: بلا usdDetail حرفياً كما كانت (amt)؛ معه بمنزلتين للعرض فقط.
   const A = detail ? (v) => amtWith(inv, money2(v)) : (v) => amt(inv, v);
   const U = detail ? (v) => amtWith(inv, unitPrice2(v)) : (v) => amt(inv, v);
@@ -199,9 +200,73 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
     : [`<tr><td colspan="3" style="color:var(--muted)">لا توجد أصناف</td></tr>`];
   // آخر سطر وحده يرافق الخاتمة في tbody.tail (قرار عمر 2026-12-03): الورقة الأولى تمتلئ حتى آخر سطر يتسع.
   // تناوب الألوان بصنف صريح (z) لا بـnth-child، لأن الفاصل بين tbody يعيد عدّ nth-child.
-  const rows = rowHtml.slice(0, -1).join("") + TAIL_OPEN + rowHtml[rowHtml.length - 1];
+  // flowPages (أداة A4 اليدوية: فاتورة الدولار والطريق، قرار عمر 2026-12-10 14:59Z يلغي قاعدة 12-02/12-03 لها وحدها):
+  // لا ذيل؛ الأسطر تملأ كل ورقة حتى آخر سطر يتسع، والخاتمة بعد الجدول تتوزع بحسب المساحة المتبقية.
+  const rows = flow ? rowHtml.join("") : rowHtml.slice(0, -1).join("") + TAIL_OPEN + rowHtml[rowHtml.length - 1];
   // سطر الإجمالي يأخذ لون التناوب حين يقع في موضع زوجي من الجدول، كما كان بـnth-child.
   const totZ = (rowHtml.length + 1) % 2 === 0 ? " z" : "";
+
+  const earlyA = `${inv.discount > 0 ? `<div class="row"><span>الحسم</span><b>${A(inv.discount)}</b></div>` : ""}${extra !== 0 ? `<div class="row"><span>تدوير</span><b>${A(extra)}</b></div>` : ""}`;
+  const earlyB = `${inv.discount > 0 || extra !== 0 ? `<div class="row"><span>الصافي</span><b>${A(net)}</b></div>` : ""}`;
+  const acctHtml = `${detail ? detailAccountRows(inv, A, remaining) : accountRows ? `<div class="row"><span>المدفوع</span><b>${A(inv.firstPay)}</b></div>
+      <div class="row"><span>المتبقي من هذه الفاتورة</span><b>${A(remaining)}</b></div>
+      ${inv.customerBalanceHidden === true ? "" : inv.customerBalanceFound
+        ? `<div class="row"><span>الرصيد الحالي للزبون</span><b>${A(inv.customerBalance)}</b></div>`
+        : `<div class="row"><span>الرصيد الحالي للزبون</span><b style="color:var(--muted)">غير متاح</b></div>`
+      }` : ""}`;
+  const saleDescHtml = `    <div class="sale-desc">صفة البيع: من تاجر جملة الجملة إلى تاجر جملة ومفرق</div>`;
+  const stampHtml = `    <div class="stamp-wrap">
+      <div class="seal">
+        <div class="s-name">مركز أبو زياد</div>
+        <div class="s-sub">لتجارة الدخان</div>
+        <div class="s-logo">OZK TOBACCO</div>
+        <div class="s-info" dir="ltr">0985000771 - 0984000662 · رقم المركز: 0994092038</div>
+        <div class="s-addr">دوما — ساحة الغنم</div>
+      </div>
+    </div>`;
+  const footHtml = `    <div class="foot">
+      <span>صادر آليًا عن نظام OZK TOBACCO · رقم المركز: 0994092038</span>
+      <span dir="ltr">0985000771 — 0984000662</span>
+    </div>`;
+  // الختم (~140px بهوامشه) لا يقف إلا بجانب أسطر لا تقل عن ارتفاعه، وإلا طالت الخاتمة عن قاعدة الذيل: الحسم/التدوير/الصافي
+  // تسبق الكتلة إن كان فيها ثلاثة أسطر رصيد على الأقل، وإلا دخلت الكتلة معها (فاتورة الطريق والحساب النقدي).
+  const splitEarly = flow && (acctHtml.match(/<div class="row">/g) || []).length >= 3;
+  const closingHtml = flow ? `
+    <div class="closing">${splitEarly ? `${earlyA}${earlyB}` : ""}
+    <div class="band">
+    <div class="rows">
+      ${splitEarly ? "" : `${earlyA}${earlyB}`}${acctHtml}
+    </div>
+${saleDescHtml}
+${stampHtml}
+${footHtml}
+    </div>
+    </div>` : `
+    <div class="closing">
+    <div class="rows">
+      ${earlyA}
+      ${earlyB}
+      ${acctHtml}
+    </div>
+
+${saleDescHtml}
+
+${stampHtml}
+
+${footHtml}
+    </div>`;
+
+  // flowPages: كل سطر من الملخص صف مستقل في شبكة الخاتمة (rows بلا صندوق)، فتنقسم الخاتمة بين الأسطر إن لم تتسع كاملة،
+  // والختم في العمود الجانبي يمتد بجوار الأسطر وصفة البيع كما في التصميم المعتمد. لا تغيير في أي خط أو هامش أو ارتفاع.
+  // flowPages: الخاتمة تتوزع بحسب المساحة المتبقية. الحسم/التدوير/الصافي أسطر مستقلة تلي الجدول مباشرة (splitEarly)؛ ثم كتلة واحدة لا
+  // تُشطر (band) بأعمدة الخاتمة نفسها (subgrid): أسطر الرصيد معاً (السابق/المدفوع/المتبقي/الجديد) وصفة البيع، والختم
+  // بجانبها ملتصقاً بأسفلها، والتذييل — فلا يتفرّق الرصيد ولا يبقى التذييل وحده. التصميم والخط والهوامش كما هي.
+  const flowCss = flow ? `
+  .closing-flow .closing { margin:0; }
+  .closing-flow .closing > .row { grid-column:1; }
+  .closing-flow .closing > .row ~ .band .rows { margin-top:0; }
+  .closing-flow .closing > .row:first-child { margin-top:10px; }
+  .closing-flow .band { grid-column:1 / -1; display:grid; grid-template-columns:subgrid; align-items:center; break-inside:avoid; }` : "";
 
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -299,7 +364,7 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   .closing .sale-desc { grid-column:1; grid-row:2; margin:2px 0 4px; padding:6px 8px; }
   .closing .stamp-wrap { grid-column:2; grid-row:1 / 3; align-self:end; margin:12px 14px 6px 10px; }
   .closing .foot { grid-column:1 / -1; grid-row:3; margin-top:10px; }
-  @page { size:A4 portrait; margin:12mm; }
+  @page { size:A4 portrait; margin:12mm; }${flowCss}
   /* إطار المستند مخفي في الطباعة، فحشوته الرأسية فراغ أبيض يدفع آخر المحتوى إلى
      صفحة ثانية (فاتورة 11 سطراً). الحشوة الأفقية تبقى كي لا يتغيّر عرض الجدول. */
   @media print {
@@ -351,39 +416,12 @@ ${priced ? PRICE_CSS : ""}</head>
         <td colspan="2">إجمالي الفاتورة${qtyTotal ? `<span class="tot-amt">${qtyTotal}</span>` : ""}</td>
         <td>${A(inv.total)}</td>`}
       </tr>
-      <tr class="closing-row"><td colspan="${priced ? 5 : 3}" class="closing-cell">
-    <div class="closing">
-    <div class="rows">
-      ${inv.discount > 0 ? `<div class="row"><span>الحسم</span><b>${A(inv.discount)}</b></div>` : ""}${extra !== 0 ? `<div class="row"><span>تدوير</span><b>${A(extra)}</b></div>` : ""}
-      ${inv.discount > 0 || extra !== 0 ? `<div class="row"><span>الصافي</span><b>${A(net)}</b></div>` : ""}
-      ${detail ? detailAccountRows(inv, A, remaining) : accountRows ? `<div class="row"><span>المدفوع</span><b>${A(inv.firstPay)}</b></div>
-      <div class="row"><span>المتبقي من هذه الفاتورة</span><b>${A(remaining)}</b></div>
-      ${inv.customerBalanceHidden === true ? "" : inv.customerBalanceFound
-        ? `<div class="row"><span>الرصيد الحالي للزبون</span><b>${A(inv.customerBalance)}</b></div>`
-        : `<div class="row"><span>الرصيد الحالي للزبون</span><b style="color:var(--muted)">غير متاح</b></div>`
-      }` : ""}
-    </div>
-
-    <div class="sale-desc">صفة البيع: من تاجر جملة الجملة إلى تاجر جملة ومفرق</div>
-
-    <div class="stamp-wrap">
-      <div class="seal">
-        <div class="s-name">مركز أبو زياد</div>
-        <div class="s-sub">لتجارة الدخان</div>
-        <div class="s-logo">OZK TOBACCO</div>
-        <div class="s-info" dir="ltr">0985000771 - 0984000662 · رقم المركز: 0994092038</div>
-        <div class="s-addr">دوما — ساحة الغنم</div>
-      </div>
-    </div>
-
-    <div class="foot">
-      <span>صادر آليًا عن نظام OZK TOBACCO · رقم المركز: 0994092038</span>
-      <span dir="ltr">0985000771 — 0984000662</span>
-    </div>
-    </div>
-      </td></tr>
+${flow ? "" : `      <tr class="closing-row"><td colspan="${priced ? 5 : 3}" class="closing-cell">${closingHtml}
+      </td></tr>`}
       </tbody>
-    </table>
+    </table>${flow ? `
+    <div class="closing-flow">${closingHtml}
+    </div>` : ""}
   </div>
 </div>
 ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}

@@ -1189,9 +1189,11 @@ test("القالب المشترك: بلا الخيار الناتج حرفياً
   // و«فاتورة الدولار» من الإداري (طلب عمر 2026-12-10، مهمة أداة الطباعة): القالب نفسه بخيار usdDetail وحده
   // (أسعار الأصناف وإجمالياتها بمنزلتين + الرصيد السابق/المدفوع/المتبقي/الجديد)؛ الطباعة التلقائية والأرشفة بلا خيار.
   assert.equal((manual.match(/buildInvoiceHtml\(/g) || []).length, 3, "server.js: فحص الخط في health + فاتورة الليرة + فاتورة الدولار");
-  assert.match(manual, /html: buildInvoiceHtml\(inv, \{ usdDetail: true \}\) \}/, "server.js: فاتورة الدولار بخيار usdDetail وحده");
+  assert.match(manual, /html: buildInvoiceHtml\(inv, \{ usdDetail: true, flowPages: true \}\) \}/, "server.js: فاتورة الدولار بخيار usdDetail والتقسيم المرن");
+  // التقسيم المرن (قرار عمر 2026-12-10 14:59Z) لفاتورتي الأداة اليدوية وحدهما؛ الطباعة التلقائية والأرشفة على قاعدة الذيل.
+  assert.doesNotMatch(watcher, /flowPages/, "watcher.js: بلا flowPages");
   assert.doesNotMatch(watcher, /usdDetail/, "watcher.js: الطباعة التلقائية بلا usdDetail");
-  assert.deepEqual(manual.match(/linePrices[^)]*/g), ["linePrices: true, accountRows: false, roadInvoice: roadMark }"], "server.js: الأسعار في خيار الليرة وحده");
+  assert.deepEqual(manual.match(/linePrices[^)]*/g), ["linePrices: true, accountRows: false, roadInvoice: roadMark, flowPages: true }"], "server.js: الأسعار في خيار الليرة وحده");
   // شريط «فاتورة طريق» لمسار الأمين وحده؛ الإداري بسعره الرسمي فاتورة عادية (طلب عمر 2026-12-10).
   assert.match(manual, /edari\.roadInvoice\(header\), \{ roadMark: false \}/, "server.js: فاتورة الإداري بالليرة بلا شريط الطريق");
 });

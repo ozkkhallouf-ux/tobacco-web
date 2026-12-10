@@ -565,7 +565,7 @@ function createApp(deps) {
   function roadInvoice(build, { roadMark = true } = {}) {
     try {
       const inv = build(roadRate);
-      return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false, roadInvoice: roadMark }) };
+      return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false, roadInvoice: roadMark, flowPages: true }) };
     } catch (err) {
       if (err && err.code === "SYP_REFUSED") throw httpError(409, err.message);
       throw err;
@@ -584,7 +584,7 @@ function createApp(deps) {
     try {
       const inv = edari.originalInvoice(header, { noBalance: noBalanceParties() });
       // القالب الرسمي نفسه بتفصيل الدولار: أعمدة سعر الوحدة والإجمالي، ومبالغ بمنزلتين، وصفوف الرصيد السابق والجديد.
-      return { inv, html: buildInvoiceHtml(inv, { usdDetail: true }) };
+      return { inv, html: buildInvoiceHtml(inv, { usdDetail: true, flowPages: true }) };
     } catch (err) {
       if (err && err.code === "PRINT_REFUSED") throw httpError(409, err.message);
       throw err;
