@@ -492,6 +492,15 @@ function rawCall(url, method, p, { token = TOKEN, body } = {}) {
 }
 const remoteFlow = (url, o = {}) => remote.createRemoteEdariFlow({ url, token: TOKEN, certPem: TLS.cert, mapping: PMAP, timeoutMs: 5000, ...o });
 
+test("القراءة عن بُعد: لقطة أكبر من 8 MB (دفتر يومية كامل) تصل كاملة", async () => {
+  const pad = "x".repeat(18 * 1024 * 1024);
+  await withRemoteServer({ lookup: async () => ({ ledger_raw: [{ pad }] }) }, async ({ url }) => {
+    const r = await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.snapshot.ledger_raw[0].pad.length, pad.length);
+  });
+});
+
 test("القراءة عن بُعد: المستمع يرفض العنوان غير المسموح والرمز الخطأ والمسار المجهول والرقم الخاطئ، ويرفض حين الطباعة اليدوية off على OZK2026", async () => {
   await withRemoteServer({ allowFrom: ["10.9.9.9"] }, async ({ url, calls }) => {
     assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } })).status, 403);
