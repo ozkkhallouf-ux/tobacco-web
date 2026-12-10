@@ -141,7 +141,23 @@ const MANUAL_EDARI_IMPORTS = [
   assert.match(srv, /try \{\s*edariLib = require\("\.\/lib\/edari-source"\);/, "server.js: وحدة الإداري تُحمَّل داخل try");
   assert.doesNotMatch(srv, /accounting-provider[\\/]/, "server.js لا يستورد accounting-provider مباشرة");
 }
-const manualPaths = [MANUAL_EDARI].map((p) => p.split("/").join(path.sep));
+// سندات القبض والدفع لأداة A4: تصنيف قيد ودفتر حساب للقراءة فقط (لا كتابة ولا شبكة) بقائمة استيراد مغلقة.
+const MANUAL_VOUCHERS = "tools/manual-a4-print/lib/voucher-source.js";
+const MANUAL_VOUCHER_IMPORTS = [
+  "../../../accounting-provider/adapters/edari-odbc/normalize",
+  "../../../accounting-provider/adapters/edari-odbc/ledger-running",
+  "../../../accounting-provider/lib/ameen-migration-tag",
+  "../../../accounting-provider/config/edari-odbc.mapping.json",
+];
+{
+  const text = read(MANUAL_VOUCHERS);
+  const uses = [...text.matchAll(/require\(["']([^"']*accounting-provider[^"']*)["']\)/g)].map((m) => m[1]);
+  assert.deepEqual(uses, MANUAL_VOUCHER_IMPORTS, `${MANUAL_VOUCHERS}: استيراد غير مصرّح من accounting-provider`);
+  assert.doesNotMatch(text, /require\(["'](?:child_process|net|http|https|fs)["']\)/, `${MANUAL_VOUCHERS}: لا عمليات ولا شبكة ولا ملفات`);
+  const srv = read("tools/manual-a4-print/server.js");
+  assert.match(srv, /try \{[\s\S]{0,400}require\("\.\/lib\/voucher-source"\)/, "server.js: وحدة السندات تُحمَّل داخل try");
+}
+const manualPaths = [MANUAL_EDARI, MANUAL_VOUCHERS].map((p) => p.split("/").join(path.sep));
 assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f) && !manualPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
 for (const rel of ALLOWED_CONSUMERS) {
   const text = read(rel.split(path.sep).join("/"));

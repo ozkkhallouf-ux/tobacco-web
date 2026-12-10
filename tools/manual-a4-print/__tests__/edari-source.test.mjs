@@ -79,7 +79,7 @@ function fakeAmeenThatMustNotBeUsed() {
 
 function makeEdariApp({ source = { source: "edari", state: "ok", cutoverAt: CUTOVER }, snapFn, mapping = PMAP, lookup: customLookup, over = {} } = {}) {
   const dataDir = tmp();
-  const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", roadRateFile: path.join(dataDir, "no-rate", "road-invoice-rate.json"), phoneBookFile: path.join(dataDir, "none.json"), ...over };
+  const cfg = { ...server.DEFAULTS, dataDir, browserPath: "", roadRateFile: path.join(dataDir, "no-rate", "road-invoice-rate.json"), phoneBookFile: path.join(dataDir, "none.json"), noBalancePartiesFile: null, ...over };
   const log = createPrintLog(path.join(dataDir, "print-log.jsonl"));
   const box = { html: "" };
   const renderer = {
@@ -411,14 +411,20 @@ test("الإداري: «الفاتورة الأصلية» بالدولار بق�
   assert.equal(p.mode, "original");
   const text = visibleText(box.html);
   assert.doesNotMatch(text, /فاتورة طريق|ل\.س/, "لا تحويل إلى الليرة");
-  assert.match(text, /إجمالي الفاتورة \$ 682/, "إجمالي الفاتورة بالدولار كما في الإداري");
-  assert.match(text, /الرصيد الحالي للزبون \$ 500/, "الرصيد عند الفاتورة من دفتر الإداري (Tot1 − Tot2)");
+  assert.match(text, /إجمالي الفاتورة \$ 682\.00/, "إجمالي الفاتورة بالدولار كما في الإداري، بمنزلتين");
+  // فاتورة الدولار التفصيلية (طلب المالك 2026-12-10): سعر الوحدة وإجمالي كل صنف من أسطر الإداري نفسها.
+  assert.match(text, /دخان تجريبي أزرق 2 كرتونة \$ 310\.00 \$ 620\.00/, "كرتونتان × 310 $ = 620 $");
+  assert.match(text, /دخان تجريبي أحمر 10 كروز \$ 6\.20 \$ 62\.00/, "10 كروز × 6.2 $ = 62 $");
+  assert.match(text, /الرصيد السابق للزبون \$ -182\.00 المدفوع من هذه الفاتورة \$ 0\.00 المتبقي من هذه الفاتورة \$ 682\.00 الرصيد الجديد للزبون \$ 500\.00/,
+    "السابق (500 − 682) + المتبقي 682 = الجديد 500 من دفتر الإداري (Tot1 − Tot2)");
+  assert.doesNotMatch(text, /الرصيد الحالي للزبون/, "تسمية الرصيد الجديد بدل الحالي");
   for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
 
   const bare = makeEdariApp();
   await searchAndRemember(bare.app, 500);
   await bare.app.preview("edari:11", "A4", "original");
   assert.doesNotMatch(visibleText(bare.box.html), /\$ 500/, "بلا دفتر لا رصيد «الآن»");
+  assert.match(visibleText(bare.box.html), /الرصيد السابق للزبون غير متاح .* الرصيد الجديد للزبون غير متاح/, "بلا دفتر: الرصيدان «غير متاح»");
 });
 
 test("الإداري: «الفاتورة الأصلية» للحساب النقدي بلا رصيد؛ ملف نقدي تالف ⇒ رفض؛ الأمين ⇒ رفض؛ نوع غير معروف ⇒ 400", async () => {
@@ -429,9 +435,27 @@ test("الإداري: «الفاتورة الأصلية» للحساب النق�
   await searchAndRemember(app, 500);
   await app.preview("edari:11", "A4", "original");
   assert.doesNotMatch(visibleText(box.html), /الرصيد الحالي للزبون \$ 500/);
+  assert.doesNotMatch(visibleText(box.html), /الرصيد (السابق|الجديد)/, "الحساب النقدي بلا أي سطر رصيد");
+  assert.match(visibleText(box.html), /المدفوع من هذه الفاتورة \$ 0\.00 المتبقي من هذه الفاتورة \$ 682\.00/, "المدفوع والمتبقي يبقيان");
   fs.writeFileSync(nb, "{bad");
   await assert.rejects(app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /الحسابات النقدية/.test(e.message));
   await assert.rejects(app.preview("edari:11", "A4", "usd"), (e) => e.status === 400);
+});
+
+test("حسم الإداري السالب (جبر إلى الأعلى، الفاتورة 7187) يُعرض «تدوير» موجباً والصافي كما هو", () => {
+  const f = edariLib.negativeDiscountAsExtra;
+  const m = f({ total: 351.97, discount: -0.03, extra: 0, firstPay: 0 });
+  assert.deepEqual([m.discount, m.extra], [0, 0.03]);
+  assert.equal(Math.round((m.total - m.discount + m.extra) * 100) / 100, 352);
+  const pos = { total: 100, discount: 5, extra: 0 };
+  assert.equal(f(pos), pos, "الحسم الموجب بلا مساس");
+  const { buildInvoiceHtml } = require(path.join(dir, "..", "ameen-autoprint", "invoice-html.js"));
+  const html = buildInvoiceHtml({ number: 1, date: "d", customer: "c", currencyIso: "USD", firstPay: 0, customerBalanceFound: false,
+    items: [{ name: "x", qty: 1, unit: "u", unitPrice: 351.97, lineTotal: 351.97 }], ...m }, { usdDetail: true, flowPages: true });
+  const t = html.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(t, /تدوير \$ 0\.03 الصافي \$ 352\.00/);
+  assert.match(t, /المتبقي من هذه الفاتورة \$ 352\.00/);
+  assert.doesNotMatch(t, /الحسم/);
 });
 
 // ─── القراءة عن بُعد عبر أداة OZK2026 (جهاز المحاسب، قرار المالك 2026-12-10) ──
