@@ -9,7 +9,14 @@
     "sumatraPath": "C:\\Users\\LOQ\\Documents\\OZK-TOBACCO\\tobacco-web\\tools\\ameen-autoprint\\bin\\SumatraPDF.exe",
     "browserPath": ""
   },
-  "receipt": { "printerName": "XPRINTER XP-T80Q 80MM" },
-  "noBalancePartiesFile": null,
+  "receipt": {
+    "_comment": "Owner 2026-12-10 13:33Z: the receipt prints on the XPRINTER attached to the accountant's PC (OZKUSER), not OZK2026. dispatch=remote sends the rendered receipt through the cashier-reprint ssh channel (cashier-reprint.ps1 -Mode SendReceipt, root cashierRoot, mode=remote there) to the print agent on OZKUSER. Printed only when the agent confirms the job left the Windows queue (spooler_completed); anything sent but unconfirmed is in_doubt and never reprinted automatically. dispatch=local keeps the old direct print on this PC.",
+    "dispatch": "remote",
+    "cashierRoot": "C:\\ProgramData\\OZK\\CashierReprint",
+    "timeoutSeconds": 240,
+    "printerName": "XPRINTER XP-T80Q 80MM"
+  },
+  "_noBalancePartiesFile": "Required for real printing (the worker refuses --print without it): JSON {schema, parties:[Edari account Seq]} listing every cash account whose receipts must show no balance line (owner decision).",
+  "noBalancePartiesFile": "C:\\ProgramData\\OZK-TOBACCO\\EdariAutoPrint\\no-balance-parties.json",
   "retailSypRateFallback": null
 }

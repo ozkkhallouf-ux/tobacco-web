@@ -928,6 +928,9 @@ function Invoke-CashierReprint {
 #   - تذكرة وُجدت في processing\ عند بدء العامل (انقطع أثناءها) لا تُعاد: تُحسم من السجل وحجز requests\.
 $script:CashierAgentTicketMaxBytes = 4096
 $script:CashierAgentPickupMarginSeconds = 3
+# تذكرة «إيصال إداري جاهز» (edari_receipt): نموذج الإيصال نفسه يرسمه OZK2026 (خادم الإداري) ويصل عبر stdin لـssh،
+# فيطبعه العامل هنا بالرسّام المعتمد المثبّت ببصمته. لا قراءة للإداري على جهاز الطابعة.
+$script:CashierAgentReceiptMaxBytes = 262144
 
 function Get-CashierAgentPaths([string]$Root) {
     $base = Join-Path $Root "agent"
@@ -989,6 +992,42 @@ function New-CashierAgentTicket([string]$Root, [int]$Number, [string]$Date, [str
     return $created
 }
 
+# نموذج إيصال الكاشير (ما يرسمه Send-OzkReceiptToPrinter): رقم فاتورة موجب، أسطر غير فارغة، صافٍ رقمي.
+function Assert-CashierReceiptModel($Receipt) {
+    if ($null -eq $Receipt) { throw "نموذج الإيصال فارغ." }
+    $names = @($Receipt.PSObject.Properties | ForEach-Object { $_.Name })
+    foreach ($n in @("InvoiceNumber", "Lines", "NetTotal")) { if ($names -notcontains $n) { throw "نموذج الإيصال ينقصه $n." } }
+    if ([string]$Receipt.InvoiceNumber -notmatch '^\d{1,9}$' -or [int]$Receipt.InvoiceNumber -le 0) { throw "رقم الفاتورة في الإيصال غير صالح." }
+    if (@($Receipt.Lines).Count -lt 1) { throw "الإيصال بلا أسطر." }
+    $net = 0.0
+    if (-not [double]::TryParse([string]$Receipt.NetTotal, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$net)) { throw "صافي الإيصال غير رقمي." }
+    return [int]$Receipt.InvoiceNumber
+}
+
+# تذكرة إيصال جاهز: تُكتب حصرياً كالتذكرة العادية. false/$null ⇒ المعرّف موجود.
+function New-CashierAgentReceiptTicket([string]$Root, [string]$RequestId, [string]$RequestedFrom, [string]$ReceiptJson, [datetime]$NowUtc = [datetime]::UtcNow) {
+    $id = ConvertTo-CashierAgentId $RequestId
+    if ($RequestedFrom -notmatch '^[A-Za-z0-9-]{1,15}$') { throw "اسم الجهاز الطالب غير صالح." }
+    $receipt = $ReceiptJson | ConvertFrom-Json
+    [void](Assert-CashierReceiptModel $receipt)
+    $path = Join-Path (Get-CashierAgentPaths $Root).Inbox ($id.ToString("N") + ".json")
+    # النموذج يُحفظ نصاً كما وصل (بصمته تحققت عند Serve)، فلا يتغيّر بإعادة تسلسل JSON.
+    $body = [pscustomobject]@{ kind = "edari_receipt"; requestId = $id.ToString(); requestedFrom = $RequestedFrom; createdAt = $NowUtc.ToString("o"); receipt = $ReceiptJson } | ConvertTo-Json -Compress
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($body)
+    if ($bytes.Length -gt $script:CashierAgentReceiptMaxBytes + 1024) { throw "الإيصال أكبر من الحد المسموح." }
+    try {
+        $stream = New-Object IO.FileStream($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+        return $null
+    }
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        $created = [IO.File]::GetCreationTimeUtc($path)
+    } finally { $stream.Dispose() }
+    return $created
+}
+
 # يفتح التذكرة للقراءة ويمنع أي كاتب آخر (FileShare.Read بلا Write ولا Delete) ما دام المقبض مفتوحاً.
 function Open-CashierAgentTicketHold([string]$Path) {
     return New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -997,7 +1036,7 @@ function Open-CashierAgentTicketHold([string]$Path) {
 # يقرأ التذكرة من مقبض مفتوح ويتحقق من صيغتها كاملة؛ أي انحراف ⇒ استثناء (تُرفض ولا تُطبع).
 function Read-CashierAgentTicketStream([IO.FileStream]$Stream) {
     $length = $Stream.Length
-    if ($length -le 0 -or $length -gt $script:CashierAgentTicketMaxBytes) { throw "حجم التذكرة غير مقبول." }
+    if ($length -le 0 -or $length -gt ($script:CashierAgentReceiptMaxBytes + 1024)) { throw "حجم التذكرة غير مقبول." }
     $bytes = New-Object byte[] $length
     $read = 0
     while ($read -lt $length) {
@@ -1017,13 +1056,23 @@ function Read-CashierAgentTicket([string]$Path) {
 function ConvertFrom-CashierAgentTicketText([string]$Text, [string]$Name) {
     $raw = $Text | ConvertFrom-Json
     $names = @($raw.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+    if (($names -join ",") -eq "createdAt,kind,receipt,requestedFrom,requestId" -and [string]$raw.kind -ceq "edari_receipt") {
+        $rid = ConvertTo-CashierAgentId ([string]$raw.requestId)
+        if ($rid.ToString("N") + ".json" -ne $Name) { throw "اسم التذكرة لا يطابق معرّفها." }
+        if ([string]$raw.requestedFrom -notmatch '^[A-Za-z0-9-]{1,15}$') { throw "الجهاز الطالب في التذكرة غير صالح." }
+        $receiptText = [string]$raw.receipt
+        $receipt = $receiptText | ConvertFrom-Json
+        $number = Assert-CashierReceiptModel $receipt
+        return [pscustomobject]@{ Kind = "edari_receipt"; RequestId = $rid.ToString(); InvoiceNumber = $number; InvoiceDate = ""; RequestedFrom = [string]$raw.requestedFrom; Receipt = $receipt; ReceiptJson = $receiptText }
+    }
+    if ($Text.Length -gt $script:CashierAgentTicketMaxBytes) { throw "حجم التذكرة غير مقبول." }
     if (($names -join ",") -ne "createdAt,invoiceDate,invoiceNumber,requestedFrom,requestId") { throw "حقول التذكرة غير مطابقة." }
     $id = ConvertTo-CashierAgentId ([string]$raw.requestId)
     if ($id.ToString("N") + ".json" -ne $Name) { throw "اسم التذكرة لا يطابق معرّفها." }
     if ([string]$raw.invoiceNumber -notmatch '^\d{1,9}$' -or [int]$raw.invoiceNumber -le 0) { throw "رقم الفاتورة في التذكرة غير صالح." }
     if ([string]$raw.invoiceDate -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "تاريخ الفاتورة في التذكرة غير صالح." }
     if ([string]$raw.requestedFrom -notmatch '^[A-Za-z0-9-]{1,15}$') { throw "الجهاز الطالب في التذكرة غير صالح." }
-    return [pscustomobject]@{ RequestId = $id.ToString(); InvoiceNumber = [int]$raw.invoiceNumber; InvoiceDate = [string]$raw.invoiceDate; RequestedFrom = [string]$raw.requestedFrom }
+    return [pscustomobject]@{ Kind = "invoice"; RequestId = $id.ToString(); InvoiceNumber = [int]$raw.invoiceNumber; InvoiceDate = [string]$raw.invoiceDate; RequestedFrom = [string]$raw.requestedFrom }
 }
 
 function Get-CashierFileOwnerSid([string]$Path) {
@@ -1090,7 +1139,9 @@ function Invoke-CashierAgentTicket {
         [string]$TicketPath,
         [scriptblock]$Print,
         [scriptblock]$GetOwner = { param($p) Get-CashierFileOwnerSid $p },
-        [scriptblock]$Clock = { [datetime]::UtcNow }
+        [scriptblock]$Clock = { [datetime]::UtcNow },
+        # يأخذ التذكرة المقروءة (Kind=edari_receipt) ويعيد {Status, Message, Confirmation}. $null ⇒ هذا النوع مرفوض.
+        [scriptblock]$PrintReceipt = $null
     )
     $paths = Get-CashierAgentPaths $Root
     $name = [IO.Path]::GetFileName($TicketPath)
@@ -1129,9 +1180,13 @@ function Invoke-CashierAgentTicket {
     if ($ageCreated -lt -5 -or $ageWritten -lt -5) { return (Reject "rejected" "clock_skew") }
     if (@($Config.agentRequesterSids) -notcontains $owner.ToUpperInvariant()) { return (Reject "rejected" "owner_not_allowed") }
     if ($malformed) { return (Reject "rejected" "malformed") }
+    if ($ticket.Kind -eq "edari_receipt" -and $null -eq $PrintReceipt) { return (Reject "rejected" "receipt_not_supported") }
 
+    # استدعاء طباعة واحد لكل تذكرة: رقم فاتورة ⇒ $Print، وإيصال جاهز ⇒ $PrintReceipt بالتذكرة نفسها.
+    $printArgs = @($ticket.InvoiceNumber, $ticket.InvoiceDate, $ticket.RequestId, $ticket.RequestedFrom)
+    if ($ticket.Kind -eq "edari_receipt") { $Print = $PrintReceipt; $printArgs = @(, $ticket) }
     try {
-        $result = & $Print $ticket.InvoiceNumber $ticket.InvoiceDate $ticket.RequestId $ticket.RequestedFrom
+        $result = & $Print @printArgs
     } catch {
         # خطأ غير متوقع خارج Invoke-CashierReprint: الحكم من الحجز والسجل، لا افتراض.
         $state = Get-CashierRequestStatus $Root $ticket.RequestId -IgnoreAgentTickets
@@ -1176,14 +1231,15 @@ function Invoke-CashierAgentPass {
         [string]$Root,
         [scriptblock]$Print,
         [scriptblock]$GetOwner = { param($p) Get-CashierFileOwnerSid $p },
-        [scriptblock]$Clock = { [datetime]::UtcNow }
+        [scriptblock]$Clock = { [datetime]::UtcNow },
+        [scriptblock]$PrintReceipt = $null
     )
     $paths = Get-CashierAgentPaths $Root
     $handled = New-Object System.Collections.Generic.List[object]
     $tickets = @(Get-ChildItem -LiteralPath $paths.Inbox -File -ErrorAction SilentlyContinue | Sort-Object CreationTimeUtc)
     foreach ($ticket in $tickets) {
         if ($ticket.Extension -ine ".json") { Move-CashierAgentTicketToRejected $Root $ticket.FullName; continue }
-        $outcome = Invoke-CashierAgentTicket -Config $Config -Root $Root -TicketPath $ticket.FullName -Print $Print -GetOwner $GetOwner -Clock $Clock
+        $outcome = Invoke-CashierAgentTicket -Config $Config -Root $Root -TicketPath $ticket.FullName -Print $Print -GetOwner $GetOwner -Clock $Clock -PrintReceipt $PrintReceipt
         if ($null -ne $outcome) { $handled.Add($outcome) }
     }
     return $handled.ToArray()
@@ -1199,7 +1255,9 @@ function Submit-CashierAgentPrint {
         [string]$RequestId,
         [string]$RequestedFrom,
         [scriptblock]$Clock = { [datetime]::UtcNow },
-        [scriptblock]$Sleep = { Start-Sleep -Milliseconds 500 }
+        [scriptblock]$Sleep = { Start-Sleep -Milliseconds 500 },
+        # غير فارغ ⇒ تذكرة إيصال جاهز (edari_receipt) بدل تذكرة رقم فاتورة.
+        [string]$ReceiptJson = ""
     )
     $id = (ConvertTo-CashierAgentId $RequestId).ToString()
     $age = Get-CashierAgentHeartbeatAge $Root ([datetime](& $Clock))
@@ -1210,7 +1268,8 @@ function Submit-CashierAgentPrint {
         return [pscustomobject]@{ Status = "duplicate_request"; Message = "هذا الطلب وصل سابقاً. لم تُرسل طباعة ثانية."; Confirmation = "" }
     }
     $start = [datetime](& $Clock)
-    $created = New-CashierAgentTicket $Root $Number $Date $id $RequestedFrom $start
+    if ($ReceiptJson) { $created = New-CashierAgentReceiptTicket $Root $id $RequestedFrom $ReceiptJson $start }
+    else { $created = New-CashierAgentTicket $Root $Number $Date $id $RequestedFrom $start }
     if ($null -eq $created) {
         return [pscustomobject]@{ Status = "duplicate_request"; Message = "هذا الطلب وصل سابقاً. لم تُرسل طباعة ثانية."; Confirmation = "" }
     }
@@ -1283,6 +1342,7 @@ function ConvertTo-CashierAsciiJson($Object) {
 #   resolve <number> [<yyyy-MM-dd>]
 #   print <number> <yyyy-MM-dd> <request-guid> <requester-host>
 #   status <request-guid>
+#   receipt <request-guid> <requester-host> <sha256> <bytes>     (+ نموذج الإيصال على stdin)
 function ConvertFrom-CashierRemoteCommand([string]$Text) {
     $t = ([string]$Text).Trim()
     $m = [regex]::Match($t, '^resolve (\d{1,9})(?: (\d{4}-\d{2}-\d{2}))?$')
@@ -1291,6 +1351,11 @@ function ConvertFrom-CashierRemoteCommand([string]$Text) {
     if ($m.Success) { return [pscustomobject]@{ Verb = "print"; Number = [int]$m.Groups[1].Value; Date = $m.Groups[2].Value; RequestId = $m.Groups[3].Value; From = $m.Groups[4].Value } }
     $m = [regex]::Match($t, '^status ([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$')
     if ($m.Success) { return [pscustomobject]@{ Verb = "status"; Number = 0; Date = ""; RequestId = $m.Groups[1].Value; From = "" } }
+    # receipt <request-guid> <requester-host> <sha256> <bytes>: نموذج إيصال JSON على stdin، بطوله وبصمته بالضبط.
+    $m = [regex]::Match($t, '^receipt ([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}) ([A-Za-z0-9-]{1,15}) ([0-9a-f]{64}) (\d{1,6})$')
+    if ($m.Success -and [int]$m.Groups[4].Value -ge 1 -and [int]$m.Groups[4].Value -le $script:CashierAgentReceiptMaxBytes) {
+        return [pscustomobject]@{ Verb = "receipt"; Number = 0; Date = ""; RequestId = $m.Groups[1].Value; From = $m.Groups[2].Value; Sha256 = $m.Groups[3].Value; Length = [int]$m.Groups[4].Value }
+    }
     throw "أمر بعيد مرفوض."
 }
 
@@ -1309,10 +1374,11 @@ function Find-CashierSshClient([string[]]$Candidates = @(
 # يشغّل برنامجاً ومخرجاته إلى ملفات مؤقتة لا إلى pipe، ومدخله ملف فارغ (EOF فوري).
 # OpenSSH 10.0p2 على OZK2026 لا ينتهي ما دام stdout مُحوَّلاً إلى pipe من .NET، فينتظر كل طلب
 # حتى المهلة (180 ثانية) مع أن الرد وصل؛ مع الملفات ينتهي خلال ثانية تقريباً.
-function Invoke-CashierFileRedirectedProcess([string]$FilePath, [string]$Arguments, [int]$TimeoutSeconds) {
+function Invoke-CashierFileRedirectedProcess([string]$FilePath, [string]$Arguments, [int]$TimeoutSeconds, [byte[]]$InputBytes = @()) {
     $base = Join-Path ([IO.Path]::GetTempPath()) ("ozk-cashier-" + [guid]::NewGuid().ToString("N"))
     $inFile = "$base.in"; $outFile = "$base.out"; $errFile = "$base.err"
-    [IO.File]::WriteAllBytes($inFile, [byte[]]@())
+    if ($null -eq $InputBytes) { $InputBytes = [byte[]]@() }
+    [IO.File]::WriteAllBytes($inFile, [byte[]]$InputBytes)
     try {
         $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -PassThru `
             -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
@@ -1330,16 +1396,20 @@ function Invoke-CashierFileRedirectedProcess([string]$FilePath, [string]$Argumen
     }
 }
 
-function Invoke-CashierRemoteCommand($Config, [string]$Command) {
+# $InputBytes: يُرسل على stdin (أمر receipt وحده)؛ بلا مدخل يبقى -n كما كان.
+function Invoke-CashierRemoteCommand($Config, [string]$Command, [byte[]]$InputBytes = @()) {
     $ssh = Find-CashierSshClient
-    $arguments = @(
-        "-n", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "PasswordAuthentication=no",
+    $stdinFlag = @("-n")
+    if ($null -eq $InputBytes) { $InputBytes = [byte[]]@() }
+    if ($InputBytes.Length -gt 0) { $stdinFlag = @() }
+    $arguments = @($stdinFlag) + @(
+        "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "PasswordAuthentication=no",
         "-o", ('UserKnownHostsFile="{0}"' -f $Config.remoteKnownHostsPath), "-o", "ConnectTimeout=8",
         "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
         "-i", ('"{0}"' -f $Config.remoteKeyPath), "-p", [string]$Config.remotePort,
         ("{0}@{1}" -f $Config.remoteUser, $Config.remoteHost), ('"{0}"' -f $Command)
     )
-    return (Invoke-CashierFileRedirectedProcess $ssh ($arguments -join " ") $Config.remoteTimeoutSeconds)
+    return (Invoke-CashierFileRedirectedProcess $ssh ($arguments -join " ") $Config.remoteTimeoutSeconds $InputBytes)
 }
 
 function Get-CashierRemoteJson([string]$Output) {
@@ -1352,24 +1422,39 @@ function Get-CashierRemoteJson([string]$Output) {
 # عند انقطاع النتيجة يُسأل جهاز الطابعة عن حالة المعرّف نفسه (قراءة فقط)، والمعرّف المكرر
 # يُرفض هناك، فلا تخرج ورقتان لطلب واحد مهما تكررت المحاولة.
 function Invoke-CashierRemotePrint {
-    param($Config, [string]$Root, [int]$Number, [string]$Date, [string]$RequestId, [scriptblock]$Transport = { param($c, $cmd) Invoke-CashierRemoteCommand $c $cmd })
+    param(
+        $Config, [string]$Root, [int]$Number, [string]$Date, [string]$RequestId,
+        [scriptblock]$Transport = { param($c, $cmd, $in) Invoke-CashierRemoteCommand $c $cmd $in },
+        # نموذج إيصال جاهز (نص JSON) ⇒ أمر receipt بدل print، ورقم الفاتورة من النموذج نفسه.
+        [string]$ReceiptJson = ""
+    )
     $parsed = [guid]::Empty
     if (-not [guid]::TryParse($RequestId, [ref]$parsed) -or $parsed -eq [guid]::Empty) { throw "معرّف الطلب غير صالح." }
-    if ($Date -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "الطلب البعيد يتطلب تاريخ الفاتورة المحسوم." }
     $id = $parsed.ToString()
-    $command = "print $Number $Date $id $($env:COMPUTERNAME)"
+    [byte[]]$payload = @()
+    if ($ReceiptJson) {
+        $Number = Assert-CashierReceiptModel ($ReceiptJson | ConvertFrom-Json)
+        $payload = (New-Object Text.UTF8Encoding($false)).GetBytes($ReceiptJson)
+        if ($payload.Length -gt $script:CashierAgentReceiptMaxBytes) { throw "الإيصال أكبر من الحد المسموح." }
+        $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($payload)).Replace("-", "").ToLowerInvariant()
+        $command = "receipt $id $($env:COMPUTERNAME) $sha $($payload.Length)"
+    } else {
+        if ($Date -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "الطلب البعيد يتطلب تاريخ الفاتورة المحسوم." }
+        $command = "print $Number $Date $id $($env:COMPUTERNAME)"
+    }
     $log = [ordered]@{ requestId = $id; invoiceNumber = $Number; invoiceDate = $Date; target = $Config.remoteExpectedHostName }
+    if ($ReceiptJson) { $log.kind = "edari_receipt" }
 
     function Finish([string]$Status, [string]$Message, [string]$Confirmation = "") {
         $entry = [ordered]@{ event = "remote_$Status" }
         foreach ($k in $log.Keys) { $entry[$k] = $log[$k] }
         if ($Confirmation) { $entry.confirmation = $Confirmation }
         [void](Write-CashierReprintLog $Root ([pscustomobject]$entry))
-        return [pscustomobject]@{ Status = $Status; Message = $Message }
+        return [pscustomobject]@{ Status = $Status; Message = $Message; Confirmation = $Confirmation }
     }
 
     $sendError = $null
-    try { $run = & $Transport $Config $command } catch { $sendError = $_; $run = $null }
+    try { $run = & $Transport $Config $command $payload } catch { $sendError = $_; $run = $null }
     $reply = $null
     if ($null -ne $run) { $reply = Get-CashierRemoteJson $run.Output }
     if ($null -ne $reply -and $reply.Host -and $reply.Host -ne $Config.remoteExpectedHostName) {
@@ -1382,7 +1467,7 @@ function Invoke-CashierRemotePrint {
     # لا رد مفهوم: لا افتراض نجاح ولا فشل. نسأل عن المعرّف نفسه.
     $status = $null
     try {
-        $probe = & $Transport $Config "status $id"
+        $probe = & $Transport $Config "status $id" ([byte[]]@())
         $status = Get-CashierRemoteJson $probe.Output
     } catch { $status = $null }
     if ($null -eq $status -or -not $status.Status -or ($status.Host -and $status.Host -ne $Config.remoteExpectedHostName)) {

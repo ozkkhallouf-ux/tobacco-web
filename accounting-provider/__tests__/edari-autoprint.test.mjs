@@ -7,7 +7,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES } = require("../workers/edari-autoprint.js");
+const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId } = require("../workers/edari-autoprint.js");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source.js");
 const { renderDocuments } = require("../workers/edari-print-preview.js");
 const modesLib = require("../lib/domain-modes.js");
@@ -558,4 +558,57 @@ test("autoprint watch: resident, read-only probe, settles before the cycle, yiel
   assert.match(reg, /if \(\$Watch\) \{ \$arg \+= " -Watch -WatchMinutes 1440" \}/);
   assert.match(reg, /New-ScheduledTaskTrigger -AtStartup/);
   assert.match(reg, /-MultipleInstances IgnoreNew/);
+});
+
+test("autoprint remote receipt (owner 13:33Z/13:37Z): printed only on a confirmed spooler hand-off at the accountant's XPRINTER", async () => {
+  assert.deepEqual(classifyRemoteReceipt({ Status: "sent", Confirmation: "spooler_completed" }), { ok: true });
+  for (const c of ["printer_error", "queued", "unknown", ""]) {
+    const v = classifyRemoteReceipt({ Status: "sent", Confirmation: c });
+    assert.equal(v.ok, false); assert.equal(v.inDoubt, true, `sent/${c} is in doubt, never retried`);
+  }
+  for (const s of ["uncertain", "unknown", "in_progress", "duplicate_request", "wrong_host", "error"]) assert.equal(classifyRemoteReceipt({ Status: s }).inDoubt, true, s);
+  assert.equal(classifyRemoteReceipt(null).inDoubt, true, "no reply = in doubt");
+  for (const s of ["failed", "not_received", "expired", "agent_unavailable", "blocked", "busy", "rejected"]) assert.equal(classifyRemoteReceipt({ Status: s }).inDoubt, false, s);
+  // معرّف الطلب ثابت لكل محاولة ومختلف بينها (إعادة الإرسال التقنية نفسها تُرفض هناك duplicate_request).
+  const a = receiptRequestId("edari:7", 1);
+  assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(a, receiptRequestId("edari:7", 1));
+  assert.notEqual(a, receiptRequestId("edari:7", 2));
+  const calls = [];
+  const fake = (reply, extra = {}) => (cmd, args) => { calls.push(args); return { status: 0, stdout: `noise\n${JSON.stringify(reply)}\n`, stderr: "", ...extra }; };
+  const ok = await createRemoteReceiptDispatch({ cashierRoot: "C:\\R" }, fake({ Status: "sent", Confirmation: "spooler_completed", Host: "OZKUSER" }))("r.json", { key: "edari:7", attempt: 1 });
+  assert.equal(ok.host, "OZKUSER");
+  const args = calls.at(-1);
+  assert.deepEqual(args.slice(args.indexOf("-Mode"), args.indexOf("-Mode") + 2), ["-Mode", "SendReceipt"]);
+  assert.equal(args[args.indexOf("-RequestId") + 1], a);
+  assert.equal(args[args.indexOf("-Root") + 1], "C:\\R");
+  await assert.rejects(createRemoteReceiptDispatch({}, fake({ Status: "sent", Confirmation: "printer_error" }))("r.json", { key: "edari:7", attempt: 1 }), (e) => e.inDoubt === true);
+  await assert.rejects(createRemoteReceiptDispatch({}, fake({ Status: "agent_unavailable" }))("r.json", { key: "edari:7", attempt: 1 }), (e) => e.inDoubt === false);
+  await assert.rejects(createRemoteReceiptDispatch({}, () => ({ error: new Error("ETIMEDOUT"), stdout: "" }))("r.json", { key: "edari:7", attempt: 1 }), (e) => e.inDoubt === true);
+});
+
+test("autoprint: a print sent but not confirmed is in doubt — never reprinted, ledger left unfinished (in_doubt there too)", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  h.deps.dispatch.a4 = async () => { const e = new Error("remote receipt sent_queued"); e.inDoubt = true; e.reason = "sent_queued"; throw e; };
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  const r = await h.cycle();
+  assert.deepEqual(r.inDoubt.map((x) => [x.key, x.reason]), [["edari:2", "sent_queued"]]);
+  assert.equal(r.failed.length, 0);
+  assert.ok(!h.ledger.calls.includes("accounting_emitter_finish"), "not released: the next claim answers in_doubt");
+  h.deps.dispatch.a4 = async () => { throw new Error("must not print again"); };
+  h.push(fullRaw([H1, H2]));
+  const again = await h.cycle();
+  assert.equal(again.printed.length, 0);
+  assert.equal(again.retried || 0, 0);
+});
+
+test("autoprint: real printing without the no-balance (cash accounts) list is refused before lock or snapshot", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-autoprint-nb-"));
+  const cfgFile = path.join(dir, "config.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ ledgerMode: "enforce" }));
+  const state = path.join(dir, "state");
+  const m = await main(["--config", cfgFile, "--state-dir", state, "--print"]);
+  assert.equal(m.status, "refused_no_balance_parties_missing");
+  assert.equal(fs.existsSync(state), false);
 });

@@ -217,6 +217,79 @@ function Invoke-CashierEdariPrintProcess($Config, $EdariConfig, [string]$Receipt
     return [pscustomobject]@{ ExitCode = $exitCode; Output = $output; TimedOut = $timedOut }
 }
 
+# إرسال الإيصال المرسوم للطابعة وتصنيف النتيجة (مشترك بين إعادة الطباعة وتذكرة الإيصال الجاهز).
+# $Extra يُكمَّل بتفاصيل الإرسال. «sent» يعني أن المهمة أُرسلت فقط، والتأكيد الفعلي في confirmation.
+function Invoke-CashierEdariPrintRun {
+    param($Config, $EdariConfig, [string]$ReceiptPath, [string]$RendererHash, [hashtable]$Extra, [scriptblock]$Runner, [scriptblock]$JobWatcher, [int]$Number, [string]$InvoiceDate)
+    $run = & $Runner $Config $EdariConfig $ReceiptPath
+    $outcome = Get-CashierBridgeOutcome $run.ExitCode $run.Output $run.TimedOut
+    $Extra.rendererSha256 = $RendererHash
+    $Extra.exitCode = $run.ExitCode
+    $Extra.reason = $outcome.Reason
+    $Extra.printer = $script:CashierPrinterName
+    $Extra.transport = "raw"
+    if ($outcome.Outcome -eq "printed") {
+        $Extra.jobId = $outcome.JobId
+        $confirmation = [string](& $JobWatcher $Config $outcome.JobId)
+        $Extra.confirmation = $confirmation
+        $head = "أُرسلت فاتورة الإداري رقم $Number ($InvoiceDate) إلى طابعة الكاشير على $($env:COMPUTERNAME)."
+        switch ($confirmation) {
+            "spooler_completed" { $tail = "سلّمها Windows للطابعة. تأكد من خروج الورقة." }
+            "printer_error" { $tail = "لكن الطابعة أبلغت عن خطأ (ورق أو غطاء أو اتصال). افحصها قبل أي محاولة جديدة." }
+            "queued" { $tail = "ما زالت في طابور الطابعة؛ قد تتأخر. لا تُعد الطلب قبل فحص الطابعة." }
+            default { $tail = "تعذّر التحقق من طابور الطابعة؛ تأكد من خروج الورقة." }
+        }
+        return [pscustomobject]@{ Status = "sent"; Message = "$head $tail" }
+    }
+    if ($outcome.Outcome -eq "not_printed") {
+        return [pscustomobject]@{ Status = "failed"; Message = "تعذّرت الطباعة ولم تُرسل أي ورقة ($($outcome.Reason)). يمكنك إعادة المحاولة بأمان." }
+    }
+    return [pscustomobject]@{ Status = "uncertain"; Message = "لم يتأكد خروج الورقة (قد تكون طُبعت). افحص الطابعة قبل أي محاولة جديدة." }
+}
+
+# تذكرة «إيصال إداري جاهز» من OZK2026 (الطباعة التلقائية أو إعادة الطباعة هناك): العامل يطبع النموذج كما وصل
+# بالرسّام المعتمد المثبّت ببصمته (القسم edari في config.json)، مرة واحدة لكل معرّف طلب. لا قراءة للإداري هنا،
+# ولا ملف أوضاع: قرار الطباعة (المصدر، الدفتر، الترحيل، منع التكرار) اتُّخذ على OZK2026 قبل الإرسال.
+function Invoke-CashierEdariReceiptTicket {
+    param(
+        $Config, [string]$Root, $Ticket,
+        [scriptblock]$RendererCheck = { param($e) Assert-CashierEdariRendererPinned $e },
+        [scriptblock]$Runner = { param($c, $e, $p) Invoke-CashierEdariPrintProcess $c $e $p },
+        [scriptblock]$JobWatcher = { param($c, $j) Watch-CashierPrintJob $c $j }
+    )
+    $number = [int]$Ticket.InvoiceNumber
+    $base = [ordered]@{ provider = "edari"; kind = "edari_receipt"; requestId = $Ticket.RequestId; requestedFrom = $Ticket.RequestedFrom; invoiceNumber = $number; invoiceDate = "" }
+    function Complete([string]$Status, [string]$Message, $Extra) {
+        $entry = [ordered]@{ event = "reprint_$Status" }
+        foreach ($k in $base.Keys) { $entry[$k] = $base[$k] }
+        if ($null -ne $Extra) { foreach ($k in $Extra.Keys) { $entry[$k] = $Extra[$k] } }
+        [void](Write-CashierReprintLog $Root ([pscustomobject]$entry))
+        return [pscustomobject]@{ Status = $Status; Message = $Message; Confirmation = [string]$entry["confirmation"] }
+    }
+    if (-not (Register-CashierReprintRequest $Root $Ticket.RequestId $number "")) {
+        return (Complete "duplicate_request" "هذا الطلب نُفّذ سابقاً. لم تُرسل طباعة ثانية." $null)
+    }
+    $edari = Read-CashierEdariConfig $Root
+    if ($edari.Error) { return (Complete "blocked" ([string]$edari.Error) @{ reason = "edari_config" }) }
+    try { $rendererHash = & $RendererCheck $edari }
+    catch { return (Complete "blocked" ([string]$_.Exception.Message) @{ reason = "renderer_not_pinned" }) }
+
+    $receiptDir = Join-Path $Root "edari\receipts"
+    if (-not (Test-Path -LiteralPath $receiptDir -PathType Container)) { [void](New-Item -ItemType Directory -Path $receiptDir -Force) }
+    $receiptPath = Join-Path $receiptDir (([guid]$Ticket.RequestId).ToString("N") + ".json")
+    [IO.File]::WriteAllText($receiptPath, [string]$Ticket.ReceiptJson, (New-Object Text.UTF8Encoding($false)))
+
+    $extra = @{}
+    $lock = Enter-CashierInvoiceLock $Root ("edari-receipt-" + [string]$number)
+    if ($null -eq $lock) { return (Complete "busy" "هذه الفاتورة قيد الطباعة الآن من طلب آخر. انتظر انتهاءه." $extra) }
+    try {
+        $verdict = Invoke-CashierEdariPrintRun -Config $Config -EdariConfig $edari -ReceiptPath $receiptPath -RendererHash $rendererHash -Extra $extra -Runner $Runner -JobWatcher $JobWatcher -Number $number -InvoiceDate ""
+        return (Complete $verdict.Status $verdict.Message $extra)
+    } finally {
+        $lock.Dispose()
+    }
+}
+
 # تدفق الطباعة من الإداري — نفس مراحل Invoke-CashierReprint وضماناته، بمصدر الإداري ورسّامه.
 function Invoke-CashierEdariReprint {
     param(
@@ -267,30 +340,8 @@ function Invoke-CashierEdariReprint {
     $lock = Enter-CashierInvoiceLock $Root ("edari-" + [string]$prepared.Invoice.DocId)
     if ($null -eq $lock) { return (Complete "busy" "هذه الفاتورة قيد الطباعة الآن من طلب آخر. انتظر انتهاءه." $extra) }
     try {
-        $run = & $Runner $Config $Route.Edari ([string]$prepared.ReceiptPath)
-        $outcome = Get-CashierBridgeOutcome $run.ExitCode $run.Output $run.TimedOut
-        $extra.rendererSha256 = $rendererHash
-        $extra.exitCode = $run.ExitCode
-        $extra.reason = $outcome.Reason
-        $extra.printer = $script:CashierPrinterName
-        $extra.transport = "raw"
-        if ($outcome.Outcome -eq "printed") {
-            $extra.jobId = $outcome.JobId
-            $confirmation = [string](& $JobWatcher $Config $outcome.JobId)
-            $extra.confirmation = $confirmation
-            $head = "أُرسلت فاتورة الإداري رقم $Number ($($base.invoiceDate)) إلى طابعة الكاشير على $($env:COMPUTERNAME)."
-            switch ($confirmation) {
-                "spooler_completed" { $tail = "سلّمها Windows للطابعة. تأكد من خروج الورقة." }
-                "printer_error" { $tail = "لكن الطابعة أبلغت عن خطأ (ورق أو غطاء أو اتصال). افحصها قبل أي محاولة جديدة." }
-                "queued" { $tail = "ما زالت في طابور الطابعة؛ قد تتأخر. لا تُعد الطلب قبل فحص الطابعة." }
-                default { $tail = "تعذّر التحقق من طابور الطابعة؛ تأكد من خروج الورقة." }
-            }
-            return (Complete "sent" "$head $tail" $extra)
-        }
-        if ($outcome.Outcome -eq "not_printed") {
-            return (Complete "failed" "تعذّرت الطباعة ولم تُرسل أي ورقة ($($outcome.Reason)). يمكنك إعادة المحاولة بأمان." $extra)
-        }
-        return (Complete "uncertain" "لم يتأكد خروج الورقة (قد تكون طُبعت). افحص الطابعة قبل أي محاولة جديدة." $extra)
+        $verdict = Invoke-CashierEdariPrintRun -Config $Config -EdariConfig $Route.Edari -ReceiptPath ([string]$prepared.ReceiptPath) -RendererHash $rendererHash -Extra $extra -Runner $Runner -JobWatcher $JobWatcher -Number $Number -InvoiceDate $base.invoiceDate
+        return (Complete $verdict.Status $verdict.Message $extra)
     } finally {
         $lock.Dispose()
     }
