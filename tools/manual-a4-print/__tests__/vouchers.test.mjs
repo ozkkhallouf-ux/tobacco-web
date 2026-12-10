@@ -278,3 +278,53 @@ test("HTTP: /api/voucher/search يحفظ الرقم ثم تُقبل المعاي
   assert.equal(c.status, 200);
   assert.deepEqual(JSON.parse(c.body), { configured: false });
 });
+
+// ─── جهاز المحاسب: السندات عبر أداة OZK2026 (edari-remote، TLS بشهادة مثبّتة) ───
+test("جهاز المحاسب: السندات عبر OZK2026 تطابق المحلي حرفياً، والحسابات النقدية ووقت التحويل من OZK2026، وغياب القائمة ⇒ رفض", async () => {
+  const remote = require(path.join(dir, "lib", "edari-remote.js"));
+  const https = require("node:https");
+  const { execFileSync } = require("node:child_process");
+  const d = tmp();
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=OZK2026",
+    "-keyout", path.join(d, "k.pem"), "-out", path.join(d, "c.pem")], { stdio: "ignore" });
+  const key = fs.readFileSync(path.join(d, "k.pem"), "utf8");
+  const cert = fs.readFileSync(path.join(d, "c.pem"), "utf8");
+  const TOKEN = "v".repeat(40);
+  const serve = async (noBalance, fn) => {
+    const handle = remote.createRemoteServeHandler({
+      lookup: async () => { throw new Error("invoice lookup not expected"); },
+      voucherLookup: async (n) => snapFor(n), token: TOKEN, allowFrom: ["127.0.0.1"],
+      resolveSource: () => ({ source: "edari", state: "ok", cutoverAt: CUTOVER }), noBalance,
+    });
+    const srv = https.createServer({ key, cert }, (req, res) => { handle(req, res); });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    try { return await fn(`https://127.0.0.1:${srv.address().port}`); } finally { await new Promise((r) => srv.close(r)); }
+  };
+  const remoteApp = (url) => {
+    const rem = makeApp({ source: server.REMOTE_SOURCE, over: { noBalancePartiesFile: path.join(tmp(), "absent.json") } });
+    const flow = remote.createRemoteEdariFlow({ url, token: TOKEN, certPem: cert, timeoutMs: 5000 });
+    const app = server.createApp({ cfg: rem.cfg, ameen: {}, renderer: { browserPath: () => "", render: async (h, _p, out) => { rem.box.html = h; fs.writeFileSync(out, "%PDF-1.4 /Type /Page"); return { fontOk: true, pages: 1, bytes: 10 }; }, close: async () => {} }, printer: { probe: () => ({ state: "ready" }), send: () => {} }, log: rem.log, guard: createPrintGuard({ log: rem.log }), resolveSource: () => server.REMOTE_SOURCE, edari: flow });
+    return { app, box: rem.box };
+  };
+  await serve(() => new Set(["86"]), async (url) => {
+    const local = makeApp({ over: { noBalancePartiesFile: null } });
+    const r = remoteApp(url);
+    for (const [type, n] of [["receipt", 11360], ["receipt", 11392], ["payment", 11361], ["receipt", 11375], ["receipt", 11337], ["receipt", 11310]]) {
+      const a = await find(local.app, type, n);
+      const b = await find(r.app, type, n);
+      assert.deepEqual(b, a, `${type} ${n}: نفس الحكم (منقول، قبل التحويل، نقدي)`);
+      if (!a[0].printable) continue;
+      const pa = await local.app.preview(a[0].guid, "A4");
+      const pb = await r.app.preview(b[0].guid, "A4");
+      if (n === 11392) { assert.equal(pb.balance, "hidden", "الحساب النقدي 86 بلا رصيد بقائمة OZK2026"); continue; }
+      assert.equal(pb.balance, pa.balance);
+      assert.equal(r.box.html, local.box.html, `${type} ${n}: السند نفسه حرفياً`);
+    }
+    assert.equal((await r.app.health()).vouchers, true);
+  });
+  await serve(() => null, async (url) => {
+    const r = remoteApp(url);
+    const [m] = await find(r.app, "receipt", 11360);
+    await assert.rejects(r.app.preview(m.guid, "A4"), (e) => e.status === 409 && /OZK2026/.test(e.message));
+  });
+});

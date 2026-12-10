@@ -116,17 +116,28 @@ const DEFAULTS = {
   edariFiscalYear: null,
   // مجلد الطباعة التلقائية لفواتير المفرق 80mm (قراءة فقط لعرض حالتها في قسم الكاشير). "" ⇒ القسم بلا حالة.
   cashierAutoPrintDir: path.join(process.env.ProgramData || os.homedir(), "OZK-TOBACCO", "EdariAutoPrint"),
+  // جهاز بلا خادم الإداري (جهاز المحاسب): القراءة عبر أداة OZK2026 (lib/edari-remote.js، قرار المالك 2026-12-10).
+  // { url: "https://<OZK2026>:47617", tokenFile, certFile (شهادة OZK2026 المثبّتة), timeoutMs? }. null ⇒ لا قراءة عن بُعد.
+  edariRemote: null,
+  // على OZK2026 وحده: مستمع القراءة عن بُعد (`node server.js --serve-edari-remote`).
+  // { bind, port, tokenFile, pfxFile, pfxPassFile, allowFrom: [عناوين أو شبكات IPv4] } — TLS وحده.
+  edariRemoteServe: null,
 };
 
 const AMEEN_SOURCE = Object.freeze({ source: "ameen", state: "missing", warning: null });
+const REMOTE_SOURCE = Object.freeze({ source: "edari", state: "remote", remote: true, cutoverAt: null, warning: null });
 
 // أي مصدر للطباعة الآن؟ يُقرأ الملف عند كل بحث/معاينة كي يتبع التبديل بلا إعادة تشغيل.
-// تعذّر تحميل وحدة الإداري: بلا ملف ⇒ الأمين؛ مع ملف ⇒ off (لا نعرف ما يقوله، فلا نطبع من مصدر خاطئ).
+// الأمين مجمّد منذ 2026-12-10: يُقرأ فقط إن قال ملف الأوضاع ذلك صراحةً وبلا تحذير. ملف غائب أو تالف أو
+// إثبات وصول غير متحقق ⇒ off برسالة واضحة، لا رجوع تلقائي للأمين (قرار المالك 2026-12-10).
+// قراءة عن بُعد مضبوطة (edariRemote) ⇒ الإداري عبر OZK2026، وملف أوضاع OZK2026 هو المرجع.
 function sourceResolver(cfg) {
   return () => {
-    if (edariLib) return edariLib.resolvePrintSource(cfg.modesFile);
-    if (!fs.existsSync(cfg.modesFile)) return AMEEN_SOURCE;
-    return { source: "off", state: "unreadable", warning: `edari-source: ${edariLibError && edariLibError.message}` };
+    if (cfg.edariRemote) return edariLib ? REMOTE_SOURCE : { source: "off", state: "unreadable", reason: "edari_lib", warning: `edari-source: ${edariLibError && edariLibError.message}` };
+    if (!edariLib) return { source: "off", state: "unreadable", reason: "edari_lib", warning: `edari-source: ${edariLibError && edariLibError.message}` };
+    const s = edariLib.resolvePrintSource(cfg.modesFile);
+    if (s.source === "ameen" && (s.state !== "ok" || s.warning)) return { source: "off", state: s.state, reason: "no_ameen_fallback", warning: s.warning || null };
+    return s;
   };
 }
 
@@ -487,9 +498,12 @@ function createApp(deps) {
     const src = currentSource();
     if (src.source !== "ameen") {
       h.printSource = src.source;
-      if (src.source === "edari") {
+      if (src.source === "edari" && src.remote) {
+        h.edari = await remoteHealth();
+      } else if (src.source === "edari") {
         h.edari = { alias: cfg.edariAlias, snapshotScript: fs.existsSync(cfg.edariSnapshotScript), mappingReady: Boolean(edari && edari.mappingReady()), cutoverAt: src.cutoverAt || null };
       }
+      if (src.source === "off" && src.reason) h.printSourceReason = src.reason;
     } else {
       if (src.warning) h.printSourceWarning = src.warning;
       try {
@@ -504,6 +518,17 @@ function createApp(deps) {
     const sample = buildInvoiceHtml({ number: 0, date: "", customer: "", total: 0, discount: 0, firstPay: 0, items: [] });
     h.officialFontEmbedded = /@font-face\{font-family:"Cairo"/.test(sample);
     return h;
+  }
+
+  // الإداري عبر OZK2026: هل يرد الآن، وهل الطباعة اليدوية على الإداري في ملف أوضاعه؟
+  async function remoteHealth() {
+    const base = { remote: true, mappingReady: Boolean(edari && edari.mappingReady()) };
+    try {
+      const p = await edari.ping();
+      return { ...base, reachable: true, ready: p.source === "edari", cutoverAt: p.cutoverAt };
+    } catch (err) {
+      return { ...base, reachable: false, ready: false, error: (err && err.code) || "REMOTE_UNAVAILABLE" };
+    }
   }
 
   // ما يصل الواجهة من رأس الفاتورة: لا مبالغ ولا عملة ولا سعر صرف (طلب عمر 2026-12-03: لا يصل الموظف
@@ -526,6 +551,7 @@ function createApp(deps) {
       return await flow.search(number, { cutoverAt: src.cutoverAt || null });
     } catch (err) {
       if (err && typeof err[HTTP_PUBLIC] === "string") throw err;
+      if (err && /^REMOTE_/.test(String(err.code || ""))) throw httpError(err.code === "REMOTE_OFF" ? 409 : 503, err.message);
       console.error(`Edari lookup: ${err && err.stack || err}`);
       throw httpError(503, "تعذّرت القراءة من الإداري — تأكد أن خادم الإداري يعمل ثم أعد المحاولة.");
     }
@@ -593,6 +619,12 @@ function createApp(deps) {
 
   // يُقرأ عند كل معاينة كي يتبع تعديل الملف بلا إعادة تشغيل. ملف مُعدّ لا يُقرأ ⇒ رفض (لا رصيد لحساب نقدي بالخطأ).
   function noBalanceParties(what = "الفاتورة الأصلية") {
+    // جهاز المحاسب: القائمة من OZK2026 مع آخر قراءة (ملفه هو المرجع)؛ غيابها ⇒ رفض كغياب الملف.
+    if (edari && edari.remote) {
+      const nb = edari.noBalance();
+      if (!nb) throw httpError(409, `قائمة الحسابات النقدية (بلا رصيد) غير متاحة من OZK2026 — لا يُطبع ${what}.`);
+      return nb;
+    }
     if (!cfg.noBalancePartiesFile) return null;
     try {
       return edariLib.readNoBalanceParties(cfg.noBalancePartiesFile);
@@ -629,10 +661,12 @@ function createApp(deps) {
     try {
       snap = await flow.voucherLookup(number);
     } catch (err) {
+      if (err && /^REMOTE_/.test(String(err.code || ""))) throw httpError(err.code === "REMOTE_OFF" ? 409 : 503, err.message);
       console.error(`Edari voucher lookup: ${err && err.stack || err}`);
       throw httpError(503, "تعذّرت القراءة من الإداري — تأكد أن خادم الإداري يعمل على هذا الجهاز.");
     }
-    const items = voucherLib.classifyVouchers(snap, { number, cutoverAt: src.cutoverAt || null, fiscalYear: fiscalYear() });
+    const cutoverAt = flow.remote ? flow.cutoverAt() : src.cutoverAt || null;
+    const items = voucherLib.classifyVouchers(snap, { number, cutoverAt, fiscalYear: fiscalYear() });
     return { snap, items, src };
   }
 
@@ -1022,7 +1056,7 @@ function buildRealApp(cfg) {
     printer: createPrinter(cfg),
     log,
     resolveSource,
-    edari: edariLib ? edariLib.createEdariFlow({
+    edari: !edariLib ? null : cfg.edariRemote ? createRemoteFlow(cfg) : edariLib.createEdariFlow({
       lookup: edariLib.createSnapshotLookup({
         script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort,
         outRoot: path.join(cfg.dataDir, "edari-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
@@ -1031,10 +1065,50 @@ function buildRealApp(cfg) {
         script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort, profile: "voucher_by_number",
         outRoot: path.join(cfg.dataDir, "edari-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
       }),
-    }) : null,
+    }),
   };
   deps.guard = createPrintGuard({ log });
   return { app: createApp(deps), deps };
+}
+
+function createRemoteFlow(cfg) {
+  const remote = require("./lib/edari-remote");
+  const r = cfg.edariRemote || {};
+  if (!r.certFile) throw new Error("edariRemote.certFile مطلوب (شهادة OZK2026 المثبّتة)");
+  return remote.createRemoteEdariFlow({ url: r.url, token: remote.readTokenFile(r.tokenFile), certPem: fs.readFileSync(r.certFile, "utf8"), timeoutMs: Number(r.timeoutMs) || 130_000 });
+}
+
+// OZK2026 وحده: مستمع القراءة عن بُعد لأداة جهاز المحاسب. عملية مستقلة بلا واجهة ولا طباعة ولا أمين،
+// تعمل حتى إيقافها (مهمة عند الدخول). كل ما تفعله لقطة by_number نفسها التي تقرؤها الأداة هنا.
+async function serveEdariRemote() {
+  const cfg = loadConfig();
+  const s = cfg.edariRemoteServe;
+  if (!s || !s.bind || !s.tokenFile || !s.pfxFile || !s.pfxPassFile) throw new Error("edariRemoteServe {bind, port, tokenFile, pfxFile, pfxPassFile, allowFrom} مطلوب في config.json");
+  if (!edariLib) throw new Error(`وحدة الإداري غير متاحة: ${edariLibError && edariLibError.message}`);
+  const remote = require("./lib/edari-remote");
+  const resolveSource = sourceResolver({ ...cfg, edariRemote: null });
+  const lookup = edariLib.createSnapshotLookup({
+    script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort,
+    outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+  });
+  const log = createPrintLog(path.join(cfg.dataDir, "edari-remote-log.jsonl"));
+  const handle = remote.createRemoteServeHandler({
+    lookup, resolveSource,
+    voucherLookup: edariLib.createSnapshotLookup({
+      script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort, profile: "voucher_by_number",
+      outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+    }), token: remote.readTokenFile(s.tokenFile), allowFrom: s.allowFrom,
+    noBalance: () => (cfg.noBalancePartiesFile ? edariLib.readNoBalanceParties(cfg.noBalancePartiesFile) : null),
+    log: (e) => log.append(e),
+  });
+  const port = Number(s.port) || 47617;
+  // TLS وحده (لا http): شهادة OZK2026 الذاتية التي يثبّتها جهاز المحاسب.
+  const server = require("https").createServer({
+    pfx: fs.readFileSync(s.pfxFile), passphrase: fs.readFileSync(s.pfxPassFile, "utf8").trim(), minVersion: "TLSv1.2",
+  }, (req, res) => { handle(req, res); });
+  server.requestTimeout = 150_000;
+  server.on("error", (err) => { console.error(String(err)); process.exit(err.code === "EADDRINUSE" ? 3 : 1); });
+  server.listen(port, String(s.bind), () => console.log(`OZK edari remote ${VERSION} على ${s.bind}:${port}`));
 }
 
 async function selftest(app, cfg, number, paper) {
@@ -1106,12 +1180,19 @@ module.exports = {
   createApp, classifyPrinter, printerProbeScript, parseProbeLine, wsdVerdict, createHttpHandler, SESSION_COOKIE, parseSqlConnStr, countPdfPages, loadConfig, DEFAULTS,
   SEARCH_SQL, LINES_SQL, BALANCE_SQL, createRenderer, sourceResolver, AMEEN_SOURCE,
   // عامل الطباعة الآلية للإداري يعيد استعمال نفس الطابعة (فحص الجاهزية + SumatraPDF) بلا نسخة ثانية من كودها.
-  createPrinter,
+  createPrinter, REMOTE_SOURCE,
 };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
-  if (argv.includes("--health") || argv.includes("--selftest")) {
+  if (argv.includes("--edari-remote-ping")) {
+    // للإعداد على جهاز المحاسب: هل يقبل OZK2026 هذا الجهاز بالرمز والشهادة المثبّتة؟ (لا قراءة فواتير)
+    Promise.resolve().then(() => createRemoteFlow(loadConfig()).ping())
+      .then((p) => { console.log(JSON.stringify({ ok: true, ...p })); process.exit(p.source === "edari" ? 0 : 2); },
+        (err) => { console.error(JSON.stringify({ ok: false, code: err.code || "ERROR", message: String(err.message || err) })); process.exit(1); });
+  } else if (argv.includes("--serve-edari-remote")) {
+    serveEdariRemote().catch((err) => { console.error(String(err.message || err)); process.exit(1); });
+  } else if (argv.includes("--health") || argv.includes("--selftest")) {
     cli(argv).then((c) => process.exit(c), (err) => { console.error(String(err.message || err)); process.exit(1); });
   } else {
     main().catch((err) => { console.error(String(err.message || err)); process.exit(1); });

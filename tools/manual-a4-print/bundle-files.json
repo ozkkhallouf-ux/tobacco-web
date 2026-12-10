@@ -17,6 +17,7 @@
     "tools/manual-a4-print/set-sql-secret.ps1",
     "tools/manual-a4-print/set-road-invoice-rate.ps1",
     "tools/manual-a4-print/autoprint-mode.ps1",
+    "tools/manual-a4-print/edari-remote-setup.ps1",
     "tools/manual-a4-print/package.json",
     "tools/manual-a4-print/package-lock.json",
     "tools/manual-a4-print/config.example.json",
