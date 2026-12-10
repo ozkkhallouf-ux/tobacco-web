@@ -1663,9 +1663,14 @@ const EDARI_LEDGER_SPLIT_REFUSAL = "هذا القيد من دفتر الأمين
 function customerInvoicesIncompleteNote(nameOrItem) {
   const entry = customerInvoiceEntryFor(nameOrItem);
   const n = Number(entry?.refusedBills || 0);
-  return entry?.incomplete && n > 0
-    ? `لهذا الزبون ${n} فاتورة مرفوضة في الإداري لم تُعرض — القائمة ناقصة.`
-    : "";
+  const notes = [];
+  if (entry?.incomplete && n > 0) notes.push(`لهذا الزبون ${n} فاتورة مرفوضة في الإداري لم تُعرض — القائمة ناقصة.`);
+  // سقف المنتِج (200 فاتورة للزبون، كتقرير الأمين): الأقدم ضمن الفترة لا يُرسل، فيُقال ذلك صراحةً.
+  if (entry?.truncated === true) {
+    const shown = Array.isArray(entry.invoices) ? entry.invoices.length : 0;
+    notes.push(`تُعرض أحدث ${shown} فاتورة فقط لهذا الزبون ضمن الفترة؛ الأقدم منها غير معروض.`);
+  }
+  return notes.join(" ");
 }
 
 // فواتير زبون محدّد مع محتوياتها (من تقرير ameen_customer_invoices) — مجموعته

@@ -148,6 +148,9 @@ test("مستند مرفوض: الفواتير السليمة تُعرض، وال
   const clean = site(edariReport(), [mapped]);
   assert.equal(clean.invoicesIncompleteWarning(), "", "تقرير بلا complete=false لا تحذير");
   assert.equal(clean.customerInvoicesIncompleteNote(mapped), "");
+  const capped = edariReport();
+  capped.items[0].truncated = true;
+  assert.match(site(capped, [mapped]).customerInvoicesIncompleteNote(mapped), /تُعرض أحدث 1 فاتورة فقط .*الأقدم منها غير معروض/, "سقف 200 للزبون يُقال صراحةً");
 });
 
 test("رصيد البطاقة من الأمين المجمّد لا يُسمّى «الرصيد الحالي» حين تكون الفواتير من الإداري", () => {
