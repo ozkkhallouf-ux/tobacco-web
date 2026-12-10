@@ -735,3 +735,14 @@ test("speed: every printed invoice records save → paper timings; remote stage 
   const job = await send("C:\\r.json", { key: "k", attempt: 1 });
   assert.deepEqual(job.timing, reply.Timing);
 });
+
+test("speed: --plan reads state files only; idle modes ⇒ read=false (no Edari access while idle), nothing written", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-plan-"));
+  const mapFile = path.join(dir, "mapping.json");
+  fs.writeFileSync(mapFile, JSON.stringify(MAPPING));
+  const state = path.join(dir, "state");
+  fs.mkdirSync(state);
+  const r = await main(["--state-dir", state, "--mapping", mapFile, "--modes", path.join(dir, "missing-modes.json"), "--plan"]);
+  assert.deepEqual(r, { status: "plan", plan: { read: false } });
+  assert.deepEqual(fs.readdirSync(state), [], "no lock, no state written");
+});

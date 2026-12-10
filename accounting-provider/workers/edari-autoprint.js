@@ -82,6 +82,16 @@ function snapshotPlan({ sync, printLog, printEnabled, now, fullPassMinutes = 10,
   return { baseline: !sync.baselinedAt, cursor, fullPass, retryPending };
 }
 
+// القياس فقط (لا يدخل أي قرار طباعة).
+function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
+  return {
+    savedAt: e.savedAt || null, detectedAt: detectedAt || null, snapshotMs: cycle.snapshotMs ?? null,
+    snapshotSource: cycle.snapshotSource || null, claimMs, dispatchMs,
+    fromSaveStartMs: sinceMs(e.savedAt, e.printedAt), fromDetectMs: sinceMs(detectedAt, e.printedAt),
+    remote: e.job && e.job.timing ? e.job.timing : undefined,
+  };
+}
+
 const sinceMs = (a, b) => { const x = Date.parse(a), y = Date.parse(b); return Number.isFinite(x) && Number.isFinite(y) ? y - x : null; };
 
 // deps:
@@ -161,12 +171,7 @@ async function runCycle(deps) {
       e.printedAt = now().toISOString();
       ok = true;
       // القياس (طلب المالك 16:09Z): من بدء الحفظ في الإداري (DtCreated) ومن لحظة رآه المراقب حتى تأكيد الطابور.
-      e.timings = {
-        savedAt: e.savedAt || null, detectedAt: detectedAt || null, snapshotMs: report.timings.snapshotMs ?? null,
-        snapshotSource: report.timings.snapshotSource || null, claimMs, dispatchMs: Date.now() - tSend,
-        fromSaveStartMs: sinceMs(e.savedAt, e.printedAt), fromDetectMs: sinceMs(detectedAt, e.printedAt),
-        remote: e.job && e.job.timing ? e.job.timing : undefined,
-      };
+      e.timings = printTimings(e, { detectedAt, cycle: report.timings, claimMs, dispatchMs: Date.now() - tSend });
       report.printed.push({ key, number: e.number, target: e.target, timings: e.timings });
     } catch (err) {
       markDispatchFailure(key, e, err, report);
@@ -500,6 +505,19 @@ function acquireLock(file) {
   throw new Error("lock: could not acquire");
 }
 
+// --plan: خطة القراءة للدورة التالية من ملفات الحالة وحدها (لا قفل، لا كتابة، لا اتصال بالإداري).
+function planOnly({ cfg, stateDir, noBalance, modesFile, print }) {
+  const modesLoaded = loadModes(modesFile, loadEdariAccess());
+  const domains = roleFor("print_auto", "edari", modesLoaded).role === "produce" ? modesLoaded.modes.domains : null;
+  const cutoverAt = domains ? (domains.invoices.cutoverAt || domains.print_auto.cutoverAt || null) : null;
+  if (!cutoverAt) return { status: "plan", plan: { read: false } };
+  const printEnabled = print && fs.existsSync(path.join(stateDir, FLAG_NAME)) && (cfg.ledgerMode || "off") === "enforce";
+  const sync = loadState(path.join(stateDir, "sync-state.json"));
+  const printLog = loadPrintLog(path.join(stateDir, "print-log.json"));
+  const p = snapshotPlan({ sync, printLog, printEnabled, now: new Date(), fullPassMinutes: cfg.fullPassMinutes || 10 });
+  return { status: "plan", plan: { read: !p.baseline && Boolean(p.cursor), baseline: p.baseline, cursor: p.cursor, fullPass: p.fullPass, skipLedgerAccounts: [...(noBalance || [])] } };
+}
+
 async function main(argv) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = arg("config") ? JSON.parse(fs.readFileSync(arg("config"), "utf8").replace(/^\uFEFF/, "")) : {};
@@ -515,18 +533,7 @@ async function main(argv) {
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesFile || null);
   // --plan: خطة القراءة فقط (لا قفل، لا كتابة، لا اتصال)، كي يقرأ مراقب -Watch اللقطة باتصاله المفتوح قبل الدورة.
   // read=false ⇒ الدورة خاملة أو خط أساس، فلا قراءة مسبقة (الخمول لا يتصل بالإداري).
-  if (argv.includes("--plan")) {
-    const edariAccess = loadEdariAccess();
-    const modesLoaded = loadModes(arg("modes", MODES_PATH), edariAccess);
-    const role = roleFor("print_auto", "edari", modesLoaded);
-    const cutoverAt = role.role === "produce" ? (modesLoaded.modes.domains.invoices.cutoverAt || modesLoaded.modes.domains.print_auto.cutoverAt || null) : null;
-    if (!cutoverAt) return { status: "plan", plan: { read: false } };
-    const printEnabled = argv.includes("--print") && fs.existsSync(path.join(stateDir, FLAG_NAME)) && (cfg.ledgerMode || "off") === "enforce";
-    const sync = loadState(path.join(stateDir, "sync-state.json"));
-    const printLog = loadPrintLog(path.join(stateDir, "print-log.json"));
-    const p = snapshotPlan({ sync, printLog, printEnabled, now: new Date(), fullPassMinutes: cfg.fullPassMinutes || 10 });
-    return { status: "plan", plan: { read: !p.baseline && Boolean(p.cursor), baseline: p.baseline, cursor: p.cursor, fullPass: p.fullPass, skipLedgerAccounts: [...(noBalance || [])] } };
-  }
+  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print") });
   fs.mkdirSync(stateDir, { recursive: true });
   const release = acquireLock(path.join(stateDir, "autoprint.lock"));
   let dispatch = {};
