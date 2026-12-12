@@ -28,7 +28,10 @@ function Write-Log([string]$Line) {
 $criticalTasks = @(
   @{ Name = "TOBACCO Ameen Sync";              MaxAgeMinutes = 10 },
   @{ Name = "TOBACCO Invoice Series Push";     MaxAgeMinutes = 20 },
-  @{ Name = "TOBACCO Approved Prices Pull";    MaxAgeMinutes = 20 },
+  # AllowDisabled: معطّلة بقرار المالك منذ الانتقال إلى الإداري (2026-12-10). المهمة
+  # تكتب على الأمين (sync-approved-prices-to-ameen.ps1 -Apply)، فلا يجوز للمراقب
+  # تشغيلها أبداً. وهي معطّلة لا تُعدّ عطلاً؛ إن أُعيد تفعيلها تُراقب كالمعتاد.
+  @{ Name = "TOBACCO Approved Prices Pull";    MaxAgeMinutes = 20; AllowDisabled = $true },
   @{ Name = "TOBACCO Customer Movements Push"; MaxAgeMinutes = 20 },
   # Codex P1، 2026-08-30، جولة ٣: أُضيفت لسدّ ثغرة غياب أي مراقبة صحة لمهمة
   # تدقيق خليل — تعمل كل دقيقتين، هامش 10 دقائق كافٍ.
@@ -99,6 +102,16 @@ foreach ($entry in $(if ($isMainComputer) { $criticalTasks } else { @() })) {
     $problems.Add("المهمة «$name» غير مسجّلة")
     Write-Log "FAIL: task not registered — $name"
     continue
+  }
+
+  # تعطيل مقصود بقرار المالك: لا تشغيل ولا إنذار. Start-ScheduledTask يفشل على مهمة
+  # معطّلة، فبدون هذا الاستثناء يخرج المراقب 1 كل خمس دقائق على قرار مقصود.
+  if ($entry.AllowDisabled) {
+    $taskDef = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if ($taskDef -and [string]$taskDef.State -eq "Disabled") {
+      Write-Log "INFO: $name disabled by owner decision — not started, not alarmed"
+      continue
+    }
   }
 
   $ageMinutes = Get-TaskRunAge $info

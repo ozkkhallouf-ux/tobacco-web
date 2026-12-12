@@ -322,6 +322,26 @@ test("Sync Watchdog ينشر فحص المهمة best-effort فقط", () => {
   assert.match(block, /try \{[\s\S]*\} catch \{/);
 });
 
+// 2026-12-12: مهمة سحب الأسعار معطّلة بقرار المالك منذ الانتقال إلى الإداري، والمراقب
+// كان يحاول تشغيلها فيفشل ويخرج 1 كل خمس دقائق. الاستثناء محصور بها، ولا يشغّلها أبداً.
+test("Sync Watchdog يتجاوز مهمة الأسعار المعطّلة بقرار المالك دون تشغيل ولا إنذار", () => {
+  const ps = readFileSync("tools/ensure-ameen-sync.ps1", "utf8");
+  const code = ps.replace(/#.*$/gm, "");
+  const allowed = code.match(/@\{[^}\n]*AllowDisabled\s*=\s*\$true[^}\n]*\}/g) || [];
+  assert.equal(allowed.length, 1, "AllowDisabled على مهمة واحدة فقط");
+  assert.match(allowed[0], /Name = "TOBACCO Approved Prices Pull"/, "الاستثناء لمهمة سحب الأسعار وحدها");
+  const skipAt = code.indexOf("if ($entry.AllowDisabled)");
+  assert.ok(skipAt > 0, "فحص AllowDisabled مفقود من حلقة المهام");
+  assert.ok(skipAt > code.indexOf("FAIL: task not registered"), "مهمة غير مسجّلة تبقى عطلاً");
+  assert.ok(skipAt < code.indexOf("Start-ScheduledTask -TaskName $name"), "التجاوز قبل أي محاولة تشغيل");
+  const skip = code.slice(skipAt, code.indexOf("$ageMinutes = Get-TaskRunAge", skipAt));
+  assert.match(skip, /\.State -eq "Disabled"/, "التجاوز للحالة Disabled وحدها");
+  assert.match(skip, /continue/);
+  assert.doesNotMatch(skip, /\$problems\.Add|Start-ScheduledTask|Enable-ScheduledTask|exit\s+\d/, "لا إنذار ولا تشغيل ولا تفعيل");
+  assert.ok(code.includes("$criticalNames"), "القسم ٣ ما زال يستثني المهام الحرجة");
+  assert.equal(ps.charCodeAt(0), 0xfeff, "سكربت PowerShell 5.1 يحتاج BOM");
+});
+
 console.log("check-price-sync-health:");
 console.log(results.join("\n"));
 if (failed) {
