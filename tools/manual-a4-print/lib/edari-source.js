@@ -196,23 +196,39 @@ function buildEdariHeaders(raw, mapping, { number, cutoverAt = null } = {}) {
       printable: block === "",
       blockReason: block,
       refusedReason: reason,
-      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName, sypPerUsd: edariSypPerUsd(raw.currency_rates) } : null,
+      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName, sypPerUsd: edariSypPerUsd(raw.currency_rates, item.canonical.date) } : null,
     };
   });
 }
 
 // ─── سعر الليرة المحدد في الإداري (طلب عمر 2026-12-10 11:16Z) ─────────────────────
-// File17n صف العملة 2 (الليرة السورية): Equal = دولار لكل ليرة، فالسعر = 1 / Equal (مثبت على الجهاز: 1/15,500،
-// وهو نفسه Equa في كل فاتورة مفرق بالليرة اليوم). صف غائب أو مكرر أو خارج 5,000–50,000 ⇒ null، فترفض الفاتورة
-// بالليرة صراحةً بدل أي سعر احتياطي. ليرة واحدة تُقرَّب لثلاث خانات ضد كسور 1/Equal العائمة.
+// File17n سجلّ أسعار مؤرَّخ لا قيمة واحدة: Equal = دولار لكل ليرة، فالسعر = 1 / Equal، والعمود Date تاريخ سريان السعر
+// (الصف الأول بلا تاريخ = السعر الأساسي). مثبت على OZK2026 في 2026-12-12: تغيير السعر صباحاً أضاف صفاً ثانياً للعملة 2
+// (Date = 2026-12-12، 1/15,675) فوق الأساسي (بلا تاريخ، 1/15,500)، وفواتير المفرق بعده تحمل Equa الجديد.
+// السعر المعتمد للفاتورة = صف الليرة الأحدث تاريخاً الذي لا يتجاوز تاريخ الفاتورة (الأساسي أقدم من أي مؤرَّخ).
+// لا صف منطبق، أو صفّان بنفس أحدث تاريخ، أو خارج 5,000–50,000 ⇒ null، فترفض الفاتورة بالليرة صراحةً بدل أي سعر
+// احتياطي. ليرة واحدة تُقرَّب لثلاث خانات ضد كسور 1/Equal العائمة.
 const SYP_CURR = "2";
 const EDARI_SYP_MIN = 5000;
 const EDARI_SYP_MAX = 50000;
-function edariSypPerUsd(rows) {
+const RATE_DAY = /^\d{4}-\d{2}-\d{2}/;
+function edariSypPerUsd(rows, onDate) {
   if (!Array.isArray(rows)) return null;
-  const syp = rows.filter((r) => str(r && r.Curr) === SYP_CURR);
+  const day = str(onDate).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const dated = [];
+  for (const r of rows) {
+    if (str(r && r.Curr) !== SYP_CURR) continue;
+    const raw = str(r.Date);
+    if (raw && !RATE_DAY.test(raw)) return null; // تاريخ غير مفهوم ⇒ لا تخمين
+    const from = raw ? raw.slice(0, 10) : ""; // "" = الأساسي بلا تاريخ، أقدم من أي تاريخ
+    if (from <= day) dated.push({ from, row: r });
+  }
+  if (dated.length === 0) return null;
+  const latest = dated.reduce((m, x) => (x.from > m ? x.from : m), dated[0].from);
+  const syp = dated.filter((x) => x.from === latest);
   if (syp.length !== 1) return null;
-  const equal = Number(syp[0].Equal);
+  const equal = Number(syp[0].row.Equal);
   if (!(equal > 0)) return null;
   const rate = Math.round((1 / equal) * 1000) / 1000;
   return rate >= EDARI_SYP_MIN && rate <= EDARI_SYP_MAX ? rate : null;
