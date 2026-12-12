@@ -35,6 +35,7 @@ Set-StrictMode -Version 2.0
 `$ErrorActionPreference = "Stop"
 if (-not ("OzkFakeRendererMarker" -as [type])) { Add-Type -TypeDefinition "public static class OzkFakeRendererMarker { public static int Loads; }" }
 [OzkFakeRendererMarker]::Loads++
+Add-Type -AssemblyName System.Drawing
 `$script:CashierPrinterName = "XPRINTER XP-T80Q 80MM"
 `$script:Count = 0
 function Send-OzkReceiptToPrinter {
@@ -85,6 +86,27 @@ try {
     Assert "first receipt printed warm with its job id" ($r1.ExitCode -eq 0 -and $r1.Output -eq "JobId : 41" -and $r1.RendererHost -eq "warm" -and -not $r1.TimedOut)
     Assert "second receipt reuses the same process (no reload)" ($r2.Output -eq "JobId : 42" -and $script:CashierEdariHost.Process.Id -eq $hostPid -and $printed.Count -eq 2 -and $printed[1] -match ("pid=" + $hostPid + " loads=1$"))
     Assert "outcome classification is unchanged (printed + job)" ((Get-CashierBridgeOutcome $r2.ExitCode $r2.Output $r2.TimedOut).Outcome -eq "printed")
+
+    # M3: رسم تجريبي قبل READY، بلا طابعة، وفشله لا يمنع الإقلاع.
+    $warmLog = Join-Path $tempRoot "warm.log"
+    $warmRenderer = Join-Path $tempRoot "WarmRenderer.psm1"
+    $warmLogQ = $warmLog.Replace("'", "''")
+    $warmBody = @"
+Add-Type -AssemblyName System.Drawing
+`$script:CashierPrinterName = "XPRINTER XP-T80Q 80MM"
+function New-OzkReceiptBitmap { param(`$Receipt, `$LogoPath) [IO.File]::AppendAllText('$warmLogQ', ('warm lines=' + @(`$Receipt.Lines).Count + [Environment]::NewLine)); return (New-Object Drawing.Bitmap(2, 2)) }
+function Send-OzkReceiptToPrinter { param(`$Receipt, `$LogoPath, `$PrinterName, [switch]`$ConfirmPhysicalPrint) [IO.File]::AppendAllText('$warmLogQ', 'PRINTED' + [Environment]::NewLine); return [pscustomobject]@{ JobId = 77 } }
+Export-ModuleMember -Function New-OzkReceiptBitmap, Send-OzkReceiptToPrinter
+"@
+    Add-Type -AssemblyName System.Drawing
+    [IO.File]::WriteAllText($warmRenderer, $warmBody, $utf8Bom)
+    $warmEdari = [pscustomobject]@{ rendererPath = $warmRenderer; expectedRendererSha256 = (Get-CashierFileSha256 $warmRenderer); logoPath = $logo; printTimeoutSeconds = 30; rendererHost = "persistent" }
+    $hw = Start-CashierEdariRendererHost $warmEdari
+    $warmed = @(Get-Content -LiteralPath $warmLog -ErrorAction SilentlyContinue)
+    Assert "warm render ran once before READY and never reached the printer" ($warmed.Count -eq 1 -and $warmed[0] -match '^warm lines=12' -and ($warmed -notcontains 'PRINTED'))
+    Stop-CashierEdariRendererHost
+    $h = Start-CashierEdariRendererHost $edari
+    $hostPid = $h.Process.Id
 
     # خطأ طابعة قبل الطابور: لم يُطبع، والعملية تبقى صالحة.
     $pm = Run $edari (New-Receipt 7303 "printer_missing")

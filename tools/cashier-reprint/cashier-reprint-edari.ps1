@@ -229,8 +229,11 @@ function Invoke-CashierEdariPrintProcess($Config, $EdariConfig, [string]$Receipt
 $script:CashierEdariHost = $null
 $script:CashierEdariHostStartSeconds = 60
 
-function Get-CashierEdariHostCommand([string]$RendererPath) {
+# M3: رسم تجريبي في الذاكرة قبل READY كي لا تدفع أول فاتورة حقيقية كلفة التحميل البارد (~0.6-1 s).
+# بلا طابعة ولا spooler ولا inbox ولا jobId؛ أي فشل فيه يُتجاهل ولا يغيّر شيئاً من التحقق ببصمة المُصيِّر.
+function Get-CashierEdariHostCommand([string]$RendererPath, [string]$LogoPath = "") {
     $q = "'" + $RendererPath.Replace("'", "''") + "'"
+    $logo = "'" + ([string]$LogoPath).Replace("'", "''") + "'"
     return @"
 `$ErrorActionPreference = 'Stop'
 function Out-Line([string]`$s) { [Console]::Out.WriteLine([regex]::Replace(`$s, '[^\x00-\x7F]', { param(`$m) '\u{0:x4}' -f [int][char]`$m.Value })); [Console]::Out.Flush() }
@@ -241,6 +244,18 @@ try {
     `$text = (New-Object Text.UTF8Encoding(`$false)).GetString(`$bytes).TrimStart([char]0xFEFF)
     `$null = New-Module -Name OzkReceiptRenderer -ScriptBlock ([scriptblock]::Create(`$text))
 } catch { Out-Line ('FAILED ' + ([string]`$_.Exception.Message -replace '\s+', ' ')); exit 1 }
+`$warmMs = -1
+try {
+    if (`$null -ne (Get-Command New-OzkReceiptBitmap -ErrorAction SilentlyContinue) -and $logo -ne "''" -and (Test-Path -LiteralPath $logo -PathType Leaf)) {
+        `$clock = [Diagnostics.Stopwatch]::StartNew()
+        `$name = -join ([char[]](0x645, 0x627, 0x62F, 0x629))
+        `$warmLines = @(1..12 | ForEach-Object { [pscustomobject]@{ Name = ('warm ' + `$name + ' ' + `$_); Quantity = 2; UnitPrice = 1500; Total = 3000 } })
+        `$warm = [pscustomobject]@{ InvoiceNumber = 1; Lines = `$warmLines; NetTotal = 36000; GrossTotal = 36000; Discount = 0; ItemCount = 12; TotalQuantity = 24; Date = '2000-01-01'; Time = '00:00'; CustomerName = `$name; MerchantName = `$name; Description = `$name; Payment = 0 }
+        `$bmp = New-OzkReceiptBitmap -Receipt `$warm -LogoPath $logo
+        if (`$null -ne `$bmp) { `$bmp.Dispose() }
+        `$warmMs = [int]`$clock.ElapsedMilliseconds
+    }
+} catch { `$warmMs = -2 }
 # stdin الخام لا [Console]::In: مضيف powershell.exe يحجز stdin المحوَّل لنفسه فلا يصل السطر (مثل Read-CashierServeReceipt).
 `$stdin = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding(`$false)))
 Out-Line ('READY ' + `$sha)
@@ -251,7 +266,7 @@ while (`$true) {
         `$req = `$line | ConvertFrom-Json
         `$receipt = [IO.File]::ReadAllText([string]`$req.receipt, [Text.Encoding]::UTF8) | ConvertFrom-Json
         `$sent = Send-OzkReceiptToPrinter -Receipt `$receipt -LogoPath ([string]`$req.logo) -PrinterName ([string]`$req.printer) -ConfirmPhysicalPrint
-        `$out = [ordered]@{ id = [string]`$req.id; ok = `$true; jobId = [int]`$sent.JobId; sha = `$sha }
+        `$out = [ordered]@{ id = [string]`$req.id; ok = `$true; jobId = [int]`$sent.JobId; sha = `$sha; warmMs = `$warmMs }
     } catch {
         `$out = [ordered]@{ id = [string]`$req.id; ok = `$false; error = [string]`$_.Exception.Message; sha = `$sha }
     }
@@ -280,7 +295,7 @@ function Start-CashierEdariRendererHost($EdariConfig, [string]$PowerShellPath = 
     Stop-CashierEdariRendererHost
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $PowerShellPath
-    $info.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-CashierEdariHostCommand ([string]$EdariConfig.rendererPath))))
+    $info.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-CashierEdariHostCommand ([string]$EdariConfig.rendererPath) ([string]$EdariConfig.logoPath))))
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true
