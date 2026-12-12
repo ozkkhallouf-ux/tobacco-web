@@ -75,6 +75,7 @@ function createReceiptStream(config, options = {}) {
 
   function nextLine(timeoutMs) {
     return new Promise((resolve, reject) => {
+      let timer = null;
       const take = () => {
         const i = buf.indexOf("\n");
         if (i < 0) return false;
@@ -85,9 +86,9 @@ function createReceiptStream(config, options = {}) {
         resolve(line);
         return true;
       };
-      const timer = setTimeout(() => { waiter = null; reject(new StreamError("stream reply timeout", "timeout", "timeout")); }, timeoutMs);
+      timer = setTimeout(() => { waiter = null; reject(new StreamError("stream reply timeout", "timeout", "timeout")); }, timeoutMs);
       if (take()) return;
-      waiter = { resolve: () => take(), reject: (e) => { clearTimeout(timer); reject(e); }, poll: take };
+      waiter = { reject: (e) => { clearTimeout(timer); reject(e); }, poll: take };
     });
   }
 
