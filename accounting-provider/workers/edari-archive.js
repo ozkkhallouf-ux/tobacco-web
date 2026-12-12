@@ -587,7 +587,54 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     };
   }
 
-  // إرسال القائمة المعتمدة وحدها: أرقامها فقط، بالترتيب الزمني، مرة واحدة (البصمة تمنع أي تكرار عند إعادة التشغيل).
+  // طابور اللحاق: بنود القائمة الموجودة في اللقطة، بالترتيب الزمني. البند معرّف المستند (docId، ما تقترحه القائمة)
+  // أو رقمه. رقم يطابق أكثر من فاتورة (الجملة والمفرق دفتران) ⇒ لا إرسال له، ويظهر «ambiguous_number» كي يُكتب
+  // معرّفه بدلاً منه.
+  function catchUpQueue(snap, built, want, results) {
+    const sales = built.printable.filter((item) => archivableSale(item.canonical));
+    const byNumber = new Map();
+    for (const { canonical: c } of sales) byNumber.set(String(c.number), (byNumber.get(String(c.number)) || 0) + 1);
+    const queue = [];
+    const found = { invoices: new Set(), vouchers: new Set() };
+    for (const item of sales) {
+      const c = item.canonical;
+      const key = [String(c.docId), String(c.number)].find((k) => want.invoices.has(k));
+      if (!key) continue;
+      found.invoices.add(key);
+      if (key === String(c.number) && byNumber.get(key) > 1) { results.push({ kind: "invoice", number: key, result: "ambiguous_number" }); continue; }
+      queue.push({ kind: "invoice", at: c.createdAt || c.date, number: String(c.number), docId: c.docId, item });
+    }
+    const rowsByNum = vouchers.voucherRows(snap);
+    for (const num of want.vouchers) {
+      const rows = rowsByNum.get(num);
+      if (!rows) continue;
+      found.vouchers.add(num);
+      queue.push({ kind: "voucher", at: rows.map((x) => x.DtCreated).filter(Boolean).sort()[0] || "", number: num });
+    }
+    queue.sort((a, b) => String(a.at).localeCompare(String(b.at)) || Number(a.number) - Number(b.number));
+    const missing = [...[...want.invoices].filter((n) => !found.invoices.has(n)).map((n) => ({ kind: "invoice", number: n })),
+      ...[...want.vouchers].filter((n) => !found.vouchers.has(n)).map((n) => ({ kind: "voucher", number: n }))];
+    return { queue, missing };
+  }
+
+  // بند لحاق واحد ⇒ نتيجته («created»، «same»، أو سبب عدم الإرسال).
+  async function catchUpInvoice(q, fromAt, itemName) {
+    const c = q.item.canonical;
+    const d = decide(c, fromAt);
+    if (d !== "emit") return d;
+    if (!c.posted) return "unposted";
+    const updated = Date.parse(c.updatedAt || "");
+    if (Number.isFinite(updated) && now() - updated < cfg.stableSeconds * 1000) return "unstable_retry_later";
+    return archiveInvoice(c.docId, { canonical: c, model: invoiceModel(q.item, itemName) }, { catchUp: true });
+  }
+  async function catchUpVoucher(q, snap, fromAt) {
+    const r = vouchers.classify(snap, q.number, { cutoverAt: fromAt, mapping, noBalance });
+    if (!r.printable) return `refused_${r.kind}`;
+    if (!r.posted) return "unposted";
+    return archiveVoucher(q.number, { voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt }, { catchUp: true });
+  }
+
+  // إرسال القائمة المعتمدة وحدها: بنودها فقط، بالترتيب الزمني، مرة واحدة (البصمة تمنع أي تكرار عند إعادة التشغيل).
   // نفس القالب والفحص والوضع وملف التفعيل ومجال تيليغرام؛ الفرق الوحيد أن «من» يحل محل وقت التحويل.
   async function catchUp({ snap, ref = null, list, host = "", version = "dev" }) {
     if (!list || list.schema !== CATCH_UP_SCHEMA) throw new Error(`catch-up: ${CATCH_UP_SCHEMA} required`);
@@ -600,60 +647,17 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const built = buildInvoices(snap, refRaw);
     if (!built) return { status: "unmapped", mode };
     const itemName = itemNames(refRaw);
-    const stableMs = cfg.stableSeconds * 1000;
     const results = [];
-    const queue = [];
-    const found = { invoices: new Set(), vouchers: new Set() };
-    // البند معرّف المستند (docId، ما تقترحه القائمة) أو رقمه. رقم يطابق أكثر من فاتورة (الجملة والمفرق دفتران)
-    // ⇒ لا إرسال له، ويظهر في النتيجة «ambiguous_number» كي يُكتب معرّفه بدلاً منه.
-    const byNumber = new Map();
-    for (const item of built.printable) {
-      const c = item.canonical;
-      if (!archivableSale(c)) continue;
-      const n = String(c.number);
-      byNumber.set(n, (byNumber.get(n) || 0) + 1);
-    }
-    for (const item of built.printable) {
-      const c = item.canonical;
-      if (!archivableSale(c)) continue;
-      const key = want.invoices.has(String(c.docId)) ? String(c.docId) : want.invoices.has(String(c.number)) ? String(c.number) : null;
-      if (!key) continue;
-      found.invoices.add(key);
-      if (key === String(c.number) && byNumber.get(key) > 1) { results.push({ kind: "invoice", number: key, result: "ambiguous_number" }); continue; }
-      queue.push({ kind: "invoice", at: c.createdAt || c.date, number: String(c.number), docId: c.docId, item });
-    }
-    for (const num of want.vouchers) {
-      if (!vouchers.voucherRows(snap).has(num)) continue;
-      found.vouchers.add(num);
-      const rows = vouchers.voucherRows(snap).get(num);
-      queue.push({ kind: "voucher", at: rows.map((x) => x.DtCreated).filter(Boolean).sort()[0] || "", number: num });
-    }
-    queue.sort((a, b) => String(a.at).localeCompare(String(b.at)) || Number(a.number) - Number(b.number));
+    const { queue, missing } = catchUpQueue(snap, built, want, results);
     for (const q of queue) {
       try {
-        if (q.kind === "invoice") {
-          const c = q.item.canonical;
-          const d = decide(c, fromAt);
-          if (d !== "emit") { results.push({ kind: q.kind, number: q.number, result: d }); continue; }
-          if (!c.posted) { results.push({ kind: q.kind, number: q.number, result: "unposted" }); continue; }
-          const updated = Date.parse(c.updatedAt || "");
-          if (Number.isFinite(updated) && now() - updated < stableMs) { results.push({ kind: q.kind, number: q.number, result: "unstable_retry_later" }); continue; }
-          const r = await archiveInvoice(c.docId, { canonical: c, model: invoiceModel(q.item, itemName) }, { catchUp: true });
-          results.push({ kind: q.kind, number: q.number, result: r });
-        } else {
-          const r = vouchers.classify(snap, q.number, { cutoverAt: fromAt, mapping, noBalance });
-          if (!r.printable) { results.push({ kind: q.kind, number: q.number, result: `refused_${r.kind}` }); continue; }
-          if (!r.posted) { results.push({ kind: q.kind, number: q.number, result: "unposted" }); continue; }
-          const a = await archiveVoucher(q.number, { voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt }, { catchUp: true });
-          results.push({ kind: q.kind, number: q.number, result: a });
-        }
+        const result = q.kind === "invoice" ? await catchUpInvoice(q, fromAt, itemName) : await catchUpVoucher(q, snap, fromAt);
+        results.push({ kind: q.kind, number: q.number, result });
       } catch (err) {
         emit(err && err.code === "VERIFY" ? "content_check_failed" : "catch_up_error", { kind: q.kind, number: q.number, code: err && err.code, check: err && err.check, message: err && err.message });
         results.push({ kind: q.kind, number: q.number, result: `error_${(err && (err.check || err.code)) || "ERROR"}` });
       }
     }
-    const missing = [...[...want.invoices].filter((n) => !found.invoices.has(n)).map((n) => ({ kind: "invoice", number: n })),
-      ...[...want.vouchers].filter((n) => !found.vouchers.has(n)).map((n) => ({ kind: "voucher", number: n }))];
     store.saveState();
     emit("catch_up", { requested: want.invoices.size + want.vouchers.size, created: results.filter((r) => r.result === "created").length, missing: missing.length });
     const out = { status: "ok", mode, telegram: telegramOn, catchUp: { from: list.from, results, missing }, upload: null, notify: null, report: null };
