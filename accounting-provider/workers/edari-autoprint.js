@@ -664,8 +664,63 @@ function planOnly({ cfg, stateDir, noBalance, modesFile, print, windowStart = nu
   return { status: "plan", plan: { read: !p.baseline && Boolean(p.cursor), baseline: p.baseline, cursor: p.cursor, fullPass: p.fullPass, skipLedgerAccounts: [...(noBalance || [])] } };
 }
 
-async function main(argv) {
-  const mainAtMs = Date.now();
+// م1: جلسة Supabase دافئة للعامل المقيم. تسجيل الدخول مرة واحدة وإعادته عند بلوغ العمر الأقصى أو عند رفض 401
+// (يُرفض الطلب قبل تنفيذه فإعادته آمنة). بيانات الهوية تُقرأ مرة واحدة من البيئة ثم تُمسح منها.
+function createResidentRpc({ env = process.env, signIn = (e) => require("./edari-price-live").supabaseRpcFromEnv(e), now = Date.now, maxAgeMs = 40 * 60 * 1000 } = {}) {
+  let identity = null;
+  if (env.TOBACCO_SUPABASE_PUBLIC_KEY) {
+    identity = { SUPABASE_URL: env.SUPABASE_URL, TOBACCO_SUPABASE_PUBLIC_KEY: env.TOBACCO_SUPABASE_PUBLIC_KEY, ACCOUNTING_WORKER_EMAIL: env.ACCOUNTING_WORKER_EMAIL, ACCOUNTING_WORKER_PASSWORD: env.ACCOUNTING_WORKER_PASSWORD };
+    for (const k of ["TOBACCO_SUPABASE_PUBLIC_KEY", "ACCOUNTING_WORKER_EMAIL", "ACCOUNTING_WORKER_PASSWORD"]) delete env[k];
+  }
+  let inner = null, signedAt = 0, pending = null;
+  const fresh = async () => {
+    if (!identity) throw new Error("resident worker has no identity");
+    if (!pending) pending = (async () => { inner = await signIn(identity); signedAt = now(); })().finally(() => { pending = null; });
+    await pending;
+  };
+  const ensure = async () => { if (!inner || now() - signedAt > maxAgeMs) await fresh(); };
+  const provider = async () => {
+    await ensure();
+    return async (name, args) => {
+      await ensure();
+      try { return await inner(name, args); }
+      catch (err) {
+        if (!/HTTP 401/.test(String(err && err.message))) throw err;
+        inner = null; await fresh();
+        return inner(name, args);
+      }
+    };
+  };
+  provider.warm = async () => { try { await ensure(); return true; } catch { return false; } };
+  provider.hasIdentity = () => Boolean(identity);
+  return provider;
+}
+
+// --serve: عامل مقيم يقرأ طلباً JSON في كل سطر من stdin ({id, argv} أو {op:"warm"}) وينفّذه بالتتابع بنفس main(argv)
+// الذي تنفّذه العملية العادية (القفل واللقطة والخط الأساسي وسجل الطباعة والعلم تُقرأ كلها من جديد في كل دورة)،
+// ويردّ بسطر JSON ({id, code, summary}). ينتهي بإغلاق stdin (موت المراقب) فلا يبقى يتيماً. الفرق الوحيد عن العملية
+// العادية أن جلسة Supabase تبقى دافئة.
+async function serve(input = process.stdin, output = process.stdout, { rpcProvider = createResidentRpc() } = {}) {
+  const readline = require("node:readline");
+  const send = (o) => output.write(JSON.stringify(o) + "\n");
+  send({ ready: true, pid: process.pid, identity: rpcProvider.hasIdentity() });
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    let req;
+    try { req = JSON.parse(line); } catch { send({ id: null, code: 2, error: "bad request" }); continue; }
+    if (req.op === "warm") { send({ id: req.id || null, warm: await rpcProvider.warm() }); continue; }
+    try {
+      const r = await main(req.argv || [], { rpcProvider, requestAtMs: Date.now() });
+      send({ id: req.id || null, code: r.status === "refused_print_unmapped" ? 3 : 0, summary: summary(r) });
+    } catch (e) {
+      send({ id: req.id || null, code: e.code === "LOCK_HELD" ? 4 : 2, error: String((e && e.message) || e).slice(0, 300) });
+    }
+  }
+}
+
+async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
+  const mainAtMs = requestAtMs || Date.now();
   const rpcLog = [];
   let signInMs = null;
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
@@ -696,12 +751,12 @@ async function main(argv) {
     const wantsPrint = printRequested && flagPresent && ledgerMode === "enforce" && roleFor("print_auto", "edari", modesLoaded).role === "produce";
     if (wantsPrint) {
       const tSign = Date.now();
-      rpc = timedRpc(await require("./edari-price-live").supabaseRpcFromEnv(), rpcLog);
+      rpc = timedRpc(await (rpcProvider ? rpcProvider() : require("./edari-price-live").supabaseRpcFromEnv()), rpcLog);
       signInMs = Date.now() - tSign;
       dispatch = createRealDispatch(cfg);
     }
     const report = await runCycle({
-      startup: { processStartedAtMs: PROCESS_STARTED_MS, mainAtMs, signInMs }, rpcLog,
+      startup: { processStartedAtMs: requestAtMs || PROCESS_STARTED_MS, mainAtMs, signInMs, resident: Boolean(requestAtMs) }, rpcLog,
       mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, rpc, dispatch,
       takeSnapshot: createSnapshotTaker({
         alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
@@ -727,7 +782,15 @@ function summary(r) {
     timings: (r.printed || []).length ? r.printed.map((p) => ({ number: p.number, ...p.timings })) : undefined };
 }
 
-if (require.main === module) {
+if (require.main === module && process.argv.includes("--serve")) {
+  // stderr الخاص بالعامل المقيم إلى ملف (لا أنبوب يمتلئ فيعلّق العامل): تسجيل الدورة كما كان يصل إلى stderr.
+  const sf = process.argv.indexOf("--stderr-file");
+  if (sf >= 0 && process.argv[sf + 1]) {
+    const file = process.argv[sf + 1];
+    console.error = (...m) => { try { fs.appendFileSync(file, m.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ") + "\n"); } catch {} };
+  }
+  serve().then(() => process.exit(0), (e) => { console.error(e.message); process.exit(2); });
+} else if (require.main === module) {
   main(process.argv.slice(2)).then((r) => {
     console.log(JSON.stringify(summary(r)));
     process.exit(r.status === "refused_print_unmapped" ? 3 : 0);
@@ -735,4 +798,4 @@ if (require.main === module) {
 }
 
 module.exports = {
-  receiptPhases, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+  createResidentRpc, serve, receiptPhases, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };

@@ -7,7 +7,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, snapshotPlan, receiptPhases, timedRpc, acceptPreTaken, createSnapshotTaker, PRETAKEN_MAX_AGE_MS, staleSave, DEFAULT_MAX_SAVE_AGE_MINUTES, summary } = require("../workers/edari-autoprint.js");
+const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, snapshotPlan, createResidentRpc, serve, receiptPhases, timedRpc, acceptPreTaken, createSnapshotTaker, PRETAKEN_MAX_AGE_MS, staleSave, DEFAULT_MAX_SAVE_AGE_MINUTES, summary } = require("../workers/edari-autoprint.js");
 const { renameWithRetry } = require("../workers/edari-sync-state.js");
 const { assertReadOnlySelect } = require("../adapters/edari-odbc/sql-guard.js");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source.js");
@@ -1205,4 +1205,57 @@ test("m0: a printed invoice carries phases and the claim RPCs in the print log; 
   assert.ok(ph && typeof ph.totalFromDetectMs === "number" && typeof ph.coldStartMs === "number");
   assert.equal(ph.signInMs, 12);
   assert.equal(r.failed.length + r.inDoubt.length, 0);
+});
+
+test("m1: resident rpc signs in once, keeps the session warm, refreshes by age, retries once after a 401, and wipes the identity from env", async () => {
+  const env = { TOBACCO_SUPABASE_PUBLIC_KEY: "k", ACCOUNTING_WORKER_EMAIL: "w@x", ACCOUNTING_WORKER_PASSWORD: "p", SUPABASE_URL: "https://x" };
+  let signIns = 0, t = 0, calls = [], failOnce = false;
+  const signIn = async (e) => {
+    signIns++;
+    assert.equal(e.ACCOUNTING_WORKER_EMAIL, "w@x");
+    const n = signIns;
+    return async (name) => { calls.push([n, name]); if (failOnce) { failOnce = false; throw new Error("claim: HTTP 401 expired"); } return { ok: name }; };
+  };
+  const prov = createResidentRpc({ env, signIn, now: () => t, maxAgeMs: 1000 });
+  assert.equal(env.ACCOUNTING_WORKER_PASSWORD, undefined, "identity leaves process env");
+  assert.equal(prov.hasIdentity(), true);
+  assert.equal(await prov.warm(), true);
+  const rpc = await prov();
+  assert.deepEqual(await rpc("a"), { ok: "a" });
+  assert.deepEqual(await rpc("b"), { ok: "b" });
+  assert.equal(signIns, 1, "one sign-in for many calls");
+  failOnce = true;
+  assert.deepEqual(await rpc("c"), { ok: "c" });
+  assert.equal(signIns, 2, "401 ⇒ one fresh sign-in and one retry");
+  t = 5000;
+  await rpc("d");
+  assert.equal(signIns, 3, "older than max age ⇒ refreshed");
+  const bad = createResidentRpc({ env: {}, signIn });
+  assert.equal(bad.hasIdentity(), false);
+  assert.equal(await bad.warm(), false);
+  const other = async () => { const f = createResidentRpc({ env: { TOBACCO_SUPABASE_PUBLIC_KEY: "k", ACCOUNTING_WORKER_EMAIL: "e", ACCOUNTING_WORKER_PASSWORD: "p" }, signIn: async () => async () => { throw new Error("rpc: HTTP 500 boom"); } }); return (await f())("x"); };
+  await assert.rejects(other, /HTTP 500/, "non-401 errors are not retried or swallowed");
+});
+
+test("m1: --serve answers one JSON line per request with main's own result, survives bad lines, and ends at EOF", async () => {
+  const { PassThrough } = await import("node:stream");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-serve-"));
+  const cfgFile = path.join(dir, "config.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ retailSypRateFallback: { source: "file", path: "x.json" } }));
+  const input = new PassThrough(), output = new PassThrough();
+  const lines = [];
+  output.on("data", (d) => String(d).split("\n").filter(Boolean).forEach((l) => lines.push(JSON.parse(l))));
+  const prov = createResidentRpc({ env: {}, signIn: async () => async () => ({}) });
+  const done = serve(input, output, { rpcProvider: prov });
+  input.write("not json\n");
+  input.write(JSON.stringify({ id: "1", argv: ["--config", cfgFile, "--state-dir", path.join(dir, "state")] }) + "\n");
+  input.write(JSON.stringify({ id: "2", op: "warm" }) + "\n");
+  input.end();
+  await done;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(lines[0].ready, true);
+  assert.equal(lines[1].code, 2, "bad request does not kill the loop");
+  assert.equal(lines[2].id, "1");
+  assert.equal(lines[2].summary.status, "refused_retail_syp_fallback_forbidden", "same protections as the one-shot process");
+  assert.equal(lines[3].warm, false);
 });
