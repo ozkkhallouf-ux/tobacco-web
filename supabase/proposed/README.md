@@ -460,6 +460,14 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 التراجع: `40-shared-document-expiry-revoke-rollback.sql` (يعيد الدالة حرفياً؛ الملغى يعود فعّالاً).
 الاختبار: `scripts/check-shared-document-links-sql.mjs` (Postgres مؤقت).
 
+## 42 — نوعا «سند دفع» و«فاتورة مفرق» في أرشيف المستندات (مقترح، غير مطبَّق)
+
+`42-document-archive-edari-types.sql` يضيف `payment_voucher` و`retail_invoice` إلى قيد `document_archive_items.doc_type`
+وحده (لا بيانات ولا دوال ولا صلاحيات). يحتاجهما عامل أرشيف الإداري لإرسال سندات الدفع وفواتير المفرق باسمها الصحيح
+(طلب المالك وخطته 2026-12-12)، وبعده إعادة نشر دالة `document-archive-notify`. التراجع:
+`42-document-archive-edari-types-rollback.sql` (يرفض إن وُجد سجل بأحد النوعين، لا حذف). الاختبار:
+`scripts/check-drive-invoice-archive.mjs` (Postgres مؤقت).
+
 ## ظل مجالات القطع (invoices، supabase_sync، reports_profit) — ملفا لصق، غير مطبَّقين
 
 عامل الظل الدوري يغطي مجالات القراءة الثلاثة وحدها، فلم يكن لهذه المجالات أي مسار دليل، ولا تستطيع

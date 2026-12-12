@@ -226,7 +226,47 @@ if (probe.status !== 0) {
   }
   assert.ok(passes >= 25, `عدد تأكيدات SQL (${passes}) أقل من المتوقع`);
   console.log(`  ✓ الهجرة 22 والتراجع على PostgreSQL محلي: ${passes} تأكيداً`);
+  checkPaymentVoucherType();
   await checkNotifyClaims();
+}
+
+// 42 فوق 22: نوعا سند الدفع وفاتورة المفرق يُقبلان بعد الهجرة، والنوع المجهول يبقى مرفوضاً، والتراجع يرفض ما دام أحدهما مؤرشفاً.
+function checkPaymentVoucherType() {
+  const PDB = "ozk_document_archive_m42_test";
+  psql(["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", `drop database if exists ${PDB}`]);
+  psql(["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", `create database ${PDB}`]);
+  try {
+    const row = (type, n) => `insert into public.document_archive_items (job_id, doc_type, source_guid, doc_number, doc_date, version, version_hash, status)
+      values ('${String(n).repeat(32)}', '${type}', gen_random_uuid(), '${n}', '2026-12-12', 1, '${"a".repeat(64)}', 'rendered');`;
+    const pre = `do $$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon; end if;
+      if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated; end if;
+      if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role; end if; end $$;
+      create schema if not exists auth; create or replace function auth.uid() returns uuid language sql as 'select null::uuid';
+      create or replace function public.is_owner() returns boolean language sql as 'select false';`;
+    const base = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: `${pre}\n${migration}` });
+    assert.equal(base.status, 0, `22: ${output(base)}`);
+    const before = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("payment_voucher", 1)]);
+    assert.notEqual(before.status, 0, "قبل 42: payment_voucher مرفوض");
+    const m42 = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: read("supabase/proposed/42-document-archive-edari-types.sql") });
+    assert.equal(m42.status, 0, `42: ${output(m42)}`);
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("payment_voucher", 2)]).status, 0, "بعد 42: payment_voucher مقبول");
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("receipt", 3)]).status, 0, "بعد 42: receipt ما زال مقبولاً");
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("retail_invoice", 6)]).status, 0, "بعد 42: retail_invoice مقبول");
+    assert.notEqual(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("journal", 4)]).status, 0, "بعد 42: نوع مجهول مرفوض");
+    const rbFile = read("supabase/proposed/42-document-archive-edari-types-rollback.sql");
+    const refused = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: rbFile });
+    assert.ok(refused.status !== 0 && /rollback 42 refused/.test(output(refused)), "التراجع يرفض مع وجود سند دفع");
+    psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "delete from public.document_archive_items where doc_type = 'payment_voucher'"]);
+    const refusedRetail = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: rbFile });
+    assert.ok(refusedRetail.status !== 0 && /rollback 42 refused/.test(output(refusedRetail)), "التراجع يرفض مع وجود فاتورة مفرق");
+    psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "delete from public.document_archive_items where doc_type = 'retail_invoice'"]);
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: rbFile }).status, 0, "التراجع بلا سندات دفع");
+    assert.notEqual(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("payment_voucher", 5)]).status, 0, "بعد التراجع: payment_voucher مرفوض");
+    assert.notEqual(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("retail_invoice", 7)]).status, 0, "بعد التراجع: retail_invoice مرفوض");
+    console.log("  ✓ الهجرة 42 (سند دفع + فاتورة مفرق) والتراجع على PostgreSQL محلي");
+  } finally {
+    psql(["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", `drop database if exists ${PDB}`]);
+  }
 }
 
 // 26 فوق 22: الحالات، ثم تزامن حقيقي (عمليات psql متوازية تحجز المهمة نفسها)، ثم التراجع.

@@ -56,8 +56,10 @@ function createRenderer({ browserPath } = {}) {
       const fontOk = await page.evaluate(
         "document.fonts.check('700 16px Cairo') && document.fonts.check('400 13px Cairo') && [...document.fonts].some(f => f.family.replace(/\"/g,'') === 'Cairo' && f.status === 'loaded')"
       ).catch(() => false);
+      // النص الظاهر في الصفحة نفسها التي يُطبع منها الـPDF: فحص المحتوى (عامل الإداري) يقارن به الأرقام المتوقعة.
+      const text = await page.evaluate("document.body ? document.body.innerText : ''").catch(() => null);
       const pdf = await page.pdf({ ...pdfOptions(paper), path: outPath });
-      return { fontOk: Boolean(fontOk), pages: countPdfPages(pdf), bytes: pdf.length };
+      return { fontOk: Boolean(fontOk), pages: countPdfPages(pdf), bytes: pdf.length, text: typeof text === "string" ? text : null };
     } finally {
       await page.close().catch(() => {});
     }

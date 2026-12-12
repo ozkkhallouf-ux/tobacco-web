@@ -21,7 +21,7 @@ const { paperFor } = require(path.join(DA, "..", "manual-a4-print", "lib", "pape
 const CUTOVER = "2026-12-05T00:00:00Z";
 const RW = { read: { verified: true, method: "test-only", evidence: "fixture" } };
 const PRINT = { unitByOUnt: { 0: "unit1", 1: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 1: "USD" }, amountsIn: "invoice", paidField: "none", extraField: "none", retailSypRate: false };
-const MAPPING = { books: mappingFile.books, print: PRINT };
+const MAPPING = { books: mappingFile.books, print: PRINT, dailyMovement: mappingFile.dailyMovement };
 
 function modes({ archive = "edari", telegram = "edari" } = {}) {
   const m = modesLib.defaultModes();
@@ -39,8 +39,8 @@ const REF = {
 // Book 1 = دفتر الجملة («مبيعات»)، Book 0 = دفتر المفرق («مبيعات مركز»، الكاشير).
 const head = (seq, o = {}) => ({ Seq: seq, Num: 100 + seq, Kind: 4, Book: 1, Date: "2026-12-05T00:00:00+03:00", Two: 700, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 620, UnPosted: false, remarks: "", ...o });
 const line = (seq, o = {}) => ({ Seq: seq * 10, BillSeq: seq, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 310, OUnt: 1, OCurAvrg: 290, DtCreated: "2026-12-05T09:15:00+03:00", DtModified: null, Version: 1, ...o });
-function full(docs) {
-  return { lines_watermark: [{ MaxCreated: "2026-12-05T09:15:00+03:00", MaxModified: null }], invoice_heads_raw: docs.map((d) => d.h), invoice_lines_changed: docs.flatMap((d) => d.l), ...REF };
+function full(docs, ledgerRaw = []) {
+  return { lines_watermark: [{ MaxCreated: "2026-12-05T09:15:00+03:00", MaxModified: null }], invoice_heads_raw: docs.map((d) => d.h), invoice_lines_changed: docs.flatMap((d) => d.l), ledger_raw: ledgerRaw, ...REF };
 }
 const HIST = { h: head(1, { Date: "2026-11-20T00:00:00+03:00" }), l: [line(1, { DtCreated: "2026-11-20T10:00:00+03:00" })] };
 const W = { h: head(2), l: [line(2)] };
@@ -68,14 +68,13 @@ function fakeLedger() {
   return { rows, calls, rpc };
 }
 
-async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loaded = modes(), dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-archive-")), ledger = fakeLedger() } = {}) {
-  const renderer = fakes.createFakeRenderer();
+async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loaded = modes(), dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-archive-")), ledger = fakeLedger(), cfgExtra = {}, renderer = fakes.createFakeRenderer() } = {}) {
   const drive = fakes.createFakeDrive();
   const edgeFake = await fakes.createFakeEdge();
   let clock = Date.parse("2026-12-05T12:00:00Z");
   const now = () => clock;
   const logs = [];
-  const cfg = EA.edariConfig({ mode, ledgerMode, dataDir, edgeUrl: edgeFake.url });
+  const cfg = EA.edariConfig({ mode, ledgerMode, dataDir, edgeUrl: edgeFake.url, ...cfgExtra });
   const state = { loaded, flag };
   const build = () => {
     const store = createStore(dataDir, now);
@@ -93,10 +92,12 @@ async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loade
     advance(sec) { clock += sec * 1000; },
     baseline(snap) { return env.ea.baseline(snap); },
     cycle(snap) { return env.ea.cycle({ snap, host: "TEST", version: "test" }); },
+    listSince(snap, from) { return env.ea.listSince(snap, from); },
+    catchUp(snap, list) { return env.ea.catchUp({ snap, list, host: "TEST", version: "test" }); },
   };
 }
 
-test("Edari new wholesale invoice: archived and sent once; cashier, migrated and pre-cutover never", async () => {
+test("Edari new wholesale and retail invoices: archived and sent once each; migrated and pre-cutover never", async () => {
   const t = await setup();
   assert.equal(t.baseline(full([HIST])).status, "baseline");
   const snap = full([HIST, W, RETAIL, MIGRATED, BEFORE]);
@@ -105,10 +106,10 @@ test("Edari new wholesale invoice: archived and sent once; cashier, migrated and
   assert.equal(t.store.jobs().length, 0, "waits stableSeconds before archiving");
   t.advance(300);
   const r = await t.cycle(snap);
-  assert.equal(r.detect.created, 1);
+  assert.equal(r.detect.created, 2);
   const jobs = t.store.jobs();
-  assert.equal(jobs.length, 1);
-  const [job] = jobs;
+  assert.equal(jobs.length, 2);
+  const job = jobs.find((j) => j.docType === "wholesale_invoice");
   assert.equal(job.status, "notified");
   assert.equal(job.provider, "edari");
   assert.equal(job.edariDocId, "2");
@@ -116,17 +117,44 @@ test("Edari new wholesale invoice: archived and sent once; cashier, migrated and
   assert.equal(job.sourceGuid, EA.derivedGuid("invoice", "2"));
   assert.match(job.sourceGuid, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(job.amount, 620);
-  assert.equal(t.drive.pdfFiles().length, 1);
-  assert.match(t.drive.pathOf(t.drive.pdfFiles()[0]), /^OZK Tobacco Archive\/فواتير مبيعات الجملة\/2026\/12\/محل تجريبي \[[0-9a-f]{8}\]\/محل تجريبي - فاتورة رقم 102 - 05-12-2026\.pdf$/);
-  assert.equal(t.edgeFake.state.sent.length, 1);
-  // دفتر المُصدِرات: مطالبة archive ثم telegram لفاتورة الجملة وحدها، وكلتاهما مؤكدة بعد الأثر.
-  const claims = t.ledger.calls.filter(([n]) => n === "accounting_emitter_claim").map(([, a]) => `${a.p_emitter}:${a.p_doc_id}:${a.p_doc_key}`);
-  assert.deepEqual(claims, ["archive:2:sale:wholesale:102:2026-12-05", "telegram:2:sale:wholesale:102:2026-12-05"]);
+  // المفرق (خطة المالك 2026-12-12): نوعه ومجلده مستقلان عن الجملة.
+  const retail = jobs.find((j) => j.docType === "retail_invoice");
+  assert.equal(retail.status, "notified");
+  assert.equal(retail.edariDocId, "3");
+  assert.equal(retail.number, "103");
+  assert.equal(t.drive.pdfFiles().length, 2);
+  const paths = t.drive.pdfFiles().map((f) => t.drive.pathOf(f)).sort();
+  assert.match(paths.find((x) => x.includes("الجملة")), /^OZK Tobacco Archive\/فواتير مبيعات الجملة\/2026\/12\/محل تجريبي \[[0-9a-f]{8}\]\/محل تجريبي - فاتورة رقم 102 - 05-12-2026\.pdf$/);
+  assert.match(paths.find((x) => x.includes("المفرق")), /^OZK Tobacco Archive\/فواتير المفرق\/2026\/12\/محل تجريبي \[[0-9a-f]{8}\]\/محل تجريبي - فاتورة مفرق رقم 103 - 05-12-2026\.pdf$/);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  // دفتر المُصدِرات: مطالبة archive ثم telegram لكل فاتورة، وكلها مؤكدة بعد الأثر.
+  const claims = t.ledger.calls.filter(([n]) => n === "accounting_emitter_claim").map(([, a]) => `${a.p_emitter}:${a.p_doc_type}:${a.p_doc_id}:${a.p_doc_key}`).sort();
+  assert.deepEqual(claims, [
+    "archive:retail_invoice:3:sale:retail:103:2026-12-05", "archive:wholesale_invoice:2:sale:wholesale:102:2026-12-05",
+    "telegram:retail_invoice:3:sale:retail:103:2026-12-05", "telegram:wholesale_invoice:2:sale:wholesale:102:2026-12-05",
+  ]);
   assert.ok([...t.ledger.rows.values()].every((x) => x.confirmed && x.started));
   const skipped = t.store.state.edari.skipped;
   assert.equal(skipped["4"].decision, "suppress_migrated");
   assert.equal(skipped["5"].decision, "suppress_before_cutover");
-  assert.equal(skipped["3"], undefined, "cashier receipts are simply out of the archive (no record)");
+  // إعادة الدورة لا تكرر شيئاً.
+  t.advance(300);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 2);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+});
+
+test("retail:false keeps the old wholesale-only scope (cashier receipts out, no record)", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-archive-"));
+  const t = await setup({ dataDir, cfgExtra: { retail: false } });
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W, RETAIL]);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  assert.deepEqual(t.store.jobs().map((j) => j.docType), ["wholesale_invoice"]);
+  assert.equal(t.store.state.edari.skipped["3"], undefined);
+  assert.equal(t.store.state.edari.pending["3"], undefined);
 });
 
 test("retry after a crash before the sync state was saved: no duplicate file, message or claim", async () => {
@@ -305,4 +333,162 @@ test("config: approved Google account only, live needs edgeUrl, unknown ledger m
   assert.equal(EA.effectiveMode("live", false), "dry-run");
   assert.equal(EA.effectiveMode("live", true), "live");
   assert.match(EA.FLAG_FILE.replace(/\\/g, "/"), /OZK-TOBACCO\/EdariArchive\/archive-enabled\.flag$/);
+});
+
+// ─── السندات واللحاق وفحص المحتوى (2026-12-12) ───────────────────────────────
+// دليل مصغّر: صندوق الدولار 132 (cashboxGroups) وصندوق الليرة 134 والصندوق 136، والزبون 700 ومورد.
+const V_ACCOUNTS = [
+  ...REF.accounts_raw,
+  { Seq: 20, Num: "132", Name1: "صندوق عمر $", Acur: 0, Tot1: 0, Tot2: 0, SubCount: 0 },
+  { Seq: 88, Num: "136", Name1: "صندوق مبيعات المركز $", Acur: 0, Tot1: 0, Tot2: 0, SubCount: 0 },
+  { Seq: 419, Num: "2211064", Name1: "مورد تجريبي", Acur: 0, Tot1: 500, Tot2: 900, SubCount: 0 },
+];
+let vSeq = 5000;
+const VL = (o) => ({ Seq: ++vSeq, Num: 0, Date: "2026-12-05T00:00:00+03:00", Acc: 0, Two: 0, Dept: false, Am: 0, Equal: 1, Curr: 0, BillKind: 0, BillSeq: 0, BillNum: 0, Exp1: "", Remarks: "", UnPosted: false, DtCreated: "2026-12-05T10:00:00+03:00", DtModified: null, ...o });
+const vPair = (num, box, party, receipt, am, o = {}) => [
+  VL({ Num: num, Acc: box, Two: party, Dept: receipt, Am: am, ...o }),
+  VL({ Num: num, Acc: party, Two: box, Dept: !receipt, Am: am, ...o }),
+];
+const OLD_V = () => vPair(11300, 20, 700, true, 5, { Date: "2026-11-20T00:00:00+03:00", DtCreated: "2026-11-20T10:00:00+03:00" });
+const RECEIPT_V = () => vPair(11340, 20, 700, true, 250, { Remarks: "دفعة نقدية" });
+const PAYMENT_V = () => vPair(11341, 20, 419, false, 400);
+const TRANSFER_V = () => vPair(11342, 20, 88, false, 30);
+const MIGRATED_V = () => vPair(11343, 20, 700, true, 7, { Remarks: "AMN-CE-8410" });
+function vsnap(docs, ledgerRaw) {
+  return { ...full(docs, ledgerRaw), accounts_raw: V_ACCOUNTS };
+}
+
+test("Edari vouchers: receipt and payment archived and sent once with their own types; transfer and migrated never", async () => {
+  const t = await setup();
+  t.baseline(vsnap([HIST], OLD_V()));
+  const snap = vsnap([HIST], [...OLD_V(), ...RECEIPT_V(), ...PAYMENT_V(), ...TRANSFER_V(), ...MIGRATED_V()]);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 0, "waits stableSeconds");
+  t.advance(300);
+  const r = await t.cycle(snap);
+  assert.equal(r.detect.created, 2);
+  const jobs = t.store.jobs().sort((a, b) => Number(a.number) - Number(b.number));
+  assert.deepEqual(jobs.map((j) => [j.number, j.docType, j.status, j.amount, j.currencyIso]), [
+    ["11340", "receipt", "notified", 250, "USD"],
+    ["11341", "payment_voucher", "notified", 400, "USD"],
+  ]);
+  assert.ok(jobs.every((j) => j.contentChecked > 0));
+  const paths = t.drive.pdfFiles().map((f) => t.drive.pathOf(f)).sort();
+  assert.ok(paths.some((x) => x.startsWith("OZK Tobacco Archive/سندات القبض/")));
+  assert.ok(paths.some((x) => x.startsWith("OZK Tobacco Archive/سندات الدفع/")));
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  const claims = t.ledger.calls.filter(([n]) => n === "accounting_emitter_claim").map(([, a]) => `${a.p_emitter}:${a.p_doc_type}:${a.p_doc_id}`).sort();
+  assert.deepEqual(claims, ["archive:payment_voucher:voucher:11341", "archive:receipt:voucher:11340", "telegram:payment_voucher:voucher:11341", "telegram:receipt:voucher:11340"]);
+  assert.equal(t.store.state.edari.vouchers.skipped["11343"].decision, "migrated");
+  assert.equal(t.store.state.edari.vouchers.skipped["11342"], undefined, "a transfer is not a voucher (no record)");
+  // لا تكرار في الدورات اللاحقة ولا بعد إعادة التشغيل.
+  t.restart();
+  t.advance(300);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 2);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+});
+
+test("content check: a PDF whose text misses an amount is never uploaded nor sent, and retries later", async () => {
+  const base = fakes.createFakeRenderer();
+  let broken = true;
+  const renderer = { ...base, async render(html, paper, out) {
+    const r = await base.render(html, paper, out);
+    return broken ? { ...r, text: r.text.replace(/620\.00/g, "602.00") } : r;
+  } };
+  const t = await setup({ renderer });
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W]);
+  await t.cycle(snap);
+  t.advance(300);
+  const r = await t.cycle(snap);
+  assert.equal(r.detect.created, 0);
+  assert.equal(t.store.jobs().length, 0);
+  assert.equal(t.drive.pdfFiles().length, 0);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  const p = t.store.state.edari.pending["2"];
+  assert.ok(p && p.attempts === 1 && /missing/.test(p.lastError), JSON.stringify(p && p.lastError));
+  assert.ok(t.logs.some((e) => e.event === "content_check_failed"));
+  // بعد إصلاح الرسم وانقضاء التراجع: يُرسل مرة واحدة.
+  broken = false;
+  t.advance(3600);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+test("historical documents are never sent automatically; the owner's explicit catch-up list is sent once, in order, without ledger claims", async () => {
+  const t = await setup();
+  // خط الأساس بعد صدور المستندات: كلها «تاريخية» فلا تُرسل آلياً.
+  const all = vsnap([HIST, W, RETAIL, MIGRATED, BEFORE], [...OLD_V(), ...RECEIPT_V(), ...PAYMENT_V(), ...TRANSFER_V(), ...MIGRATED_V()]);
+  t.baseline(all);
+  await t.cycle(all);
+  t.advance(300);
+  await t.cycle(all);
+  assert.equal(t.store.jobs().length, 0, "no automatic historical sending");
+  assert.equal(t.edgeFake.state.sent.length, 0);
+
+  const list = t.listSince(all, "2026-12-04");
+  assert.equal(list.schema, "ozk.edari-archive-catchup-list.v1");
+  const dec = Object.fromEntries(list.invoices.map((x) => [x.number, x.decision]));
+  assert.deepEqual(dec, { 102: "emit", 103: "emit", 104: "suppress_migrated", 105: "emit" });
+  assert.equal(list.invoices.find((x) => x.number === "103").channel, "retail");
+  const vdec = Object.fromEntries(list.vouchers.map((x) => [x.number, x.decision]));
+  assert.deepEqual(vdec, { 11340: "emit", 11341: "emit" });
+  assert.deepEqual(list.suggested.invoices.sort(), ["2", "3", "5"]);
+  assert.deepEqual(list.suggested.vouchers.sort(), ["11340", "11341"]);
+  assert.equal(t.store.jobs().length, 0, "listing is read-only");
+  assert.equal(t.edgeFake.state.sent.length, 0);
+
+  const claimsBefore = t.ledger.calls.length;
+  const r = await t.catchUp(all, list.suggested);
+  assert.equal(r.status, "ok");
+  assert.deepEqual(r.catchUp.missing, []);
+  assert.ok(r.catchUp.results.every((x) => x.result === "created"), JSON.stringify(r.catchUp.results));
+  // الترتيب الزمني: فاتورة 12-04 قبل مستندات 12-05.
+  assert.equal(r.catchUp.results[0].number, "105");
+  assert.equal(t.store.jobs().length, 5);
+  assert.ok(t.store.jobs().every((j) => j.catchUp === true && j.status === "notified"));
+  assert.equal(t.edgeFake.state.sent.length, 5);
+  assert.equal(t.ledger.calls.length, claimsBefore, "catch-up skips the emitter ledger (server refuses pre-cutover documents)");
+
+  // تشغيل اللحاق مرة ثانية (أو بعد انقطاع) لا يكرر شيئاً.
+  t.restart();
+  const again = await t.catchUp(all, list.suggested);
+  assert.ok(again.catchUp.results.every((x) => x.result === "same"), JSON.stringify(again.catchUp.results));
+  assert.equal(t.edgeFake.state.sent.length, 5);
+  assert.equal(t.drive.pdfFiles().length, 5);
+});
+
+test("catch-up refuses a foreign list schema and reports numbers that are not in Edari", async () => {
+  const t = await setup();
+  const all = vsnap([HIST, W], OLD_V());
+  t.baseline(all);
+  await assert.rejects(() => t.catchUp(all, { schema: "other", from: "2026-12-04", invoices: ["2"] }), /catch-up/);
+  const r = await t.catchUp(all, { schema: EA.CATCH_UP_SCHEMA, from: "2026-12-04", invoices: ["999"], vouchers: ["77777"] });
+  assert.deepEqual(r.catchUp.missing, [{ kind: "invoice", number: "999" }, { kind: "voucher", number: "77777" }]);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  // «من» لحظة دقيقة: ما قبلها (الأمين) خارج القائمة.
+  const exact = t.listSince(all, "2026-12-05T10:30:00+03:00");
+  assert.equal(exact.fromAt, "2026-12-05T07:30:00.000Z");
+  assert.equal(exact.invoices.find((x) => x.number === "105"), undefined);
+  assert.equal(exact.invoices.find((x) => x.number === "102").decision, "suppress_before_cutover");
+  assert.throws(() => t.listSince(all, "2026-12-05T10:30:00"), /ISO instant with a zone/);
+});
+
+test("official A4 template (usdDetail): unit price and line total columns are in the archived PDF", async () => {
+  const seen = [];
+  const base = fakes.createFakeRenderer();
+  const renderer = { ...base, async render(html, paper, out) { seen.push(html); return base.render(html, paper, out); } };
+  const t = await setup({ renderer });
+  t.baseline(full([HIST]));
+  await t.cycle(full([HIST, W]));
+  t.advance(300);
+  await t.cycle(full([HIST, W]));
+  assert.equal(seen.length, 1);
+  const text = seen[0].replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ");
+  assert.match(text, /310\.00/, "unit price with two decimals (usdDetail)");
+  assert.match(text, /620\.00/, "line total with two decimals (usdDetail)");
+  assert.deepEqual(EA.INVOICE_HTML_OPTIONS, { usdDetail: true, flowPages: true });
+  assert.equal(EA.HOST_SUFFIX, "-EDARI");
 });

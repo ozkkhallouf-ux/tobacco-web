@@ -22,6 +22,16 @@ export const DOC_TYPES = Object.freeze({
     label: "سند قبض", numberLabel: "سند قبض رقم", icon: "💵",
     isNew: "جديد", isEdited: "معدّل", newVersion: "سند قبض جديد", amountLabel: "المبلغ المستلم",
   },
+  // سند الدفع من الإداري (2026-12-12، الهجرة 42 تقبل النوع في الجدول).
+  payment_voucher: {
+    label: "سند دفع", numberLabel: "سند دفع رقم", icon: "💸",
+    isNew: "جديد", isEdited: "معدّل", newVersion: "سند دفع جديد", amountLabel: "المبلغ المدفوع",
+  },
+  // فاتورة المفرق من الإداري (2026-12-12، الهجرة 42).
+  retail_invoice: {
+    label: "فاتورة مفرق", numberLabel: "فاتورة مفرق رقم", icon: "🧾",
+    isNew: "جديدة", isEdited: "معدّلة", newVersion: "فاتورة مفرق جديدة", amountLabel: "المبلغ",
+  },
 });
 
 // حد تيليغرام لوصف المرفق 1024 محرفاً؛ هامش للأمان.
