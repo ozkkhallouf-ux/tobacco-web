@@ -15,6 +15,9 @@ param([Parameter(Mandatory = $true)][string]$Out)
 $ErrorActionPreference = 'Continue'
 $r = New-Object System.Collections.ArrayList
 function Add([string]$s) { [void]$r.Add($s) }
+# A script/program path: it may contain spaces, but never crosses a quote, '=', ';' or the start of
+# another parameter (" -x" or " /x"), so a value written between two paths is never captured.
+$script:PathRx = '[A-Za-z]:\\(?:(?!\s+[-/])[^"''|<>=;\r\n])+?\.(ps1|vbs|bat|cmd|js|exe)\b'
 function Acl-Summary([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return 'missing' }
     try {
@@ -42,13 +45,13 @@ Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { ($_.TaskName + 
     # executable, the script/program paths it references and the parameter names it passes.
     $acts = @($_.Actions | ForEach-Object {
         $argText = [string]$_.Arguments
-        $files = @([regex]::Matches($argText, '[A-Za-z]:\\[^"''|<>]+?\.(ps1|vbs|bat|cmd|js|exe)') | ForEach-Object { $_.Value })
+        $files = @([regex]::Matches($argText, $script:PathRx) | ForEach-Object { $_.Value })
         $names = @([regex]::Matches($argText, '(?<=^|\s)[-/][A-Za-z][A-Za-z0-9]{0,40}(?=\s|$|:)') | ForEach-Object { $_.Value })
         $_.Execute + ' files=[' + ($files -join '; ') + '] params=[' + ($names -join ' ') + ']'
     }) -join ' || '
     Add ('  ' + $_.TaskPath + $_.TaskName + ' | ' + $_.State + ' | ' + $_.Principal.UserId + ' | ' + $_.Principal.LogonType + ' | ' + $_.Principal.RunLevel + ' | ' + $acts)
     foreach ($a in $_.Actions) {
-        $paths = @([regex]::Matches(($a.Execute + ' ' + $a.Arguments), '[A-Za-z]:\\[^"''|<>]+?\.(ps1|vbs|bat|cmd|js|exe)') | ForEach-Object { $_.Value })
+        $paths = @([regex]::Matches(($a.Execute + ' ' + $a.Arguments), $script:PathRx) | ForEach-Object { $_.Value })
         foreach ($p in $paths) { if ($p -notmatch '\\Windows\\') { Add ('      file ' + $p + ' -> ' + (Acl-Summary $p)); Add ('      dir  ' + (Split-Path -Parent $p) + ' -> ' + (Acl-Summary (Split-Path -Parent $p))) } }
     }
 }

@@ -232,6 +232,66 @@ try {
     foreach ($a in $shipped.actions.PSObject.Properties) {
         Assert-True (Test-Path -LiteralPath (Join-Path $repoRoot ('tools\maintenance-broker\actions\' + $a.Value.script))) ('action script exists: ' + $a.Name)
     }
+
+    Write-Host 'the shipped catalogue: disabled actions are rejected by the broker and never run'
+    # The shipped catalogue as installed, with only expectedHost set to this runner. The action
+    # scripts are harmless stubs (pinned, so a PIN check cannot be the reason for the rejection):
+    # if a disabled action were ever dispatched, the stub would write the marker.
+    $shippedRaw = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\maintenance-broker\catalog.ozk2026.json') -Raw -Encoding UTF8
+    $cat = $shippedRaw | ConvertFrom-Json
+    $cat.expectedHost = $env:COMPUTERNAME
+    Write-TestFile (Join-Path $root 'catalog.json') ($cat | ConvertTo-Json -Depth 10)
+    $stubMarker = Join-Path $root 'disabled-marker.txt'
+    $pinList = @()
+    foreach ($a in $cat.actions.PSObject.Properties) {
+        $stub = Join-Path $root ('actions\' + $a.Value.script)
+        Write-TestFile $stub ("[IO.File]::AppendAllText('" + $stubMarker + "', '" + $a.Name + "' + [Environment]::NewLine)`r`nexit 0")
+        $pinList += ('"' + $a.Name + '": "' + (Get-FileHash -LiteralPath $stub -Algorithm SHA256).Hash.ToLowerInvariant() + '"')
+    }
+    Write-TestFile (Join-Path $root 'pins.json') ('{ "actions": { ' + ($pinList -join ', ') + ' } }')
+    $disabledCases = @(
+        @{ id = 'shipped-dg-dryrun'; json = (Req 'shipped-dg-dryrun' 'deploy-gate' '{ "Mode": "DryRun" }'); expect = 'ACTION_DISABLED:deploy-gate' },
+        @{ id = 'shipped-dg-deploy'; json = (Req 'shipped-dg-deploy' 'deploy-gate' '{ "Mode": "Deploy", "To": "0123456789abcdef0123456789abcdef01234567" }'); expect = 'ACTION_DISABLED:deploy-gate' },
+        @{ id = 'shipped-ic-dryrun'; json = (Req 'shipped-ic-dryrun' 'install-component' '{ "Component": "ManualA4Print", "Mode": "DryRun" }'); expect = 'ACTION_DISABLED:install-component' },
+        @{ id = 'shipped-ic-apply1'; json = (Req 'shipped-ic-apply1' 'install-component' '{ "Component": "ManualA4Print", "Mode": "Apply" }'); expect = 'ACTION_DISABLED:install-component' },
+        @{ id = 'shipped-sc-restart'; json = (Req 'shipped-sc-restart' 'service-control' '{ "Name": "Spooler", "Operation": "Restart" }'); expect = 'ACTION_DISABLED:service-control' }
+    )
+    foreach ($c in $disabledCases) { Submit $c.json }
+    [void](Run-Cycle)
+    foreach ($c in $disabledCases) {
+        $r = Result $c.id
+        Assert-True ($null -ne $r -and $r.outcome -eq 'REJECT' -and $r.detail -eq $c.expect) ('shipped catalogue REJECT ' + $c.expect + ' (' + $c.id + ')')
+    }
+    Assert-True (-not (Test-Path -LiteralPath $stubMarker)) 'no disabled action script ran'
+    Submit (Req 'shipped-diag-ok1' 'collect-diagnostics' '{ "Scope": "tasks" }')
+    [void](Run-Cycle)
+    $r = Result 'shipped-diag-ok1'
+    Assert-True ($null -ne $r -and $r.outcome -eq 'OK') 'control: an enabled action of the same catalogue still runs'
+
+    Write-Host 'host-readonly-audit.ps1 never prints argument values (passwords, tokens, connection strings)'
+    $auditScript = Join-Path $repoRoot 'tools\maintenance-broker\host-readonly-audit.ps1'
+    $secrets = @('Hunter2PassValue', 'tok_ABCDEF123456', 'SqlPw9876', 'sk-live-XYZ789')
+    $taskArgs = '-NoProfile -File C:\OzkAuditProbe\run.ps1 -Password Hunter2PassValue -Token=tok_ABCDEF123456 -ConnectionString "Server=.;User Id=sa;Password=SqlPw9876" -Log C:\OzkAuditProbe\out.txt /apikey:sk-live-XYZ789 -File2 C:\OzkAuditProbe\second.ps1'
+    $probeTask = 'OZK Audit Secret Probe ' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+    $registered = $false
+    try {
+        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
+        $set = New-ScheduledTaskSettingsSet
+        Register-ScheduledTask -TaskName $probeTask -TaskPath '\' -Action $act -Settings $set -Description 'test only' | Out-Null
+        Disable-ScheduledTask -TaskName $probeTask -TaskPath '\' | Out-Null
+        $registered = $true
+    } catch { Add-Failure ('could not register the audit probe task: ' + $_.Exception.Message) }
+    if ($registered) {
+        $auditOut = Join-Path $root 'host-audit.txt'
+        & $psExe -NoProfile -ExecutionPolicy Bypass -File $auditScript -Out $auditOut | Out-Null
+        $report = Get-Content -LiteralPath $auditOut -Raw
+        $line = @(Get-Content -LiteralPath $auditOut | Where-Object { $_ -like ('*' + $probeTask + '*') })
+        Assert-True ($line.Count -eq 1) 'audit lists the probe task'
+        foreach ($s in $secrets) { Assert-True ($report -notmatch [regex]::Escape($s)) ('audit report does not contain the value ' + $s.Substring(0, 3) + '...') }
+        Assert-True ($report -notmatch 'User Id=sa') 'audit report does not contain connection string parts'
+        Assert-True ($line.Count -eq 1 -and $line[0] -match '-Password' -and $line[0] -match 'C:\\OzkAuditProbe\\run\.ps1' -and $line[0] -match 'C:\\OzkAuditProbe\\second\.ps1') 'audit still reports the script files and parameter names'
+    }
+    if ($registered) { Unregister-ScheduledTask -TaskName $probeTask -TaskPath '\' -Confirm:$false }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
