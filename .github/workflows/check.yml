@@ -336,6 +336,12 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-EnsureAmeenSyncWorkerAccessDenied.ps1
 
+      # المالك عطّل «TOBACCO Approved Prices Pull» عمداً بعد تجميد الأمين (2026-12-10): الحارس كان يحاول
+      # تشغيلها كل 5 دقائق ويفشل ويرسل إنذاراً كاذباً ويخرج 0x1. ما دامت Disabled تُتخطّى، وتعود مراقبتها إن فُعّلت.
+      - name: Ensure Ameen sync - owner-disabled task is not an incident
+        shell: powershell
+        run: .\tools\tests\Test-EnsureAmeenSyncOwnerDisabled.ps1
+
       # عطل HOST حقيقي (2026-09-06): register-*-task.ps1 سقط بـValidatePattern
       # غامض لأن $startAt و$StartAt هما نفس المتغير في PowerShell. الاختبار
       # أُضيف مع الإصلاح لكنه لم يكن موصولاً بأي وظيفة CI — أي أنه لم يُشغَّل
