@@ -90,6 +90,24 @@
 - ما يُتخطّى بسبب الحصر لا يُعلَّم ملحوظاً؛ بعد رفع الحصر تلتقطه المطابقة الدورية (نافذة `lookbackDays`). مؤشر التقرير
   للتجربة مستقل فلا يتخطّى مهام غيرها.
 
+## منافذ OZK2026 المحجوزة (حادثة 2026-12-12)
+
+قفل النسخة الواحدة للعامل (`lockPort`) كان على 47617، وهو منفذ مستمع A4 البعيد نفسه. عندما صار
+المستمع يعمل بحساب LOCAL SERVICE، رفض Windows أن تحجز مهمة الأرشيف المنفذَ من حساب LOQ
+(`listen EACCES`). توقف الأرشيف من 15:33Z إلى 16:50Z، ثم نُقل القفل إلى 47619.
+
+| المنفذ | الأداة |
+|---|---|
+| 47615 | `ameen-autoprint` (`singleInstancePort`) |
+| 47616 | `manual-a4-print`، الخادم المحلي على 127.0.0.1 |
+| 47617 | مستمع Edari Remote A4 على 0.0.0.0 (TLS، LOCAL SERVICE) |
+| 47618 | `accounting-provider/workers/edari-archive.js` (`lockPort`) |
+| 47619 | `drive-invoice-archive` (`lockPort`) |
+| 47620 | حر |
+
+أي منفذ جديد على OZK2026 يُضاف إلى هذا الجدول وإلى `tools/drive-invoice-archive/__tests__/ports.test.mjs`،
+والاختبار يفشل إذا تكرّر منفذ افتراضي.
+
 ## الفحوص الإلزامية
 
 - `node scripts/check-drive-invoice-archive.mjs` (يشمل SQL حياً، إلزامي في CI).
