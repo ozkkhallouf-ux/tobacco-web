@@ -135,14 +135,12 @@ function createReceiptStream(config, options = {}) {
       await ensureOpen();
       const mine = child;
       const header = `receipt ${requestId.toLowerCase()} ${requestedFrom} ${sha256Hex(bytes)} ${bytes.length}\n`;
-      let wrote;
       try {
-        wrote = mine.stdin.write(Buffer.concat([Buffer.from(header, "ascii"), bytes]));
-      } catch (e) {
+        mine.stdin.write(Buffer.concat([Buffer.from(header, "ascii"), bytes]));
+      } catch {
         resetChild("write_failed");
         throw new StreamError("stream write failed", "connect", "write_failed");
       }
-      void wrote;
       let line;
       try { line = await nextLine(replyTimeoutMs); }
       catch (e) { resetChild(e.reason || "no_reply"); throw new StreamError(`stream no reply: ${e.reason || e.message}`, "written", e.reason || "no_reply"); }
