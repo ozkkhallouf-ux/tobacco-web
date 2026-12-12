@@ -64,4 +64,19 @@ assert.match(assistant, /if \(pState === "frozen"\) return `\*\*ربح/, "ملخ
   assert.doesNotMatch(reply, /321\.5|486\.5|10,239/, "لا ربح ولا كلفة قبل الاعتماد");
 }
 
+{
+  // فترة صريحة بتقريرين للإداري (10 و12) بلا 11: المبيعات وحدها مع تحذير اليوم الغائب (Codex P2 على #513).
+  const fixtures = defaultFixtures();
+  const row = fixtures["inventory_reports:ameen_daily_profit"][0];
+  fixtures["inventory_reports:ameen_daily_profit"] = ["2026-12-10", "2026-12-12"].map((d) => ({
+    ...row, report_date: d, created_at: `${d}T20:00:00Z`, summary: { ...row.summary, source: "edari" }
+  }));
+  const a = await loadAssistant({ realProfitSource: true, fixtures });
+  const body = (await a.ask(TOKENS.owner, "ما الأرباح من 2026-12-10 إلى 2026-12-12؟")).body;
+  const reply = String(body.reply);
+  assert.match(reply, /قيد المراجعة/, `فرع المبيعات وحدها لم يُستعمل:\n${reply}`);
+  assert.match(reply, /2026-12-11/, `اليوم الغائب لم يُذكر:\n${reply}`);
+  assert.doesNotMatch(reply, /321\.5|486\.5|10,239/, "لا ربح ولا كلفة قبل الاعتماد");
+}
+
 console.log("daily profit source: OK");

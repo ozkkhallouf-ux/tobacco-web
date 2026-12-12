@@ -2199,14 +2199,17 @@ const TOOLS: Tool[] = [
         const ss = usable.map((d) => d.summary as Record<string, unknown>);
         const cur = String(ss[0]?.currency ?? "USD");
         const add = (field: string) => ss.reduce((total, s) => total + num(s[field]), 0);
+        const salesGap = ctx.period.explicit && ctx.period.from !== ctx.period.to && missingDays.length > 0;
         const newestUsable = usable.reduce((latest, d) => (d.created_at > latest ? d.created_at : latest), usable[0].created_at);
         const text = `**المبيعات — ${usable.length === 1 ? usable[0].report_date : `${usable.length} يوم`}**\n`
           + `- المبيعات الإجمالية: **${money(add("sales_gross"), cur)}**\n`
           + `- الحسومات: ${money(add("discounts"), cur)} / المرتجعات: ${money(add("returns"), cur)}\n`
           + `- صافي المبيعات: **${money(add("net_sales"), cur)}**\n`
           + `- عدد الفواتير: ${num(add("sales_bill_count"))}`
-          + `\n\n> ⏳ ${PROFIT_PENDING_TEXT}` + frozenNote;
-        return { ok: true, text: text + freshnessNote(newestUsable), sources: ["inventory_reports:ameen_daily_profit"], asOf: newestUsable };
+          + `\n\n> ⏳ ${PROFIT_PENDING_TEXT}`
+          // تحذير الأيام الغائبة كالعرض الكامل: مجموع مبيعات فترة ناقصة لا يُعرض كأنه يغطيها (Codex P2 على #513).
+          + (salesGap ? missingDaysNote(missingDays) : "") + frozenNote;
+        return { ok: true, text: text + freshnessNote(newestUsable), sources: ["inventory_reports:ameen_daily_profit"], asOf: newestUsable, partial: salesGap };
       }
       days.splice(0, days.length, ...usable);
       const summaries = days.map((d) => d.summary as Record<string, unknown>);
