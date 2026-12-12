@@ -18,9 +18,11 @@ name: Codex Review Gate — مصالحة دورية مضمونة
 #
 #   قرار متعمَّد (شرط رابع صريح من المستخدم): لا PATCH إلا على check-run *موجود فعلاً* —
 #   لا POST من هذا الملف إطلاقاً. راجع التبرير الكامل في تعليق "إصلاح جوهري حادي عشر" في
-#   scripts/codex-review-gate-logic.mjs. بإيجاز: pull_request_target يضمن إنشاء أول
-#   check-run فور فتح/تحديث أي PR، فلا حاجة لمسار إنشاء بديل هنا، وإنشاء واحد من مسار كود
-#   مختلف قد يغطي PR لم يُقصد تغطيته أصلاً.
+#   scripts/codex-review-gate-logic.mjs. بإيجاز: الـGate يُنشئ أول check-run فور فتح/تحديث أي
+#   PR، فلا حاجة لمسار إنشاء بديل هنا، وإنشاء واحد من مسار كود مختلف قد يغطي PR لم يُقصد
+#   تغطيته أصلاً. (منذ 2026-12-12 — إصلاح ثالث عشر: الإنشاء عبر إشارة pull_request بلا صلاحيات
+#   ثم الـGate بـworkflow_run بنسخة main، بعد أن حجبت GitHub pull_request_target افتراضياً.
+#   غياب الـcheck-run يبقى fail-closed: required check مفقود = الدمج محجوب.)
 #
 #   هذا الملف عمداً bash/jq خالص بلا أي actions/checkout لكود الفرع — نفس وضع التحصين
 #   الموثّق في codex-review-gate.yml (schedule يُطلِق دوماً نسخة الملف من الفرع الافتراضي،
