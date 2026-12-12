@@ -39,8 +39,8 @@ const shadowDays = readFileSync(new URL("../supabase/proposed/38-shadow-evidence
 const shadowDaysRollback = readFileSync(new URL("../supabase/proposed/38-shadow-evidence-rollback.sql", import.meta.url), "utf8");
 const invoicesDomain = readFileSync(new URL("../supabase/proposed/39-customer-invoices-domain.sql", import.meta.url), "utf8");
 const invoicesDomainRollback = readFileSync(new URL("../supabase/proposed/39-customer-invoices-domain-rollback.sql", import.meta.url), "utf8");
-const claimBegin = readFileSync(new URL("../supabase/proposed/43-emitter-claim-begin.sql", import.meta.url), "utf8");
-const claimBeginRollback = readFileSync(new URL("../supabase/proposed/43-emitter-claim-begin-rollback.sql", import.meta.url), "utf8");
+const claimBegin = readFileSync(new URL("../supabase/proposed/44-emitter-claim-begin.sql", import.meta.url), "utf8");
+const claimBeginRollback = readFileSync(new URL("../supabase/proposed/44-emitter-claim-begin-rollback.sql", import.meta.url), "utf8");
 // ملفات لصق الظل الرسمي لمجالات القراءة (ليست هجرات): بدء، إيقاف، جاهزية.
 const shadowStart = readFileSync(new URL("../supabase/proposed/shadow-start-read-domains.sql", import.meta.url), "utf8");
 const pricesWriteSwitch = readFileSync(new URL("../supabase/proposed/prices-write-shadow-then-cutover.sql", import.meta.url), "utf8");
@@ -1545,17 +1545,17 @@ async function runDbTests() {
       sql(reportPublishRollback);
       sql("delete from inventory_reports; update accounting_provider_edari_access set read_verified = false, read_method = null, read_evidence = null;");
     });
-    // ---- الهجرة 43: مطالبة وبدء أثر في استدعاء واحد (تقليل زمن الطباعة التلقائية) ----
-    const v43 = () => sql("select count(*) from supabase_migrations.schema_migrations where version = '20261212190000';");
+    // ---- الهجرة 44: مطالبة وبدء أثر في استدعاء واحد (تقليل زمن الطباعة التلقائية) ----
+    const v44 = () => sql("select count(*) from supabase_migrations.schema_migrations where version = '20261212201500';");
     const cbSql = (emitter, docId, token, o = {}) => claimSql(emitter, docId, token, o).replace("accounting_emitter_claim(", "accounting_emitter_claim_begin(");
     const guardSrc = () => sql("select prosrc from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure;");
     const ledgerRow = (docId) => sql(`select (confirmed_at is not null)::text || '|' || (effect_started_at is not null)::text || '|' || claim_token from accounting_emitter_ledger where doc_id = lower('${docId}');`);
-    test("الهجرة 43: تشترط 37، وتضيف مساراً واحداً للحارس، والصلاحيات للعامل وحده (authenticated)، والتسجيل داخل المعاملة", () => {
+    test("الهجرة 44: تشترط 37، وتضيف مساراً واحداً للحارس، والصلاحيات للعامل وحده (authenticated)، والتسجيل داخل المعاملة", () => {
       assert.match(sqlError(claimBegin) || "", /migration 37 is not applied/);
       sql(reportPublish);
       const before = guardSrc();
       sql(claimBegin);
-      assert.equal(v43(), "1");
+      assert.equal(v44(), "1");
       assert.equal(guardSrc(), before.replace("      '/rpc/accounting_emitter_claim',\n", "      '/rpc/accounting_emitter_claim',\n      '/rpc/accounting_emitter_claim_begin',\n"), "سطر واحد فقط");
       assert.match(sqlError(claimBegin) || "", /already registered/);
       assert.equal(sql("select (select prosecdef from pg_proc where proname = 'accounting_emitter_claim_begin')::text || '|' || has_function_privilege('anon', 'public.accounting_emitter_claim_begin(text,text,text,text,text,date,timestamptz,boolean,text,text,integer)', 'execute')::text || '|' || has_function_privilege('authenticated', 'public.accounting_emitter_claim_begin(text,text,text,text,text,date,timestamptz,boolean,text,text,integer)', 'execute')::text || '|' || has_function_privilege('service_role', 'public.accounting_emitter_claim_begin(text,text,text,text,text,date,timestamptz,boolean,text,text,integer)', 'execute')::text;"), "true|false|true|false");
@@ -1563,7 +1563,7 @@ async function runDbTests() {
       assert.match(asOwnerErr(cbSql("print_auto", "CB-OWN", "token-cb-owner-1")) || "", /not_a_worker/, "غير العامل مرفوض");
       assert.match(asAnonErr(cbSql("print_auto", "CB-ANON", "token-cb-anon-01")) || "", /permission denied/);
     });
-    test("الهجرة 43: النتيجة = claim ثم begin_effect نفسيهما: مطالبة وبدء معاً، وعلى المطالبة الثانية لا emit ولا بدء", () => {
+    test("الهجرة 44: النتيجة = claim ثم begin_effect نفسيهما: مطالبة وبدء معاً، وعلى المطالبة الثانية لا emit ولا بدء", () => {
       const a = JSON.parse(asWorker(cbSql("print_auto", "CB-1", "token-cb-0001-aa")));
       assert.deepEqual([a.emit, a.reason, a.claim.emit, a.claim.reason, a.begin.go, a.begin.reason], [true, "claimed", true, "claimed", true, "effect_started"]);
       assert.equal(ledgerRow("CB-1"), "false|true|token-cb-0001-aa", "المطالبة وبدء الأثر في المعاملة نفسها");
@@ -1588,7 +1588,7 @@ async function runDbTests() {
       assert.equal(JSON.parse(claim("print_auto", "CB-ORIG", "token-cb-orig-001")).emit, true);
       assert.equal(JSON.parse(beginEffect("print_auto", "CB-ORIG", "token-cb-orig-001")).go, true);
     });
-    test("الهجرة 43: مجال أُطفئ أو مزوّد تغيّر ⇒ لا بدء ولا أثر، وتُحرَّر المطالبة كما تفعل begin_effect اليوم", () => {
+    test("الهجرة 44: مجال أُطفئ أو مزوّد تغيّر ⇒ لا بدء ولا أثر، وتُحرَّر المطالبة كما تفعل begin_effect اليوم", () => {
       sql("update accounting_provider_modes set primary_provider = 'off' where domain = 'print_auto';");
       const off = JSON.parse(asWorker(cbSql("print_auto", "CB-OFF", "token-cb-off-0001")));
       assert.deepEqual([off.emit, off.reason], [false, "emitter_off"]);
@@ -1597,7 +1597,7 @@ async function runDbTests() {
       const ok = JSON.parse(asWorker(cbSql("print_auto", "CB-OFF", "token-cb-off-0002")));
       assert.equal(ok.emit, true, "بعد الإعادة يُمنح مرة واحدة");
     });
-    test("الهجرة 43: مطالبتان متزامنتان لنفس المستند ⇒ emit واحد فقط", () => {
+    test("الهجرة 44: مطالبتان متزامنتان لنفس المستند ⇒ emit واحد فقط", () => {
       const claimFile = path.join(work, "cb-race.sql");
       writeFileSync(claimFile, `\\o /dev/null\n${WORKER}\n\\o\nselect (accounting_emitter_claim_begin('print_auto','ameen','invoice','CB-RACE','sale:wholesale:cb-race','2026-12-01',null,false,'token-cb-race-' || pg_backend_pid()))->>'emit';`);
       const procs = [1, 2, 3, 4].map(() => spawnSync("psql", psqlArgs(claimFile), { encoding: "utf8", env: { ...process.env, PATH: `${pgBin}:${process.env.PATH}` } }));
@@ -1605,16 +1605,16 @@ async function runDbTests() {
       assert.equal(emits.filter((x) => x === "true").length, 1, `emits: ${emits}`);
       assert.equal(sql("select count(*) from accounting_emitter_ledger where doc_id = 'cb-race';"), "1");
     });
-    test("الهجرة 43: التراجع يعيد قائمة الحارس حرفياً ويحذف الدالة ولا يمسّ الدفتر؛ ورفض الجلسة المشتركة", () => {
+    test("الهجرة 44: التراجع يعيد قائمة الحارس حرفياً ويحذف الدالة ولا يمسّ الدفتر؛ ورفض الجلسة المشتركة", () => {
       const ledgerCount = sql("select count(*) from accounting_emitter_ledger;");
       const withPath = guardSrc();
       assert.match(sqlError(claimBegin + "\n" + claimBeginRollback) || "", /apply file ran in this same session|already registered/);
       sql(claimBeginRollback);
-      assert.equal(v43(), "0");
+      assert.equal(v44(), "0");
       assert.equal(guardSrc(), withPath.replace("      '/rpc/accounting_emitter_claim_begin',\n", ""));
       assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_emitter_claim_begin';"), "0");
       assert.equal(sql("select count(*) from accounting_emitter_ledger;"), ledgerCount, "الدفتر كما هو");
-      assert.match(sqlError(claimBeginRollback) || "", /migration 43 is not applied/);
+      assert.match(sqlError(claimBeginRollback) || "", /migration 44 is not applied/);
       assert.match(sqlError(claimBeginRollback + "\n" + claimBegin) || "", /rollback ran in this same session|not applied/);
       sql(reportPublishRollback);
     });

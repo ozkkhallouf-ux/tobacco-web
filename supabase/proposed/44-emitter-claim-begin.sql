@@ -1,4 +1,4 @@
--- Migration 43: مطالبة وبدء أثر في استدعاء واحد (accounting_emitter_claim_begin) لتقليل زمن الطباعة التلقائية.
+-- Migration 44: مطالبة وبدء أثر في استدعاء واحد (accounting_emitter_claim_begin) لتقليل زمن الطباعة التلقائية.
 -- الحالة: **مقترح، غير مطبَّق**. التطبيق بأمر منفصل من المالك فقط. ملف لصق ذرّي: يُلصق وحده في SQL Editor.
 --
 -- لماذا: كل طلب REST إلى Supabase يكلّف ≈0.45 ث حتى على اتصال دافئ، والمطالبة اليوم طلبان متتاليان
@@ -15,7 +15,7 @@
 --   * الحارس 33/37: يُضاف مسار الدالة الجديدة وحده إلى قائمة العامل (الجسم الحي نفسه بتغيير سطر واحد).
 --
 -- العميل لا يستعملها إلا بإعداد صريح (ledgerMergedClaim في config الطباعة)، وإن غابت أو رُفضت يعود تلقائياً للطلبين.
--- التراجع: 43-emitter-claim-begin-rollback.sql.
+-- التراجع: 44-emitter-claim-begin-rollback.sql.
 
 begin;
 
@@ -24,25 +24,25 @@ declare
   c_line constant text := E'      ''/rpc/accounting_emitter_claim'',\n';
   v_src text;
 begin
-  if current_setting('ozk.migration43_rollback_ran', true) = 'yes' then
-    raise exception 'migration 43 guard: the rollback ran in this same session; run the apply file alone';
+  if current_setting('ozk.migration44_rollback_ran', true) = 'yes' then
+    raise exception 'migration 44 guard: the rollback ran in this same session; run the apply file alone';
   end if;
   if not exists (select 1 from supabase_migrations.schema_migrations where version = '20261205200000') then
-    raise exception 'migration 43 guard: migration 37 is not applied';
+    raise exception 'migration 44 guard: migration 37 is not applied';
   end if;
-  if exists (select 1 from supabase_migrations.schema_migrations where version = '20261212190000') then
-    raise exception 'migration 43 guard: version 20261212190000 already registered';
+  if exists (select 1 from supabase_migrations.schema_migrations where version = '20261212201500') then
+    raise exception 'migration 44 guard: version 20261212201500 already registered';
   end if;
   if to_regprocedure('public.accounting_emitter_claim(text,text,text,text,text,date,timestamptz,boolean,text,text,integer)') is null
      or to_regprocedure('public.accounting_emitter_begin_effect(text,text,text,text,text)') is null then
-    raise exception 'migration 43 guard: migration 32 emitter functions missing';
+    raise exception 'migration 44 guard: migration 32 emitter functions missing';
   end if;
   if to_regprocedure('public.accounting_emitter_claim_begin(text,text,text,text,text,date,timestamptz,boolean,text,text,integer)') is not null then
-    raise exception 'migration 43 guard: function already exists';
+    raise exception 'migration 44 guard: function already exists';
   end if;
   select p.prosrc into v_src from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure;
   if (length(v_src) - length(replace(v_src, c_line, ''))) / length(c_line) <> 1 or position('accounting_emitter_claim_begin' in v_src) > 0 then
-    raise exception 'migration 43 guard: expected exactly one claim path and no claim_begin path in the live worker guard';
+    raise exception 'migration 44 guard: expected exactly one claim path and no claim_begin path in the live worker guard';
   end if;
 end $$;
 
@@ -87,10 +87,10 @@ begin
   end if;
 end $$;
 
-select set_config('ozk.migration43_apply_ran', 'yes', false);
+select set_config('ozk.migration44_apply_ran', 'yes', false);
 
 insert into supabase_migrations.schema_migrations (version, name, statements)
-values ('20261212190000', 'accounting_emitter_claim_begin', array['-- applied from supabase/proposed/43-emitter-claim-begin.sql (atomic paste)']);
+values ('20261212201500', 'accounting_emitter_claim_begin', array['-- applied from supabase/proposed/44-emitter-claim-begin.sql (atomic paste)']);
 
 commit;
 
