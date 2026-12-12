@@ -17,10 +17,16 @@ import {
   planReconciliation,
   routeGateEvent,
   simulateGateOnHead,
+  designUsesPullRequestTarget,
+  resolveSignalPullRequest,
   GATE_WORKFLOW,
   GATE_DISPATCH_WORKFLOW,
   GATE_REVIEW_SIGNAL_WORKFLOW,
+  GATE_PR_SIGNAL_WORKFLOW,
+  GATE_READY_SIGNAL_WORKFLOW,
 } from './codex-review-gate-logic.mjs';
+import { execFileSync } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
 
 // Contract + regression checks for .github/workflows/codex-review-gate.yml —
 // إصلاح 2026-08-31 لثغرة إعادة ربط commit_id تلقائياً بعد rebase (اكتُشفت بعد دمج PR
@@ -32,8 +38,8 @@ const yamlPath = path.join(repoRoot, '.github', 'workflows', 'codex-review-gate.
 const yml = await readFile(yamlPath, 'utf8');
 const reconcileYamlPath = path.join(repoRoot, '.github', 'workflows', 'codex-review-gate-reconcile.yml');
 const reconcileYml = await readFile(reconcileYamlPath, 'utf8');
-const dispatchYamlPath = path.join(repoRoot, '.github', 'workflows', 'codex-review-gate-dispatch.yml');
-const dispatchYml = await readFile(dispatchYamlPath, 'utf8');
+const prSignalYml = await readFile(path.join(repoRoot, '.github', 'workflows', GATE_PR_SIGNAL_WORKFLOW), 'utf8');
+const readySignalYml = await readFile(path.join(repoRoot, '.github', 'workflows', GATE_READY_SIGNAL_WORKFLOW), 'utf8');
 const signalYamlPath = path.join(repoRoot, '.github', 'workflows', 'codex-review-gate-review-signal.yml');
 const signalYml = await readFile(signalYamlPath, 'utf8');
 
@@ -886,7 +892,7 @@ const DISPATCH = { eventName: 'workflow_dispatch' };
 const RERUN = { eventName: 'rerun' };
 
 // 13-أ) opened وحده: الـcheck-run يُحتسب في التصميمين وبأي ترتيب سباق.
-for (const design of ['legacy', 'current']) {
+for (const design of ['legacy', 'pr321']) {
   for (const firstOnHead of ['gate', 'other']) {
     assert.equal(
       simulateGateOnHead({ design, firstOnHead, events: [OPENED] }).visible,
@@ -912,7 +918,7 @@ assert.equal(
   'legacy: حالة #318 (الـcheck-run في suite سير عمل آخر) تُحتسب — مطابق لما رُصد',
 );
 for (const firstOnHead of ['gate', 'other']) {
-  const fixed = simulateGateOnHead({ design: 'current', firstOnHead, events: [OPENED, READY] });
+  const fixed = simulateGateOnHead({ design: 'pr321', firstOnHead, events: [OPENED, READY] });
   assert.equal(fixed.visible, true, `current: opened ثم ready_for_review يجب أن يُحتسب (${firstOnHead})`);
   assert.equal(
     fixed.suites.filter((x) => x.workflow === GATE_WORKFLOW).length,
@@ -929,7 +935,7 @@ assert.equal(
   'legacy: مراجعة رسمية على نفس الـHEAD تحبس الـcheck-run أيضاً',
 );
 for (const firstOnHead of ['gate', 'other']) {
-  const busy = simulateGateOnHead({ design: 'current', firstOnHead, events: busyEvents });
+  const busy = simulateGateOnHead({ design: 'pr321', firstOnHead, events: busyEvents });
   assert.equal(busy.visible, true, `current: سلسلة أحداث كاملة على نفس الـHEAD يجب أن تبقى محتسَبة (${firstOnHead})`);
   assert.equal(busy.suites.filter((x) => x.workflow === GATE_WORKFLOW).length, 1);
 }
@@ -937,7 +943,7 @@ for (const firstOnHead of ['gate', 'other']) {
 // 13-د) إعادة التشغيل: محاولة ثانية لنفس التشغيل تبقى في نفس الـsuite، وworkflow_dispatch
 //       وissue_comment يعملان على sha الفرع الافتراضي — لا suite جديدة للـGate على الـHEAD.
 assert.equal(
-  simulateGateOnHead({ design: 'current', firstOnHead: 'gate', events: [OPENED, RERUN, DISPATCH, ISSUE_COMMENT] }).visible,
+  simulateGateOnHead({ design: 'pr321', firstOnHead: 'gate', events: [OPENED, RERUN, DISPATCH, ISSUE_COMMENT] }).visible,
   true,
   'current: إعادة التشغيل وdispatch وissue_comment لا تحبس الـcheck-run',
 );
@@ -970,7 +976,7 @@ assert.equal(
   'بلا مراجعة على الـHEAD الحالي ⇒ in_progress لا success',
 );
 assert.equal(
-  simulateGateOnHead({ design: 'current', firstOnHead: 'gate', events: [SYNCHRONIZE, READY] }).visible,
+  simulateGateOnHead({ design: 'pr321', firstOnHead: 'gate', events: [SYNCHRONIZE, READY] }).visible,
   true,
   'current: synchronize يبدأ sha جديداً بـsuite جديدة ويُحتسب',
 );
@@ -982,7 +988,7 @@ assert.equal(
 const stuck = simulateGateOnHead({ design: 'legacy', firstOnHead: 'gate', events: [OPENED, READY] });
 assert.equal(stuck.visible, false);
 assert.equal(
-  simulateGateOnHead({ design: 'current', firstOnHead: 'gate', events: [SYNCHRONIZE] }).visible,
+  simulateGateOnHead({ design: 'pr321', firstOnHead: 'gate', events: [SYNCHRONIZE] }).visible,
   true,
   'بعد الإصلاح: sha جديد بتحديث الفرع ينشئ check-run محتسَباً',
 );
@@ -993,30 +999,30 @@ assert.equal(isAncestorWithMergesOnly({ compareStatus: 'ahead', nonMergeCount: 1
 //       فإن كان الـcheck-run في suite أحدها (حالة #318) يُحبس — في التصميمين. ليس مما يحله هذا
 //       الإصلاح؛ الخروج sha جديد. الاختبار يمنع ادّعاء غير ذلك.
 assert.equal(
-  simulateGateOnHead({ design: 'current', firstOnHead: 'other', events: [OPENED, REOPENED] }).visible,
+  simulateGateOnHead({ design: 'pr321', firstOnHead: 'other', events: [OPENED, REOPENED] }).visible,
   false,
   'حد موثَّق: reopened على نفس الـsha مع check-run في suite سير عمل pull_request آخر',
 );
 assert.equal(
-  simulateGateOnHead({ design: 'current', firstOnHead: 'gate', events: [OPENED, REOPENED] }).visible,
+  simulateGateOnHead({ design: 'pr321', firstOnHead: 'gate', events: [OPENED, REOPENED] }).visible,
   true,
   'current: reopened لا يُنشئ suite للـGate على الـHEAD',
 );
 
 // 13-ح) التوجيه: الأحداث التي لا تغيّر الـsha لا تشغّل الـGate على الـHEAD إطلاقاً.
 for (const event of [READY, REOPENED]) {
-  const route = routeGateEvent({ ...event, design: 'current' });
+  const route = routeGateEvent({ ...event, design: 'pr321' });
   assert.equal(route.workflow, GATE_DISPATCH_WORKFLOW, `${event.eventName}/${event.action} يمرّ عبر المُرسِل`);
   assert.equal(route.dispatchesGate, true);
 }
 // أحداث المراجعة تُنفَّذ بنسخة الـPR: إلى ملف الإشارة بلا صلاحيات، لا إلى المُرسِل (Codex P1 على #321).
 for (const event of [REVIEW, REVIEW_COMMENT]) {
-  const route = routeGateEvent({ ...event, design: 'current' });
+  const route = routeGateEvent({ ...event, design: 'pr321' });
   assert.equal(route.workflow, GATE_REVIEW_SIGNAL_WORKFLOW, `${event.eventName}/${event.action} يمرّ عبر ملف الإشارة`);
   assert.equal(route.dispatchesGate, false, `${event.eventName} لا يطلق شيئاً بصلاحية`);
 }
 for (const event of [OPENED, SYNCHRONIZE]) {
-  assert.deepEqual(routeGateEvent({ ...event }), { workflow: GATE_WORKFLOW, onHeadSha: true, dispatchesGate: false });
+  assert.deepEqual(routeGateEvent({ ...event, design: 'pr321' }), { workflow: GATE_WORKFLOW, onHeadSha: true, dispatchesGate: false });
 }
 for (const event of [ISSUE_COMMENT, DISPATCH]) {
   assert.equal(routeGateEvent({ ...event }).onHeadSha, false, `${event.eventName} يعمل على sha الفرع الافتراضي`);
@@ -1041,35 +1047,148 @@ const onBlock = (source) => {
   return `${body.join('\n')}\n`;
 };
 const gateOn = onBlock(yml);
-assert.match(gateOn, /^ {2}pull_request_target:\n {4}types: \[opened, synchronize\]$/m, 'الـGate على head_sha عند opened/synchronize فقط');
-assert.doesNotMatch(gateOn, /pull_request_review|ready_for_review|reopened/, 'ممنوع أي حدث لا يغيّر الـsha في الـGate مباشرة');
-assert.match(gateOn, /^ {2}issue_comment:\n {4}types: \[created\]$/m);
-assert.match(gateOn, /^ {2}workflow_dispatch:\n {4}inputs:\n {6}pr_number:/m, 'المُرسِل يعتمد على مدخل pr_number');
-const dispatchOn = onBlock(dispatchYml);
-assert.equal(
-  dispatchOn,
-  '  pull_request_target:\n    types: [reopened, ready_for_review]\n\n',
-  'المُرسِل (actions: write) على pull_request_target وحده — حدث يُنفَّذ دوماً بنسخة main',
-);
-const signalOn = onBlock(signalYml);
-assert.match(signalOn, /^ {2}pull_request_review:\n {4}types: \[submitted\]$/m);
-assert.match(signalOn, /^ {2}pull_request_review_comment:\n {4}types: \[created\]$/m);
-assert.doesNotMatch(signalOn, /pull_request_target|issue_comment|workflow_dispatch|workflow_run|schedule|push/, 'ملف الإشارة لأحداث المراجعة وحدها');
-
-// 13-ي) عقد أمان المُرسِل: صلاحية actions: write وحدها، لا checkout، لا كتابة check-runs،
-//       والإطلاق إلى codex-review-gate.yml على main برقم PR رقمي فقط.
-const dispatchCode = stripComments(dispatchYml);
-const dispatchPermissions = dispatchCode.match(/^permissions:\n(?:[ \t]+.*\n)+/m);
-assert.ok(dispatchPermissions, 'كتلة permissions مفقودة من المُرسِل');
-assert.equal(dispatchPermissions[0].trimEnd(), 'permissions:\n  actions: write', 'المُرسِل: actions: write وحدها');
-assert.doesNotMatch(dispatchCode, /actions\/checkout|checks:|contents:\s*write|check-runs/, 'المُرسِل لا يقرأ كود الفرع ولا يكتب نتيجة الـGate');
+assert.doesNotMatch(gateOn, /pull_request_target/, 'إصلاح ثالث عشر: pull_request_target محجوب افتراضياً في المستودع العام — ممنوع في الـGate');
+assert.doesNotMatch(gateOn, /^ {2}pull_request(?:_review|_review_comment)?:/m, 'الـGate لا يستقبل أي حدث pull_request* (يُنفَّذ بنسخة الـPR) — بنسخة main فقط');
 assert.match(
-  dispatchCode,
-  /repos\/\$REPO\/actions\/workflows\/codex-review-gate\.yml\/dispatches"[\s\S]{0,40}-f ref=main -f "inputs\[pr_number\]=\$PR_NUMBER"/,
-  'المُرسِل يطلق codex-review-gate.yml على main بمدخل pr_number',
+  gateOn,
+  /^ {2}workflow_run:\n {4}workflows: \["Codex Review Gate — إشارة PR", "Codex Review Gate — إشارة إعادة تقييم"\]\n {4}types: \[completed\]$/m,
+  'الـGate يستمع لاسمَي الإشارتين حرفياً — إعادة تسمية إحداهما وحدها تقطع التقييم عند الفتح/الدفع/Ready',
 );
-assert.match(dispatchCode, /''\|\*\[!0-9\]\*\) echo "رقم PR غير صالح/, 'رقم الـPR يُتحقق أنه أرقام فقط قبل الإطلاق');
-assert.match(dispatchCode, /if: github\.event\.pull_request\.base\.ref == 'main'/);
+assert.match(gateOn, /^ {2}issue_comment:\n {4}types: \[created\]$/m);
+assert.match(gateOn, /^ {2}workflow_dispatch:\n {4}inputs:\n {6}pr_number:/m, 'إعادة الفحص اليدوية بمدخل pr_number');
+assert.match(
+  stripComments(yml),
+  /github\.event_name == 'workflow_run' && github\.event\.workflow_run\.event == 'pull_request'/,
+  'مسار workflow_run مقصور على إشارات pull_request',
+);
+
+// 13-ي) لا ملف workflow في المستودع يستخدم pull_request_target بعد الآن (السياسة الافتراضية تحجبه
+//       فينتهي بـstartup_failure ويُصدر تنبيهات). المُرسِل القديم ذو actions: write أُزيل.
+const workflowsDir = path.join(repoRoot, '.github', 'workflows');
+for (const file of (await readdir(workflowsDir)).filter((f) => /\.ya?ml$/.test(f))) {
+  const source = await readFile(path.join(workflowsDir, file), 'utf8');
+  assert.doesNotMatch(stripComments(source), /pull_request_target/, `${file}: pull_request_target محجوب افتراضياً في المستودع العام`);
+}
+assert.equal(designUsesPullRequestTarget('current'), false, 'التصميم الحالي بلا pull_request_target');
+assert.equal(designUsesPullRequestTarget('pr321'), true, 'تصميم #321 كان يعتمد عليه — سبب startup_failure');
+await assert.rejects(
+  readFile(path.join(workflowsDir, GATE_DISPATCH_WORKFLOW), 'utf8'),
+  { code: 'ENOENT' },
+  'المُرسِل (actions: write على pull_request_target) أُزيل واستُبدل بإشارة بلا صلاحيات',
+);
+for (const file of await readdir(workflowsDir)) {
+  if (!/^codex-review-gate/.test(file)) continue;
+  assert.doesNotMatch(
+    stripComments(await readFile(path.join(workflowsDir, file), 'utf8')),
+    /actions:\s*write/,
+    `${file}: لا actions: write في أي ملف من ملفات البوابة`,
+  );
+}
+
+// 13-ي-2) عقد الإشارتين: pull_request يُنفَّذ بنسخة merge ref الـPR (كود غير موثوق) ⇒ بلا صلاحيات،
+//         بلا API، بلا رموز أو أسرار، بلا بيانات حدث غير base.ref، ولا checkout.
+for (const [file, source, name, types] of [
+  [GATE_PR_SIGNAL_WORKFLOW, prSignalYml, 'Codex Review Gate — إشارة PR', '[opened, synchronize]'],
+  [GATE_READY_SIGNAL_WORKFLOW, readySignalYml, 'Codex Review Gate — إشارة إعادة تقييم', '[reopened, ready_for_review]'],
+]) {
+  assert.equal(onBlock(source), `  pull_request:\n    types: ${types}\n\n`, `${file}: pull_request ${types} وحده`);
+  const code = stripComments(source);
+  assert.match(code, /^permissions: \{\}$/m, `${file}: permissions: {}`);
+  assert.equal((code.match(/permissions:/g) || []).length, 1, `${file}: لا كتلة permissions على مستوى الـjob`);
+  assert.doesNotMatch(
+    code,
+    /actions\/checkout|uses:|gh api|curl|GH_TOKEN|GITHUB_TOKEN|secrets\.|github\.token|\$\{\{\s*github\.event\.(?!pull_request\.base\.ref)/,
+    `${file}: لا action ولا API ولا رمز ولا سر ولا تمرير بيانات حدث`,
+  );
+  assert.match(code, /if: github\.event\.pull_request\.base\.ref == 'main'/, `${file}: PRs إلى main فقط`);
+  assert.equal(source.match(/^name: (.+)$/m)?.[1], name, `${file}: الاسم مذكور حرفياً في workflow_run للـGate`);
+}
+// إشارة PR لا تعمل على أحداث لا تغيّر الـsha (شرط #319)، وإشارة إعادة التقييم لا تعمل على sha جديد.
+assert.doesNotMatch(onBlock(prSignalYml), /reopened|ready_for_review/);
+assert.doesNotMatch(onBlock(readySignalYml), /\[opened|\bopened\b(?<!reopened)|synchronize/);
+
+// 13-ي-3) اشتقاق رقم الـPR في مسار workflow_run: من API بمطابقة head.sha، ويُشغَّل فلتر jq نفسه
+//         المكتوب في codex-review-gate.yml على بيانات اختبار ويُقارَن بالمرآة JS.
+const gateCode = stripComments(yml);
+assert.match(gateCode, /grep -Eq '\^\[0-9a-f\]\{40\}\$'/, 'head_sha الإشارة يُتحقق أنه 40 hex قبل أي استعمال');
+assert.match(
+  gateCode,
+  /PR_NUMBER=\$\(gh api "repos\/\$REPO\/pulls\?state=open&base=main&per_page=100" --paginate/,
+  'رقم الـPR يُشتق من قائمة PRs المفتوحة إلى main عبر API',
+);
+assert.doesNotMatch(
+  yml,
+  /github\.event\.workflow_run\.(?!head_sha\b|event\b)/,
+  'لا يُقرأ من تشغيل الإشارة إلا head_sha (للمطابقة) وevent (للتوجيه) — لا pull_requests ولا head_branch ولا artifacts',
+);
+const jqFilter = gateCode.match(/jq -s -r --arg sha "\$SIGNAL_HEAD_SHA" '([^']+)'/)?.[1];
+assert.ok(jqFilter, 'فلتر jq لاشتقاق الـPR مفقود');
+const SHA_A = 'a'.repeat(40);
+const SHA_B = 'b'.repeat(40);
+const pr = (number, sha, base = 'main') => ({ number, head: { sha }, base: { ref: base } });
+const resolveCases = [
+  { name: 'تطابق واحد', pages: [[pr(7, SHA_A), pr(8, SHA_B)]], sha: SHA_A, expect: 7 },
+  { name: 'HEAD تقدّم بعد الإشارة ⇒ لا PR ⇒ لا كتابة', pages: [[pr(7, SHA_B)]], sha: SHA_A, expect: null },
+  { name: 'PR بنفس الـsha إلى فرع غير main لا يُحتسب', pages: [[pr(3, SHA_A, 'dev'), pr(9, SHA_A)]], sha: SHA_A, expect: 9 },
+  { name: 'sha مشترك بين PRين ⇒ الأصغر', pages: [[pr(12, SHA_A)], [pr(5, SHA_A)]], sha: SHA_A, expect: 5 },
+  { name: 'عبر صفحات متعددة', pages: [[pr(1, SHA_B)], [pr(40, SHA_A)]], sha: SHA_A, expect: 40 },
+  { name: 'لا PRs مفتوحة', pages: [[]], sha: SHA_A, expect: null },
+];
+for (const c of resolveCases) {
+  const js = resolveSignalPullRequest({ pages: c.pages, signalHeadSha: c.sha });
+  assert.equal(js, c.expect, `resolveSignalPullRequest: ${c.name}`);
+  const jqOut = execFileSync('jq', ['-s', '-r', '--arg', 'sha', c.sha, jqFilter], {
+    input: c.pages.map((page) => JSON.stringify(page)).join('\n'),
+    encoding: 'utf8',
+  }).trim();
+  assert.equal(jqOut === '' ? null : Number(jqOut), c.expect, `jq في الـGate يطابق المرآة: ${c.name}`);
+}
+for (const bad of ['', 'abc', 'A'.repeat(40), `${SHA_A}\nrm -rf /`, 'g'.repeat(40)]) {
+  assert.throws(() => resolveSignalPullRequest({ pages: [], signalHeadSha: bad }), /غير صالح/, `sha غير صالح مرفوض: ${JSON.stringify(bad)}`);
+}
+
+// 13-ي-4) نموذج suites للتصميم الحالي: الإشارة تعمل مرة لكل sha، وإشارة إعادة التقييم workflow
+//         مستقل، والـGate لا يعمل على head_sha إطلاقاً ⇒ الـcheck-run الكانوني يبقى محتسَباً.
+const P_OPENED = { eventName: 'pull_request', action: 'opened' };
+const P_SYNCHRONIZE = { eventName: 'pull_request', action: 'synchronize' };
+const P_READY = { eventName: 'pull_request', action: 'ready_for_review' };
+const P_REOPENED = { eventName: 'pull_request', action: 'reopened' };
+for (const event of [P_OPENED, P_SYNCHRONIZE]) {
+  assert.deepEqual(routeGateEvent(event), { workflow: GATE_PR_SIGNAL_WORKFLOW, onHeadSha: true, dispatchesGate: false });
+}
+for (const event of [P_READY, P_REOPENED]) {
+  assert.deepEqual(routeGateEvent(event), { workflow: GATE_READY_SIGNAL_WORKFLOW, onHeadSha: true, dispatchesGate: false });
+}
+for (const event of [OPENED, SYNCHRONIZE, READY, REOPENED]) {
+  assert.equal(routeGateEvent(event), null, `current: ${event.eventName}/${event.action} غير مستعمل (محجوب)`);
+}
+for (const event of [REVIEW, REVIEW_COMMENT]) {
+  assert.equal(routeGateEvent(event).workflow, GATE_REVIEW_SIGNAL_WORKFLOW);
+}
+const currentBusy = [P_OPENED, REVIEW, REVIEW_COMMENT, ISSUE_COMMENT, P_READY, DISPATCH, P_READY];
+for (const firstOnHead of ['gate', 'other']) {
+  const sim = simulateGateOnHead({ design: 'current', firstOnHead, events: currentBusy });
+  assert.equal(sim.visible, true, `current: سلسلة فتح/مراجعة/Ready مكرر تبقى محتسَبة (${firstOnHead})`);
+  assert.equal(sim.suites.filter((x) => x.workflow === GATE_WORKFLOW).length, 0, 'current: لا suite للـGate على head_sha');
+  assert.equal(sim.suites.filter((x) => x.workflow === GATE_PR_SIGNAL_WORKFLOW).length, 1, 'current: إشارة PR مرة واحدة لكل sha');
+  assert.equal(
+    simulateGateOnHead({ design: 'current', firstOnHead, events: [P_SYNCHRONIZE, P_READY] }).visible,
+    true,
+    `current: synchronize ثم Ready يُحتسب (${firstOnHead})`,
+  );
+}
+assert.equal(
+  simulateGateOnHead({ design: 'current', firstOnHead: 'gate', events: [P_OPENED, P_READY] }).canonicalSuite.workflow,
+  GATE_PR_SIGNAL_WORKFLOW,
+  'current: الـcheck-run الكانوني يسكن suite إشارة PR (أقدم suite) التي لا تتكرر على الـsha',
+);
+// حد موثَّق قائم من قبل ولم يتغيّر: reopened يعيد سير عمل pull_request الأخرى على نفس الـsha.
+assert.equal(
+  simulateGateOnHead({ design: 'current', firstOnHead: 'other', events: [P_OPENED, P_REOPENED] }).visible,
+  false,
+  'حد موثَّق: reopened على نفس الـsha مع check-run في suite سير عمل pull_request آخر',
+);
+assert.throws(() => simulateGateOnHead({ design: 'current', events: [P_READY] }), /opened\/synchronize/);
 
 // 13-ك) عقد أمان ملف الإشارة (Codex P1 على #321): يُنفَّذ بنسخة merge ref الـPR، فلا يطلب أي
 //       صلاحية ولا يستدعي أي API ولا يقرأ كود الفرع ولا أسراراً. المصالح (workflow_run، بنسخة
@@ -1092,7 +1211,7 @@ assert.match(
 );
 assert.doesNotMatch(reconcileCode, /actions\/checkout|github\.event\.workflow_run/, 'المصالح لا يقرأ كوداً ولا بيانات من تشغيل الإشارة');
 // لا ملف workflow آخر يستقبل pull_request_review* بصلاحية كتابة.
-for (const [label, source] of [['codex-review-gate.yml', yml], ['codex-review-gate-dispatch.yml', dispatchYml], ['codex-review-gate-reconcile.yml', reconcileYml]]) {
+for (const [label, source] of [['codex-review-gate.yml', yml], ['codex-review-gate-reconcile.yml', reconcileYml], [GATE_PR_SIGNAL_WORKFLOW, prSignalYml], [GATE_READY_SIGNAL_WORKFLOW, readySignalYml]]) {
   assert.doesNotMatch(onBlock(source), /pull_request_review/, `${label} لا يستقبل pull_request_review*`);
 }
 
@@ -1105,8 +1224,9 @@ for (const [label, source] of [['codex-review-gate.yml', yml], ['codex-review-ga
 for (const [label, source] of [
   ['codex-review-gate.yml', yml],
   ['codex-review-gate-reconcile.yml', reconcileYml],
-  ['codex-review-gate-dispatch.yml', dispatchYml],
   ['codex-review-gate-review-signal.yml', signalYml],
+  [GATE_PR_SIGNAL_WORKFLOW, prSignalYml],
+  [GATE_READY_SIGNAL_WORKFLOW, readySignalYml],
 ]) {
   const lines = source.split('\n');
   const offenders = [];

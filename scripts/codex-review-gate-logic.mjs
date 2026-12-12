@@ -424,16 +424,26 @@ export const GATE_DISPATCH_WORKFLOW = 'codex-review-gate-dispatch.yml';
 // pull_request_review* تُنفَّذ بنسخة merge ref الـPR، فتذهب إلى ملف بلا صلاحيات يُطلق المصالح
 // (بنسخة main) بـworkflow_run — لا إلى المُرسِل الحامل لـactions: write (Codex P1 على #321).
 export const GATE_REVIEW_SIGNAL_WORKFLOW = 'codex-review-gate-review-signal.yml';
+// إصلاح جوهري ثالث عشر (2026-12-12): GitHub تحجب pull_request_target افتراضياً في المستودعات
+// العامة منذ 2026-12-02 ⇒ الـGate والمُرسِل انتهيا بـstartup_failure. البديل: إشارتان بلا صلاحيات
+// على pull_request العادي، واكتمالهما يشغّل الـGate بـworkflow_run بنسخة main.
+export const GATE_PR_SIGNAL_WORKFLOW = 'codex-review-gate-pr-signal.yml';
+export const GATE_READY_SIGNAL_WORKFLOW = 'codex-review-gate-ready-signal.yml';
 // سير عمل pull_request عادي (check.yml وغيره): أنواعه الافتراضية opened/synchronize/reopened.
 export const OTHER_PR_WORKFLOW = 'pull_request-workflow';
 
 const OTHER_PR_ACTIONS = new Set(['opened', 'synchronize', 'reopened']);
+const PR_EVENT_NAMES = new Set(['pull_request_target', 'pull_request']);
 
 const GATE_ON_HEAD = Object.freeze({ workflow: GATE_WORKFLOW, onHeadSha: true, dispatchesGate: false });
 const GATE_OFF_HEAD = Object.freeze({ workflow: GATE_WORKFLOW, onHeadSha: false, dispatchesGate: false });
 const VIA_DISPATCH = Object.freeze({ workflow: GATE_DISPATCH_WORKFLOW, onHeadSha: true, dispatchesGate: true });
 // المصالح يحدّث الـcheck-run الكانوني في مكانه (PATCH) ولا يُنشئ suite للـGate على head_sha.
 const VIA_SIGNAL = Object.freeze({ workflow: GATE_REVIEW_SIGNAL_WORKFLOW, onHeadSha: true, dispatchesGate: false });
+// الإشارتان: suite على head_sha لـworkflow الإشارة نفسه (بلا صلاحيات)، ثم الـGate بـworkflow_run
+// على sha الفرع الافتراضي يُقيّم ويُنشئ/يحدّث الـcheck-run الكانوني — لا suite للـGate على الـHEAD.
+const VIA_PR_SIGNAL = Object.freeze({ workflow: GATE_PR_SIGNAL_WORKFLOW, onHeadSha: true, dispatchesGate: false });
+const VIA_READY_SIGNAL = Object.freeze({ workflow: GATE_READY_SIGNAL_WORKFLOW, onHeadSha: true, dispatchesGate: false });
 
 // جدول التوجيه: المفتاح "event/action" (أو "event/*" لأي action). يطابق on: في الملفين.
 const ROUTES = Object.freeze({
@@ -447,7 +457,8 @@ const ROUTES = Object.freeze({
     'issue_comment/created': GATE_OFF_HEAD,
     'workflow_dispatch/*': GATE_OFF_HEAD,
   },
-  current: {
+  // تصميم #321 (2026-10-14 → 2026-12-12): صحيح منطقياً، لكن pull_request_target فيه محجوب الآن.
+  pr321: {
     'pull_request_target/opened': GATE_ON_HEAD,
     'pull_request_target/synchronize': GATE_ON_HEAD,
     'pull_request_target/reopened': VIA_DISPATCH,
@@ -457,13 +468,52 @@ const ROUTES = Object.freeze({
     'issue_comment/created': GATE_OFF_HEAD,
     'workflow_dispatch/*': GATE_OFF_HEAD,
   },
+  // التصميم الحالي (إصلاح ثالث عشر): لا pull_request_target في أي ملف.
+  current: {
+    'pull_request/opened': VIA_PR_SIGNAL,
+    'pull_request/synchronize': VIA_PR_SIGNAL,
+    'pull_request/reopened': VIA_READY_SIGNAL,
+    'pull_request/ready_for_review': VIA_READY_SIGNAL,
+    'pull_request_review/submitted': VIA_SIGNAL,
+    'pull_request_review_comment/created': VIA_SIGNAL,
+    'issue_comment/created': GATE_OFF_HEAD,
+    'workflow_dispatch/*': GATE_OFF_HEAD,
+  },
 });
+
+/** هل يعتمد التصميم على حدث pull_request_target (المحجوب افتراضياً في المستودعات العامة)؟ */
+export function designUsesPullRequestTarget(design = 'current') {
+  const table = ROUTES[design];
+  if (!table) throw new Error(`design غير معروف: ${design}`);
+  return Object.keys(table).some((key) => key.startsWith('pull_request_target/'));
+}
+
+/**
+ * إصلاح جوهري ثالث عشر: اشتقاق رقم الـPR لتشغيل الـGate بـworkflow_run — مرآة حرفية لفلتر jq
+ * في codex-review-gate.yml (يفرض فحص العقد تطابقهما بتشغيل jq نفسه على نفس البيانات).
+ * المدخل: صفحات GET /pulls?state=open&base=main (مصفوفة صفحات)، وhead_sha تشغيل الإشارة.
+ * لا يُؤخذ رقم PR من بيانات تشغيل الإشارة إطلاقاً. أكثر من PR بنفس الـsha ⇒ الأصغر (الـcheck-run
+ * على مستوى الـsha، والمصالح يعامل الـsha المشترك). لا تطابق ⇒ null (لا كتابة).
+ * @param {{ pages?: Array<Array<{ number: number, head?: { sha?: string }, base?: { ref?: string } }>>, signalHeadSha: string }} input
+ * @returns {number | null}
+ */
+export function resolveSignalPullRequest({ pages = [], signalHeadSha }) {
+  if (!/^[0-9a-f]{40}$/.test(String(signalHeadSha ?? ''))) {
+    throw new Error(`head_sha إشارة غير صالح: ${signalHeadSha}`);
+  }
+  const numbers = pages
+    .flat()
+    .filter((pr) => pr?.head?.sha === signalHeadSha && pr?.base?.ref === 'main')
+    .map((pr) => pr.number)
+    .sort((a, b) => a - b);
+  return numbers.length ? numbers[0] : null;
+}
 
 /**
  * أي workflow يستقبل الحدث، وهل ينشئ suite على head_sha للـPR.
- * design='legacy' ⇒ التوزيع قبل الإصلاح؛ 'current' ⇒ بعده (يطابق on: في الملفين، ويفرضه
+ * design='legacy' ⇒ التوزيع قبل #321؛ 'pr321' ⇒ تصميم #321 (pull_request_target)؛ 'current' ⇒ الإصلاح الثالث عشر (يطابق on: في الملفين، ويفرضه
  * فحص العقد في check-codex-review-gate-logic.mjs).
- * @param {{ eventName: string, action?: string | null, design?: 'legacy' | 'current' }} input
+ * @param {{ eventName: string, action?: string | null, design?: 'legacy' | 'pr321' | 'current' }} input
  * @returns {{ workflow: string, onHeadSha: boolean, dispatchesGate: boolean } | null}
  */
 export function routeGateEvent({ eventName, action = null, design = 'current' }) {
@@ -476,7 +526,7 @@ export function routeGateEvent({ eventName, action = null, design = 'current' })
 function suitesCreatedBy(event, route, firstOnHead) {
   const created = [];
   if (route?.onHeadSha) created.push(route.workflow);
-  if (event.eventName === 'pull_request_target' && OTHER_PR_ACTIONS.has(event.action)) {
+  if (PR_EVENT_NAMES.has(event.eventName) && OTHER_PR_ACTIONS.has(event.action)) {
     if (firstOnHead === 'other') created.unshift(OTHER_PR_WORKFLOW);
     else created.push(OTHER_PR_WORKFLOW);
   }
@@ -484,7 +534,7 @@ function suitesCreatedBy(event, route, firstOnHead) {
 }
 
 function isFreshShaEvent(event) {
-  return event?.eventName === 'pull_request_target' && (event.action === 'opened' || event.action === 'synchronize');
+  return PR_EVENT_NAMES.has(event?.eventName) && (event.action === 'opened' || event.action === 'synchronize');
 }
 
 // الـcheck-run يُحتسب فقط إن كانت suite التي يسكنها هي الأحدث لنفس الـworkflow (ب).
@@ -498,11 +548,11 @@ function isLatestSuiteOfItsWorkflow(suites, suite) {
  * يُحتسب. أول حدث يجب أن يكون opened أو synchronize (sha جديد).
  * firstOnHead: من ينشئ suite أولاً عند ذلك الحدث (سباق): 'gate' (حالة #319) أو 'other' (#318).
  * الحدث 'rerun' = إعادة تشغيل محاولة لنفس تشغيل الـGate الأول: نفس الـsuite، لا suite جديدة.
- * @param {{ design?: 'legacy' | 'current', firstOnHead?: 'gate' | 'other', events: Array<{ eventName: string, action?: string }> }} input
+ * @param {{ design?: 'legacy' | 'pr321' | 'current', firstOnHead?: 'gate' | 'other', events: Array<{ eventName: string, action?: string }> }} input
  */
 export function simulateGateOnHead({ design = 'current', firstOnHead = 'gate', events = [] }) {
   if (!isFreshShaEvent(events[0])) {
-    throw new Error('أول حدث على sha جديد يجب أن يكون pull_request_target opened/synchronize');
+    throw new Error('أول حدث على sha جديد يجب أن يكون opened/synchronize');
   }
   const suites = [];
   let canonicalSuiteId = null;

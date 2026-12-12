@@ -49,6 +49,7 @@ export const CHECKS = [
   'check-checks-manifest.mjs',
   'check-claude-assistant-authorization.mjs',
   'check-codex-review-gate-logic.mjs',
+  'check-codex-review-gate-steps.mjs',
   'check-collection-priority.mjs',
   'check-command-center.mjs',
   'check-cost-data-owner-only.mjs',
