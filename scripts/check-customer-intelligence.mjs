@@ -3300,8 +3300,8 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   const ownHistory = [{ customer_guid: guid(1), snapshot_date: d(7), auto_status: "normal", credit_status: "normal",
     limit_base: 100, credit_limit_display: 100, credit_currency: "USD", risk_score: 40, factors: {} }];
 
-  async function runFunction({ header = "tok-108", stored = "tok-108", now = NOW, method = "POST" } = {}) {
-    const calls = { upserts: [], ranges: [], historyFilters: [], tables: [] };
+  async function runFunction({ header = "tok-108", stored = "tok-108", now = NOW, method = "POST", heartbeat = null } = {}) {
+    const calls = { upserts: [], ranges: [], historyFilters: [], tables: [], heartbeatFilters: null };
     const reports = reportsFor();
     const history = [...ownHistory, ...filler];
     const from = (table) => {
@@ -3314,6 +3314,10 @@ if (!process.env.OZK_CI_TZ_CHILD) {
           const [start, end] = state.range;
           calls.ranges.push([start, end]);
           return { data: history.slice(start, end + 1), error: null };
+        }
+        if (table === "accounting_provider_status") {
+          calls.heartbeatFilters = { ...state.filters };
+          return { data: heartbeat ? [{ last_sync_at: heartbeat }] : [], error: null };
         }
         throw new Error(`test 108: جدول غير متوقع ${table}`);
       };
@@ -3389,6 +3393,9 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   const smoothed = written.find((row) => row.customer_guid === guid(1));
   assert.equal(smoothed.factors.smoothing.applied, true, "test 108: الخادم ينعّم من التاريخ نفسه");
   assert.ok(smoothed.limit_base <= 125 + 1e-6, "test 108: +25% من أساس 100");
+
+  assert.deepEqual(ok.calls.heartbeatFilters, { domain: "invoices", provider: "edari", connection: "ok" },
+    "test 108: نبض الفواتير يُقرأ من حالة مزوّد الإداري الناجحة وحدها");
 
   const stale = await runFunction({ now: new Date(NOW.getTime() + 86400000) });
   assert.equal(stale.status, 200);
@@ -3683,8 +3690,8 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
   const reports = keyReports();
   const bySource = { ameen_customer_invoices: reports.invoicesReport, ameen_customer_balances: reports.balancesReport };
 
-  async function runAlert({ header = "tok-118", stored = "tok-118", now = NOW, state = [], notifyError = null, mode = "live" } = {}) {
-    const calls = { rpc: [], upserts: [], deletes: [], tables: [] };
+  async function runAlert({ header = "tok-118", stored = "tok-118", now = NOW, state = [], notifyError = null, mode = "live", heartbeat = null } = {}) {
+    const calls = { rpc: [], upserts: [], deletes: [], tables: [], heartbeatFilters: null };
     const from = (table) => {
       calls.tables.push(table);
       const filters = {};
@@ -3694,6 +3701,10 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
         if (table === "inventory_reports") return { data: [bySource[filters.source]].filter(Boolean), error: null };
         if (table === "customer_inactivity_alerts") return { data: state.slice(range[0], range[1] + 1), error: null };
         if (table === "bot_config") return { data: mode === null ? null : { value: mode }, error: null };
+        if (table === "accounting_provider_status") {
+          calls.heartbeatFilters = { ...filters };
+          return { data: heartbeat ? [{ last_sync_at: heartbeat }] : [], error: null };
+        }
         throw new Error(`test 118: جدول غير متوقع ${table}`);
       };
       const builder = {
@@ -3781,6 +3792,12 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
   assert.equal(stale.status, 200);
   assert.equal(stale.body.status, "stale_invoices");
   assert.equal(stale.calls.rpc.length, 1, "test 118: بلاغ واحد بأن البيانات قديمة");
+  assert.deepEqual(ok.calls.heartbeatFilters, { domain: "invoices", provider: "edari", connection: "ok" },
+    "test 118: نبض الفواتير من حالة مزوّد الإداري الناجحة وحدها");
+  // تقرير فواتير الأمين (لا provider=edari) لا يُنعشه نبض الإداري.
+  const staleWithHeartbeat = await runAlert({ now: new Date(new Date(REFERENCE_ISO).getTime() + 3 * 3600000), state: expected.insertRows,
+    heartbeat: new Date(new Date(REFERENCE_ISO).getTime() + 3 * 3600000 - 60000).toISOString() });
+  assert.equal(staleWithHeartbeat.body.status, "stale_invoices", "test 118: نبض الإداري لا يُنعش تقرير الأمين");
   assert.match(tf.stripBidi(stale.calls.rpc[0].args.p_message), /تقرير الفواتير عمره 180 دقيقة/u);
   assert.equal(stale.calls.upserts.length + stale.calls.deletes.length, 0, "test 118: لا مساس بالحالة من بيانات قديمة");
 
@@ -3793,7 +3810,9 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
   assert.match(fn, /buildInactivityAlert\(/, "test 118: الخطة من المحرك لا من حساب ثانٍ");
   assert.ok(fn.indexOf('!== "live"') < fn.indexOf('admin.rpc("notify_telegram"'), "test 118: بوابة الوضع قبل أي إرسال");
   assert.doesNotMatch(fn, /AmnDb00|AMEEN_SQL|mssql|tedious|sqlcmd/i, "test 118: لا وصول للأمين");
-  assert.doesNotMatch(fn, /from\("(?!app_secrets|inventory_reports|customer_inactivity_alerts|bot_config)/, "test 118: لا جداول أخرى");
+  assert.doesNotMatch(fn, /from\("(?!app_secrets|inventory_reports|customer_inactivity_alerts|bot_config|accounting_provider_status)/, "test 118: لا جداول أخرى");
+  assert.doesNotMatch(fn.slice(fn.indexOf('from("accounting_provider_status")'), fn.indexOf('from("accounting_provider_status")') + 400), /upsert|insert|update|delete/i,
+    "test 118: حالة المزوّد تُقرأ فقط");
   const migration = readText("supabase/migrations/20261003030100_customer_inactivity_alerts.sql").toLowerCase();
   // رقم الإصدار هو مفتاح سجل الهجرات في Supabase: لا يتكرر بين ملفين.
   const { readdirSync } = await import("node:fs");
@@ -3851,4 +3870,29 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
   assert.equal(engine.build({ ...clean, creditLimits: [], now: NOW }).customers.find((row) => row.customerGuid === kGuid(2)).keyCustomer?.absent, true, "test 127: تقرير مكتمل كما كان");
 }
 
-console.log(`ذكاء الزبائن: 127 عقداً محسوماً — ${result.customers.length} سجل زبون، ${result.summary.vipCount} VIP، ${result.summary.decliningCount} متراجع، ${result.summary.inactiveCount} متوقف.`);
+// ---------------------------------------------------------------------------
+// 128) نبض مزامنة الإداري: تقرير فواتير الإداري لا يُعاد نشره إن لم يتغيّر، فحداثته = الأحدث
+//      من وقت التقرير ومن آخر مزامنة ناجحة (accounting_provider_status). تقرير الأمين لا يُنعشه
+//      نبض الإداري، والنبض التالف يُهمل.
+// ---------------------------------------------------------------------------
+{
+  const later = new Date("2026-09-12T04:00:00.000Z");
+  const recent = "2026-09-12T03:58:00.000Z";
+  const base = buildReports();
+  const edariInvoices = { ...base.invoicesReport, summary: { ...base.invoicesReport.summary, provider: "edari" } };
+  const fresh = engine.build({ ...base, invoicesReport: edariInvoices, invoicesHeartbeatAt: recent, now: later });
+  assert.equal(fresh.sourcesFreshness.invoices.state, "fresh", "test 128: تقرير إداري لم يتغيّر + نبض حديث ⇒ حديث");
+  assert.equal(fresh.sourcesFreshness.balances.state, "stale", "test 128: النبض لا يمسّ حداثة الأرصدة (تبقى على الأمين)");
+  assert.equal(engine.build({ ...base, invoicesReport: edariInvoices, now: later }).sourcesFreshness.invoices.state, "stale",
+    "test 128: بلا نبض ⇒ قديم كما كان");
+  assert.equal(engine.build({ ...base, invoicesHeartbeatAt: recent, now: later }).sourcesFreshness.invoices.state, "stale",
+    "test 128: نبض الإداري لا يُنعش تقرير فواتير الأمين");
+  assert.equal(engine.build({ ...base, invoicesReport: edariInvoices, invoicesHeartbeatAt: "not-a-date", now: later }).sourcesFreshness.invoices.state, "stale",
+    "test 128: نبض تالف يُهمل");
+  // نبض أقدم من التقرير لا يُرجع الحداثة إلى الوراء.
+  const old = engine.build({ ...base, invoicesReport: edariInvoices, invoicesHeartbeatAt: "2026-08-01T00:00:00.000Z", now: NOW });
+  assert.equal(old.sourcesFreshness.invoices.state, result.sourcesFreshness.invoices.state, "test 128: نبض أقدم لا يغيّر شيئاً");
+  assert.equal(old.window.referenceDate, result.window.referenceDate, "test 128: النافذة لا تتحرك بالنبض");
+}
+
+console.log(`ذكاء الزبائن: 128 عقداً محسوماً — ${result.customers.length} سجل زبون، ${result.summary.vipCount} VIP، ${result.summary.decliningCount} متراجع، ${result.summary.inactiveCount} متوقف.`);

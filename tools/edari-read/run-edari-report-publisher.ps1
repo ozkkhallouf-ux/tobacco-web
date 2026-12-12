@@ -31,6 +31,12 @@
 #      Rollback of automatic publishing = delete that flag.
 #   3. Only payloads the producer marked ok=true and a snapshot younger than
 #      -MaxAgeMinutes are sent.
+#   4. Every-minute schedule (2026-12-12): the publisher keeps a hash of the last
+#      published payload per kind in "$StateDir\publish-state" and publishes only
+#      when the content (volatile syncedAt/generatedAt ignored) or the report date
+#      changed. An unchanged cycle still reports connection=ok with last_sync_at =
+#      now (the heartbeat migration 41 watches). A lock file in the same folder
+#      stops two cycles from publishing at once (stale after -LockStaleMinutes).
 #
 # Inputs owned by the owner (never in the repository), under -ReferenceDir:
 #   ameen-stock.json      items of the last approved ameen_sql_agent report
@@ -53,6 +59,7 @@ param(
     [int]$LowThreshold = 50,
     [int]$MaxAgeMinutes = 30,
     [int]$KeepRuns = 3,
+    [ValidateRange(2, 60)][int]$LockStaleMinutes = 5,
     # Customer-invoice window, the same as push-customer-invoices.ps1 -PeriodDays: the site reads only the latest
     # report, so a one-day report would drop every earlier invoice from the site.
     [ValidateRange(1, 366)][int]$InvoicePeriodDays = 60,
@@ -216,6 +223,7 @@ if ($doApply) {
 
 $pubArgs = @($publisher, '--in', $runDir, '--report', (Join-Path $runDir 'publish-report.json'), '--max-age-minutes', [string]$MaxAgeMinutes)
 if ($ModesPath) { $pubArgs += @('--modes', $ModesPath) }
+$pubArgs += @('--state-dir', (Join-Path $StateDir 'publish-state'), '--lock-stale-minutes', [string]$LockStaleMinutes)
 if ($doApply) { $pubArgs += '--apply' }
 try {
     $r = Invoke-Node $pubArgs

@@ -13,14 +13,16 @@
 # has primary = edari, and publishes only while publish-enabled.flag exists in
 # the state directory. Use -WhatIf to print the task without registering it.
 #
-# Task: "TOBACCO Edari Report Publisher", every 5 minutes, LOQ S4U (no stored
-# password), MultipleInstances IgnoreNew, 4 minute limit, through the
+# Task: "TOBACCO Edari Report Publisher", every minute (owner decision
+# 2026-12-12; minimum 1), LOQ S4U (no stored password), MultipleInstances
+# IgnoreNew plus the publisher lock file (no overlapping cycles), 4 minute
+# limit, through the
 # deploy-gate launcher so deploying.flag and the writer allowlist apply.
 #
 # Remove:  Unregister-ScheduledTask -TaskName "TOBACCO Edari Report Publisher" -Confirm:$false
 # ============================================================
 param(
-    [int]$IntervalMinutes = 5,
+    [ValidateRange(1, 60)][int]$IntervalMinutes = 1,
     [string]$Launcher = "C:\ProgramData\OZK-TOBACCO\DeployGate\run-repo-task.ps1",
     [string]$UserId = "$env:USERDOMAIN\$env:USERNAME",
     [switch]$WhatIf
@@ -31,7 +33,6 @@ $taskName = "TOBACCO Edari Report Publisher"
 $scriptRel = "tools/edari-read/run-edari-report-publisher.ps1"
 $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) $scriptRel
 if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { throw "missing $scriptPath" }
-if ($IntervalMinutes -lt 5) { throw "IntervalMinutes must be 5 or more." }
 
 $arg = "-NoProfile -ExecutionPolicy Bypass -File `"$Launcher`" -Script `"$scriptRel`" -Apply"
 if ($WhatIf) {

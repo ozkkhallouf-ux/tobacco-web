@@ -29,13 +29,24 @@
 //   3. بلا --apply: تشغيل جاف، لا أي نداء شبكة. --apply يمرّره المشغّل فقط بوجود publish-enabled.flag.
 //   4. بعد كل دورة مطبّقة: accounting_provider_report_status لكل مجال نشط (ok أو error بسبب مختصر).
 //
+// المزامنة كل دقيقة (قرار المالك 2026-12-12) — مع --state-dir فقط:
+//   • لا نشر بلا تغيير: بصمة sha256 لحمولة كل نوع (بلا الحقول المتقلّبة syncedAt/synced_at/generatedAt/
+//     generated_at) تُحفظ في last-published.json بعد كل نشر ناجح. البصمة نفسها في اليوم نفسه ⇒ unchanged، فلا
+//     يُضاف صف جديد إلى inventory_reports. يوم جديد ⇒ نشر ولو تطابقت البصمة.
+//   • مؤشر آخر مزامنة ناجحة مستقل عن النشر: unchanged نجاحٌ، فيُبلَّغ المجال ok مع last_sync_at = الآن.
+//   • لا تداخل: publisher.lock (فتح حصري 'wx'). دورة ثانية أثناء الأولى ⇒ status = locked بلا أي نداء.
+//     قفل أقدم من --lock-stale-minutes (5) يُعدّ يتيماً (عملية ماتت) فيُستولى عليه.
+//   • فشل النشر لا يكتب البصمة، فتُعاد المحاولة في الدورة التالية؛ والخادم يرفض حمولة غير صالحة كلها.
+//
 //   node accounting-provider/workers/edari-report-publisher.js --in <مجلد المنتِج> [--report <out.json>] [--apply]
+//        [--state-dir <مجلد البصمات والقفل>] [--lock-stale-minutes 5]
 //   node accounting-provider/workers/edari-report-publisher.js --check-modes   (يطبع المجالات النشطة فقط)
 //   البيئة (مع --apply فقط): SUPABASE_URL، TOBACCO_SUPABASE_PUBLIC_KEY، ACCOUNTING_WORKER_EMAIL، ACCOUNTING_WORKER_PASSWORD
 //   (من ملف أسرار العامل على الجهاز؛ لا تُطبع ولا تُكتب في التقرير).
 
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const { loadModes, DEFAULT_PATH } = require("../lib/local-modes");
 const { loadEdariAccess } = require("../lib/worker-gate");
 const { workerRole } = require("../lib/domain-modes");
@@ -98,11 +109,95 @@ function activeKinds(modesLoaded) {
   return PAYLOADS.filter((p) => roleOf(modesLoaded, p.domain) === "produce").map((p) => p.kind);
 }
 
+// ---- البصمة ----
+// حقول وقت التوليد تتغيّر في كل دورة ولا تعني تغيّراً في البيانات؛ تُستبعد على أي عمق.
+const VOLATILE_KEYS = Object.freeze(["syncedAt", "synced_at", "generatedAt", "generated_at"]);
+function canonicalJson(value) {
+  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  if (isObj(value)) {
+    return "{" + Object.keys(value).filter((k) => !VOLATILE_KEYS.includes(k) && value[k] !== undefined).sort()
+      .map((k) => JSON.stringify(k) + ":" + canonicalJson(value[k])).join(",") + "}";
+  }
+  return JSON.stringify(value === undefined ? null : value);
+}
+function payloadHash(args) {
+  return crypto.createHash("sha256").update(canonicalJson({ domain: args.p_domain, kind: args.p_kind, payload: args.p_payload })).digest("hex");
+}
+
+// ---- حالة النشر (last-published.json) ----
+const STATE_FILE = "last-published.json";
+const LOCK_FILE = "publisher.lock";
+function readState(stateDir) {
+  try {
+    const s = JSON.parse(String(fs.readFileSync(path.join(stateDir, STATE_FILE), "utf8")).replace(/^\uFEFF/, ""));
+    return isObj(s) && s.schema === "ozk.edari-publish-state.v1" && isObj(s.kinds) ? s : { schema: "ozk.edari-publish-state.v1", kinds: {} };
+  } catch {
+    // حالة غائبة أو تالفة ⇒ تُنشر كل حمولة مرة (آمن: النشر نفسه idempotent من جهة البيانات).
+    return { schema: "ozk.edari-publish-state.v1", kinds: {} };
+  }
+}
+function writeStateAtomic(stateDir, state) {
+  const file = path.join(stateDir, STATE_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 1));
+  fs.renameSync(tmp, file);
+}
+
+// ---- القفل ----
+// يعيد { release } عند النجاح، أو null إن كانت دورة أخرى حيّة تمسكه.
+function acquireLock(stateDir, { now = Date.now(), staleMs = 5 * 60000 } = {}) {
+  fs.mkdirSync(stateDir, { recursive: true });
+  const file = path.join(stateDir, LOCK_FILE);
+  const token = crypto.randomBytes(8).toString("hex");
+  const body = JSON.stringify({ pid: process.pid, at: new Date(now).toISOString(), token });
+  const release = () => {
+    try {
+      const cur = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (cur && cur.token === token) fs.unlinkSync(file);
+    } catch { /* القفل لم يعد لنا أو اختفى */ }
+  };
+  try {
+    fs.writeFileSync(file, body, { flag: "wx" });
+    return { release, tookOver: false };
+  } catch (err) {
+    if (err.code !== "EEXIST") throw err;
+  }
+  let heldAt = NaN;
+  try { heldAt = Date.parse(JSON.parse(fs.readFileSync(file, "utf8")).at); } catch { /* تالف */ }
+  if (!Number.isFinite(heldAt)) { try { heldAt = fs.statSync(file).mtimeMs; } catch { heldAt = NaN; } }
+  if (Number.isFinite(heldAt) && now - heldAt < staleMs) return null;
+  // قفل يتيم: استبدال ذري ثم تحقّق أننا الفائزون إن تسابقت دورتان على الاستيلاء.
+  const tmp = `${file}.${token}.tmp`;
+  fs.writeFileSync(tmp, body);
+  fs.renameSync(tmp, file);
+  try {
+    if (JSON.parse(fs.readFileSync(file, "utf8")).token !== token) return null;
+  } catch { return null; }
+  return { release, tookOver: true };
+}
+
 const readJson = (file, readFile) => JSON.parse(String(readFile(file, "utf8")).replace(/^﻿/, ""));
 const short = (e) => String((e && e.message) || e).replace(/\s+/g, " ").slice(0, 300);
 
 // دورة واحدة. rpc تُطلب كسولاً (getRpc) فلا تسجيل دخول ولا شبكة ما لم يوجد ما يُرسل مع --apply.
-async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now = Date.now(), maxAgeMinutes = 30, readFile = fs.readFileSync, exists = fs.existsSync } = {}) {
+async function runCycle(opts = {}) {
+  const { stateDir = null, now = Date.now(), lockStaleMinutes = 5 } = opts;
+  if (!stateDir) return runCycleInner(opts, null);
+  const lock = acquireLock(stateDir, { now, staleMs: lockStaleMinutes * 60000 });
+  if (!lock) {
+    const nowIso = new Date(now).toISOString();
+    return { schema: "ozk.edari-report-publisher.v1", at: nowIso, apply: !!opts.apply, status: "locked", results: [], statusReported: [], counts: null };
+  }
+  try {
+    const report = await runCycleInner(opts, stateDir);
+    if (lock.tookOver) report.lockTakenOver = true;
+    return report;
+  } finally {
+    lock.release();
+  }
+}
+
+async function runCycleInner({ inDir, modesLoaded, apply = false, getRpc = null, now = Date.now(), maxAgeMinutes = 30, readFile = fs.readFileSync, exists = fs.existsSync } = {}, stateDir = null) {
   const nowIso = new Date(now).toISOString();
   let rpcOnce = null;
   const rpcClient = () => (rpcOnce ||= Promise.resolve().then(() => getRpc()));
@@ -154,16 +249,45 @@ async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now 
     }
   }
 
-  if (apply && planned.length) {
+  // لا نشر بلا تغيير: البصمة نفسها ليوم التقرير نفسه ⇒ unchanged (لا صف جديد في inventory_reports).
+  const state = stateDir ? readState(stateDir) : null;
+  const toPublish = [];
+  for (const r of planned) {
+    if (!state) { toPublish.push(r); continue; }
+    r.hash = payloadHash(r.args);
+    const prev = state.kinds[r.kind];
+    if (prev && prev.hash === r.hash && prev.report_date === r.args.p_payload.report_date) {
+      r.action = "unchanged";
+      r.lastPublishedAt = prev.at || null;
+      r.lastId = prev.id || null;
+    } else {
+      toPublish.push(r);
+    }
+  }
+
+  if (apply && toPublish.length) {
     const rpc = await rpcClient();
-    for (const r of planned) {
+    let stateDirty = false;
+    for (const r of toPublish) {
       try {
         const res = await rpc("accounting_edari_publish_report", r.args);
         r.action = "published";
         r.id = res && res.id ? String(res.id) : null;
+        if (state) {
+          state.kinds[r.kind] = { hash: r.hash, report_date: r.args.p_payload.report_date, at: nowIso, id: r.id };
+          stateDirty = true;
+        }
       } catch (err) {
         r.action = "failed";
         r.reason = short(err);
+      }
+    }
+    if (stateDirty) {
+      try {
+        writeStateAtomic(stateDir, state);
+      } catch (err) {
+        // نُشر فعلاً؛ تعذّر حفظ البصمة فقط ⇒ الدورة التالية تعيد النشر مرة (لا ضياع ولا خطأ بيانات).
+        report.stateError = short(err);
       }
     }
   }
@@ -175,7 +299,8 @@ async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now 
     const rpc = await rpcClient();
     for (const domain of [...new Set(PAYLOADS.filter((p) => active.has(p.kind)).map((p) => p.domain))]) {
       const mine = report.results.filter((r) => r.domain === domain);
-      const bad = mine.filter((r) => r.action !== "published");
+      // unchanged نجاح: البيانات على الخادم هي نفسها في المصدر، فيتحدّث مؤشر آخر مزامنة ناجحة بلا إعادة نشر.
+      const bad = mine.filter((r) => r.action !== "published" && r.action !== "unchanged");
       const args = {
         p_domain: domain, p_provider: PROVIDER, p_connection: bad.length ? "error" : "ok",
         p_last_sync_at: bad.length ? null : nowIso, p_last_source_txn_at: null,
@@ -191,8 +316,8 @@ async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now 
   }
 
   const count = (a) => report.results.filter((r) => r.action === a).length;
-  report.status = count("failed") ? "failed" : count("refused") ? "partial" : apply ? "published" : "dry_run";
-  report.counts = { published: count("published"), planned: count("planned"), refused: count("refused"), failed: count("failed"), idle: count("idle") };
+  report.status = count("failed") ? "failed" : count("refused") ? "partial" : !apply ? "dry_run" : count("published") ? "published" : "unchanged";
+  report.counts = { published: count("published"), unchanged: count("unchanged"), planned: count("planned"), refused: count("refused"), failed: count("failed"), idle: count("idle") };
   return report;
 }
 
@@ -219,7 +344,10 @@ async function main(argv, env = process.env) {
   if (!inDir) throw new Error("--in required");
   let rpcPromise = null;
   const getRpc = () => (rpcPromise ||= supabaseRpcFromEnv(env));
-  const report = await runCycle({ inDir, modesLoaded, apply: argv.includes("--apply"), getRpc, maxAgeMinutes: Number(arg("max-age-minutes", 30)) });
+  const report = await runCycle({
+    inDir, modesLoaded, apply: argv.includes("--apply"), getRpc, maxAgeMinutes: Number(arg("max-age-minutes", 30)),
+    stateDir: arg("state-dir"), lockStaleMinutes: Number(arg("lock-stale-minutes", 5)),
+  });
   const out = arg("report");
   if (out) fs.writeFileSync(out, JSON.stringify(report, null, 1));
   return { status: report.status, counts: report.counts || null, results: report.results.map((r) => `${r.kind}:${r.action}`) };
@@ -231,4 +359,4 @@ if (require.main === module) {
     (e) => { console.error(String(e && e.message).slice(0, 300)); process.exit(2); },
   );
 }
-module.exports = { PAYLOADS, buildArgs, activeKinds, runCycle, supabaseRpcFromEnv, main };
+module.exports = { PAYLOADS, VOLATILE_KEYS, buildArgs, activeKinds, canonicalJson, payloadHash, acquireLock, runCycle, supabaseRpcFromEnv, main };

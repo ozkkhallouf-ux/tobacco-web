@@ -66,6 +66,21 @@ export default {
       if (error) throw new Error(`report_${source}_failed`);
       return (data && data[0]) || null;
     };
+    // نبض مزامنة الإداري (الهجرة 41): الناشر لا يعيد نشر تقرير لم يتغيّر، فوقت التقرير وحده
+    // يقدّم الحداثة. فشل القراءة لا يُسقط الحساب — يرجع للسلوك السابق (وقت التقرير).
+    const readInvoicesHeartbeat = async () => {
+      try {
+        const { data, error } = await admin
+          .from("accounting_provider_status")
+          .select("last_sync_at")
+          .eq("domain", "invoices").eq("provider", "edari").eq("connection", "ok")
+          .limit(1);
+        if (error) return null;
+        return (data && data[0]?.last_sync_at) || null;
+      } catch {
+        return null;
+      }
+    };
 
     // التاريخ: نافذة أوسع قليلاً من lookbackDays، والمحرك يقصّها بدقة على يوم المرجع.
     const sinceDay = new Date(Date.now() - (engine.CONFIG.creditHistory.lookbackDays + 2) * 86400000).toISOString().slice(0, 10);
@@ -87,14 +102,15 @@ export default {
 
     let batch: ReturnType<Engine["buildCreditSnapshots"]>;
     try {
-      const [invoicesReport, balancesReport, movementsReport, creditHistory] = await Promise.all([
+      const [invoicesReport, balancesReport, movementsReport, creditHistory, invoicesHeartbeatAt] = await Promise.all([
         latestReport("ameen_customer_invoices"),
         latestReport("ameen_customer_balances"),
         latestReport("ameen_customer_movements"),
-        readHistory()
+        readHistory(),
+        readInvoicesHeartbeat()
       ]);
       // الحدود القديمة لا تدخل الحساب ولا الحالة (قرار المالك 2026-09-27)، فلا تُجلب.
-      const result = engine.build({ invoicesReport, balancesReport, movementsReport, creditLimits: [], creditHistory, now: new Date() });
+      const result = engine.build({ invoicesReport, balancesReport, movementsReport, invoicesHeartbeatAt, creditLimits: [], creditHistory, now: new Date() });
       batch = engine.buildCreditSnapshots(result);
     } catch (error) {
       return json({ error: String((error as Error)?.message || "build_failed") }, 500);

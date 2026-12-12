@@ -42,6 +42,7 @@
     "check-document-archive-ui.mjs": 37.7,
     "check-document-filenames.mjs": 18.6,
     "check-drive-invoice-archive.mjs": 85.5,
+    "check-edari-sync-monitor-sql.mjs": 5,
     "check-error-monitoring.mjs": 0.2,
     "check-evening-supplier-purchases.mjs": 2.2,
     "check-expense-entries-pipeline.mjs": 0,

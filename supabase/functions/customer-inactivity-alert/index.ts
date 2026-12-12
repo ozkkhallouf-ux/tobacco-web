@@ -79,6 +79,21 @@ export default {
       if (error) throw new Error(`report_${source}_failed`);
       return (data && data[0]) || null;
     };
+    // نبض مزامنة الإداري (الهجرة 41): الناشر لا يعيد نشر تقرير لم يتغيّر، فوقت التقرير وحده
+    // يقدّم الحداثة. فشل القراءة لا يُسقط الحساب — يرجع للسلوك السابق (وقت التقرير).
+    const readInvoicesHeartbeat = async () => {
+      try {
+        const { data, error } = await admin
+          .from("accounting_provider_status")
+          .select("last_sync_at")
+          .eq("domain", "invoices").eq("provider", "edari").eq("connection", "ok")
+          .limit(1);
+        if (error) return null;
+        return (data && data[0]?.last_sync_at) || null;
+      } catch {
+        return null;
+      }
+    };
     const readState = async () => {
       const rows: Record<string, unknown>[] = [];
       for (let from = 0; ; from += STATE_PAGE) {
@@ -95,14 +110,15 @@ export default {
 
     let plan: AlertPlan;
     try {
-      const [invoicesReport, balancesReport, movementsReport, alerted] = await Promise.all([
+      const [invoicesReport, balancesReport, movementsReport, alerted, invoicesHeartbeatAt] = await Promise.all([
         latestReport("ameen_customer_invoices"),
         latestReport("ameen_customer_balances"),
         latestReport("ameen_customer_movements"),
-        readState()
+        readState(),
+        readInvoicesHeartbeat()
       ]);
       // الحدود القديمة لا تدخل الحساب (قرار المالك 2026-09-27)، فلا تُجلب.
-      const result = engine.build({ invoicesReport, balancesReport, movementsReport, creditLimits: [], now: new Date() });
+      const result = engine.build({ invoicesReport, balancesReport, movementsReport, invoicesHeartbeatAt, creditLimits: [], now: new Date() });
       plan = engine.buildInactivityAlert(result, alerted);
     } catch (error) {
       return json({ error: String((error as Error)?.message || "build_failed") }, 500);

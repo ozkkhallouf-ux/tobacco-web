@@ -346,6 +346,12 @@
 
   const ACCOUNTING_DAY_NOTE = "الحد الآلي غير متاح: الفواتير والحركات والأرصدة لا تمثل يوم المحاسبة المحلي نفسه (report_date)، فلا يُدمج يومان ولا تُخمَّن مبيعات ناقصة.";
 
+  function latestIso(a, b) {
+    if (!a) return b || null;
+    if (!b) return a;
+    return Date.parse(b) > Date.parse(a) ? b : a;
+  }
+
   function freshnessOf(asOf, maxAgeMinutes, now) {
     if (!asOf) return { asOf: null, ageMinutes: null, maxAgeMinutes, state: "unknown", stale: true };
     const ageMinutes = Math.max(0, Math.round((now.getTime() - new Date(asOf).getTime()) / 60000));
@@ -2511,9 +2517,13 @@
     const accountingDayAligned = Object.values(accountingDays).every((day) => day !== null && day === accountingDays.invoices);
 
     // ── حداثة المصادر ────────────────────────────────────────────────────────
+    // نبض مزامنة الفواتير من الإداري (accounting_provider_status.last_sync_at، الهجرة 41): الناشر يزامن كل
+    // دقيقة ولا يعيد نشر تقرير لم يتغيّر، فتقرير قديم مع نبض حديث = بيانات حديثة. يُقبل النبض لتقرير
+    // الإداري وحده (summary.provider = edari)؛ تقرير الأمين يبقى على وقت نشره كما كان.
+    const invoicesHeartbeatAt = invoicesReport?.summary?.provider === "edari" ? isoOrNull(input.invoicesHeartbeatAt) : null;
     const sourcesFreshness = {
       invoices: freshnessOf(
-        isoOrNull(invoicesReport?.summary?.syncedAt) || isoOrNull(invoicesReport?.created_at ?? invoicesReport?.createdAt),
+        latestIso(isoOrNull(invoicesReport?.summary?.syncedAt) || isoOrNull(invoicesReport?.created_at ?? invoicesReport?.createdAt), invoicesHeartbeatAt),
         CONFIG.freshnessMinutes.invoices,
         now
       ),

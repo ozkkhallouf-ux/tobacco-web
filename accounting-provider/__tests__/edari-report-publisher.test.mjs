@@ -199,3 +199,130 @@ test("Ameen pushers are gated on the same domain the publisher uses for that pay
   assert.ok(gated("tools/push-daily-profit.ps1", byKind.daily_profit));
   assert.ok(gated("tools/recompute-daily-profit.ps1", byKind.daily_profit));
 });
+
+// ---- مزامنة كل دقيقة (2026-12-12): لا نشر بلا تغيير، مؤشر نجاح مستقل، لا تداخل ----
+const { payloadHash, canonicalJson, acquireLock } = require("../workers/edari-report-publisher.js");
+const INVOICES_ON_EDARI = ["invoices", "print_auto", "print_manual", "reprint", "archive"];
+const tmpState = () => fs.mkdtempSync(path.join(os.tmpdir(), "edari-state-"));
+const pubCalls = (rpc) => rpc.calls.filter((c) => c.name === "accounting_edari_publish_report");
+const statusCalls = (rpc) => rpc.calls.filter((c) => c.name === "accounting_provider_report_status");
+
+test("dedup: first run publishes; identical second run publishes nothing but still reports ok (heartbeat)", async () => {
+  const stateDir = tmpState();
+  const inDir = producerDir();
+  const modesLoaded = modesFor(INVOICES_ON_EDARI);
+  const a = fakeRpc();
+  const r1 = await runCycle({ inDir, modesLoaded, apply: true, getRpc: a.getRpc, now: NOW, stateDir });
+  assert.equal(r1.status, "published");
+  assert.equal(pubCalls(a).length, 1);
+  assert.ok(fs.existsSync(path.join(stateDir, "last-published.json")));
+  assert.ok(!fs.existsSync(path.join(stateDir, "publisher.lock")), "lock released");
+
+  const b = fakeRpc();
+  const r2 = await runCycle({ inDir, modesLoaded, apply: true, getRpc: b.getRpc, now: NOW + 60000, stateDir });
+  assert.equal(r2.status, "unchanged");
+  assert.equal(r2.counts.unchanged, 1);
+  assert.equal(pubCalls(b).length, 0, "no new inventory_reports row");
+  const st = statusCalls(b);
+  assert.equal(st.length, 1);
+  assert.equal(st[0].args.p_domain, "invoices");
+  assert.equal(st[0].args.p_connection, "ok");
+  assert.equal(st[0].args.p_last_sync_at, new Date(NOW + 60000).toISOString());
+});
+
+test("dedup: a syncedAt/generatedAt-only change is not a change; content or date change is", async () => {
+  const base = { d: "invoices", k: "customer_invoices", p: { report_date: DATE, summary: { syncedAt: "a", bills: 1 }, items: [{ generated_at: "x", n: 1 }] } };
+  const mk = (p) => ({ p_domain: base.d, p_kind: base.k, p_payload: p });
+  const h0 = payloadHash(mk(base.p));
+  assert.equal(payloadHash(mk({ ...base.p, summary: { bills: 1, syncedAt: "b" }, items: [{ n: 1, generated_at: "y" }] })), h0);
+  assert.notEqual(payloadHash(mk({ ...base.p, summary: { syncedAt: "a", bills: 2 } })), h0);
+  assert.notEqual(payloadHash(mk({ ...base.p, report_date: "2026-12-06" })), h0);
+  assert.equal(canonicalJson({ b: 1, a: [2, { d: 1, c: null }] }), '{"a":[2,{"c":null,"d":1}],"b":1}');
+});
+
+test("dedup: changed invoices content republishes; same hash on a new day republishes", async () => {
+  const stateDir = tmpState();
+  const modesLoaded = modesFor(INVOICES_ON_EDARI);
+  const dir1 = producerDir();
+  await runCycle({ inDir: dir1, modesLoaded, apply: true, getRpc: fakeRpc().getRpc, now: NOW, stateDir });
+  // محتوى مختلف
+  const f = path.join(dir1, "customer-invoices.json");
+  const body = JSON.parse(fs.readFileSync(f, "utf8"));
+  body.summary.bills = 1;
+  body.items[0].invoices.push({ number: 7, total: 10 });
+  fs.writeFileSync(f, JSON.stringify(body));
+  const c = fakeRpc();
+  const r = await runCycle({ inDir: dir1, modesLoaded, apply: true, getRpc: c.getRpc, now: NOW + 60000, stateDir });
+  assert.equal(r.status, "published");
+  assert.equal(pubCalls(c).length, 1);
+  // يوم جديد بالبصمة نفسها: نزوّر الحالة على تاريخ أمس
+  const sf = path.join(stateDir, "last-published.json");
+  const s = JSON.parse(fs.readFileSync(sf, "utf8"));
+  s.kinds.customer_invoices.report_date = "2026-12-04";
+  fs.writeFileSync(sf, JSON.stringify(s));
+  const d = fakeRpc();
+  const r2 = await runCycle({ inDir: dir1, modesLoaded, apply: true, getRpc: d.getRpc, now: NOW + 120000, stateDir });
+  assert.equal(r2.status, "published");
+  assert.equal(pubCalls(d).length, 1);
+});
+
+test("dedup: publish failure keeps the old state, so the next cycle retries", async () => {
+  const stateDir = tmpState();
+  const inDir = producerDir();
+  const modesLoaded = modesFor(INVOICES_ON_EDARI);
+  const bad = fakeRpc({ fail: { customer_invoices: "network down" } });
+  const r = await runCycle({ inDir, modesLoaded, apply: true, getRpc: bad.getRpc, now: NOW, stateDir });
+  assert.equal(r.status, "failed");
+  assert.ok(!fs.existsSync(path.join(stateDir, "last-published.json")));
+  assert.equal(statusCalls(bad)[0].args.p_connection, "error");
+  const good = fakeRpc();
+  const r2 = await runCycle({ inDir, modesLoaded, apply: true, getRpc: good.getRpc, now: NOW + 60000, stateDir });
+  assert.equal(r2.status, "published");
+  assert.equal(pubCalls(good).length, 1);
+});
+
+test("dedup: dry run marks unchanged without any rpc; no stateDir keeps the old always-publish behavior", async () => {
+  const stateDir = tmpState();
+  const inDir = producerDir();
+  const modesLoaded = modesFor(INVOICES_ON_EDARI);
+  await runCycle({ inDir, modesLoaded, apply: true, getRpc: fakeRpc().getRpc, now: NOW, stateDir });
+  const dry = fakeRpc();
+  const r = await runCycle({ inDir, modesLoaded, apply: false, getRpc: dry.getRpc, now: NOW, stateDir });
+  assert.equal(r.status, "dry_run");
+  assert.equal(r.counts.unchanged, 1);
+  assert.equal(dry.calls.length, 0);
+  const legacy = fakeRpc();
+  await runCycle({ inDir, modesLoaded, apply: true, getRpc: legacy.getRpc, now: NOW });
+  await runCycle({ inDir, modesLoaded, apply: true, getRpc: legacy.getRpc, now: NOW });
+  assert.equal(pubCalls(legacy).length, 2);
+});
+
+test("lock: a live lock makes the second cycle return locked with no rpc; a stale lock is taken over", async () => {
+  const stateDir = tmpState();
+  const inDir = producerDir();
+  const modesLoaded = modesFor(INVOICES_ON_EDARI);
+  const held = acquireLock(stateDir, { now: NOW });
+  assert.ok(held);
+  assert.equal(acquireLock(stateDir, { now: NOW + 1000 }), null);
+  const c = fakeRpc();
+  const r = await runCycle({ inDir, modesLoaded, apply: true, getRpc: c.getRpc, now: NOW + 1000, stateDir });
+  assert.equal(r.status, "locked");
+  assert.equal(c.calls.length, 0);
+  // يتيم: أقدم من 5 دقائق
+  const c2 = fakeRpc();
+  const r2 = await runCycle({ inDir, modesLoaded, apply: true, getRpc: c2.getRpc, now: NOW + 6 * 60000, stateDir });
+  assert.equal(r2.status, "published");
+  assert.equal(r2.lockTakenOver, true);
+  assert.ok(!fs.existsSync(path.join(stateDir, "publisher.lock")));
+  held.release(); // لم يعد له: لا يحذف شيئاً
+});
+
+test("lock: concurrent cycles never both publish", async () => {
+  const stateDir = tmpState();
+  const inDir = producerDir();
+  const modesLoaded = modesFor(INVOICES_ON_EDARI);
+  const c = fakeRpc();
+  const rs = await Promise.all([1, 2, 3].map(() => runCycle({ inDir, modesLoaded, apply: true, getRpc: c.getRpc, now: NOW, stateDir })));
+  assert.equal(pubCalls(c).length, 1);
+  assert.equal(rs.filter((r) => r.status === "locked").length, 2);
+});

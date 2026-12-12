@@ -460,6 +460,22 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 التراجع: `40-shared-document-expiry-revoke-rollback.sql` (يعيد الدالة حرفياً؛ الملغى يعود فعّالاً).
 الاختبار: `scripts/check-shared-document-links-sql.mjs` (Postgres مؤقت).
 
+## 41 — مراقبة مزامنة فواتير الإداري وتنبيهاتها (مقترح، غير مطبَّق)
+
+`41-edari-invoices-sync-monitor.sql` يضيف جدولاً خاصاً `private.edari_sync_monitor` (RLS، بلا صلاحية لـ anon
+أو authenticated) يعدّ الأعطال المتتالية لصف `accounting_provider_status` (invoices/edari) عبر trigger
+بعد الإدراج/التحديث. الـtrigger لا يرمي أبداً: أي خطأ داخله يصير تحذيراً فلا ينكسر تبليغ العامل.
+`private.edari_sync_monitor_tick()` تعمل بـpg_cron كل دقيقة (`edari-sync-monitor`)، ولا تفعل شيئاً ما دام مزوّد
+`invoices` ليس `edari`. التنبيهات عبر `notify_telegram` بمفتاح منع تكرار، مرة واحدة لكل حادثة:
+- `edari_sync_failure` بعد ثلاثة أعطال متتالية؛
+- `edari_sync_stale` عند تجاوز عشر دقائق بلا مزامنة ناجحة (يغطي توقف العامل كلياً)؛
+- `edari_sync_recovered` عند أول دورة ناجحة بعد أي تنبيه.
+إن فشل `notify_telegram` لا تُسجَّل علامة التنبيه، فيُعاد المحاولة في الدقيقة التالية. المخزون والأرصدة على
+الأمين لا تُمسّ، ولا كتابة على جدول الحالة ولا على أي جدول عام.
+التراجع: `41-edari-invoices-sync-monitor-rollback.sql` (يلغي جدولة cron ويحذف الـtrigger والدالتين وجدول
+المراقبة؛ صفوف `accounting_provider_status` تبقى كما هي).
+الاختبار: `scripts/check-edari-sync-monitor-sql.mjs` (Postgres مؤقت).
+
 ## ظل مجالات القطع (invoices، supabase_sync، reports_profit) — ملفا لصق، غير مطبَّقين
 
 عامل الظل الدوري يغطي مجالات القراءة الثلاثة وحدها، فلم يكن لهذه المجالات أي مسار دليل، ولا تستطيع

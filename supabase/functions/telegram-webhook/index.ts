@@ -728,7 +728,7 @@ function ageLabel(minutes: number): string {
 }
 
 async function handleSystemStatus(chatId: number) {
-  const [inventoryRaw, balancesRaw, priceSyncRaw, movementsRaw, invoicesRaw, latestPriceRaw, latestSalesRaw, dailyCashRaw] = await Promise.all([
+  const [inventoryRaw, balancesRaw, priceSyncRaw, movementsRaw, invoicesRaw, latestPriceRaw, latestSalesRaw, dailyCashRaw, invoicesHeartbeatRaw] = await Promise.all([
     restGet(`inventory_reports?source=eq.ameen_sql_agent&order=created_at.desc&select=source,summary,created_at&limit=1`),
     restGet(`inventory_reports?source=eq.ameen_customer_balances&order=created_at.desc&select=source,summary,created_at&limit=1`),
     restGet(`inventory_reports?source=eq.ameen_price_sync_status&order=created_at.desc&select=source,summary,created_at&limit=1`),
@@ -737,6 +737,8 @@ async function handleSystemStatus(chatId: number) {
     restGet(`approved_price_items?select=updated_at&order=updated_at.desc&limit=1`),
     restGet(`sales_line_items?select=created_at&order=created_at.desc&limit=1`),
     restGet(`daily_movement_reports?order=created_at.desc&select=created_at&limit=1`),
+    // نبض مزامنة الفواتير من الإداري (الناشر كل دقيقة): التقرير لا يُعاد نشره بلا تغيير، فالحداثة من last_sync_at.
+    restGet(`accounting_provider_status?domain=eq.invoices&provider=eq.edari&connection=eq.ok&select=last_sync_at&limit=1`).catch(() => []),
   ]);
   const reports = [inventoryRaw, balancesRaw, priceSyncRaw, movementsRaw, invoicesRaw]
     .flatMap((rows) => Array.isArray(rows) ? rows.slice(0, 1) : []);
@@ -744,9 +746,9 @@ async function handleSystemStatus(chatId: number) {
   for (const row of reports) if (!latestBySource.has(String(row.source))) latestBySource.set(String(row.source), row);
   const lines: string[] = [];
   let warnings = 0;
-  const addFreshness = (label: string, source: string, maxMinutes: number) => {
+  const addFreshness = (label: string, source: string, maxMinutes: number, heartbeatAt?: unknown) => {
     const row = latestBySource.get(source);
-    const age = ageMinutes(row?.created_at);
+    const age = Math.min(ageMinutes(row?.created_at), ageMinutes(heartbeatAt));
     const ok = age <= maxMinutes;
     if (!ok) warnings++;
     lines.push(`${ok ? "🟢" : "🔴"} ${label}: ${ageLabel(age)}`);
@@ -754,7 +756,9 @@ async function handleSystemStatus(chatId: number) {
 
   addFreshness("الأمين والمخزون", "ameen_sql_agent", 5);
   addFreshness("أرصدة الزبائن", "ameen_customer_balances", 5);
-  addFreshness("فواتير الزبائن", "ameen_customer_invoices", 15);
+  const invoicesFromEdari = (latestBySource.get("ameen_customer_invoices")?.summary as Row | undefined)?.provider === "edari";
+  const invoicesHeartbeat = invoicesFromEdari && Array.isArray(invoicesHeartbeatRaw) ? invoicesHeartbeatRaw[0]?.last_sync_at : null;
+  addFreshness("فواتير الزبائن", "ameen_customer_invoices", 15, invoicesHeartbeat);
   addFreshness("حركات الحسابات", "ameen_customer_movements", 15);
 
   const priceRow = latestBySource.get("ameen_price_sync_status");
