@@ -13,7 +13,7 @@ function Assert($Name, [bool]$Condition) {
 }
 
 $fn = [regex]::Match($src, '(?ms)^function Test-OwnerDisabledTask\(.*?^\}')
-$list = [regex]::Match($src, '(?m)^\$ownerDisabledTasks = @\(.*\)$')
+$list = [regex]::Match($src, '(?m)^\$ownerDisabledTasks = @\([^\r\n]*\)(?=\r?$)')
 Assert 'source has Test-OwnerDisabledTask' $fn.Success
 Assert 'source has $ownerDisabledTasks' $list.Success
 if ($fn.Success -and $list.Success) {
