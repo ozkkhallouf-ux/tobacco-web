@@ -1188,7 +1188,7 @@
       if (!session) return [];
       const { data, error } = await client
         .from(inventoryReportsTable)
-        .select("report_date, net_sales:summary->net_sales, sales_bill_count:summary->sales_bill_count, return_bill_count:summary->return_bill_count, synced_at:summary->>synced_at")
+        .select("report_date, net_sales:summary->net_sales, sales_bill_count:summary->sales_bill_count, return_bill_count:summary->return_bill_count, synced_at:summary->>synced_at, provider:summary->>provider, source:summary->>source")
         .eq("source", "ameen_daily_profit")
         .gte("report_date", fromDate)
         .lte("report_date", toDate)
