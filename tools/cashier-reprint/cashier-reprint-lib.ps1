@@ -1340,6 +1340,39 @@ function Get-CashierRequestStatus([string]$Root, [string]$RequestId, [switch]$Ig
     return [pscustomobject]@{ Status = "not_received"; Confirmation = ""; At = ""; Host = $env:COMPUTERNAME }
 }
 
+# ── قناة الإيصالات المقيمة (M2): قراءة إطارات من stdin الخام ──────────────────────
+# إطار receipt: سطر أمر (الصيغة نفسها) ثم الطول المعلن من البايتات بالضبط. إطار status: سطر واحد.
+function Read-CashierStreamLine([IO.Stream]$Stream, [int]$MaxBytes = 400) {
+    $buffer = New-Object System.Collections.Generic.List[byte]
+    while ($true) {
+        $b = $Stream.ReadByte()
+        if ($b -lt 0) { if ($buffer.Count -eq 0) { return $null }; throw "انقطع الإطار قبل نهاية السطر." }
+        if ($b -eq 10) { break }
+        if ($buffer.Count -ge $MaxBytes) { throw "سطر أمر أطول من الحد." }
+        $buffer.Add([byte]$b)
+    }
+    return ([Text.Encoding]::ASCII.GetString($buffer.ToArray())).TrimEnd("`r")
+}
+
+function Read-CashierStreamBytes([IO.Stream]$Stream, [int]$Length) {
+    $bytes = New-Object byte[] $Length
+    $read = 0
+    while ($read -lt $Length) {
+        $n = $Stream.Read($bytes, $read, $Length - $read)
+        if ($n -le 0) { throw "انقطعت حمولة الإيصال قبل اكتمالها." }
+        $read += $n
+    }
+    return $bytes
+}
+
+# يتحقق من بصمة الحمولة المستلمة ويفكّها كنص UTF-8 صارم (نفس فحوص أمر receipt الفردي).
+function ConvertFrom-CashierStreamPayload($Request, [byte[]]$Bytes) {
+    if ($Bytes.Length -ne $Request.Length) { throw "طول الإيصال المستلم لا يطابق المعلن." }
+    $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($Bytes)).Replace("-", "").ToLowerInvariant()
+    if ($sha -ne $Request.Sha256) { throw "بصمة الإيصال المستلم لا تطابق المعلنة." }
+    return (New-Object Text.UTF8Encoding($false, $true)).GetString($Bytes)
+}
+
 # ── JSON بأحرف ASCII فقط: يعبر ssh وأي صفحة ترميز دون تشويه العربية ────────────
 function ConvertTo-CashierAsciiJson($Object) {
     $json = $Object | ConvertTo-Json -Compress -Depth 6
@@ -1368,6 +1401,10 @@ function ConvertFrom-CashierRemoteCommand([string]$Text) {
     if ($m.Success -and [int]$m.Groups[4].Value -ge 1 -and [int]$m.Groups[4].Value -le $script:CashierAgentReceiptMaxBytes) {
         return [pscustomobject]@{ Verb = "receipt"; Number = 0; Date = ""; RequestId = $m.Groups[1].Value; From = $m.Groups[2].Value; Sha256 = $m.Groups[3].Value; Length = [int]$m.Groups[4].Value }
     }
+    # stream: قناة مقيمة (M2) — الأمر نفسه لا يحمل شيئاً؛ الإطارات (receipt/status بالصيغ أعلاه) تأتي على stdin سطراً سطراً.
+    if ($t -ceq 'stream') { return [pscustomobject]@{ Verb = "stream"; Number = 0; Date = ""; RequestId = ""; From = "" } }
+    # stream: قناة مقيمة (M2). الأمر نفسه بلا حمولة؛ الإطارات (receipt/status بالصيغ أعلاه) تأتي على stdin سطراً سطراً.
+    if ($t -ceq 'stream') { return [pscustomobject]@{ Verb = "stream"; Number = 0; Date = ""; RequestId = ""; From = "" } }
     throw "أمر بعيد مرفوض."
 }
 

@@ -7,7 +7,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, snapshotPlan, acceptPreTaken, createSnapshotTaker, PRETAKEN_MAX_AGE_MS, staleSave, DEFAULT_MAX_SAVE_AGE_MINUTES, summary } = require("../workers/edari-autoprint.js");
+const { runCycle, main, FLAG_NAME, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, snapshotPlan, createResidentRpc, serve, receiptPhases, timedRpc, acceptPreTaken, createSnapshotTaker, PRETAKEN_MAX_AGE_MS, staleSave, DEFAULT_MAX_SAVE_AGE_MINUTES, summary } = require("../workers/edari-autoprint.js");
 const { renameWithRetry } = require("../workers/edari-sync-state.js");
 const { assertReadOnlySelect } = require("../adapters/edari-odbc/sql-guard.js");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source.js");
@@ -1148,4 +1148,114 @@ test("reusedNumberDecision: an earlier printed replacement (key~id) still guards
   assert.equal(d.decision, "distinct");
   assert.equal(d.docKey, `${base}~4`);
   assert.deepEqual(d.previous.map((x) => x.docId).sort(), ["2", "3"]);
+});
+
+test("m0: receiptPhases splits cold start from work and the stages sum to the total with nothing counted twice", () => {
+  const T = Date.parse("2026-12-12T17:13:40.000Z");
+  const p = receiptPhases({
+    detectedAtMs: T, printedAtMs: T + 12000,
+    startup: { processStartedAtMs: T + 900, mainAtMs: T + 1100, signInMs: 1000 },
+    snapshotMs: 5, claimStartMs: T + 2700, claimEndMs: T + 4400, claimRpcs: [{ name: "claim", ms: 800 }, { name: "begin", ms: 900 }],
+    sendStartMs: T + 4500, sendEndMs: T + 11900,
+    remote: { sshRoundTripMs: 6000, serveWaitMs: 2800, renderMs: 1500, watchMs: 400 },
+  });
+  assert.equal(p.detectToProcessStartMs, 900);
+  assert.equal(p.nodeBootMs, 200);
+  assert.equal(p.signInMs, 1000);
+  assert.equal(p.preClaimOtherMs, 1600 - 1000 - 5);
+  assert.equal(p.claimMs, 1700);
+  assert.equal(p.powershellSpawnMs, 7400 - 6000);
+  assert.equal(p.sshHandshakeAndServeStartMs, 6000 - 2800);
+  assert.equal(p.serveOtherMs, 2800 - 1500 - 400);
+  assert.equal(p.afterSendMs, 100);
+  assert.equal(p.totalFromDetectMs, 12000);
+  assert.equal(p.unattributedMs, 0, "named stages account for the whole interval");
+  assert.equal(p.coldStartMs, 200 + 1000 + 1400 + 3200);
+  assert.equal(p.workMs, 5 + 1700 + 1500 + 400 + 900);
+  assert.deepEqual(p.claimRpcs.map((c) => c.name), ["claim", "begin"]);
+});
+
+test("m0: missing stage data is reported as null/unattributed, never invented", () => {
+  const p = receiptPhases({ detectedAtMs: 1000, printedAtMs: 5000, claimStartMs: 2000, claimEndMs: 3000, sendStartMs: 3100, sendEndMs: 4900 });
+  assert.equal(p.signInMs, null);
+  assert.equal(p.sshHandshakeAndServeStartMs, null);
+  assert.equal(p.claimMs, 1000);
+  assert.equal(p.totalFromDetectMs, 4000);
+  assert.equal(p.unattributedMs, 4000 - (1000 + 100 + 100), "only the measured claim and the two gaps are named; the rest stays unattributed");
+});
+
+test("m0: timedRpc records every call and returns the result or rethrows the error unchanged", async () => {
+  const log = [];
+  const rpc = timedRpc(async (n) => { if (n === "bad") throw new Error("boom"); return { ok: n }; }, log);
+  assert.deepEqual(await rpc("a", {}), { ok: "a" });
+  await assert.rejects(() => rpc("bad", {}), /boom/);
+  assert.deepEqual(log.map((c) => c.name), ["a", "bad"]);
+  assert.ok(log.every((c) => Number.isFinite(c.ms)));
+  assert.equal(timedRpc(null, log), null);
+});
+
+test("m0: a printed invoice carries phases and the claim RPCs in the print log; behaviour unchanged", async () => {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  const rpcLog = [];
+  const r = await runCycle({ ...h.deps, rpcLog, detectedAt: "2026-12-05T07:09:58.500Z", startup: { processStartedAtMs: Date.now(), mainAtMs: Date.now(), signInMs: 12 } });
+  assert.equal(r.printed.length, 1);
+  const ph = r.printed[0].timings.phases;
+  assert.ok(ph && typeof ph.totalFromDetectMs === "number" && typeof ph.coldStartMs === "number");
+  assert.equal(ph.signInMs, 12);
+  assert.equal(r.failed.length + r.inDoubt.length, 0);
+});
+
+test("m1: resident rpc signs in once, keeps the session warm, refreshes by age, retries once after a 401, and wipes the identity from env", async () => {
+  const env = { TOBACCO_SUPABASE_PUBLIC_KEY: "k", ACCOUNTING_WORKER_EMAIL: "w@x", ACCOUNTING_WORKER_PASSWORD: "p", SUPABASE_URL: "https://x" };
+  let signIns = 0, t = 0, calls = [], failOnce = false;
+  const signIn = async (e) => {
+    signIns++;
+    assert.equal(e.ACCOUNTING_WORKER_EMAIL, "w@x");
+    const n = signIns;
+    return async (name) => { calls.push([n, name]); if (failOnce) { failOnce = false; throw new Error("claim: HTTP 401 expired"); } return { ok: name }; };
+  };
+  const prov = createResidentRpc({ env, signIn, now: () => t, maxAgeMs: 1000 });
+  assert.equal(env.ACCOUNTING_WORKER_PASSWORD, undefined, "identity leaves process env");
+  assert.equal(prov.hasIdentity(), true);
+  assert.equal(await prov.warm(), true);
+  const rpc = await prov();
+  assert.deepEqual(await rpc("a"), { ok: "a" });
+  assert.deepEqual(await rpc("b"), { ok: "b" });
+  assert.equal(signIns, 1, "one sign-in for many calls");
+  failOnce = true;
+  assert.deepEqual(await rpc("c"), { ok: "c" });
+  assert.equal(signIns, 2, "401 ⇒ one fresh sign-in and one retry");
+  t = 5000;
+  await rpc("d");
+  assert.equal(signIns, 3, "older than max age ⇒ refreshed");
+  const bad = createResidentRpc({ env: {}, signIn });
+  assert.equal(bad.hasIdentity(), false);
+  assert.equal(await bad.warm(), false);
+  const other = async () => { const f = createResidentRpc({ env: { TOBACCO_SUPABASE_PUBLIC_KEY: "k", ACCOUNTING_WORKER_EMAIL: "e", ACCOUNTING_WORKER_PASSWORD: "p" }, signIn: async () => async () => { throw new Error("rpc: HTTP 500 boom"); } }); return (await f())("x"); };
+  await assert.rejects(other, /HTTP 500/, "non-401 errors are not retried or swallowed");
+});
+
+test("m1: --serve answers one JSON line per request with main's own result, survives bad lines, and ends at EOF", async () => {
+  const { PassThrough } = await import("node:stream");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-serve-"));
+  const cfgFile = path.join(dir, "config.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ retailSypRateFallback: { source: "file", path: "x.json" } }));
+  const input = new PassThrough(), output = new PassThrough();
+  const lines = [];
+  output.on("data", (d) => String(d).split("\n").filter(Boolean).forEach((l) => lines.push(JSON.parse(l))));
+  const prov = createResidentRpc({ env: {}, signIn: async () => async () => ({}) });
+  const done = serve(input, output, { rpcProvider: prov });
+  input.write("not json\n");
+  input.write(JSON.stringify({ id: "1", argv: ["--config", cfgFile, "--state-dir", path.join(dir, "state")] }) + "\n");
+  input.write(JSON.stringify({ id: "2", op: "warm" }) + "\n");
+  input.end();
+  await done;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(lines[0].ready, true);
+  assert.equal(lines[1].code, 2, "bad request does not kill the loop");
+  assert.equal(lines[2].id, "1");
+  assert.equal(lines[2].summary.status, "refused_retail_syp_fallback_forbidden", "same protections as the one-shot process");
+  assert.equal(lines[3].warm, false);
 });

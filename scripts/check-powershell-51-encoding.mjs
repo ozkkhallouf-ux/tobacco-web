@@ -80,6 +80,8 @@ const EXECUTED_UNDER_PS51 = [
   "tools/recompute-daily-profit.ps1",
   "tools/edari-read/run-edari-report-publisher.ps1",
   "tools/register-edari-report-publisher-task.ps1",
+  "tools/edari-read/run-edari-archive.ps1",
+  "tools/register-edari-archive-task.ps1",
 ];
 
 const ARABIC = /[؀-ۿ]/;

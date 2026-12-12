@@ -28,6 +28,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { createReceiptStream, StreamError } = require("./receipt-stream-client");
 const { assertPrintMapping, buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/canonical-invoice");
 const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-modes");
@@ -84,9 +85,60 @@ function snapshotPlan({ sync, printLog, printEnabled, now, fullPassMinutes = 10,
   return { baseline: !sync.baselinedAt, cursor, fullPass, retryPending };
 }
 
+// لحظة بدء عملية node نفسها (قبل تحميل أي وحدة): تفصل «بدء العملية» عن «التنفيذ» في القياس.
+const PROCESS_STARTED_MS = Math.round(Date.now() - process.uptime() * 1000);
+
+// م0 (قياس فقط، لا يدخل أي قرار طباعة): تحليل مسار الفاتورة الحرج إلى مراحل لا تتداخل، مجموعها يساوي الزمن الكلي
+// من لحظة رؤية المراقب للحفظ حتى تأكيد الطابور. أي فرق لا تفسّره حدود القياس يذهب إلى حقل «غير منسوب» صريح
+// بدل أن يُخفى أو يُحسب مرتين. المراحل المتداخلة (الـssh داخل PowerShell، والتصيير داخل انتظار الخادم) تُطرح من
+// حاضنتها: coldStartMs = ما يتكرر لكل فاتورة بلا عمل فعلي (بدء node وتسجيل الدخول وبدء PowerShell ومصافحة ssh
+// وبدء الخادم)، وworkMs = العمل الفعلي (القراءة والمطالبة والتصيير ومراقبة الطابور).
+function receiptPhases({ detectedAtMs, startup, snapshotMs, claimStartMs, claimEndMs, claimRpcs, sendStartMs, sendEndMs, remote, printedAtMs }) {
+  const num = (v) => (Number.isFinite(v) ? v : null);
+  const d = (a, c) => (Number.isFinite(a) && Number.isFinite(c) ? c - a : null);
+  const r = remote || {};
+  const sshRound = num(r.sshRoundTripMs), serveWait = num(r.serveWaitMs), render = num(r.renderMs), watch = num(r.watchMs);
+  const st = startup || {};
+  const signIn = num(st.signInMs);
+  const snap = num(snapshotMs);
+  const preClaimTotal = d(st.mainAtMs, claimStartMs);
+  const sendTotal = d(sendStartMs, sendEndMs);
+  const phases = {
+    detectToProcessStartMs: d(detectedAtMs, st.processStartedAtMs),
+    nodeBootMs: d(st.processStartedAtMs, st.mainAtMs),
+    signInMs: signIn,
+    snapshotMs: snap,
+    preClaimOtherMs: preClaimTotal === null ? null : preClaimTotal - (signIn || 0) - (snap || 0),
+    claimMs: d(claimStartMs, claimEndMs),
+    claimRpcs: Array.isArray(claimRpcs) && claimRpcs.length ? claimRpcs : undefined,
+    claimToSendMs: d(claimEndMs, sendStartMs),
+    powershellSpawnMs: sendTotal === null || sshRound === null ? null : sendTotal - sshRound,
+    sshHandshakeAndServeStartMs: sshRound === null || serveWait === null ? null : sshRound - serveWait,
+    serveOtherMs: serveWait === null ? null : serveWait - (render || 0) - (watch || 0),
+    renderMs: render,
+    queueWatchMs: watch,
+    afterSendMs: d(sendEndMs, printedAtMs),
+  };
+  const known = Object.entries(phases).filter(([k, v]) => k !== "claimRpcs" && Number.isFinite(v)).reduce((a, [, v]) => a + v, 0);
+  const total = d(detectedAtMs, printedAtMs);
+  const coldStartMs = [phases.nodeBootMs, phases.signInMs, phases.powershellSpawnMs, phases.sshHandshakeAndServeStartMs].filter(Number.isFinite).reduce((a, v) => a + v, 0);
+  const workMs = [phases.snapshotMs, phases.claimMs, phases.renderMs, phases.queueWatchMs, phases.serveOtherMs].filter(Number.isFinite).reduce((a, v) => a + v, 0);
+  return { ...phases, totalFromDetectMs: total, coldStartMs, workMs, unattributedMs: total === null ? null : total - known };
+}
+
+// يلفّ rpc لتسجيل زمن كل استدعاء ضمن مصفوفة (للقياس فقط؛ يمرّر النتيجة والخطأ كما هما).
+function timedRpc(rpc, log) {
+  if (typeof rpc !== "function") return rpc;
+  return async (name, args) => {
+    const t = Date.now();
+    try { return await rpc(name, args); } finally { log.push({ name, ms: Date.now() - t }); }
+  };
+}
+
 // القياس فقط (لا يدخل أي قرار طباعة).
-function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
+function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs, phasesInput }) {
   return {
+    phases: phasesInput ? receiptPhases({ ...phasesInput, detectedAtMs: Date.parse(detectedAt || ""), printedAtMs: Date.parse(e.printedAt || "") }) : undefined,
     savedAt: e.savedAt || null, savedCompleteAt: e.savedCompleteAt || null, detectedAt: detectedAt || null, snapshotMs: cycle.snapshotMs ?? null,
     snapshotSource: cycle.snapshotSource || null, claimMs, dispatchMs,
     fromSaveStartMs: sinceMs(e.savedAt, e.printedAt), fromSaveCompleteMs: sinceMs(e.savedCompleteAt, e.printedAt), fromDetectMs: sinceMs(detectedAt, e.printedAt),
@@ -165,7 +217,7 @@ function staleSave(c, at, { windowStart = null, maxMinutes = DEFAULT_MAX_SAVE_AG
 
 async function runCycle(deps) {
   const {
-    mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", rpc = null,
+    startup = null, rpcLog = [], mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", ledgerMergedClaim = false, rpc = null,
     dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
     now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null,
   } = deps;
@@ -181,7 +233,7 @@ async function runCycle(deps) {
   const cutoverAt = modesLoaded.modes.domains.invoices.cutoverAt || modesLoaded.modes.domains.print_auto.cutoverAt || null;
   if (!cutoverAt) return { ...report, status: "idle_no_cutover" };
 
-  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, rpc, log, edariAccess, load: () => modesLoaded });
+  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, ledgerMergedClaim, rpc, log, edariAccess, load: () => modesLoaded });
   const flagPresent = fs.existsSync(path.join(stateDir, FLAG_NAME));
   if (!printRequested) report.dryRunReasons.push("no_print_switch");
   if (!flagPresent) report.dryRunReasons.push("flag_absent");
@@ -209,8 +261,11 @@ async function runCycle(deps) {
 
   async function effect(key, e) {
     const tClaim = Date.now();
+    const rpc0 = rpcLog.length;
     const claim = await claimAllowingReusedNumber({ gate, key, e, printLog, cycle: cycleDocs, report, at: now().toISOString() });
-    const claimMs = Date.now() - tClaim;
+    const claimEndMs = Date.now();
+    const claimMs = claimEndMs - tClaim;
+    const claimRpcs = rpcLog.slice(rpc0);
     if (!claim.emit || claim.reason === "ledger_unreachable") {
       const reason = claim.reason || "ledger_refused";
       e.lastReason = reason;
@@ -235,11 +290,13 @@ async function runCycle(deps) {
       const fn = dispatch[e.target];
       if (typeof fn !== "function") throw new Error(`no dispatcher for ${e.target}`);
       e.job = (await fn(e.artifact, { key, number: e.number, channel: e.channel, attempt: e.attempts })) || null;
+      const sendEndMs = Date.now();
       e.state = "printed";
       e.printedAt = now().toISOString();
       ok = true;
       // القياس (طلب المالك 16:09Z): من بدء الحفظ في الإداري (DtCreated) ومن لحظة رآه المراقب حتى تأكيد الطابور.
-      e.timings = printTimings(e, { detectedAt, cycle: report.timings, claimMs, dispatchMs: Date.now() - tSend });
+      e.timings = printTimings(e, { detectedAt, cycle: report.timings, claimMs, dispatchMs: sendEndMs - tSend,
+        phasesInput: { startup, snapshotMs: report.timings.snapshotMs, claimStartMs: tClaim, claimEndMs, claimRpcs, sendStartMs: tSend, sendEndMs, remote: e.job && e.job.timing } });
       report.printed.push({ key, number: e.number, target: e.target, timings: e.timings });
     } catch (err) {
       markDispatchFailure(key, e, err, report);
@@ -540,13 +597,67 @@ function lastJsonLine(stdout) {
   try { return JSON.parse(lines[lines.length - 1]); } catch { return null; }
 }
 
-function createRemoteReceiptDispatch(rcfg, run = spawnSync) {
+// قنوات الإيصال المقيمة تعيش مع عملية --serve عبر الدورات (مفتاحها جذر أداة الكاشير).
+let residentMode = false;
+const sharedStreams = new Map();
+function sharedStreamFor(root) {
+  if (sharedStreams.has(root)) return sharedStreams.get(root);
+  let st = null;
+  try { st = createReceiptStream(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8").replace(/^\uFEFF/, ""))); }
+  catch { st = null; } // إعداد غير صالح ⇒ المسار الفردي (لا يغيّر أي حماية)
+  sharedStreams.set(root, st);
+  return st;
+}
+function closeSharedStreams() { for (const st of sharedStreams.values()) if (st) st.close(); sharedStreams.clear(); }
+
+// M2: rcfg.stream === true ⇒ قناة ssh مقيمة (أمر stream) بدل PowerShell+ssh لكل فاتورة. تفشل قبل أي كتابة ⇒ المسار الفردي؛
+// تفشل بعد الكتابة ⇒ in_doubt بلا إعادة. `streamFactory` للاختبار.
+function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null) {
   const script = path.join(REPO, "tools", "cashier-reprint", "cashier-reprint.ps1");
   const root = rcfg.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
   const timeoutMs = Math.max(30, Math.min(600, Number(rcfg.timeoutSeconds) || 240)) * 1000;
-  return async (artifact, meta = {}) => {
+  let streamer = null;
+  let streamFallbacks = 0;
+  let streamTried = false;
+  const getStreamer = () => {
+    if (streamer || streamTried) return streamer;
+    streamTried = true;
+    if (streamFactory) { streamer = streamFactory(); return streamer; }
+    // القناة المقيمة لا معنى لها في عملية تنتهي بعد دورة واحدة (وعملية ssh حيّة تمنع خروجها): تُستعمل داخل --serve وحده.
+    if (rcfg.stream !== true || !residentMode) return null;
+    streamer = sharedStreamFor(root);
+    return streamer;
+  };
+  const dispatch = async (artifact, meta = {}) => {
     if (!meta.key) throw new Error("remote receipt: invoice key required");
     const requestId = receiptRequestId(meta.key, meta.attempt);
+    const streamer = getStreamer();
+    if (streamer) {
+      const t0 = Date.now();
+      let reply = null;
+      try {
+        reply = await streamer.send({ requestId, payload: fs.readFileSync(artifact) });
+      } catch (e) {
+        if (!(e instanceof StreamError) || e.phase === "connect") {
+          streamFallbacks += 1; // لم يُكتب شيء: المسار الفردي القديم كما كان (المعرّف نفسه، لم يصل أصلاً).
+        } else {
+          const err = new Error(`remote receipt stream_${e.reason || "unconfirmed"}: ${e.message}`.slice(0, 260));
+          err.inDoubt = true;
+          err.reason = "stream_unconfirmed";
+          err.requestId = requestId;
+          throw err;
+        }
+      }
+      if (reply) {
+        const verdict = classifyRemoteReceipt(reply);
+        if (verdict.ok) return { printer: "remote", host: reply.Host || null, requestId, confirmation: reply.Confirmation, timing: { ...reply.Timing, sshRoundTripMs: Date.now() - t0, viaStream: true } };
+        const err = new Error(`remote receipt ${verdict.reason}: ${String(reply.Message || "").slice(0, 200)}`);
+        err.inDoubt = verdict.inDoubt;
+        err.reason = verdict.reason;
+        err.requestId = requestId;
+        throw err;
+      }
+    }
     const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Mode", "SendReceipt", "-Root", root, "-ReceiptPath", artifact, "-RequestId", requestId], { encoding: "utf8", timeout: timeoutMs, windowsHide: true }) || {};
     const reply = lastJsonLine(r.stdout) || {};
     const verdict = r.error ? { ok: false, inDoubt: true, reason: "send_process_error" } : classifyRemoteReceipt(reply);
@@ -557,6 +668,11 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync) {
     err.requestId = requestId;
     throw err;
   };
+  // تسخين القناة قبل أول فاتورة (يفتح ssh ويتحقق من التحية فقط؛ لا يرسل شيئاً) وإغلاقها.
+  dispatch.warm = async () => { const st = getStreamer(); if (st) { try { await st.warm(); } catch { /* يُفتح عند الحاجة */ } } };
+  dispatch.close = () => { if (streamFactory && streamer) streamer.close(); };
+  dispatch.streamStats = () => ({ fallbacks: streamFallbacks, open: Boolean(streamer && streamer.isOpen()) });
+  return dispatch;
 }
 
 // فشل الإرسال: مؤكد قبل الطابور ⇒ failed (إعادة لاحقة بعد مرور كامل)؛ أُرسل ولم يُؤكَّد (عالقة، خطأ طابعة،
@@ -608,7 +724,86 @@ function planOnly({ cfg, stateDir, noBalance, modesFile, print, windowStart = nu
   return { status: "plan", plan: { read: !p.baseline && Boolean(p.cursor), baseline: p.baseline, cursor: p.cursor, fullPass: p.fullPass, skipLedgerAccounts: [...(noBalance || [])] } };
 }
 
-async function main(argv) {
+// م1: جلسة Supabase دافئة للعامل المقيم. تسجيل الدخول مرة واحدة وإعادته عند بلوغ العمر الأقصى أو عند رفض 401
+// (يُرفض الطلب قبل تنفيذه فإعادته آمنة). بيانات الهوية تُقرأ مرة واحدة من البيئة ثم تُمسح منها.
+function createResidentRpc({ env = process.env, signIn = (e) => require("./edari-price-live").supabaseRpcFromEnv(e), now = Date.now, maxAgeMs = 40 * 60 * 1000 } = {}) {
+  let identity = null;
+  if (env.TOBACCO_SUPABASE_PUBLIC_KEY) {
+    identity = { SUPABASE_URL: env.SUPABASE_URL, TOBACCO_SUPABASE_PUBLIC_KEY: env.TOBACCO_SUPABASE_PUBLIC_KEY, ACCOUNTING_WORKER_EMAIL: env.ACCOUNTING_WORKER_EMAIL, ACCOUNTING_WORKER_PASSWORD: env.ACCOUNTING_WORKER_PASSWORD };
+    for (const k of ["TOBACCO_SUPABASE_PUBLIC_KEY", "ACCOUNTING_WORKER_EMAIL", "ACCOUNTING_WORKER_PASSWORD"]) delete env[k];
+  }
+  let inner = null, signedAt = 0, pending = null;
+  const fresh = async () => {
+    if (!identity) throw new Error("resident worker has no identity");
+    if (!pending) pending = (async () => { inner = await signIn(identity); signedAt = now(); })().finally(() => { pending = null; });
+    await pending;
+  };
+  const ensure = async () => { if (!inner || now() - signedAt > maxAgeMs) await fresh(); };
+  const provider = async () => {
+    await ensure();
+    return async (name, args) => {
+      await ensure();
+      try { return await inner(name, args); }
+      catch (err) {
+        if (!/HTTP 401/.test(String(err && err.message))) throw err;
+        inner = null; await fresh();
+        return inner(name, args);
+      }
+    };
+  };
+  provider.warm = async () => { try { await ensure(); return true; } catch { return false; } };
+  provider.hasIdentity = () => Boolean(identity);
+  return provider;
+}
+
+// --serve: عامل مقيم يقرأ طلباً JSON في كل سطر من stdin ({id, argv} أو {op:"warm"}) وينفّذه بالتتابع بنفس main(argv)
+// الذي تنفّذه العملية العادية (القفل واللقطة والخط الأساسي وسجل الطباعة والعلم تُقرأ كلها من جديد في كل دورة)،
+// ويردّ بسطر JSON ({id, code, summary}). ينتهي بإغلاق stdin (موت المراقب) فلا يبقى يتيماً. الفرق الوحيد عن العملية
+// العادية أن جلسة Supabase تبقى دافئة.
+async function serve(input = process.stdin, output = process.stdout, { rpcProvider = createResidentRpc() } = {}) {
+  const readline = require("node:readline");
+  const send = (o) => output.write(JSON.stringify(o) + "\n");
+  send({ ready: true, pid: process.pid, identity: rpcProvider.hasIdentity() });
+  residentMode = true;
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  try {
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    let req;
+    try { req = JSON.parse(line); } catch { send({ id: null, code: 2, error: "bad request" }); continue; }
+    if (req.op === "warm") {
+      const ok = await rpcProvider.warm();
+      // اختياري: req.config = ملف إعداد العامل ⇒ تُفتح قناة الإيصال المقيمة الآن (تحية فقط، بلا إرسال).
+      let stream = null;
+      if (req.config) { try { stream = await warmReceiptStream(req.config); } catch { stream = false; } }
+      send({ id: req.id || null, warm: ok, stream });
+      continue;
+    }
+    try {
+      const r = await main(req.argv || [], { rpcProvider, requestAtMs: Date.now() });
+      send({ id: req.id || null, code: r.status === "refused_print_unmapped" ? 3 : 0, summary: summary(r) });
+    } catch (e) {
+      send({ id: req.id || null, code: e.code === "LOCK_HELD" ? 4 : 2, error: String((e && e.message) || e).slice(0, 300) });
+    }
+  }
+  } finally { residentMode = false; closeSharedStreams(); }
+}
+
+async function warmReceiptStream(configFile) {
+  const cfg = JSON.parse(fs.readFileSync(configFile, "utf8").replace(/^\uFEFF/, ""));
+  const r = cfg.receipt;
+  if (!r || r.dispatch !== "remote" || r.stream !== true) return null;
+  const root = r.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
+  const st = sharedStreamFor(root);
+  if (!st) return false;
+  await st.warm();
+  return true;
+}
+
+async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
+  const mainAtMs = requestAtMs || Date.now();
+  const rpcLog = [];
+  let signInMs = null;
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = arg("config") ? JSON.parse(fs.readFileSync(arg("config"), "utf8").replace(/^\uFEFF/, "")) : {};
   const stateDir = arg("state-dir", cfg.stateDir || DEFAULT_STATE_DIR);
@@ -636,11 +831,14 @@ async function main(argv) {
     let rpc = null;
     const wantsPrint = printRequested && flagPresent && ledgerMode === "enforce" && roleFor("print_auto", "edari", modesLoaded).role === "produce";
     if (wantsPrint) {
-      rpc = await require("./edari-price-live").supabaseRpcFromEnv();
+      const tSign = Date.now();
+      rpc = timedRpc(await (rpcProvider ? rpcProvider() : require("./edari-price-live").supabaseRpcFromEnv()), rpcLog);
+      signInMs = Date.now() - tSign;
       dispatch = createRealDispatch(cfg);
     }
     const report = await runCycle({
-      mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, rpc, dispatch,
+      startup: { processStartedAtMs: requestAtMs || PROCESS_STARTED_MS, mainAtMs, signInMs, resident: Boolean(requestAtMs) }, rpcLog,
+      mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, ledgerMergedClaim: cfg.ledgerMergedClaim === true, rpc, dispatch,
       takeSnapshot: createSnapshotTaker({
         alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
         preTakenDir: arg("snapshot-dir"), log: (m) => console.error(m),
@@ -665,7 +863,15 @@ function summary(r) {
     timings: (r.printed || []).length ? r.printed.map((p) => ({ number: p.number, ...p.timings })) : undefined };
 }
 
-if (require.main === module) {
+if (require.main === module && process.argv.includes("--serve")) {
+  // stderr الخاص بالعامل المقيم إلى ملف (لا أنبوب يمتلئ فيعلّق العامل): تسجيل الدورة كما كان يصل إلى stderr.
+  const sf = process.argv.indexOf("--stderr-file");
+  if (sf >= 0 && process.argv[sf + 1]) {
+    const file = process.argv[sf + 1];
+    console.error = (...m) => { try { fs.appendFileSync(file, m.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ") + "\n"); } catch {} };
+  }
+  serve().then(() => process.exit(0), (e) => { console.error(e.message); process.exit(2); });
+} else if (require.main === module) {
   main(process.argv.slice(2)).then((r) => {
     console.log(JSON.stringify(summary(r)));
     process.exit(r.status === "refused_print_unmapped" ? 3 : 0);
@@ -673,4 +879,4 @@ if (require.main === module) {
 }
 
 module.exports = {
-  reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+  createResidentRpc, serve, receiptPhases, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
