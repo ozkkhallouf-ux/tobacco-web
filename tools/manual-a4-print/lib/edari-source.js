@@ -80,16 +80,30 @@ function fromByNumberSnapshot(snap) {
 // يشغّل edari-snapshot.ps1 (PowerShell 5.1) بعملية مستقلة، يقرأ اللقطة ثم يحذف مجلدها (فيها أسماء زبائن).
 // profile: by_number (فواتير) أو voucher_by_number (سندات القبض والدفع، قيود File12n بالرقم). قائمة مغلقة.
 const LOOKUP_PROFILES = Object.freeze(["by_number", "voucher_by_number"]);
-function createSnapshotLookup({ script, alias, port = 16000, outRoot, timeoutMs = 120_000, run = execFile, profile = "by_number" }) {
+// خادم الإداري لم يجهز بعد (مستمع OZK2026 يبدأ عند الإقلاع قبل EdariNXServer أحياناً): فشل فتح الاتصال وحده
+// (edari-read-lib: «edari connection: open failed») يُعاد بعد مهلة قصيرة. أي خطأ آخر (استعلام، مهلة، لقطة) يُرفع فوراً.
+const EDARI_OPEN_FAILED = /edari connection: open failed/i;
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// retry: { attempts (1-10، الافتراضي 1 = بلا إعادة), delayMs }.
+function createSnapshotLookup({ script, alias, port = 16000, outRoot, timeoutMs = 120_000, run = execFile, profile = "by_number", retry = null, sleep = sleepMs }) {
   if (!LOOKUP_PROFILES.includes(profile)) throw new Error("edari lookup: unknown profile");
+  const attempts = retry ? Math.max(1, Math.min(10, Math.trunc(Number(retry.attempts)) || 1)) : 1;
+  const delayMs = retry ? Math.max(0, Math.min(60_000, Number(retry.delayMs) || 0)) : 0;
   return async function lookup(number) {
     if (!Number.isInteger(number) || number < 1 || number > 999999999) throw new Error("edari lookup: bad number");
     fs.mkdirSync(outRoot, { recursive: true });
     const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
       "-Alias", String(alias), "-Profile", profile, "-Number", String(number), "-OutRoot", outRoot, "-Port", String(port)];
-    const stdout = await new Promise((resolve, reject) => {
+    const once = () => new Promise((resolve, reject) => {
       run("powershell.exe", args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, encoding: "utf8" }, (err, out) => (err ? reject(err) : resolve(String(out || ""))));
     });
+    let stdout;
+    for (let attempt = 1; ; attempt++) {
+      try { stdout = await once(); break; } catch (err) {
+        if (attempt >= attempts || !EDARI_OPEN_FAILED.test(String((err && err.message) || err))) throw err;
+        await sleep(delayMs);
+      }
+    }
     const last = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || "";
     const dir = path.resolve(last);
     const root = path.resolve(outRoot);
