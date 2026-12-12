@@ -28,6 +28,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { createReceiptStream, StreamError } = require("./receipt-stream-client");
 const { assertPrintMapping, buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/canonical-invoice");
 const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-modes");
@@ -596,13 +597,67 @@ function lastJsonLine(stdout) {
   try { return JSON.parse(lines[lines.length - 1]); } catch { return null; }
 }
 
-function createRemoteReceiptDispatch(rcfg, run = spawnSync) {
+// قنوات الإيصال المقيمة تعيش مع عملية --serve عبر الدورات (مفتاحها جذر أداة الكاشير).
+let residentMode = false;
+const sharedStreams = new Map();
+function sharedStreamFor(root) {
+  if (sharedStreams.has(root)) return sharedStreams.get(root);
+  let st = null;
+  try { st = createReceiptStream(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8").replace(/^\uFEFF/, ""))); }
+  catch { st = null; } // إعداد غير صالح ⇒ المسار الفردي (لا يغيّر أي حماية)
+  sharedStreams.set(root, st);
+  return st;
+}
+function closeSharedStreams() { for (const st of sharedStreams.values()) if (st) st.close(); sharedStreams.clear(); }
+
+// M2: rcfg.stream === true ⇒ قناة ssh مقيمة (أمر stream) بدل PowerShell+ssh لكل فاتورة. تفشل قبل أي كتابة ⇒ المسار الفردي؛
+// تفشل بعد الكتابة ⇒ in_doubt بلا إعادة. `streamFactory` للاختبار.
+function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null) {
   const script = path.join(REPO, "tools", "cashier-reprint", "cashier-reprint.ps1");
   const root = rcfg.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
   const timeoutMs = Math.max(30, Math.min(600, Number(rcfg.timeoutSeconds) || 240)) * 1000;
-  return async (artifact, meta = {}) => {
+  let streamer = null;
+  let streamFallbacks = 0;
+  let streamTried = false;
+  const getStreamer = () => {
+    if (streamer || streamTried) return streamer;
+    streamTried = true;
+    if (streamFactory) { streamer = streamFactory(); return streamer; }
+    // القناة المقيمة لا معنى لها في عملية تنتهي بعد دورة واحدة (وعملية ssh حيّة تمنع خروجها): تُستعمل داخل --serve وحده.
+    if (rcfg.stream !== true || !residentMode) return null;
+    streamer = sharedStreamFor(root);
+    return streamer;
+  };
+  const dispatch = async (artifact, meta = {}) => {
     if (!meta.key) throw new Error("remote receipt: invoice key required");
     const requestId = receiptRequestId(meta.key, meta.attempt);
+    const streamer = getStreamer();
+    if (streamer) {
+      const t0 = Date.now();
+      let reply = null;
+      try {
+        reply = await streamer.send({ requestId, payload: fs.readFileSync(artifact) });
+      } catch (e) {
+        if (!(e instanceof StreamError) || e.phase === "connect") {
+          streamFallbacks += 1; // لم يُكتب شيء: المسار الفردي القديم كما كان (المعرّف نفسه، لم يصل أصلاً).
+        } else {
+          const err = new Error(`remote receipt stream_${e.reason || "unconfirmed"}: ${e.message}`.slice(0, 260));
+          err.inDoubt = true;
+          err.reason = "stream_unconfirmed";
+          err.requestId = requestId;
+          throw err;
+        }
+      }
+      if (reply) {
+        const verdict = classifyRemoteReceipt(reply);
+        if (verdict.ok) return { printer: "remote", host: reply.Host || null, requestId, confirmation: reply.Confirmation, timing: { ...(reply.Timing || {}), sshRoundTripMs: Date.now() - t0, viaStream: true } };
+        const err = new Error(`remote receipt ${verdict.reason}: ${String(reply.Message || "").slice(0, 200)}`);
+        err.inDoubt = verdict.inDoubt;
+        err.reason = verdict.reason;
+        err.requestId = requestId;
+        throw err;
+      }
+    }
     const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Mode", "SendReceipt", "-Root", root, "-ReceiptPath", artifact, "-RequestId", requestId], { encoding: "utf8", timeout: timeoutMs, windowsHide: true }) || {};
     const reply = lastJsonLine(r.stdout) || {};
     const verdict = r.error ? { ok: false, inDoubt: true, reason: "send_process_error" } : classifyRemoteReceipt(reply);
@@ -613,6 +668,11 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync) {
     err.requestId = requestId;
     throw err;
   };
+  // تسخين القناة قبل أول فاتورة (يفتح ssh ويتحقق من التحية فقط؛ لا يرسل شيئاً) وإغلاقها.
+  dispatch.warm = async () => { const st = getStreamer(); if (st) { try { await st.warm(); } catch { /* يُفتح عند الحاجة */ } } };
+  dispatch.close = () => { if (streamFactory && streamer) streamer.close(); };
+  dispatch.streamStats = () => ({ fallbacks: streamFallbacks, open: Boolean(streamer && streamer.isOpen()) });
+  return dispatch;
 }
 
 // فشل الإرسال: مؤكد قبل الطابور ⇒ failed (إعادة لاحقة بعد مرور كامل)؛ أُرسل ولم يُؤكَّد (عالقة، خطأ طابعة،
@@ -704,12 +764,21 @@ async function serve(input = process.stdin, output = process.stdout, { rpcProvid
   const readline = require("node:readline");
   const send = (o) => output.write(JSON.stringify(o) + "\n");
   send({ ready: true, pid: process.pid, identity: rpcProvider.hasIdentity() });
+  residentMode = true;
   const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  try {
   for await (const line of rl) {
     if (!line.trim()) continue;
     let req;
     try { req = JSON.parse(line); } catch { send({ id: null, code: 2, error: "bad request" }); continue; }
-    if (req.op === "warm") { send({ id: req.id || null, warm: await rpcProvider.warm() }); continue; }
+    if (req.op === "warm") {
+      const ok = await rpcProvider.warm();
+      // اختياري: req.config = ملف إعداد العامل ⇒ تُفتح قناة الإيصال المقيمة الآن (تحية فقط، بلا إرسال).
+      let stream = null;
+      if (req.config) { try { stream = await warmReceiptStream(req.config); } catch { stream = false; } }
+      send({ id: req.id || null, warm: ok, stream });
+      continue;
+    }
     try {
       const r = await main(req.argv || [], { rpcProvider, requestAtMs: Date.now() });
       send({ id: req.id || null, code: r.status === "refused_print_unmapped" ? 3 : 0, summary: summary(r) });
@@ -717,6 +786,18 @@ async function serve(input = process.stdin, output = process.stdout, { rpcProvid
       send({ id: req.id || null, code: e.code === "LOCK_HELD" ? 4 : 2, error: String((e && e.message) || e).slice(0, 300) });
     }
   }
+  } finally { residentMode = false; closeSharedStreams(); }
+}
+
+async function warmReceiptStream(configFile) {
+  const cfg = JSON.parse(fs.readFileSync(configFile, "utf8").replace(/^\uFEFF/, ""));
+  const r = cfg.receipt;
+  if (!r || r.dispatch !== "remote" || r.stream !== true) return null;
+  const root = r.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
+  const st = sharedStreamFor(root);
+  if (!st) return false;
+  await st.warm();
+  return true;
 }
 
 async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
