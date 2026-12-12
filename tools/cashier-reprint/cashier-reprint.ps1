@@ -39,6 +39,13 @@ function Out-Result($Object, [int]$Code = 0) {
     exit $Code
 }
 
+# رد سطر JSON واحد على القناة المقيمة، يُفرَّغ فوراً (بلا exit).
+function Write-CashierStreamReply($Object) {
+    $Object | Add-Member -NotePropertyName Host -NotePropertyValue $env:COMPUTERNAME -Force
+    [Console]::Out.WriteLine((ConvertTo-CashierAsciiJson $Object))
+    [Console]::Out.Flush()
+}
+
 function Get-LocalResolveResult($Config, [string]$CashierRoot, [scriptblock]$Lookup, [int]$Number, [string]$Date) {
     # مزوّد المحاسبة: بلا ملف أوضاع يبقى مسار الأمين أدناه كما هو حرفياً. ملف يقول «الإداري» ⇒ مسار الإداري وحده.
     $route = Get-CashierReprintRoute $CashierRoot
@@ -156,6 +163,32 @@ try {
                 Out-Result $r $(if ($r.Status -eq "sent") { 0 } else { 1 })
             }
             "status" { Out-Result (Get-StatusResult $Root $request.RequestId) 0 }
+            "stream" {
+                # قناة مقيمة (M2): تخدم إيصالات متتالية دون إعادة تشغيل PowerShell لكل فاتورة.
+                # كل إطار يمر بنفس فحوص الأمر الفردي (صيغة ضيقة، بصمة وطول، رفض المعرّف المكرر في Submit-CashierAgentPrint).
+                # أي إطار مشوّه ⇒ رد rejected ثم إغلاق القناة (ضاع الترتيب فلا يُكمَل). EOF ⇒ خروج هادئ.
+                if ($config.printDispatch -ne "agent") { Out-Result ([pscustomobject]@{ Status = "not_supported"; Message = "قناة الإيصالات تعمل عبر عامل الطباعة فقط (printDispatch=agent)." }) 1 }
+                $in = [Console]::OpenStandardInput()
+                Write-CashierStreamReply ([pscustomobject]@{ Status = "stream_ready"; Message = "" })
+                while ($true) {
+                    $frame = $null
+                    try {
+                        $line = Read-CashierStreamLine $in
+                        if ($null -eq $line) { break }
+                        $frame = ConvertFrom-CashierRemoteCommand $line
+                        if ($frame.Verb -eq "status") { Write-CashierStreamReply (Get-StatusResult $Root $frame.RequestId); continue }
+                        if ($frame.Verb -ne "receipt") { throw "أمر غير مسموح داخل القناة." }
+                        $json = ConvertFrom-CashierStreamPayload $frame (Read-CashierStreamBytes $in $frame.Length)
+                    } catch {
+                        Write-CashierStreamReply ([pscustomobject]@{ Status = "rejected"; Message = [string]$_.Exception.Message })
+                        break
+                    }
+                    try { $r = Submit-CashierAgentPrint -Config $config -Root $Root -Number 0 -Date "" -RequestId $frame.RequestId -RequestedFrom $frame.From -ReceiptJson $json }
+                    catch { $r = [pscustomobject]@{ Status = "error"; Message = [string]$_.Exception.Message; Confirmation = "" } }
+                    Write-CashierStreamReply $r
+                }
+                exit 0
+            }
             "receipt" {
                 if ($config.printDispatch -ne "agent") { Out-Result ([pscustomobject]@{ Status = "not_supported"; Message = "الإيصال الجاهز يُطبع عبر عامل الطباعة فقط (printDispatch=agent)." }) 1 }
                 try { $json = Read-CashierServeReceipt $request }

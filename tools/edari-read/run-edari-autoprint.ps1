@@ -194,7 +194,7 @@ function Start-ResidentWorker {
         $script:rw = [pscustomobject]@{ Proc = $p; Pending = $null }
         Write-WorkerLog ('RESIDENT start pid={0} identity={1}' -f $p.Id, [bool]$hello.identity)
         # Warm the Supabase session now (before the first invoice), not on it.
-        [void](Send-ResidentRequest -Request ([ordered]@{ id = 'warm'; op = 'warm' }) -TimeoutMs 30000)
+        [void](Send-ResidentRequest -Request ([ordered]@{ id = 'warm'; op = 'warm'; config = $ConfigFile }) -TimeoutMs 30000)
     } catch {
         Write-WorkerLog ('RESIDENT start failed (falls back to one-shot node): ' + [string]$_.Exception.Message)
         Stop-ResidentWorker 'start failed'

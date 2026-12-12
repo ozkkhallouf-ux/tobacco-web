@@ -349,6 +349,25 @@ try {
     foreach ($badCmd in @("receipt $rid OZK2026 $sha 0", "receipt $rid OZK2026 $sha 999999", "receipt $rid OZK2026 ABC 10", "receipt $rid OZK;2026 $sha 10")) {
         Assert "أمر receipt مشوّه مرفوض: $badCmd" (Throws { ConvertFrom-CashierRemoteCommand $badCmd })
     }
+    # القناة المقيمة (M2): أمر stream الضيق، وقراءة الإطارات من stdin الخام.
+    Assert "أمر stream يُفهم" ((ConvertFrom-CashierRemoteCommand "stream").Verb -eq "stream")
+    foreach ($badStream in @("stream x", "STREAM", "stream;calc")) {
+        Assert "أمر stream مشوّه مرفوض: $badStream" (Throws { ConvertFrom-CashierRemoteCommand $badStream })
+    }
+    $frameBytes = (New-Object Text.UTF8Encoding($false)).GetBytes("receipt $rid OZK2026 $sha 4`nABCDtail")
+    $ms = New-Object IO.MemoryStream (, $frameBytes)
+    $hdr = Read-CashierStreamLine $ms
+    Assert "قراءة سطر إطار من القناة" ($hdr -eq "receipt $rid OZK2026 $sha 4")
+    $body = Read-CashierStreamBytes $ms 4
+    Assert "قراءة حمولة الإطار بالطول بالضبط" ((New-Object Text.UTF8Encoding($false)).GetString($body) -eq "ABCD")
+    $abcdSha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($body)).Replace("-", "").ToLowerInvariant()
+    $okReq = [pscustomobject]@{ Length = 4; Sha256 = $abcdSha }
+    Assert "حمولة بصمتها صحيحة تُقبل" ((ConvertFrom-CashierStreamPayload $okReq $body) -eq "ABCD")
+    Assert "بصمة خاطئة مرفوضة" (Throws { ConvertFrom-CashierStreamPayload ([pscustomobject]@{ Length = 4; Sha256 = ("0" * 64) }) $body })
+    Assert "طول غير مطابق مرفوض" (Throws { ConvertFrom-CashierStreamPayload ([pscustomobject]@{ Length = 5; Sha256 = $abcdSha }) $body })
+    $short = New-Object IO.MemoryStream (, ([byte[]]@(65, 66)))
+    Assert "حمولة مبتورة تُرفض" (Throws { Read-CashierStreamBytes $short 4 })
+    Assert "EOF قبل أي إطار ⇒ null (إغلاق هادئ)" ($null -eq (Read-CashierStreamLine (New-Object IO.MemoryStream (, ([byte[]]@())))))
     $remoteCfg = [pscustomobject]@{ remoteExpectedHostName = "OZKUSER" }
     $croot = New-AgentRoot
     $script:sent = $null

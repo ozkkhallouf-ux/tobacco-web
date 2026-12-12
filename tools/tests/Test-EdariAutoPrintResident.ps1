@@ -47,6 +47,7 @@ function Write-WorkerLog([string]$Text) { $script:logLines.Add($Text) }
 $NodeExe = $nodeCmd.Source
 $worker = Join-Path (Join-Path $repoRoot 'accounting-provider') 'workers\edari-autoprint.js'
 $StateDir = $dir
+$ConfigFile = $cfg
 $EnvFile = $envFile
 $allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTING_WORKER_PASSWORD')
 $script:rw = $null
