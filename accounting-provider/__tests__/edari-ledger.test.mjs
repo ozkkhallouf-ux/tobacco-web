@@ -290,7 +290,7 @@ function invDiscRaw() {
     { Seq: 51, Num: "61", Date: D("2026-12-02"), Acc: 4111, Two: 701, Dept: true, Am: 3, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T18:25:00+03:00" });
   return async (name) => (name in INV ? structuredClone(INV[name]) : N.runQueryFromRaw(structuredClone(raw))(name));
 }
-const MASTERS44 = { ...MAP, accountMasters: { ...(MAP.accountMasters || {}), expenses: ["44"] } };
+const MASTERS44 = { ...MAP, accountMasters: { ...MAP.accountMasters, expenses: ["44"] } };
 
 test("invoice discount on an expense account: not counted twice; manual voucher on it stays an expense", async () => {
   const before = await createEdariOdbcAdapter({ runQuery: invDiscRaw(), mapping: MASTERS44 }).getDailyProfit("2026-12-02");
