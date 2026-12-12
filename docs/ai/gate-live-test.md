@@ -3,3 +3,4 @@
 ملف تجريبي لـPR معزول لا يُدمج أبداً — يُغلق بعد الاختبار. لا أثر على الموقع أو Windows.
 
 - خطوة 1
+- T4: new commit at 14:21:55Z — previous Codex review must not carry over.
