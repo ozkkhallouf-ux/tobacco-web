@@ -460,6 +460,23 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 التراجع: `40-shared-document-expiry-revoke-rollback.sql` (يعيد الدالة حرفياً؛ الملغى يعود فعّالاً).
 الاختبار: `scripts/check-shared-document-links-sql.mjs` (Postgres مؤقت).
 
+## 42 — نوع «سند دفع» في أرشيف المستندات (مقترح، غير مطبَّق)
+
+`42-document-archive-payment-voucher.sql` يضيف `payment_voucher` إلى قيد `document_archive_items.doc_type` وحده
+(لا بيانات ولا دوال ولا صلاحيات). يحتاجه عامل أرشيف الإداري لإرسال سندات الدفع باسمها الصحيح (طلب المالك 2026-12-12)،
+وبعده إعادة نشر دالة `document-archive-notify`. لا نوع لفواتير المفرق: قرار المالك الدائم ألا تُرسل أبداً. التراجع:
+`42-document-archive-payment-voucher-rollback.sql` (يرفض إن وُجد سند دفع مؤرشف، لا حذف). الاختبار:
+`scripts/check-drive-invoice-archive.mjs` (Postgres مؤقت).
+
+## 43 — أهلية أرشيف/تيليغرام الإداري بوقت الإنشاء (مقترح، غير مطبَّق)
+
+`43-edari-archive-created-time-eligibility.sql` يغيّر شرطاً واحداً في `accounting_emitter_claim`: رفض التاريخ
+المحاسبي السابق ليوم التحويل (`suppress_historical_date`) لم يعد يسري على المُصدِرَين `archive` و`telegram`، فالمستند
+الجديد أو المعدّل المُنشأ بعد لحظة التحويل يُرسل ولو كان تاريخه المحاسبي أقدم (قرار المالك 2026-12-12). يبقى رفض
+المنقول، ووقت الإنشاء المجهول، والمُنشأ قبل لحظة التحويل (الأرشيف القديم)، والتكرار؛ والطباعة على الشرط القديم
+حرفياً. تعديل نصي محروس على تعريف الدالة الحي (يجب أن يوجد الشرط مرة واحدة بالضبط) يحفظ المالك والصلاحيات.
+التراجع: `43-edari-archive-created-time-eligibility-rollback.sql`. الاختبار: `scripts/check-accounting-provider-sql.mjs`.
+
 ## ظل مجالات القطع (invoices، supabase_sync، reports_profit) — ملفا لصق، غير مطبَّقين
 
 عامل الظل الدوري يغطي مجالات القراءة الثلاثة وحدها، فلم يكن لهذه المجالات أي مسار دليل، ولا تستطيع

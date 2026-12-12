@@ -42,6 +42,8 @@ const invoicesDomainRollback = readFileSync(new URL("../supabase/proposed/39-cus
 const claimBegin = readFileSync(new URL("../supabase/proposed/44-emitter-claim-begin.sql", import.meta.url), "utf8");
 const claimBeginRollback = readFileSync(new URL("../supabase/proposed/44-emitter-claim-begin-rollback.sql", import.meta.url), "utf8");
 // ملفات لصق الظل الرسمي لمجالات القراءة (ليست هجرات): بدء، إيقاف، جاهزية.
+const createdTime = readFileSync(new URL("../supabase/proposed/43-edari-archive-created-time-eligibility.sql", import.meta.url), "utf8");
+const createdTimeRollback = readFileSync(new URL("../supabase/proposed/43-edari-archive-created-time-eligibility-rollback.sql", import.meta.url), "utf8");
 const shadowStart = readFileSync(new URL("../supabase/proposed/shadow-start-read-domains.sql", import.meta.url), "utf8");
 const pricesWriteSwitch = readFileSync(new URL("../supabase/proposed/prices-write-shadow-then-cutover.sql", import.meta.url), "utf8");
 const shadowStop = readFileSync(new URL("../supabase/proposed/shadow-stop-read-domains.sql", import.meta.url), "utf8");
@@ -667,6 +669,25 @@ async function runDbTests() {
       assert.match(claim("print_auto", "E-14", "token-y-0007", { provider: "edari", created: after, date: day }), /"emit": true/);
       finish("print_auto", "E-14", "token-y-0007", true, "edari");
       assert.ok(cutIso.endsWith("Z"));
+    });
+    test("43: الأرشيف بوقت الإنشاء (مستند جديد بتاريخ محاسبي سابق يُصدر)، الطباعة على شرط التاريخ، والتراجع يعيده", () => {
+      const after = asOwner("select to_char((cutover_at + interval '1 hour') at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from accounting_provider_modes where domain='invoices';");
+      const acl = () => asOwner("select proacl::text || '|' || prosecdef || '|' || pg_get_userbyid(proowner) from pg_proc where proname = 'accounting_emitter_claim';");
+      const aclBefore = acl();
+      assert.match(claim("archive", "E-430", "token-z-0430", { provider: "edari", created: after, date: "2026-06-30" }), /suppress_historical_date/, "قبل 43");
+      sql(createdTime);
+      assert.equal(acl(), aclBefore, "43 يحفظ المالك والصلاحيات وSECURITY DEFINER");
+      assert.match(sqlError(createdTime) || "", /already applied/, "43 لا يُطبَّق مرتين");
+      assert.match(claim("archive", "E-431", "token-z-0431", { provider: "edari", created: after, date: "2026-06-30" }), /"emit": true/, "جديد بتاريخ سابق ⇒ يُصدر");
+      finish("archive", "E-431", "token-z-0431", true, "edari");
+      assert.match(claim("archive", "E-431", "token-z-0432", { provider: "edari", created: after, date: "2026-06-30" }), /already_emitted/, "لا مرة ثانية");
+      assert.match(claim("archive", "E-433", "token-z-0433", { provider: "edari", created: "2026-01-01T00:00:00Z", date: "2026-06-30" }), /suppress_before_cutover/, "الأرشيف القديم لا يُعاد");
+      assert.match(claim("archive", "E-434", "token-z-0434", { provider: "edari", created: after, date: "2026-06-30", migrated: true }), /suppress_migrated/);
+      assert.match(claim("print_auto", "E-435", "token-z-0435", { provider: "edari", created: after, date: "2026-06-30" }), /suppress_historical_date/, "الطباعة بلا تغيير");
+      sql(createdTimeRollback);
+      assert.equal(acl(), aclBefore);
+      assert.match(claim("archive", "E-436", "token-z-0436", { provider: "edari", created: after, date: "2026-06-30" }), /suppress_historical_date/, "بعد التراجع");
+      assert.match(sqlError(createdTimeRollback) || "", /not found exactly once/);
     });
     test("تعديل الظل وحده لا يغيّر موعد التحويل الأصلي", () => {
       const before = asOwner("select cutover_at || '|' || approved_at from accounting_provider_modes where domain='invoices';");
