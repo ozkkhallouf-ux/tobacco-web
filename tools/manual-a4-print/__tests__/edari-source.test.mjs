@@ -276,11 +276,51 @@ test("الإداري: سعر الليرة يتبع ما يضبطه المستخ�
 
 test("edariSypPerUsd: 1/Equal لصف العملة 2 وحده، مقرّب لثلاث خانات", () => {
   const { edariSypPerUsd } = edariLib;
-  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: 0.0000645161290322581 }]), 15500);
-  assert.equal(edariSypPerUsd([{ Curr: "2", Equal: "0.0000645161290322581" }, { Curr: 1, Equal: 1 / 1475 }]), 15500);
-  assert.equal(edariSypPerUsd([{ Curr: 1, Equal: 1 / 1475 }]), null);
-  assert.equal(edariSypPerUsd(null), null);
-  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: -1 }]), null);
+  const d = "2026-12-10";
+  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: 0.0000645161290322581 }], d), 15500);
+  assert.equal(edariSypPerUsd([{ Curr: "2", Equal: "0.0000645161290322581" }, { Curr: 1, Equal: 1 / 1475 }], d), 15500);
+  assert.equal(edariSypPerUsd([{ Curr: 1, Equal: 1 / 1475 }], d), null);
+  assert.equal(edariSypPerUsd(null, d), null);
+  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: -1 }], d), null);
+  // بلا تاريخ فاتورة صالح ⇒ لا سعر.
+  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: 1 / 15500 }]), null);
+  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: 1 / 15500 }], "x"), null);
+});
+
+test("edariSypPerUsd: File17n سجلّ مؤرَّخ — السعر الساري بتاريخ الفاتورة (حالة 2026-12-12 الحقيقية)", () => {
+  const { edariSypPerUsd } = edariLib;
+  // كما قُرئ من OZK2026: الأساسي بلا تاريخ 1/15,500، وتغيير صباح 12/12 أضاف صفاً مؤرَّخاً 1/15,675.
+  const live = [
+    { Seq: 1, Curr: 1, Date: null, Equal: 0.0006779661016949153 },
+    { Seq: 2, Curr: 2, Date: null, Equal: 6.4516129032258067e-5 },
+    { Seq: 3, Curr: 2, Date: "2026-12-12T00:00:00+03:00", Equal: 6.3795853269537486e-5 },
+  ];
+  assert.equal(edariSypPerUsd(live, "2026-12-12"), 15675);
+  assert.equal(edariSypPerUsd(live, "2026-12-13"), 15675);
+  assert.equal(edariSypPerUsd(live, "2026-12-10"), 15500, "فاتورة قبل التغيير تبقى على سعرها");
+  // عدة تغييرات: الأحدث الذي لا يتجاوز تاريخ الفاتورة.
+  const hist = [...live, { Seq: 4, Curr: 2, Date: "2026-12-15T00:00:00+03:00", Equal: 1 / 16000 }];
+  assert.equal(edariSypPerUsd(hist, "2026-12-14"), 15675);
+  assert.equal(edariSypPerUsd(hist, "2026-12-15"), 16000);
+  // لا تخمين: صفّان بنفس أحدث تاريخ، أو صفّان أساسيان، أو تاريخ غير مفهوم، أو لا صف سابق للفاتورة.
+  assert.equal(edariSypPerUsd([...live, { Seq: 5, Curr: 2, Date: "2026-12-12T00:00:00+03:00", Equal: 1 / 15700 }], "2026-12-12"), null);
+  assert.equal(edariSypPerUsd([...live, { Seq: 5, Curr: 2, Date: "2026-12-12T00:00:00+03:00", Equal: 1 / 15700 }], "2026-12-11"), 15500, "التكرار بعد تاريخ الفاتورة لا يمسّها");
+  assert.equal(edariSypPerUsd([{ Curr: 2, Equal: 1 / 15500 }, { Curr: 2, Equal: 1 / 15000 }], "2026-12-12"), null);
+  assert.equal(edariSypPerUsd([{ Curr: 2, Date: "12/12/2026", Equal: 1 / 15675 }], "2026-12-12"), null);
+  assert.equal(edariSypPerUsd([{ Curr: 2, Date: "2026-12-12T00:00:00+03:00", Equal: 1 / 15675 }], "2026-12-11"), null);
+});
+
+test("الإداري: فاتورة A4 بالليرة تأخذ سعر الإداري الساري بتاريخها بعد تغيير السعر", async () => {
+  const withRates = (rates) => () => ({ ...baseSnapshot(), currency_rates: rates });
+  // الفاتورة 500 بتاريخ 2026-12-05: صف مؤرَّخ في يومها يسري عليها، وصف بعده لا يسري.
+  const sameDay = makeEdariApp({ snapFn: withRates([{ Seq: 2, Curr: 2, Date: null, Equal: 1 / 12000 }, { Seq: 3, Curr: 2, Date: "2026-12-05T00:00:00+03:00", Equal: 1 / 15500 }]) });
+  await searchAndRemember(sameDay.app, 500);
+  await sameDay.app.preview("edari:11", "A4");
+  assert.match(textOf(sameDay.box.html), /10,571,000 ل\.س/, "682 $ × 15,500");
+  const later = makeEdariApp({ snapFn: withRates([{ Seq: 2, Curr: 2, Date: null, Equal: 1 / 15500 }, { Seq: 3, Curr: 2, Date: "2026-12-06T00:00:00+03:00", Equal: 1 / 16000 }]) });
+  await searchAndRemember(later.app, 500);
+  await later.app.preview("edari:11", "A4");
+  assert.match(textOf(later.box.html), /10,571,000 ل\.س/, "التغيير اللاحق لا يمسّ فاتورة سابقة");
 });
 
 test("الإداري: الفاتورة المنقولة من الأمين وفاتورة ما قبل التحويل تُرفضان برسالة واضحة ولا تُرسم", async () => {
