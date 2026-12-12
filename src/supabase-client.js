@@ -1068,7 +1068,28 @@
         .order("created_at", { ascending: false })
         .limit(1);
       if (error) throw new Error(translateDbError(error.message));
-      return (data && data[0]) || null;
+      const report = (data && data[0]) || null;
+      // الناشر لا يعيد نشر تقرير لم يتغيّر (قرار المالك 2026-12-12)، فوقت صلاحيته = آخر مزامنة ناجحة من حالة
+      // المجال (الهجرة 41) متى شهدت أنه ما زال مطابقاً للإداري. كل الشاشات تقرأ من هنا، فلا تتناقض أوقاتها.
+      const engine = typeof window !== "undefined" ? window.ozkCustomerIntelligence : null;
+      if (!report || !engine?.applyInvoicesSyncStatus || typeof this?.getInvoicesSyncStatus !== "function") return report;
+      return engine.applyInvoicesSyncStatus(report, await this.getInvoicesSyncStatus(), new Date());
+    },
+
+    async getInvoicesSyncStatus() {
+      // آخر مزامنة ناجحة لمجال الفواتير (الهجرة 41، للموظفين وحدهم): ناشر الإداري لا يعيد نشر تقرير لم يتغيّر،
+      // فهذا المؤشر هو ما يقول إن التقرير ما زال مطابقاً للإداري. غياب الدالة (قبل 41) أو أي خطأ ⇒ null بصمت،
+      // فيبقى وقت التقرير نفسه كما اليوم.
+      if (!client) return null;
+      const session = await getSupabaseSession();
+      if (!session) return null;
+      try {
+        const { data, error } = await client.rpc("accounting_invoices_sync_status");
+        if (error) return null;
+        return data && typeof data === "object" ? data : null;
+      } catch {
+        return null;
+      }
     },
 
     async listLiveAmeenInvoices(sinceIso) {

@@ -73,3 +73,25 @@
 ## الخطوة التالية
 
 مطابقة حية على OZK2026 (الخطوة 2) ثم قرار المالك على التفعيل. بعدها: تحويل الذمم (الأرصدة وكشف الحساب) إلى الإداري، ثم تفعيل تحديث الأسعار الآلي.
+
+## المزامنة التلقائية كل دقيقة (قرار المالك 2026-12-12)
+
+النشر الأول اليدوي: 2026-12-12 10:20Z (التقرير 98dacca2، 63 زبوناً، 837 فاتورة، مطابقة عينة 20/20). الهجرة 39 مطبّقة.
+
+- **نشر عند التغيير فقط:** `edari-report-publisher.js --state-file` يقارن SHA-256 للحمولة (بلا `summary.syncedAt` وأخواتها،
+  و`report_date` داخلها فيُنشر حتماً في يوم جديد) ببصمة آخر نشر ناجح في `published-state.json`. بلا تغيير ⇒ لا صف في
+  `inventory_reports`، ويتقدّم `accounting_provider_status.last_sync_at` وحده (مؤشر آخر مزامنة ناجحة). البصمة تُحفظ بعد
+  نجاح النشر فقط.
+- **دورة واحدة في كل مرة:** قفل حصري `publisher.lock` في مجلد الحالة (يفلت تلقائياً بانتهاء العملية) + IgnoreNew في المهمة.
+- **الأعطال:** أي عطل قبل النشر (لقطة، منتِج، مراجع، env) يُبلَّغ مرة واحدة `--report-failure ... --apply` (مع علم النشر
+  فقط) ⇒ `connection=error`.
+- **التنبيهات (الهجرة المقترحة 41، تبدأ معطّلة):** trigger على الحالة: 3 أعطال متتالية ⇒ تنبيه واحد، أول نجاح بعد أي تنبيه ⇒
+  رسالة عودة واحدة؛ `accounting_sync_watchdog(10)` كل دقيقة (pg_cron) ⇒ تنبيه واحد عند أكثر من 10 دقائق بلا مزامنة ناجحة
+  (يكشف انطفاء OZK2026). التفعيل سطر `update ... set enabled = true` بعد أول دورة ناجحة للمهمة.
+- **الموقع ودالتا Edge:** `applyInvoicesSyncStatus` في `customer-intelligence.js` (المحرك المشترك) يمدّ `summary.syncedAt`
+  إلى آخر مزامنة ناجحة بشروط: تقرير إداري، حالة الإداري نفسه، ok، أحدث من التقرير وليس في المستقبل. الموقع يقرأ الحالة
+  عبر `accounting_invoices_sync_status()` (موظفون فقط)، والدالتان من الجدول مباشرة. قبل 41 لا أثر (الدالة غائبة ⇒ null).
+- **المهمة:** `tools/register-edari-report-publisher-task.ps1` (كل دقيقة، LOQ S4U، عبر مشغّل البوابة). مدة الدورة ~18 ث.
+- **التراجع:** حذف `publish-enabled.flag` (مدير) أو تعطيل المهمة؛ 41 لها ملف تراجع؛ دالتا Edge: إعادة نشر النسخة السابقة.
+- الفحوص: `node --test accounting-provider/__tests__/edari-report-publisher.test.mjs`، `node scripts/check-edari-sync-alerts-sql.mjs`
+  (غير root)، `node scripts/check-customer-intelligence.mjs` (العقد 128)، و`tools/tests/Test-EdariReportPublisherCycle.ps1` (5.1 في CI).

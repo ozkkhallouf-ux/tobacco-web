@@ -3793,7 +3793,7 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
   assert.match(fn, /buildInactivityAlert\(/, "test 118: الخطة من المحرك لا من حساب ثانٍ");
   assert.ok(fn.indexOf('!== "live"') < fn.indexOf('admin.rpc("notify_telegram"'), "test 118: بوابة الوضع قبل أي إرسال");
   assert.doesNotMatch(fn, /AmnDb00|AMEEN_SQL|mssql|tedious|sqlcmd/i, "test 118: لا وصول للأمين");
-  assert.doesNotMatch(fn, /from\("(?!app_secrets|inventory_reports|customer_inactivity_alerts|bot_config)/, "test 118: لا جداول أخرى");
+  assert.doesNotMatch(fn, /from\("(?!app_secrets|inventory_reports|customer_inactivity_alerts|bot_config|accounting_provider_status)/, "test 118: لا جداول أخرى (حالة مجال الفواتير قراءة فقط، test 128)");
   const migration = readText("supabase/migrations/20261003030100_customer_inactivity_alerts.sql").toLowerCase();
   // رقم الإصدار هو مفتاح سجل الهجرات في Supabase: لا يتكرر بين ملفين.
   const { readdirSync } = await import("node:fs");
@@ -3851,4 +3851,41 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
   assert.equal(engine.build({ ...clean, creditLimits: [], now: NOW }).customers.find((row) => row.customerGuid === kGuid(2)).keyCustomer?.absent, true, "test 127: تقرير مكتمل كما كان");
 }
 
-console.log(`ذكاء الزبائن: 127 عقداً محسوماً — ${result.customers.length} سجل زبون، ${result.summary.vipCount} VIP، ${result.summary.decliningCount} متراجع، ${result.summary.inactiveCount} متوقف.`);
+// 128) مؤشر آخر مزامنة ناجحة (قرار المالك 2026-12-12، الهجرة 41): الناشر لا يعيد نشر تقرير لم يتغيّر، فحالة
+// المجال تمدّ صلاحية تقرير الإداري — بشروط صارمة فقط.
+{
+  const apply = engine.applyInvoicesSyncStatus;
+  assert.equal(typeof apply, "function", "test 128: الدالة مصدَّرة");
+  const now = new Date("2026-12-12T12:00:00Z");
+  const rep = { created_at: "2026-12-12T10:20:47Z", report_date: "2026-12-12", items: [], summary: { provider: "edari", syncedAt: "2026-12-12T10:20:40Z" } };
+  const ok = { provider: "edari", connection: "ok", lastSyncAt: "2026-12-12T11:59:10Z" };
+  const out = apply(rep, ok, now);
+  assert.equal(out.summary.syncedAt, "2026-12-12T11:59:10.000Z", "test 128: حالة ok أحدث ⇒ وقت الصلاحية يتقدّم");
+  assert.equal(out.summary.reportSyncedAt, "2026-12-12T10:20:40.000Z", "test 128: وقت التقرير الأصلي محفوظ");
+  assert.equal(rep.summary.syncedAt, "2026-12-12T10:20:40Z", "test 128: التقرير الأصلي لم يُعدَّل");
+  assert.equal(apply(rep, { ...ok, connection: "error" }, now), rep, "test 128: error ⇒ بلا تغيير");
+  assert.equal(apply(rep, { ...ok, provider: "ameen" }, now), rep, "test 128: حالة مزوّد آخر ⇒ بلا تغيير");
+  assert.equal(apply({ ...rep, summary: { ...rep.summary, provider: "" } }, ok, now).summary.syncedAt, "2026-12-12T10:20:40Z", "test 128: تقرير أمين ⇒ بلا تغيير");
+  assert.equal(apply(rep, { ...ok, lastSyncAt: "2026-12-12T10:00:00Z" }, now), rep, "test 128: حالة أقدم من التقرير ⇒ بلا تغيير");
+  assert.equal(apply(rep, { ...ok, lastSyncAt: "2026-12-12T12:05:00Z" }, now), rep, "test 128: وقت في المستقبل ⇒ بلا تغيير");
+  assert.equal(apply(rep, null, now), rep, "test 128: بلا حالة ⇒ بلا تغيير");
+  assert.equal(apply(null, ok, now), null, "test 128: بلا تقرير ⇒ null");
+
+  // الأثر على المحرك: تقرير هادئ منذ ساعات يصير «حديثاً» بشهادة الحالة، فلا تُعلَّق استنتاجاته كمصدر متقادم.
+  const quiet = keyReports();
+  const qAt = new Date(NOW.getTime() - 6 * 3600000).toISOString();
+  quiet.invoicesReport.summary = { ...quiet.invoicesReport.summary, provider: "edari", complete: true, syncedAt: qAt };
+  const stale = engine.build({ ...quiet, creditLimits: [], now: NOW });
+  const fresh = engine.build({ ...quiet, invoicesReport: apply(quiet.invoicesReport, { provider: "edari", connection: "ok", lastSyncAt: new Date(NOW.getTime() - 60000).toISOString() }, NOW), creditLimits: [], now: NOW });
+  assert.equal(stale.sourcesFreshness?.invoices?.stale ?? stale.summary?.sourcesFreshness?.invoices?.stale ?? true, true, "test 128: بلا الحالة ⇒ تقرير الفواتير متقادم");
+  assert.equal(fresh.sourcesFreshness?.invoices?.stale ?? fresh.summary?.sourcesFreshness?.invoices?.stale, false, "test 128: مع الحالة ⇒ حديث");
+}
+
+// الدالتان الطرفيتان تقرآن حالة المجال وتمرّرانها للمحرك نفسه.
+for (const fnName of ["customer-credit-snapshot", "customer-inactivity-alert"]) {
+  const fn = readFileSync(new URL(`../supabase/functions/${fnName}/index.ts`, import.meta.url), "utf8");
+  assert.match(fn, /\.from\("accounting_provider_status"\)[\s\S]*?\.eq\("domain", "invoices"\)[\s\S]*?\.eq\("provider", "edari"\)/, `test 128: ${fnName} تقرأ حالة مجال الفواتير`);
+  assert.match(fn, /engine\.applyInvoicesSyncStatus\(report, await invoicesSyncStatus\(\), new Date\(\)\)/, `test 128: ${fnName} تطبّقها على تقرير الفواتير`);
+}
+
+console.log(`ذكاء الزبائن: 128 عقداً محسوماً — ${result.customers.length} سجل زبون، ${result.summary.vipCount} VIP، ${result.summary.decliningCount} متراجع، ${result.summary.inactiveCount} متوقف.`);

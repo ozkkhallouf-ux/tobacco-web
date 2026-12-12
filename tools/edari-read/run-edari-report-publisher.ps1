@@ -2,7 +2,9 @@
 # ============================================================
 # run-edari-report-publisher.ps1  (ASCII only: Windows PowerShell 5.1)
 #
-# PROPOSED, NOT SCHEDULED (Phase A of the Ameen -> Edari cutover, 2026-12-05).
+# Phase A of the Ameen -> Edari cutover (2026-12-05). Scheduled every minute by
+# tools/register-edari-report-publisher-task.ps1 only with the owner's approval
+# (customer invoices, 2026-12-12).
 # One cycle of the Edari -> site report publisher:
 #   0. modes      : node edari-report-publisher.js --check-modes (local modes
 #                   file only, no network). No report domain on Edari -> idle,
@@ -31,6 +33,17 @@
 #      Rollback of automatic publishing = delete that flag.
 #   3. Only payloads the producer marked ok=true and a snapshot younger than
 #      -MaxAgeMinutes are sent.
+#   4. No publish without a change (owner, 2026-12-12: invoices every minute):
+#      the publisher compares a SHA-256 of each payload (time fields excluded)
+#      with the last successful publish in "$StateDir\published-state.json".
+#      Unchanged -> no new inventory_reports row; only the last-successful-sync
+#      indicator (accounting_provider_status.last_sync_at) moves.
+#   5. One cycle at a time: an exclusive lock on "$StateDir\publisher.lock"
+#      (released by Windows when the process ends, so a killed run never leaves
+#      a stale lock). A second cycle that finds it held exits 0 at once.
+#   6. Any failure before the publish step (snapshot, producer, references,
+#      env) is reported as connection=error for the active domains while
+#      publishing is enabled, so migration 41 counts consecutive failures.
 #
 # Inputs owned by the owner (never in the repository), under -ReferenceDir:
 #   ameen-stock.json      items of the last approved ameen_sql_agent report
@@ -95,6 +108,62 @@ function Invoke-Node([string[]]$NodeArgs) {
     $global:LASTEXITCODE = 0
     $out = @(& $NodeExe @NodeArgs 2>&1 | ForEach-Object { [string]$_ })
     return @{ Code = $LASTEXITCODE; Last = [string]($out | Select-Object -Last 1) }
+}
+
+# ---- one cycle at a time ----
+$lockPath = Join-Path $StateDir 'publisher.lock'
+try {
+    $script:cycleLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+} catch {
+    Write-PublisherLog 'SKIP previous cycle still running (lock held)'
+    Write-Output 'BUSY'
+    exit 0
+}
+
+$allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTING_WORKER_PASSWORD')
+$applyFlag = Join-Path $StateDir 'publish-enabled.flag'
+$doApply = [bool]($Apply -and (Test-Path -LiteralPath $applyFlag -PathType Leaf))
+# Worker identity: only these three keys are taken from the file, and only when publishing.
+function Import-WorkerEnv {
+    if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-PublisherLog 'FAIL env file missing'; throw 'edari report publisher: worker env file missing' }
+    foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
+        $l = $raw.Trim()
+        if ($l -eq '' -or $l.StartsWith('#')) { continue }
+        $i = $l.IndexOf('=')
+        if ($i -lt 1) { continue }
+        $k = $l.Substring(0, $i).Trim()
+        if ($allowed -notcontains $k) { continue }
+        [Environment]::SetEnvironmentVariable($k, $l.Substring($i + 1).Trim().Trim('"'), 'Process')
+    }
+    foreach ($k in $allowed) {
+        if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($k, 'Process'))) {
+            Write-PublisherLog "FAIL missing $k"
+            throw "edari report publisher: $k missing in env file"
+        }
+    }
+}
+function Clear-WorkerEnv { foreach ($k in $allowed) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') } }
+# A failed cycle is reported (connection=error) only while publishing is enabled; never more than once per run,
+# and a failure of the report itself is only logged (the 10-minute staleness alert still fires on the server).
+$script:failureReported = $false
+function Send-CycleFailure([string]$Reason) {
+    if (-not $doApply -or $script:failureReported) { return }
+    $script:failureReported = $true
+    try {
+        Import-WorkerEnv
+        $fa = @($publisher, '--report-failure', (Limit $Reason 300), '--apply')
+        if ($ModesPath) { $fa += @('--modes', $ModesPath) }
+        $f = Invoke-Node $fa
+        Write-PublisherLog ('failure reported exit={0} {1}' -f $f.Code, (Limit $f.Last))
+    } catch {
+        Write-PublisherLog ('WARN failure not reported: ' + (Limit $_.Exception.Message 200))
+    } finally {
+        Clear-WorkerEnv
+    }
+}
+trap {
+    Send-CycleFailure $_.Exception.Message
+    break
 }
 
 # ---- 0. modes (local file only) ----
@@ -191,36 +260,16 @@ try {
 } catch { Write-PublisherLog ('WARN balance report not built: ' + (Limit $_.Exception.Message 200)) }
 
 # ---- 4. publisher ----
-$allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTING_WORKER_PASSWORD')
-$applyFlag = Join-Path $StateDir 'publish-enabled.flag'
-$doApply = [bool]($Apply -and (Test-Path -LiteralPath $applyFlag -PathType Leaf))
-if ($doApply) {
-    # Worker identity: only these three keys are taken from the file, and only when publishing.
-    if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-PublisherLog 'FAIL env file missing'; throw 'edari report publisher: worker env file missing' }
-    foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
-        $l = $raw.Trim()
-        if ($l -eq '' -or $l.StartsWith('#')) { continue }
-        $i = $l.IndexOf('=')
-        if ($i -lt 1) { continue }
-        $k = $l.Substring(0, $i).Trim()
-        if ($allowed -notcontains $k) { continue }
-        [Environment]::SetEnvironmentVariable($k, $l.Substring($i + 1).Trim().Trim('"'), 'Process')
-    }
-    foreach ($k in $allowed) {
-        if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($k, 'Process'))) {
-            Write-PublisherLog "FAIL missing $k"
-            throw "edari report publisher: $k missing in env file"
-        }
-    }
-}
+if ($doApply) { Import-WorkerEnv }
 
-$pubArgs = @($publisher, '--in', $runDir, '--report', (Join-Path $runDir 'publish-report.json'), '--max-age-minutes', [string]$MaxAgeMinutes)
+$pubArgs = @($publisher, '--in', $runDir, '--report', (Join-Path $runDir 'publish-report.json'), '--max-age-minutes', [string]$MaxAgeMinutes,
+    '--state-file', (Join-Path $StateDir 'published-state.json'))
 if ($ModesPath) { $pubArgs += @('--modes', $ModesPath) }
 if ($doApply) { $pubArgs += '--apply' }
 try {
     $r = Invoke-Node $pubArgs
 } finally {
-    foreach ($k in $allowed) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') }
+    Clear-WorkerEnv
 }
 Write-PublisherLog ('cycle apply={0} active={1} built={2} exit={3} {4}' -f $doApply, ($active -join ','), ($built -join ','), $r.Code, (Limit $r.Last))
 

@@ -199,3 +199,111 @@ test("Ameen pushers are gated on the same domain the publisher uses for that pay
   assert.ok(gated("tools/push-daily-profit.ps1", byKind.daily_profit));
   assert.ok(gated("tools/recompute-daily-profit.ps1", byKind.daily_profit));
 });
+
+// ── منع النشر بلا تغيير ومؤشر آخر مزامنة (قرار المالك 2026-12-12: مزامنة الفواتير كل دقيقة) ──
+const { reportFailure, payloadHash, readPublishedState } = require("../workers/edari-report-publisher.js");
+// كملف الأوضاع على OZK2026: الفواتير ومُصدِروها (طباعة وإعادة طباعة وأرشفة) على الإداري، والباقي على الأمين.
+const INVOICES_ON_EDARI = ["invoices", "print_auto", "print_manual", "reprint", "archive"];
+function setInvoices(dir, mutate) {
+  const f = path.join(dir, "customer-invoices.json");
+  const j = JSON.parse(fs.readFileSync(f, "utf8"));
+  mutate(j);
+  fs.writeFileSync(f, JSON.stringify(j));
+}
+const stateIn = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "edari-pub-state-")), "published-state.json");
+const publishCalls = (f) => f.calls.filter((c) => c.name === "accounting_edari_publish_report");
+const statusCalls = (f) => f.calls.filter((c) => c.name === "accounting_provider_report_status");
+
+test("dedupe: same invoices twice ⇒ one report, second cycle unchanged but last successful sync advances", async () => {
+  const stateFile = stateIn();
+  const f = fakeRpc();
+  const dir = producerDir();
+  const r1 = await runCycle({ inDir: dir, modesLoaded: modesFor(INVOICES_ON_EDARI), apply: true, getRpc: f.getRpc, now: NOW, stateFile });
+  assert.equal(r1.status, "published");
+  assert.equal(publishCalls(f).length, 1);
+  const saved = readPublishedState(stateFile);
+  assert.match(saved.kinds.customer_invoices.hash, /^[0-9a-f]{64}$/);
+  assert.equal(saved.kinds.customer_invoices.id, "id-1");
+
+  // syncedAt وحده تغيّر (كل دورة) ⇒ لا نشر.
+  setInvoices(dir, (j) => { j.summary.syncedAt = "2026-12-05T09:59:00Z"; });
+  const later = NOW + 60000;
+  const r2 = await runCycle({ inDir: dir, modesLoaded: modesFor(INVOICES_ON_EDARI), apply: true, getRpc: f.getRpc, now: later, stateFile });
+  assert.equal(r2.status, "unchanged");
+  assert.equal(r2.counts.unchanged, 1);
+  assert.equal(publishCalls(f).length, 1, "no second inventory_reports row");
+  const st = statusCalls(f);
+  assert.equal(st.length, 2);
+  assert.equal(st[1].args.p_connection, "ok");
+  assert.equal(st[1].args.p_last_sync_at, new Date(later).toISOString(), "independent last-successful-sync indicator moves");
+  assert.equal(st[1].args.p_last_error, null);
+});
+
+test("dedupe: a changed invoice publishes; a changed report_date (new day) publishes even with the same invoices", async () => {
+  const stateFile = stateIn();
+  const f = fakeRpc();
+  const dir = producerDir();
+  await runCycle({ inDir: dir, modesLoaded: modesFor(INVOICES_ON_EDARI), apply: true, getRpc: f.getRpc, now: NOW, stateFile });
+  setInvoices(dir, (j) => { j.items[0].invoices.push({ number: 7300, total: 10 }); });
+  const r2 = await runCycle({ inDir: dir, modesLoaded: modesFor(INVOICES_ON_EDARI), apply: true, getRpc: f.getRpc, now: NOW, stateFile });
+  assert.equal(r2.status, "published");
+  assert.equal(publishCalls(f).length, 2);
+  const a = payloadHash("customer_invoices", { report_date: "2026-12-05", summary: { x: 1, syncedAt: "a" }, items: [] });
+  const b = payloadHash("customer_invoices", { report_date: "2026-12-06", summary: { x: 1, syncedAt: "a" }, items: [] });
+  const c = payloadHash("customer_invoices", { report_date: "2026-12-05", summary: { syncedAt: "b", x: 1 }, items: [] });
+  assert.notEqual(a, b, "report_date is part of the hash");
+  assert.equal(a, c, "key order and syncedAt do not change the hash");
+});
+
+test("dedupe: a failed publish is not remembered, so the next cycle retries; status = error and last_sync_at untouched", async () => {
+  const stateFile = stateIn();
+  const bad = fakeRpc({ fail: { customer_invoices: "HTTP 500" } });
+  const r1 = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(INVOICES_ON_EDARI), apply: true, getRpc: bad.getRpc, now: NOW, stateFile });
+  assert.equal(r1.status, "failed");
+  assert.equal(fs.existsSync(stateFile), false, "no hash saved after a failure");
+  const st = statusCalls(bad)[0].args;
+  assert.equal(st.p_connection, "error");
+  assert.equal(st.p_last_sync_at, null);
+  const good = fakeRpc();
+  const r2 = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(INVOICES_ON_EDARI), apply: true, getRpc: good.getRpc, now: NOW, stateFile });
+  assert.equal(r2.status, "published");
+});
+
+test("dedupe: a corrupt state file means one fresh publish, not a stop; dry run never writes the state", async () => {
+  const stateFile = stateIn();
+  fs.writeFileSync(stateFile, "{not json");
+  const f = fakeRpc();
+  const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(INVOICES_ON_EDARI), apply: true, getRpc: f.getRpc, now: NOW, stateFile });
+  assert.equal(r.status, "published");
+  const dryState = stateIn();
+  const d = fakeRpc();
+  const r2 = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(INVOICES_ON_EDARI), apply: false, getRpc: d.getRpc, now: NOW, stateFile: dryState });
+  assert.equal(r2.status, "dry_run");
+  assert.equal(fs.existsSync(dryState), false);
+  assert.equal(d.created(), 0);
+});
+
+test("report-failure: error for each active domain only, never a publish, nothing when no domain is on edari", async () => {
+  const f = fakeRpc();
+  const out = await reportFailure({ modesLoaded: modesFor(INVOICES_ON_EDARI), reason: "snapshot failed: server down", getRpc: f.getRpc });
+  assert.equal(out.status, "failure_reported");
+  assert.equal(publishCalls(f).length, 0);
+  const st = statusCalls(f);
+  assert.equal(st.length, 1);
+  assert.equal(st[0].args.p_domain, "invoices");
+  assert.equal(st[0].args.p_connection, "error");
+  assert.equal(st[0].args.p_last_sync_at, null);
+  assert.match(st[0].args.p_last_error, /^cycle: snapshot failed/);
+  const idle = fakeRpc();
+  const o2 = await reportFailure({ modesLoaded: modesFor([]), reason: "x", getRpc: idle.getRpc });
+  assert.equal(o2.status, "idle_not_active");
+  assert.equal(idle.created(), 0);
+});
+
+test("main --report-failure without --apply sends nothing", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-pub-modes-"));
+  const modesPath = path.join(dir, "modes.json");
+  fs.writeFileSync(modesPath, "{}");
+  const out = await main(["--report-failure", "x", "--modes", modesPath]);
+  assert.equal(out.status, "dry_run");
+});
