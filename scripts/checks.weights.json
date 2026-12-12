@@ -24,6 +24,7 @@
     "check-cashier-reprint.mjs": 0,
     "check-checks-manifest.mjs": 0,
     "check-codex-review-gate-logic.mjs": 0,
+    "check-codex-review-gate-steps.mjs": 5.5,
     "check-collection-priority.mjs": 0.1,
     "check-command-center.mjs": 0.1,
     "check-cost-data-owner-only.mjs": 2.9,

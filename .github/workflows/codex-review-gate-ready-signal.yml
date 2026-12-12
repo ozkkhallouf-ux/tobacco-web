@@ -1,0 +1,32 @@
+name: Codex Review Gate — إشارة إعادة تقييم
+
+# ⚠️ إصلاح جوهري ثالث عشر بتاريخ 2026-12-12 — انظر رأس codex-review-gate.yml.
+#
+#   هذا الملف كان «المُرسِل» (codex-review-gate-dispatch.yml): pull_request_target بصلاحية
+#   actions: write يطلق الـGate بـworkflow_dispatch. pull_request_target محجوب افتراضياً في
+#   المستودعات العامة منذ 2026-12-02، فصار إشارة بلا أي صلاحية على حدث pull_request العادي.
+#   النتيجة أيضاً تقليص صلاحية: لم يعد أي ملف يحمل actions: write.
+#
+#   الأحداث هنا لا تغيّر head_sha: تحويل Draft إلى Ready، وإعادة فتح. pull_request يُنفَّذ بنسخة
+#   merge ref الـPR، فلا صلاحية ولا API ولا كود فرع ولا بيانات. اكتماله يشغّل codex-review-gate.yml
+#   بـworkflow_run بنسخة main، فيعيد تقييم الـHEAD الحيّ، ويُنشئ الـcheck-run الكانوني إن كان
+#   مفقوداً (PR فُتح أثناء العطل مثلاً).
+#
+#   suite هذا الملف على head_sha تخص workflow مستقلاً، أحدث من suites الـpush، فلا يسكنها الـcheck-run
+#   الكانوني (يوضع في أقدم suite على الـsha) ولا تستبدل suite إشارة PR.
+#   ⚠️ اسم هذا الـworkflow (name:) مذكور حرفياً في workflow_run للـGate — لا تغيّره وحده.
+
+on:
+  pull_request:
+    types: [reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: إشارة إعادة تقييم على نفس الـHEAD (بلا صلاحيات — لا يحدد نتيجة الـGate)
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.base.ref == 'main'
+    steps:
+      - name: لا شيء — اكتمال هذا التشغيل يطلق الـGate على main
+        run: echo "إشارة إعادة تقييم؛ الـGate على main يقيّم الـHEAD الحيّ."

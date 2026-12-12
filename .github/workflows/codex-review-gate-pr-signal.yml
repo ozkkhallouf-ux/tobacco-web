@@ -1,0 +1,36 @@
+name: Codex Review Gate — إشارة PR
+
+# ⚠️ إصلاح جوهري ثالث عشر بتاريخ 2026-12-12 — انظر رأس codex-review-gate.yml.
+#
+#   منذ 2026-12-02 تحجب GitHub حدث pull_request_target في المستودعات العامة بسياسة افتراضية،
+#   فانتهى كل تشغيل للـGate عند فتح PR أو الدفع إليه بـstartup_failure (صفر jobs).
+#   هذا الملف يستقبل opened/synchronize بحدث pull_request العادي غير المحجوب.
+#
+#   pull_request يُنفَّذ بنسخة الـworkflow من merge ref الـPR (كود غير موثوق)، لذلك هذا الملف
+#   لا يطلب أي صلاحية (permissions: {}) ولا يستدعي أي API ولا يقرأ كود الفرع ولا يمرّر أي
+#   بيانات: وجوده إشارة فقط. اكتماله يشغّل codex-review-gate.yml بـworkflow_run، وworkflow_run
+#   يُنفَّذ دوماً بنسخة الفرع الافتراضي (main)، فيحدد الـGate الـPR من head_sha عبر GitHub API
+#   ويقيّم الـHEAD الحيّ بنفس المعيار والحراس، ويُنشئ الـcheck-run الكانوني أو يحدّثه.
+#
+#   مقصور على opened/synchronize (sha جديد في كل مرة) فلا يتكرر هذا الـworkflow على نفس
+#   الـsha أبداً — شرط إصلاح #319 (suite مُستبدَلة تحبس الـcheck-run الكانوني).
+#   reopened/ready_for_review في codex-review-gate-ready-signal.yml (workflow مستقل باسم آخر).
+#
+#   لو عدّل PR هذا الملف أو حذفه فلا يُنشأ check-run على الـHEAD ⇒ الدمج يبقى محجوباً
+#   (fail-closed)، ويبقى issue_comment (إيصال Codex) والمصالح الدوري مساري تقييم من main.
+#   ⚠️ اسم هذا الـworkflow (name:) مذكور حرفياً في workflow_run للـGate — لا تغيّره وحده.
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: إشارة PR على HEAD جديد (بلا صلاحيات — لا يحدد نتيجة الـGate)
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.base.ref == 'main'
+    steps:
+      - name: لا شيء — اكتمال هذا التشغيل يطلق الـGate على main
+        run: echo "إشارة PR؛ الـGate على main يقيّم الـHEAD الحيّ."
