@@ -67,7 +67,7 @@ if ($Profile -eq 'autoprint') {
 }
 
 $profiles = @{
-  full        = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed', 'ledger_raw')
+  full        = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed', 'ledger_raw', 'currency_rates')
   incremental = @('lines_watermark', 'invoice_heads_changed', 'invoice_lines_changed')
   fingerprint = @('lines_watermark', 'invoice_heads_raw', 'invoice_fingerprint')
   balances    = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
