@@ -6,7 +6,7 @@
 // + notifyStage + reportStage + Drive + دالة Edge)، ويستبدل مرحلة «الرصد» وحدها بمصدر الإداري:
 //
 //   لقطة الإداري (edari-snapshot.ps1) ← edari-sync-state (ADDED/CHANGED مقابل خط الأساس) ← الفاتورة الموحّدة
-//   ← فاتورة جملة بيع وحدها (دفتر المفرق «مبيعات مركز» مستثنى كما في الأمين) ← emissionDecision (لا منقول من الأمين،
+//   ← فاتورة بيع جملة وحدها (قرار المالك الدائم 2026-12-12 17:31Z: فواتير المفرق لا تُرسل أبداً، لا PDF ولا نصاً) ← emissionDecision (لا منقول من الأمين،
 //   لا قبل التحويل) ← ثبات stableSeconds ← PDF بالقالب الرسمي A4 ← طابور الأمين نفسه
 //   ← قبل الرفع: مطالبة دفتر المُصدِرات «archive» ← رفع ← تأكيد (finish)
 //   ← قبل الإرسال: مطالبة «telegram» (حين يتبع مجال telegram الإداري) ← إرسال ← تأكيد.
@@ -15,12 +15,26 @@
 // CHANGED لا يُقبل إلا لفاتورة أرشفها هذا العامل نفسه (أو ما زالت في انتظاره): الإداري يعيد إنشاء أسطر الفاتورة
 // المعدّلة بوقت إنشاء جديد، فتعديل فاتورة تاريخية لا يجعلها «جديدة» أبداً.
 //
+// القالب (طلب المالك 2026-12-12): فاتورة الدولار بالقالب الرسمي نفسه لأداة A4 اليدوية — edariOriginalInvoice
+// (tools/manual-a4-print/lib/edari-source.js) ثم buildInvoiceHtml بـusdDetail + flowPages: أسعار الأسطر وإجمالياتها من
+// الإداري كما هي، الرصيد السابق والجديد من دفتر الإداري عند الفاتورة أو «غير متاح»، ولا رصيد للحسابات النقدية، والحسم
+// السالب «تدوير». فاتورة لا تقبلها الأداة (مجموع أسطر لا يطابق الإجمالي...) لا تُرسل أيضاً.
+// السندات (القبض والدفع) من workers/edari-archive-vouchers.js بتصنيف الأداة نفسها وقالبها.
+// قبل الرفع: فحص المحتوى (workers/edari-archive-check.js) — الأرقام في النموذج مقابل الإداري، ثم في نص الصفحة التي
+// طُبع منها الـPDF. أي فرق ⇒ لا رفع ولا إرسال لذلك المستند.
+//
+// اللحاق (قرار المالك 2026-12-12 16:41Z): المستندات منذ 10/12 التي لم تصل لا تُرسل آلياً أبداً (خط الأساس يجعلها
+// تاريخية). --list-since يكتب قائمتها للمراجعة (قراءة فقط)، و--catch-up <ملف> يرسل أرقام الملف وحدها مرة واحدة بالترتيب.
+//
 // التشغيل الحقيقي (رفع أو إرسال) يتطلب الأمرين معاً: وضع العامل drive|live في الإعداد (مفتاح العامل القائم)
 // وملف C:\ProgramData\OZK-TOBACCO\EdariArchive\archive-enabled.flag. غياب أيهما ⇒ dry-run (PDF محلي فقط).
 //
 //   node edari-archive.js --baseline --snap <لقطة full>     خط الأساس (قراءة فقط، بلا أي أثر) — قبل التحويل
 //   node edari-archive.js --once --snap <لقطة> [--ref <لقطة مرجعية>]   دورة واحدة
 //   node edari-archive.js --status
+//   node edari-archive.js --check-modes                     هل الأرشفة على الإداري؟ (ملف الأوضاع المحلي وحده)
+//   node edari-archive.js --list-since 2026-12-10 --snap <لقطة full> --out <ملف>   قائمة اللحاق (قراءة فقط)
+//   node edari-archive.js --catch-up <ملف> --snap <لقطة full>   إرسال أرقام القائمة المعتمدة وحدها
 
 const fs = require("fs");
 const os = require("os");
@@ -30,11 +44,12 @@ const crypto = require("crypto");
 const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-modes");
 const { loadEdariAccess } = require("../lib/worker-gate");
 const { createEmitterLedger, MODES: LEDGER_MODES } = require("../lib/emitter-ledger-client");
-const { emissionDecision, accountingDocKey, fingerprint, consistencyIssues } = require("../lib/canonical-invoice");
-const { toPrintModel } = require("../lib/print-model");
+const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/canonical-invoice");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const syncState = require("./edari-sync-state");
-const { balanceFor, readNoBalanceParties } = require("./edari-print-preview");
+const { readNoBalanceParties } = require("./edari-print-preview");
+const vouchers = require("./edari-archive-vouchers");
+const { invoiceExpectations, voucherExpectations, checkRenderedText } = require("./edari-archive-check");
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { damascusDate } = require("./edari-reprint");
 
@@ -44,9 +59,17 @@ const { createArchiver } = require(path.join(DA, "archiver"));
 const { MODES, DEFAULTS, APPROVED_ACCOUNT, BASE_DIR: DRIVE_BASE_DIR } = require(path.join(DA, "config"));
 const { jobIdFor, sha256 } = require(path.join(DA, "fingerprint"));
 const template = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html.js"));
+const { edariOriginalInvoice } = require(path.join(__dirname, "..", "..", "tools", "manual-a4-print", "lib", "edari-source.js"));
+// خيارات قالب فاتورة الدولار الرسمي (server.js في أداة A4: edariInvoiceFor، الوضع «original»).
+const INVOICE_HTML_OPTIONS = Object.freeze({ usdDetail: true, flowPages: true });
+const CATCH_UP_SCHEMA = "ozk.edari-archive-catchup.v1";
+// صف النبضة في document_archive_heartbeat مفتاحه اسم الجهاز: عامل الأمين يكتب «OZK2026»، فهذا العامل يكتب
+// «OZK2026-EDARI» كي لا يتناوب العاملان على الصف نفسه.
+const HOST_SUFFIX = "-EDARI";
 
 const DOC_TYPE = "wholesale_invoice"; // المجلد نفسه على Drive والنوع نفسه في جدول الأرشيف
-const HASH_SCHEMA = "edari-canonical-v1";
+const HASH_SCHEMA = "edari-canonical-v2-a4"; // v2: قالب A4 الرسمي (usdDetail + flowPages)
+const VOUCHER_HASH_SCHEMA = "edari-voucher-v1";
 const PROGRAM_DATA = process.env.ProgramData || process.env.PROGRAMDATA || path.join(os.homedir(), ".ozk");
 const EDARI_DIR = path.join(PROGRAM_DATA, "OZK-TOBACCO", "EdariArchive");
 const FLAG_FILE = path.join(EDARI_DIR, "archive-enabled.flag");
@@ -63,6 +86,8 @@ const EDARI_DEFAULTS = Object.freeze({
   noBalancePartiesPath: "",
   lockPort: 47618,
   maxPendingDays: 7,
+  // كل نسخة معدّلة برسالة مستقلة مع ملفها (قرار المالك 2026-12-12): لا «تحديث جماعي» نصي بلا PDF كعامل الأمين.
+  burstNotifyThreshold: 1000000,
 });
 
 // UUID ثابت بنمط الإصدار 5 من sha256 (كمعرّف سند القبض المشتق): جدول الأرشيف ودالة Edge يطلبان source_guid
@@ -90,6 +115,7 @@ function validateEdariConfig(cfg) {
 // لقطة أساس أمين هنا: نطاق الإنتاج = خط أساس edari-sync-state + cutoverAt + emissionDecision.
 function edariConfig(user = {}) {
   const cfg = { ...DEFAULTS, ...EDARI_DEFAULTS, ...user, receipts: { ...DEFAULTS.receipts, enabled: false } };
+  cfg.burstNotifyThreshold = EDARI_DEFAULTS.burstNotifyThreshold; // قاعدة المالك الدائمة: لا يُخفَّض من الإعداد
   cfg.pilotInvoiceGuids = [];
   cfg.baselineGuids = [];
   cfg.newInvoicesFrom = "";
@@ -115,34 +141,60 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     s.edari = s.edari || {};
     s.edari.pending = s.edari.pending || {};
     s.edari.skipped = s.edari.skipped || {};
+    s.edari.vouchers = s.edari.vouchers || { baselinedAt: null, fingerprints: {}, pending: {}, skipped: {} };
     return s.edari;
   }
 
   // خط الأساس: قراءة فقط. لقطة كاملة إلزامية، ولا كتابة فوق خط أساس قائم (لا «أساس» يمحو ما ينتظر).
+  // السندات معها: كل قيد يومية موجود الآن تاريخي.
   function baseline(snap) {
     const prev = syncState.loadState(syncFile);
     if (prev.baselinedAt) throw new Error("خط الأساس موجود مسبقاً؛ لا كتابة فوقه");
     const r = syncState.advance(prev, snap, { now: new Date(now()).toISOString() });
+    const vb = voucherBaseline(snap);
+    store.saveState();
     syncState.saveState(syncFile, r.state);
-    emit("edari_baseline", { historical: r.historical });
-    return { status: "baseline", historical: r.historical };
+    emit("edari_baseline", { historical: r.historical, historicalVouchers: vb });
+    return { status: "baseline", historical: r.historical, historicalVouchers: vb };
   }
 
-  function wholesaleSale(c) { return c.kind === "sale" && c.channel === "wholesale"; }
+  function voucherBaseline(snap) {
+    const v = edState().vouchers;
+    v.fingerprints = vouchers.fingerprints(snap);
+    v.baselinedAt = new Date(now()).toISOString();
+    return Object.keys(v.fingerprints).length;
+  }
 
-  // نفس شروط accounting_emitter_claim محلياً: المنقول، وما قبل التحويل بوقت الإنشاء وبتاريخ الفاتورة.
+  // فاتورة بيع جملة وحدها. المفرق لا يُرشَّح أبداً (قرار المالك الدائم 2026-12-12 17:31Z)، بلا مفتاح يعيده.
+  function archivableSale(c) {
+    return c.kind === "sale" && c.channel === "wholesale";
+  }
+  function invoiceDocType() { return DOC_TYPE; }
+  function latestInvoice(id) { return store.latestVersion(DOC_TYPE, derivedGuid("invoice", id)); }
+  // دفتر مستند مرفوض من مصدر الطباعة («Kind:Book») مربوط بالمفرق ⇒ لا يظهر في القائمة (المفرق لا يُرسل أبداً).
+  // دفتر غير مربوط يظهر بسببه (BOOK_UNMAPPED) كي لا تختفي فاتورة جملة محتملة.
+  function retailBook(code) {
+    const b = mapping && mapping.books ? mapping.books[String(code)] : null;
+    return Boolean(b && b.channel === "retail");
+  }
+
+  // الجديد يُحدَّد بوقت الإنشاء وحده (قرار المالك 2026-12-12 17:17Z)، والتاريخ المحاسبي الأصلي يبقى كما هو في الـPDF:
+  // المنقول من الأمين أبداً، وما أُنشئ قبل وقت التحويل لا يُرسل. تنبيه: دفتر المُصدِرات على الخادم يرفض أيضاً تاريخاً
+  // محاسبياً قبل يوم التحويل، فمستند جديد مؤرَّخ بتاريخ أقدم يُوقَف هناك في الدورة الآلية (اللحاق لا يمر بالدفتر).
   function decide(c, cutoverAt) {
-    const d = emissionDecision(c, { activeProvider: "edari", cutoverAt });
-    if (d !== "emit") return d;
-    if (c.date < damascusDate(cutoverAt)) return "suppress_historical_date";
-    return "emit";
+    return emissionDecision(c, { activeProvider: "edari", cutoverAt });
+  }
+
+  // نموذج فاتورة الدولار الرسمي (أداة A4). رفض الأداة ⇒ لا أرشفة ولا إرسال لهذه النسخة.
+  function invoiceModel(item, itemName) {
+    return edariOriginalInvoice({ edari: { canonical: item.canonical, partyAccount: item.partyAccount, itemName } }, { noBalance });
   }
 
   // فاتورة ظهرت في الفرق: تُقيَّم مرة، وتنتظر الثبات في pending (مع نسخة من مدخلات الرسم)، أو تُستبعد نهائياً.
   function consider(id, kind, item, refused, cutoverAt, itemName) {
     const ed = edState();
     if (ed.skipped[id]) return "skipped";
-    const latest = store.latestVersion(DOC_TYPE, derivedGuid("invoice", id));
+    const latest = latestInvoice(id);
     if (kind === "changed" && !latest && !ed.pending[id]) return "ignored_not_ours"; // تعديل فاتورة سابقة للأساس أو لم تُقبل
     if (!item) {
       if (refused) {
@@ -160,7 +212,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       return "not_invoice";
     }
     const c = item.canonical;
-    if (!wholesaleSale(c)) { delete ed.pending[id]; return "not_wholesale_sale"; }
+    if (!archivableSale(c)) { delete ed.pending[id]; return "not_archivable_sale"; }
     // الفاتورة الأصلية (V1) فقط تمرّ بقرار التحويل؛ نسخة لاحقة لفاتورة أرشفها العامل لا تُرفض لأن الإداري
     // أعاد إنشاء أسطرها. المنقول يبقى ممنوعاً في كل حال.
     const decision = latest ? (c.migratedFromAmeen ? "suppress_migrated" : "emit") : decide(c, cutoverAt);
@@ -171,80 +223,196 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       return decision;
     }
     if (!c.posted) { ed.pending[id] = { reason: "unposted", observedAt: now() }; return "unposted"; }
-    const model = toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: balanceFor(item, noBalance, { requireProof: true }) });
-    ed.pending[id] = { reason: null, observedAt: now(), canonical: c, model, linePrices: consistencyIssues(c).length === 0 };
+    let model;
+    try {
+      model = invoiceModel(item, itemName);
+    } catch (err) {
+      if (!err || err.code !== "PRINT_REFUSED") throw err;
+      ed.pending[id] = { reason: "print_refused", detail: String(err.message).slice(0, 120), observedAt: now() };
+      emit("edari_invoice_print_refused", { docId: id, number: c.number, message: err.message });
+      return "print_refused";
+    }
+    ed.pending[id] = { reason: null, observedAt: now(), canonical: c, model };
     return "pending";
   }
 
-  async function render(model, linePrices, outPath) {
-    const html = template.buildInvoiceHtml(model, { linePrices });
+  // الرسم ثم الفحص: الخط الرسمي مضمَّن، صفحات > 0، والأرقام المتوقعة كلها في نص الصفحة التي طُبع منها الـPDF.
+  async function renderChecked(html, expected, outPath) {
     const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
     const result = await renderer.render(html, paper, outPath);
-    if (cfg.requireOfficialFont && !(fontEmbedded && result.fontOk)) { const e = new Error("خط Cairo لم يُضمَّن"); e.code = "FONT"; throw e; }
-    if (!(result.pages > 0)) { const e = new Error("PDF بلا صفحات"); e.code = "RENDER"; throw e; }
+    try {
+      if (cfg.requireOfficialFont && !(fontEmbedded && result.fontOk)) { const e = new Error("خط Cairo لم يُضمَّن"); e.code = "FONT"; throw e; }
+      if (!(result.pages > 0)) { const e = new Error("PDF بلا صفحات"); e.code = "RENDER"; throw e; }
+      return checkRenderedText(result.text, expected);
+    } catch (err) {
+      try { fs.unlinkSync(outPath); } catch { /* لا ملف */ }
+      throw err;
+    }
+  }
+
+  // وقت تعديل النسخة لرسالة «فاتورة معدّلة»/«سند معدّل»: آخر تعديل في الإداري، أو لحظة الرصد إن غاب.
+  function editedAtFor(version, updatedAt) {
+    if (version <= 1) return null;
+    const t = Date.parse(updatedAt || "");
+    return new Date(Number.isFinite(t) ? t : now()).toISOString();
+  }
+
+  function newJob(fields) {
+    return {
+      provider: "edari", status: STATUS.RENDERED, createdAt: new Date(now()).toISOString(),
+      attempts: 0, nextAttemptAt: 0, failed: false, drive: null, telegram: null, ledger: {}, ...fields,
+    };
+  }
+
+  // اللحاق المعتمد لنسخة موجودة بالبصمة نفسها (Codex 69489a82): مهمة أوقفها رفض الدفتر قبل أي أثر (لا رفع ولا
+  // إرسال) تُعاد تأهيلها لمسار اللحاق. ما رُفع أو أُرسل أو فشل لسبب آخر يبقى كما هو ("same") فلا تكرار.
+  function adoptForCatchUp(latest) {
+    const job = store.jobs().find((j) => j.jobId === latest.jobId);
+    const ledgerHeld = job && job.provider === "edari" && job.status === STATUS.RENDERED && !job.drive && !job.telegram
+      && job.ownerRetryOnly && /^ledger_/.test(String(job.lastError || ""));
+    if (!ledgerHeld) return "same";
+    Object.assign(job, { catchUp: true, ownerRetryOnly: false, failed: false, failedAt: null, lastError: null, attempts: 0, nextAttemptAt: 0 });
+    store.saveJob(job);
+    emit("catch_up_adopted", { jobId: job.jobId, number: job.number });
+    return "adopted";
   }
 
   // فاتورة ثابتة: نسخة جديدة فقط إن اختلفت بصمتها عن آخر نسخة (كما يفعل عامل الأمين).
-  async function archivePending(id, p) {
+  async function archiveInvoice(id, p, { catchUp = false } = {}) {
     const c = p.canonical;
+    const docType = invoiceDocType(c);
     const sourceGuid = derivedGuid("invoice", id);
     const versionHash = fingerprint(c);
-    const latest = store.latestVersion(DOC_TYPE, sourceGuid);
-    if (latest && latest.versionHash === versionHash) return "same";
-    const version = store.nextVersionNumber(DOC_TYPE, sourceGuid);
-    const jobId = jobIdFor(DOC_TYPE, sourceGuid, versionHash, version);
-    if (!p.linePrices) emit("line_prices_skipped", { number: c.number, reason: "total_mismatch" });
-    await render(p.model, p.linePrices, store.pdfPath(jobId));
+    const latest = store.latestVersion(docType, sourceGuid);
+    if (latest && latest.versionHash === versionHash) return catchUp ? adoptForCatchUp(latest) : "same";
+    const expected = invoiceExpectations(p.model, c); // قبل الرسم: النموذج مقابل الإداري
+    const version = store.nextVersionNumber(docType, sourceGuid);
+    const jobId = jobIdFor(docType, sourceGuid, versionHash, version);
+    const checked = await renderChecked(template.buildInvoiceHtml(p.model, INVOICE_HTML_OPTIONS), expected, store.pdfPath(jobId));
     const pdf = fs.readFileSync(store.pdfPath(jobId));
-    const docKey = accountingDocKey(c);
-    store.saveJob({
-      jobId, docType: DOC_TYPE, sourceGuid, provider: "edari",
-      edariDocId: c.docId, edariDocKey: docKey, edariCreatedAt: c.createdAt,
+    store.saveJob(newJob({
+      jobId, docType, sourceGuid,
+      edariDocId: c.docId, edariDocKey: accountingDocKey(c), edariCreatedAt: c.createdAt,
       number: c.number, date: c.date, typeGuid: null,
       customerGuid: c.partyId ? derivedGuid("party", c.partyId) : "", customerName: c.partyName || "",
       amount: Math.round(template.invoiceSummary(p.model).net * 1000) / 1000, currencyIso: p.model.currencyIso,
       version, versionHash, hashSchema: HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
-      previousJobId: latest ? latest.jobId : null, status: STATUS.RENDERED,
-      pdfSha256: sha256(pdf), pdfBytes: pdf.length, createdAt: new Date(now()).toISOString(),
-      attempts: 0, nextAttemptAt: 0, failed: false, drive: null, telegram: null, ledger: {},
-    });
-    emit(version > 1 ? "invoice_edited" : "invoice_detected", { jobId, number: c.number, version });
+      previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
+      contentChecked: checked.checked, editedAt: editedAtFor(version, c.updatedAt), ...(catchUp ? { catchUp: true } : {}),
+    }));
+    emit(version > 1 ? "invoice_edited" : "invoice_detected", { jobId, docType, number: c.number, version, checked: checked.checked, catchUp });
     return "created";
+  }
+
+  // سند ثابت: نسخة جديدة إن تغيّر ما يُطبع (السند أو رصيداه).
+  async function archiveVoucher(num, p, { catchUp = false } = {}) {
+    const v = p.voucher;
+    const docType = p.docType;
+    const sourceGuid = derivedGuid("voucher", `${v.fiscalYear}:${num}`);
+    const versionHash = sha256(Buffer.from(JSON.stringify({ s: VOUCHER_HASH_SCHEMA, v, b: p.balance })));
+    const latest = store.latestVersion(docType, sourceGuid);
+    if (latest && latest.versionHash === versionHash) return catchUp ? adoptForCatchUp(latest) : "same";
+    const expected = voucherExpectations(v, p.balance);
+    const version = store.nextVersionNumber(docType, sourceGuid);
+    const jobId = jobIdFor(docType, sourceGuid, versionHash, version);
+    const checked = await renderChecked(p.html, expected, store.pdfPath(jobId));
+    const pdf = fs.readFileSync(store.pdfPath(jobId));
+    const created = Date.parse(p.createdAt || "");
+    store.saveJob(newJob({
+      jobId, docType, sourceGuid,
+      edariDocId: `voucher:${num}`, edariDocKey: `voucher:${v.kind}:${num}:${v.date}`,
+      edariCreatedAt: Number.isFinite(created) ? new Date(created).toISOString() : null,
+      number: String(num), date: v.date, typeGuid: null,
+      customerGuid: derivedGuid("party", v.party.seq), customerName: v.party.name || "",
+      amount: Math.round(Number(v.amount) * 1000) / 1000, currencyIso: v.currencyIso,
+      version, versionHash, hashSchema: VOUCHER_HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
+      previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
+      contentChecked: checked.checked, editedAt: editedAtFor(version, p.updatedAt), ...(catchUp ? { catchUp: true } : {}),
+    }));
+    emit(version > 1 ? "voucher_edited" : "voucher_detected", { jobId, number: num, kind: v.kind, version, checked: checked.checked, catchUp });
+    return "created";
+  }
+
+  function backoff(p, err, label) {
+    p.attempts = (p.attempts || 0) + 1;
+    p.nextAt = now() + Math.min(3600, 60 * 2 ** Math.min(p.attempts, 6)) * 1000;
+    p.lastError = String((err && (err.check || err.code)) || "ERROR").slice(0, 40);
+    emit(err && err.code === "VERIFY" ? "content_check_failed" : "detect_error", { ...label, code: err && err.code, check: err && err.check, message: err && err.message });
   }
 
   async function processPending() {
     const ed = edState();
     let created = 0;
     const stableMs = cfg.stableSeconds * 1000;
+    const due = (p, updatedAt) => {
+      const updated = Date.parse(updatedAt || "");
+      if (now() - p.observedAt < stableMs || (Number.isFinite(updated) && now() - updated < stableMs)) return false;
+      return !(p.nextAt && now() < p.nextAt);
+    };
     for (const [id, p] of Object.entries(ed.pending)) {
       if (now() - p.observedAt > cfg.maxPendingDays * 86400_000) { delete ed.pending[id]; emit("edari_pending_expired", { docId: id, reason: p.reason }); continue; }
       if (p.reason) continue; // غير مرحّلة أو مرفوضة: تنتظر تعديلاً يعيدها إلى الفرق
-      const updated = Date.parse(p.canonical.updatedAt || "");
-      if (now() - p.observedAt < stableMs || (Number.isFinite(updated) && now() - updated < stableMs)) continue;
-      if (p.nextAt && now() < p.nextAt) continue;
+      if (!due(p, p.canonical.updatedAt)) continue;
       try {
-        if ((await archivePending(id, p)) === "created") created++;
+        if ((await archiveInvoice(id, p)) === "created") created++;
         delete ed.pending[id];
       } catch (err) {
-        p.attempts = (p.attempts || 0) + 1;
-        p.nextAt = now() + Math.min(3600, 60 * 2 ** Math.min(p.attempts, 6)) * 1000;
-        emit("detect_error", { docId: id, number: p.canonical.number, code: err && err.code, message: err && err.message });
+        backoff(p, err, { docId: id, number: p.canonical.number });
+      }
+    }
+    const vs = ed.vouchers;
+    for (const [num, p] of Object.entries(vs.pending)) {
+      if (now() - p.observedAt > cfg.maxPendingDays * 86400_000) { delete vs.pending[num]; emit("edari_voucher_pending_expired", { number: num, reason: p.reason }); continue; }
+      if (p.reason) continue;
+      if (!due(p, p.updatedAt)) continue;
+      try {
+        if ((await archiveVoucher(num, p)) === "created") created++;
+        delete vs.pending[num];
+      } catch (err) {
+        backoff(p, err, { voucher: num });
       }
     }
     return created;
   }
 
+  // سند ظهر في الفرق: قرار الأداة نفسها. غير المرحّل ينتظر، وما ليس سنداً (مناقلة، قيد بلا صندوق...) لا يُسجَّل.
+  function considerVoucher(num, kind, snap, cutoverAt) {
+    const vs = edState().vouchers;
+    if (vs.skipped[num]) return "skipped";
+    const had = Boolean(vs.pending[num]) || store.jobs().some((j) => j.provider === "edari" && j.edariDocId === `voucher:${num}`);
+    if (kind === "changed" && !had) return "ignored_not_ours";
+    const r = vouchers.classify(snap, num, { cutoverAt, mapping, noBalance });
+    if (!r.printable) {
+      delete vs.pending[num];
+      if (["migrated", "before_cutover", "no_cutover", "unknown_created", "undated", "other_year"].includes(r.kind)) {
+        vs.skipped[num] = { decision: r.kind, at: new Date(now()).toISOString() };
+        emit("edari_voucher_suppressed", { number: num, decision: r.kind });
+        return `suppress_${r.kind}`;
+      }
+      // سند حقيقي بشكل غير مدعوم (عدة حسابات، عملات مختلطة، غير متوازن): يُبلَّغ في السجل ولا يُرسل.
+      if (["receipt", "payment"].includes(r.kind)) emit("edari_voucher_unsupported", { number: num, kind: r.kind, reason: r.blockReason });
+      return `not_voucher_${r.kind}`;
+    }
+    if (!r.posted) { vs.pending[num] = { reason: "unposted", observedAt: now() }; return "unposted"; }
+    const rows = vouchers.voucherRows(snap).get(String(num)) || [];
+    const updatedAt = rows.map((x) => x.DtModified || x.DtCreated).filter(Boolean).sort().pop() || null;
+    vs.pending[num] = { reason: null, observedAt: now(), voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt, updatedAt };
+    return "pending";
+  }
+
   // مستند الدفتر: النسخة الأولى بمعرّف الإداري ومفتاحه المحاسبي، والنسخ اللاحقة بلاحقة :vN (الدفتر فريد لكل مستند).
   function ledgerDoc(job) {
     const suffix = job.version > 1 ? `:v${job.version}` : "";
-    return { docType: DOC_TYPE, docId: `${job.edariDocId}${suffix}`, docKey: `${job.edariDocKey}${suffix}`, docDate: job.date, createdAt: job.edariCreatedAt, migrated: false, fingerprint: job.versionHash };
+    return { docType: job.docType || DOC_TYPE, docId: `${job.edariDocId}${suffix}`, docKey: `${job.edariDocKey}${suffix}`, docDate: job.date, createdAt: job.edariCreatedAt, migrated: false, fingerprint: job.versionHash };
   }
 
   // قبل الأثر: مطالبة لكل مهمة لم يُطالَب لها بعد. «لا» صريحة ⇒ المهمة موقوفة لإعادة المالك وحدها.
+  // مستندات اللحاق المعتمدة (catchUp) لا تمرّ بالدفتر: الخادم يرفض كل ما قبل وقت التحويل، وهي قائمة صريحة
+  // اعتمدها المالك. منع تكرارها: الصندوق المحلي (البصمة) + حجز الإرسال في دالة Edge بمعرّف المهمة.
   async function claimStage(emitter, status) {
     let blocked = 0;
     for (const job of store.jobs()) {
-      if (job.provider !== "edari" || job.status !== status || job.ownerRetryOnly) continue;
+      if (job.provider !== "edari" || job.status !== status || job.ownerRetryOnly || job.catchUp) continue;
       job.ledger = job.ledger || {};
       if (job.ledger[emitter]) continue;
       const doc = ledgerDoc(job);
@@ -274,30 +442,61 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     }
   }
 
-  async function cycle({ snap, ref = null, host = "", version = "dev" }) {
+  // المراحل الخارجية (رفع، إرسال، تقرير) بعد الرصد، مشتركة بين الدورة واللحاق.
+  async function effects(out, { mode, telegramOn, archiver, host, version }) {
+    if (MODES[mode].upload) {
+      out.ledgerBlocked = await claimStage("archive", STATUS.RENDERED);
+      out.upload = await archiver.uploadStage();
+      await finishStage("archive", [STATUS.UPLOADED, STATUS.NOTIFIED]);
+    }
+    if (MODES[mode].notify && telegramOn && edge) {
+      out.ledgerBlocked = (out.ledgerBlocked || 0) + await claimStage("telegram", STATUS.UPLOADED);
+      out.notify = await archiver.notifyStage();
+      await finishStage("telegram", [STATUS.NOTIFIED]);
+    }
+    out.report = await archiver.reportStage(host, version);
+    out.driveState = archiver.driveState;
+    return out;
+  }
+
+  function context() {
     const loaded = loadModesFile();
     const archiveRole = roleFor("archive", "edari", loaded).role;
-    if (archiveRole !== "produce") return { status: "idle", modesState: loaded.state, role: archiveRole };
+    if (archiveRole !== "produce") return { idle: { status: "idle", modesState: loaded.state, role: archiveRole } };
     const telegramOn = roleFor("telegram", "edari", loaded).role === "produce";
     const mode = effectiveMode(cfg.mode, flagPresent());
     if (mode !== cfg.mode) emit("edari_dry_run_forced", { configured: cfg.mode, flag: false });
     const archiver = createArchiver({ cfg: { ...cfg, mode }, store, ameen: null, renderer, template, paper, getDrive, edge, log, now });
-    const cutoverAt = loaded.modes.domains.invoices.cutoverAt || null;
+    return { loaded, telegramOn, mode, archiver, cutoverAt: loaded.modes.domains.invoices.cutoverAt || null };
+  }
+
+  function buildInvoices(snap, refRaw) {
+    try {
+      return buildCanonicalInvoices(snap, refRaw, mapping);
+    } catch (err) {
+      if (err && err.code === "PRINT_UNMAPPED") { emit("edari_print_unmapped", { missing: err.missing }); return null; }
+      throw err;
+    }
+  }
+
+  function itemNames(refRaw) {
+    const names = new Map((refRaw.items_raw || []).map((r) => [String(r.Seq).trim().toLowerCase(), String(r.Name1 || "").trim()]));
+    return (id) => names.get(String(id).trim().toLowerCase());
+  }
+
+  async function cycle({ snap, ref = null, host = "", version = "dev" }) {
+    const ctx = context();
+    if (ctx.idle) return ctx.idle;
+    const { mode, telegramOn, archiver, cutoverAt } = ctx;
     const prev = syncState.loadState(syncFile);
     if (!prev.baselinedAt) { emit("edari_needs_baseline", {}); return { status: "needs_baseline", mode }; }
     const refRaw = ref || snap;
-    let built;
-    try {
-      built = buildCanonicalInvoices(snap, refRaw, mapping);
-    } catch (err) {
-      if (err && err.code === "PRINT_UNMAPPED") { emit("edari_print_unmapped", { missing: err.missing }); return { status: "unmapped", mode }; }
-      throw err;
-    }
+    const built = buildInvoices(snap, refRaw);
+    if (!built) return { status: "unmapped", mode };
     const adv = syncState.advance(prev, snap, { now: new Date(now()).toISOString() });
     const byDoc = new Map(built.printable.map((x) => [x.canonical.docId, x]));
     const refusedByDoc = new Map(built.refused.map((x) => [String(x.docId).toLowerCase(), x]));
-    const names = new Map((refRaw.items_raw || []).map((r) => [String(r.Seq).trim().toLowerCase(), String(r.Name1 || "").trim()]));
-    const itemName = (id) => names.get(id);
+    const itemName = itemNames(refRaw);
     const outcomes = {};
     for (const [kind, ids] of [["added", adv.added], ["changed", adv.changed]]) {
       for (const raw of ids) {
@@ -316,26 +515,184 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
         outcomes.deleted_pending = (outcomes.deleted_pending || 0) + 1;
       }
     }
+    // السندات: خط أساس عند أول دورة بعد التحديث (عامل أُخذ أساسه قبل دعم السندات)، ثم الفرق بالبصمة.
+    const vs = edState().vouchers;
+    const vOutcomes = {};
+    let vFingerprints = null;
+    if (cfg.vouchers !== false) {
+      vFingerprints = vouchers.fingerprints(snap);
+      if (!vs.baselinedAt) {
+        vs.fingerprints = vFingerprints;
+        vs.baselinedAt = new Date(now()).toISOString();
+        emit("edari_voucher_baseline", { historical: Object.keys(vFingerprints).length });
+        vOutcomes.baseline = Object.keys(vFingerprints).length;
+      } else {
+        const d = vouchers.diff(vs.fingerprints, vFingerprints);
+        for (const [kind, nums] of [["added", d.added], ["changed", d.changed]]) {
+          for (const num of nums) {
+            const o = considerVoucher(num, kind, snap, cutoverAt);
+            vOutcomes[o] = (vOutcomes[o] || 0) + 1;
+          }
+        }
+        for (const num of d.deleted) {
+          if (vs.pending[num]) { delete vs.pending[num]; emit("edari_voucher_deleted_pending", { number: num }); vOutcomes.deleted_pending = (vOutcomes.deleted_pending || 0) + 1; }
+        }
+      }
+    }
     const created = await processPending();
+    if (vFingerprints) vs.fingerprints = vFingerprints;
     store.saveState();
     syncState.saveState(syncFile, adv.state); // آخر خطوة: انقطاع قبلها يعيد الفرق نفسه، والبصمة تمنع أي تكرار
-    const out = { status: "ok", mode, telegram: telegramOn, detect: { added: adv.added.length, changed: adv.changed.length, created, outcomes }, upload: null, notify: null, report: null };
-    if (MODES[mode].upload) {
-      out.ledgerBlocked = await claimStage("archive", STATUS.RENDERED);
-      out.upload = await archiver.uploadStage();
-      await finishStage("archive", [STATUS.UPLOADED, STATUS.NOTIFIED]);
-    }
-    if (MODES[mode].notify && telegramOn && edge) {
-      out.ledgerBlocked = (out.ledgerBlocked || 0) + await claimStage("telegram", STATUS.UPLOADED);
-      out.notify = await archiver.notifyStage();
-      await finishStage("telegram", [STATUS.NOTIFIED]);
-    }
-    out.report = await archiver.reportStage(host, version);
-    out.driveState = archiver.driveState;
-    return out;
+    const out = { status: "ok", mode, telegram: telegramOn, detect: { added: adv.added.length, changed: adv.changed.length, created, outcomes, vouchers: vOutcomes }, upload: null, notify: null, report: null };
+    return effects(out, { mode, telegramOn, archiver, host, version });
   }
 
-  return { cycle, baseline, derivedGuid, ledgerDoc };
+  // ─── اللحاق ────────────────────────────────────────────────────────────────
+  // بداية يوم دمشق (UTC+3 ثابت) لتاريخ «من»: حدّ الإنشاء والتاريخ معاً، كوقت تحويل خاص بالقائمة.
+  // أو لحظة دقيقة بصيغة ISO بمنطقة زمنية (لحظة التحويل 2026-12-10T09:00:37Z: ما قبلها يغطيه الأمين).
+  function dayStart(from) {
+    const f = String(from || "");
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(f) && Number.isFinite(Date.parse(f))) return new Date(f).toISOString();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f)) throw new Error("catch-up: from must be YYYY-MM-DD or an ISO instant with a zone");
+    return new Date(`${f}T00:00:00+03:00`).toISOString();
+  }
+
+  // كل ما يُرسل لو اعتُمد: فواتير جملة البيع ثم السندات منذ «من»، مع قرار كل واحد وسببه. قراءة فقط.
+  function listSince(snap, from, ref = null) {
+    const fromAt = dayStart(from);
+    const refRaw = ref || snap;
+    const built = buildInvoices(snap, refRaw);
+    if (!built) return { status: "unmapped" };
+    const itemName = itemNames(refRaw);
+    const invoicesOut = [];
+    const retail = { count: 0 }; // المفرق لا يُرسل أبداً: يُعدّ فقط
+    for (const item of built.printable) {
+      const c = item.canonical;
+      // بوقت الإنشاء (قرار المالك): ما أُنشئ قبل «من» خارج القائمة أياً كان تاريخه المحاسبي.
+      const created = Date.parse(c.createdAt || "");
+      if (Number.isFinite(created) ? created < Date.parse(fromAt) : c.date < damascusDate(fromAt)) continue;
+      if (c.kind === "sale" && c.channel === "retail") { retail.count++; continue; }
+      if (!archivableSale(c)) continue;
+      let decision = decide(c, fromAt);
+      let model = null;
+      if (decision === "emit") {
+        if (!c.posted) decision = "unposted";
+        else {
+          try { model = invoiceModel(item, itemName); invoiceExpectations(model, c); } catch (err) { decision = err && err.code === "VERIFY" ? `check_${err.check}` : "print_refused"; }
+        }
+      }
+      const archived = store.latestVersion(invoiceDocType(c), derivedGuid("invoice", c.docId));
+      invoicesOut.push({
+        number: String(c.number), docId: c.docId, channel: c.channel, date: c.date, createdAt: c.createdAt, customer: c.partyName || "",
+        currency: c.currency, net: model ? Math.round(template.invoiceSummary(model).net * 100) / 100 : null,
+        lines: c.lines.length, decision, alreadySent: Boolean(archived && archived.status === STATUS.NOTIFIED),
+      });
+    }
+    // فاتورة لم يقبلها مصدر الطباعة (مثل RETAIL_SYP_RATE_MISSING) تظهر في القائمة بقرار refused وسببه، لا تختفي.
+    const heads = new Map((snap.invoice_heads_raw || []).map((h) => [String(h.Seq).trim().toLowerCase(), h]));
+    for (const r of built.refused) {
+      if (retailBook(r.book)) continue;
+      const h = heads.get(String(r.docId).trim().toLowerCase());
+      const date = h ? String(h.Date || "").slice(0, 10) : "";
+      if (date && date < damascusDate(fromAt)) continue;
+      invoicesOut.push({ number: String(r.number), docId: String(r.docId), book: r.book, date: date || null, createdAt: null, decision: "refused", reason: r.code || String(r.reason || "").slice(0, 120), alreadySent: false });
+    }
+    const vouchersOut = [];
+    for (const num of vouchers.voucherRows(snap).keys()) {
+      const r = vouchers.classify(snap, num, { cutoverAt: fromAt, mapping, noBalance });
+      if (!r.printable && !["receipt", "payment"].includes(r.kind)) continue; // قبل «من» أو منقول أو ليس سنداً
+      vouchersOut.push(r.printable
+        ? { number: String(num), kind: r.kind, date: r.voucher.date, createdAt: r.createdAt, party: r.voucher.party.name, amount: r.voucher.amount, currency: r.voucher.currencyIso, decision: r.posted ? "emit" : "unposted" }
+        : { number: String(num), kind: r.kind, decision: "unsupported", reason: r.blockReason });
+    }
+    const byTime = (a, b) => String(a.createdAt || a.date).localeCompare(String(b.createdAt || b.date)) || Number(a.number) - Number(b.number);
+    invoicesOut.sort(byTime);
+    vouchersOut.sort(byTime);
+    return {
+      schema: "ozk.edari-archive-catchup-list.v1", from, fromAt, generatedAt: new Date(now()).toISOString(),
+      invoices: invoicesOut, vouchers: vouchersOut, retailExcluded: retail.count,
+      suggested: { schema: CATCH_UP_SCHEMA, from, invoices: invoicesOut.filter((x) => x.decision === "emit" && !x.alreadySent).map((x) => x.docId), vouchers: vouchersOut.filter((x) => x.decision === "emit").map((x) => x.number) },
+    };
+  }
+
+  // طابور اللحاق: بنود القائمة الموجودة في اللقطة، بالترتيب الزمني. البند معرّف المستند (docId، ما تقترحه القائمة)
+  // أو رقمه. رقم يطابق أكثر من فاتورة (الجملة والمفرق دفتران) ⇒ لا إرسال له، ويظهر «ambiguous_number» كي يُكتب
+  // معرّفه بدلاً منه.
+  function catchUpQueue(snap, built, want, results) {
+    const sales = built.printable.filter((item) => archivableSale(item.canonical));
+    const byNumber = new Map();
+    for (const { canonical: c } of sales) byNumber.set(String(c.number), (byNumber.get(String(c.number)) || 0) + 1);
+    const queue = [];
+    const found = { invoices: new Set(), vouchers: new Set() };
+    for (const item of sales) {
+      const c = item.canonical;
+      const key = [String(c.docId), String(c.number)].find((k) => want.invoices.has(k));
+      if (!key) continue;
+      found.invoices.add(key);
+      if (key === String(c.number) && byNumber.get(key) > 1) { results.push({ kind: "invoice", number: key, result: "ambiguous_number" }); continue; }
+      queue.push({ kind: "invoice", at: c.createdAt || c.date, number: String(c.number), docId: c.docId, item });
+    }
+    const rowsByNum = vouchers.voucherRows(snap);
+    for (const num of want.vouchers) {
+      const rows = rowsByNum.get(num);
+      if (!rows) continue;
+      found.vouchers.add(num);
+      queue.push({ kind: "voucher", at: rows.map((x) => x.DtCreated).filter(Boolean).sort()[0] || "", number: num });
+    }
+    queue.sort((a, b) => String(a.at).localeCompare(String(b.at)) || Number(a.number) - Number(b.number));
+    const missing = [...[...want.invoices].filter((n) => !found.invoices.has(n)).map((n) => ({ kind: "invoice", number: n })),
+      ...[...want.vouchers].filter((n) => !found.vouchers.has(n)).map((n) => ({ kind: "voucher", number: n }))];
+    return { queue, missing };
+  }
+
+  // بند لحاق واحد ⇒ نتيجته («created»، «same»، أو سبب عدم الإرسال).
+  async function catchUpInvoice(q, fromAt, itemName) {
+    const c = q.item.canonical;
+    const d = decide(c, fromAt);
+    if (d !== "emit") return d;
+    if (!c.posted) return "unposted";
+    const updated = Date.parse(c.updatedAt || "");
+    if (Number.isFinite(updated) && now() - updated < cfg.stableSeconds * 1000) return "unstable_retry_later";
+    return archiveInvoice(c.docId, { canonical: c, model: invoiceModel(q.item, itemName) }, { catchUp: true });
+  }
+  async function catchUpVoucher(q, snap, fromAt) {
+    const r = vouchers.classify(snap, q.number, { cutoverAt: fromAt, mapping, noBalance });
+    if (!r.printable) return `refused_${r.kind}`;
+    if (!r.posted) return "unposted";
+    return archiveVoucher(q.number, { voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt }, { catchUp: true });
+  }
+
+  // إرسال القائمة المعتمدة وحدها: بنودها فقط، بالترتيب الزمني، مرة واحدة (البصمة تمنع أي تكرار عند إعادة التشغيل).
+  // نفس القالب والفحص والوضع وملف التفعيل ومجال تيليغرام؛ الفرق الوحيد أن «من» يحل محل وقت التحويل.
+  async function catchUp({ snap, ref = null, list, host = "", version = "dev" }) {
+    if (!list || list.schema !== CATCH_UP_SCHEMA) throw new Error(`catch-up: ${CATCH_UP_SCHEMA} required`);
+    const ctx = context();
+    if (ctx.idle) return ctx.idle;
+    const { mode, telegramOn, archiver } = ctx;
+    const fromAt = dayStart(list.from);
+    const want = { invoices: new Set((list.invoices || []).map(String)), vouchers: new Set((list.vouchers || []).map(String)) };
+    const refRaw = ref || snap;
+    const built = buildInvoices(snap, refRaw);
+    if (!built) return { status: "unmapped", mode };
+    const itemName = itemNames(refRaw);
+    const results = [];
+    const { queue, missing } = catchUpQueue(snap, built, want, results);
+    for (const q of queue) {
+      try {
+        const result = q.kind === "invoice" ? await catchUpInvoice(q, fromAt, itemName) : await catchUpVoucher(q, snap, fromAt);
+        results.push({ kind: q.kind, number: q.number, result });
+      } catch (err) {
+        emit(err && err.code === "VERIFY" ? "content_check_failed" : "catch_up_error", { kind: q.kind, number: q.number, code: err && err.code, check: err && err.check, message: err && err.message });
+        results.push({ kind: q.kind, number: q.number, result: `error_${(err && (err.check || err.code)) || "ERROR"}` });
+      }
+    }
+    store.saveState();
+    emit("catch_up", { requested: want.invoices.size + want.vouchers.size, created: results.filter((r) => r.result === "created").length, adopted: results.filter((r) => r.result === "adopted").length, missing: missing.length });
+    const out = { status: "ok", mode, telegram: telegramOn, catchUp: { from: list.from, results, missing }, upload: null, notify: null, report: null };
+    return effects(out, { mode, telegramOn, archiver, host, version });
+  }
+
+  return { cycle, baseline, catchUp, listSince, derivedGuid, ledgerDoc };
 }
 
 // نسخة واحدة: منفذ محلي يحرّره النظام لحظة موت العملية (نمط عامل الأمين، بمنفذ مختلف كي لا يتصادما).
@@ -354,16 +711,36 @@ function readUserConfig(file = process.env.OZK_EDARI_ARCHIVE_CONFIG || CONFIG_FI
 async function main(argv) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = edariConfig(readUserConfig());
+  // للمشغّل قبل أخذ أي لقطة: الأرشفة على الإداري الآن؟ (ملف الأوضاع المحلي وحده، بلا شبكة)
+  if (argv.includes("--check-modes")) {
+    const loaded = loadModes(cfg.modesPath, loadEdariAccess());
+    return { modesState: loaded.state, archive: roleFor("archive", "edari", loaded).role, telegram: roleFor("telegram", "edari", loaded).role };
+  }
   const store = createStore(cfg.dataDir);
-  if (argv.includes("--status")) return { mode: cfg.mode, flag: fs.existsSync(FLAG_FILE), ...store.summary({ notifyEnabled: MODES[cfg.mode].notify }), pending: Object.keys((store.state.edari || {}).pending || {}).length };
+  if (argv.includes("--status")) {
+    const ed = store.state.edari || {};
+    return { mode: cfg.mode, flag: fs.existsSync(FLAG_FILE), ...store.summary({ notifyEnabled: MODES[cfg.mode].notify }), pending: Object.keys(ed.pending || {}).length, pendingVouchers: Object.keys((ed.vouchers || {}).pending || {}).length };
+  }
   const snapDir = arg("snap");
   if (!snapDir) throw new Error("--snap required");
   const mapping = JSON.parse(fs.readFileSync(cfg.mappingPath || path.join(__dirname, "../config/edari-odbc.mapping.json"), "utf8"));
-  const noBalance = readNoBalanceParties(cfg.noBalancePartiesPath || null);
+  // قائمة الحسابات النقدية إلزامية: بلاها قد يُطبع رصيد لحساب نقدي (حادثة 7225 في الطباعة الآلية).
+  if (!cfg.noBalancePartiesPath) throw new Error("noBalancePartiesPath required (no-balance-parties.json)");
+  const noBalance = readNoBalanceParties(cfg.noBalancePartiesPath);
+  const listSince = arg("list-since");
+  if (listSince) {
+    // قراءة فقط: لا قفل ولا رسم ولا شبكة ولا كتابة في الصندوق.
+    const ea = createEdariArchive({ cfg, store, renderer: null, paper: null, mapping, noBalance });
+    const r = ea.listSince(loadSnapshot(snapDir).raw, listSince, arg("ref") ? loadSnapshot(arg("ref")).raw : null);
+    const outFile = arg("out");
+    if (outFile) fs.writeFileSync(outFile, JSON.stringify(r, null, 2));
+    return { status: r.status || "ok", invoices: (r.invoices || []).length, vouchers: (r.vouchers || []).length, retailExcluded: r.retailExcluded, out: outFile || null };
+  }
   const lock = await acquireLock(cfg.lockPort);
   const logDir = path.join(cfg.dataDir, "logs");
   fs.mkdirSync(logDir, { recursive: true });
   const log = (e) => { try { fs.appendFileSync(path.join(logDir, `edari-archive-${new Date().toISOString().slice(0, 10)}.jsonl`), `${JSON.stringify(e)}\n`); } catch { /* السجل لا يوقف العامل */ } };
+  const host = `${os.hostname()}${HOST_SUFFIX}`.slice(0, 64);
   try {
     const snap = loadSnapshot(snapDir).raw;
     const { createRenderer } = require(path.join(DA, "renderer"));
@@ -379,7 +756,7 @@ async function main(argv) {
       if (MODES[mode].notify) {
         const secret = readSecret("notify", cfg.secretDir);
         if (!secret) throw new Error("سرّ دالة الإشعار غير محفوظ (set-secret.ps1 -Name notify)");
-        deps.edge = require(path.join(DA, "edge")).createEdge({ url: cfg.edgeUrl, secret, host: os.hostname() });
+        deps.edge = require(path.join(DA, "edge")).createEdge({ url: cfg.edgeUrl, secret, host });
       }
       if (cfg.ledgerMode !== "off") deps.rpc = await require("./worker-rpc").supabaseRpcFromEnv();
     }
@@ -387,7 +764,12 @@ async function main(argv) {
     try {
       if (argv.includes("--baseline")) return ea.baseline(snap);
       const ref = arg("ref") ? loadSnapshot(arg("ref")).raw : null;
-      return await ea.cycle({ snap, ref, host: os.hostname(), version: "edari-phase-a" });
+      const catchUpFile = arg("catch-up");
+      if (catchUpFile) {
+        const list = JSON.parse(fs.readFileSync(catchUpFile, "utf8").replace(/^\uFEFF/, ""));
+        return await ea.catchUp({ snap, ref, list, host, version: "edari-archive" });
+      }
+      return await ea.cycle({ snap, ref, host, version: "edari-archive" });
     } finally {
       await renderer.close().catch(() => {});
     }
@@ -400,4 +782,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((r) => { console.log(JSON.stringify(r)); process.exit(0); }, (e) => { console.error(e && e.message); process.exit(1); });
 }
 
-module.exports = { DOC_TYPE, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, derivedGuid, edariConfig, effectiveMode, createEdariArchive, main };
+module.exports = { DOC_TYPE, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, derivedGuid, edariConfig, effectiveMode, createEdariArchive, main };
