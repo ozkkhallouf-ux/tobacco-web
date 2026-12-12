@@ -180,12 +180,11 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return null;
   }
 
-  // نفس شروط accounting_emitter_claim محلياً: المنقول، وما قبل التحويل بوقت الإنشاء وبتاريخ الفاتورة.
+  // الجديد يُحدَّد بوقت الإنشاء وحده (قرار المالك 2026-12-12 17:17Z)، والتاريخ المحاسبي الأصلي يبقى كما هو في الـPDF:
+  // المنقول من الأمين أبداً، وما أُنشئ قبل وقت التحويل لا يُرسل. تنبيه: دفتر المُصدِرات على الخادم يرفض أيضاً تاريخاً
+  // محاسبياً قبل يوم التحويل، فمستند جديد مؤرَّخ بتاريخ أقدم يُوقَف هناك في الدورة الآلية (اللحاق لا يمر بالدفتر).
   function decide(c, cutoverAt) {
-    const d = emissionDecision(c, { activeProvider: "edari", cutoverAt });
-    if (d !== "emit") return d;
-    if (c.date < damascusDate(cutoverAt)) return "suppress_historical_date";
-    return "emit";
+    return emissionDecision(c, { activeProvider: "edari", cutoverAt });
   }
 
   // نموذج فاتورة الدولار الرسمي (أداة A4). رفض الأداة ⇒ لا أرشفة ولا إرسال لهذه النسخة.
@@ -551,7 +550,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const retail = { count: 0 };
     for (const item of built.printable) {
       const c = item.canonical;
-      if (c.date < damascusDate(fromAt)) continue;
+      // بوقت الإنشاء (قرار المالك): ما أُنشئ قبل «من» خارج القائمة أياً كان تاريخه المحاسبي.
+      const created = Date.parse(c.createdAt || "");
+      if (Number.isFinite(created) ? created < Date.parse(fromAt) : c.date < damascusDate(fromAt)) continue;
       if (c.kind === "sale" && c.channel === "retail" && cfg.retail === false) { retail.count++; continue; }
       if (!archivableSale(c)) continue;
       let decision = decide(c, fromAt);

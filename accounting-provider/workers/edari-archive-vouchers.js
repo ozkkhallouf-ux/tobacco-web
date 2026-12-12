@@ -59,10 +59,25 @@ function diff(prev, cur) {
 }
 
 // قرار قيد واحد بقاعدة أداة A4 نفسها. يرجع { printable, kind, voucher, balance, html, blockReason, docType }.
+// الجديد بوقت الإنشاء وحده (قرار المالك 2026-12-12 17:17Z): بوابة الأداة تقارن التاريخ المحاسبي أيضاً بيوم التحويل،
+// فتُستدعى بحدّ زمني قديم جداً (بواباتها الأخرى كما هي: منقول، بلا تاريخ، سنة أخرى، صندوق...) ثم يُقارَن أقدم وقت
+// إنشاء لأسطر القيد بوقت التحويل هنا. التاريخ المحاسبي الأصلي يبقى في السند كما هو.
+const OPEN_BOUND = "1970-01-01T00:00:00Z";
+function createdBefore(rows, cutoverAt) {
+  const t = rows.map((r) => Date.parse(r.DtCreated || ""));
+  if (!t.length || t.some((x) => !Number.isFinite(x))) return "unknown_created";
+  return Math.min(...t) < Date.parse(cutoverAt) ? "before_cutover" : null;
+}
 function classify(snap, num, { cutoverAt, mapping, noBalance }) {
-  const items = voucherLib.classifyVouchers({ ...snap, voucher_lines_by_number: snap.ledger_raw }, { number: num, cutoverAt, mapping });
+  if (!cutoverAt || !Number.isFinite(Date.parse(cutoverAt))) return { printable: false, kind: "no_cutover", blockReason: "no_cutover" };
+  const items = voucherLib.classifyVouchers({ ...snap, voucher_lines_by_number: snap.ledger_raw }, { number: num, cutoverAt: OPEN_BOUND, mapping });
   if (!items.length) return { printable: false, kind: "missing", blockReason: "not_found" };
   const item = items[0];
+  if (item.kind === "migrated" || item.kind === "undated" || item.kind === "other_year" || item.kind === "invoice") {
+    return { printable: false, kind: item.kind, posted: item.isPosted, blockReason: item.blockReason };
+  }
+  const early = createdBefore(voucherRows(snap).get(str(num)) || [], cutoverAt);
+  if (early) return { printable: false, kind: early, posted: item.isPosted, blockReason: early };
   if (!item.printable) return { printable: false, kind: item.kind, posted: item.isPosted, blockReason: item.blockReason };
   const balance = voucherLib.voucherBalance(snap, item, { noBalance, includesUnposted: true });
   const v = item.voucher;

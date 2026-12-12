@@ -479,8 +479,23 @@ test("catch-up refuses a foreign list schema and reports numbers that are not in
   const exact = t.listSince(all, "2026-12-05T10:30:00+03:00");
   assert.equal(exact.fromAt, "2026-12-05T07:30:00.000Z");
   assert.equal(exact.invoices.find((x) => x.number === "105"), undefined);
-  assert.equal(exact.invoices.find((x) => x.number === "102").decision, "suppress_before_cutover");
+  assert.equal(exact.invoices.find((x) => x.number === "102"), undefined, "created 09:15 (+03) before the instant ⇒ out");
   assert.throws(() => t.listSince(all, "2026-12-05T10:30:00"), /ISO instant with a zone/);
+});
+
+test("new by creation time (owner 2026-12-12): back-dated invoice and voucher created after cutover are listed and sent with their original date", async () => {
+  const t = await setup();
+  const BACK = { h: head(6, { Date: "2026-12-03T00:00:00+03:00" }), l: [line(6, { DtCreated: "2026-12-05T11:00:00+03:00" })] };
+  const backV = vPair(11350, 20, 700, true, 40, { Date: "2026-12-03T00:00:00+03:00", DtCreated: "2026-12-05T11:30:00+03:00" });
+  const all = vsnap([HIST, BACK], [...OLD_V(), ...backV]);
+  t.baseline(all);
+  const list = t.listSince(all, "2026-12-05T00:00:00Z");
+  assert.deepEqual(list.invoices.map((x) => [x.number, x.date, x.decision]), [["106", "2026-12-03", "emit"]]);
+  assert.deepEqual(list.vouchers.map((x) => [x.number, x.date, x.decision]), [["11350", "2026-12-03", "emit"]]);
+  assert.equal(list.invoices.find((x) => x.number === "101"), undefined, "created before «from» ⇒ out of the list");
+  const r = await t.catchUp(all, list.suggested);
+  assert.ok(r.catchUp.results.every((x) => x.result === "created"), JSON.stringify(r.catchUp.results));
+  assert.deepEqual(t.store.jobs().map((j) => j.date).sort(), ["2026-12-03", "2026-12-03"], "the PDF keeps the original accounting date");
 });
 
 test("official A4 template (usdDetail): unit price and line total columns are in the archived PDF", async () => {
