@@ -84,9 +84,60 @@ function snapshotPlan({ sync, printLog, printEnabled, now, fullPassMinutes = 10,
   return { baseline: !sync.baselinedAt, cursor, fullPass, retryPending };
 }
 
+// لحظة بدء عملية node نفسها (قبل تحميل أي وحدة): تفصل «بدء العملية» عن «التنفيذ» في القياس.
+const PROCESS_STARTED_MS = Math.round(Date.now() - process.uptime() * 1000);
+
+// م0 (قياس فقط، لا يدخل أي قرار طباعة): تحليل مسار الفاتورة الحرج إلى مراحل لا تتداخل، مجموعها يساوي الزمن الكلي
+// من لحظة رؤية المراقب للحفظ حتى تأكيد الطابور. أي فرق لا تفسّره حدود القياس يذهب إلى حقل «غير منسوب» صريح
+// بدل أن يُخفى أو يُحسب مرتين. المراحل المتداخلة (الـssh داخل PowerShell، والتصيير داخل انتظار الخادم) تُطرح من
+// حاضنتها: coldStartMs = ما يتكرر لكل فاتورة بلا عمل فعلي (بدء node وتسجيل الدخول وبدء PowerShell ومصافحة ssh
+// وبدء الخادم)، وworkMs = العمل الفعلي (القراءة والمطالبة والتصيير ومراقبة الطابور).
+function receiptPhases({ detectedAtMs, startup, snapshotMs, claimStartMs, claimEndMs, claimRpcs, sendStartMs, sendEndMs, remote, printedAtMs }) {
+  const num = (v) => (Number.isFinite(v) ? v : null);
+  const d = (a, c) => (Number.isFinite(a) && Number.isFinite(c) ? c - a : null);
+  const r = remote || {};
+  const sshRound = num(r.sshRoundTripMs), serveWait = num(r.serveWaitMs), render = num(r.renderMs), watch = num(r.watchMs);
+  const st = startup || {};
+  const signIn = num(st.signInMs);
+  const snap = num(snapshotMs);
+  const preClaimTotal = d(st.mainAtMs, claimStartMs);
+  const sendTotal = d(sendStartMs, sendEndMs);
+  const phases = {
+    detectToProcessStartMs: d(detectedAtMs, st.processStartedAtMs),
+    nodeBootMs: d(st.processStartedAtMs, st.mainAtMs),
+    signInMs: signIn,
+    snapshotMs: snap,
+    preClaimOtherMs: preClaimTotal === null ? null : preClaimTotal - (signIn || 0) - (snap || 0),
+    claimMs: d(claimStartMs, claimEndMs),
+    claimRpcs: Array.isArray(claimRpcs) && claimRpcs.length ? claimRpcs : undefined,
+    claimToSendMs: d(claimEndMs, sendStartMs),
+    powershellSpawnMs: sendTotal === null || sshRound === null ? null : sendTotal - sshRound,
+    sshHandshakeAndServeStartMs: sshRound === null || serveWait === null ? null : sshRound - serveWait,
+    serveOtherMs: serveWait === null ? null : serveWait - (render || 0) - (watch || 0),
+    renderMs: render,
+    queueWatchMs: watch,
+    afterSendMs: d(sendEndMs, printedAtMs),
+  };
+  const known = Object.entries(phases).filter(([k, v]) => k !== "claimRpcs" && Number.isFinite(v)).reduce((a, [, v]) => a + v, 0);
+  const total = d(detectedAtMs, printedAtMs);
+  const coldStartMs = [phases.nodeBootMs, phases.signInMs, phases.powershellSpawnMs, phases.sshHandshakeAndServeStartMs].filter(Number.isFinite).reduce((a, v) => a + v, 0);
+  const workMs = [phases.snapshotMs, phases.claimMs, phases.renderMs, phases.queueWatchMs, phases.serveOtherMs].filter(Number.isFinite).reduce((a, v) => a + v, 0);
+  return { ...phases, totalFromDetectMs: total, coldStartMs, workMs, unattributedMs: total === null ? null : total - known };
+}
+
+// يلفّ rpc لتسجيل زمن كل استدعاء ضمن مصفوفة (للقياس فقط؛ يمرّر النتيجة والخطأ كما هما).
+function timedRpc(rpc, log) {
+  if (typeof rpc !== "function") return rpc;
+  return async (name, args) => {
+    const t = Date.now();
+    try { return await rpc(name, args); } finally { log.push({ name, ms: Date.now() - t }); }
+  };
+}
+
 // القياس فقط (لا يدخل أي قرار طباعة).
-function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
+function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs, phasesInput }) {
   return {
+    phases: phasesInput ? receiptPhases({ ...phasesInput, detectedAtMs: Date.parse(detectedAt || ""), printedAtMs: Date.parse(e.printedAt || "") }) : undefined,
     savedAt: e.savedAt || null, savedCompleteAt: e.savedCompleteAt || null, detectedAt: detectedAt || null, snapshotMs: cycle.snapshotMs ?? null,
     snapshotSource: cycle.snapshotSource || null, claimMs, dispatchMs,
     fromSaveStartMs: sinceMs(e.savedAt, e.printedAt), fromSaveCompleteMs: sinceMs(e.savedCompleteAt, e.printedAt), fromDetectMs: sinceMs(detectedAt, e.printedAt),
@@ -165,7 +216,7 @@ function staleSave(c, at, { windowStart = null, maxMinutes = DEFAULT_MAX_SAVE_AG
 
 async function runCycle(deps) {
   const {
-    mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", rpc = null,
+    startup = null, rpcLog = [], mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", rpc = null,
     dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
     now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null,
   } = deps;
@@ -209,8 +260,11 @@ async function runCycle(deps) {
 
   async function effect(key, e) {
     const tClaim = Date.now();
+    const rpc0 = rpcLog.length;
     const claim = await claimAllowingReusedNumber({ gate, key, e, printLog, cycle: cycleDocs, report, at: now().toISOString() });
-    const claimMs = Date.now() - tClaim;
+    const claimEndMs = Date.now();
+    const claimMs = claimEndMs - tClaim;
+    const claimRpcs = rpcLog.slice(rpc0);
     if (!claim.emit || claim.reason === "ledger_unreachable") {
       const reason = claim.reason || "ledger_refused";
       e.lastReason = reason;
@@ -235,11 +289,13 @@ async function runCycle(deps) {
       const fn = dispatch[e.target];
       if (typeof fn !== "function") throw new Error(`no dispatcher for ${e.target}`);
       e.job = (await fn(e.artifact, { key, number: e.number, channel: e.channel, attempt: e.attempts })) || null;
+      const sendEndMs = Date.now();
       e.state = "printed";
       e.printedAt = now().toISOString();
       ok = true;
       // القياس (طلب المالك 16:09Z): من بدء الحفظ في الإداري (DtCreated) ومن لحظة رآه المراقب حتى تأكيد الطابور.
-      e.timings = printTimings(e, { detectedAt, cycle: report.timings, claimMs, dispatchMs: Date.now() - tSend });
+      e.timings = printTimings(e, { detectedAt, cycle: report.timings, claimMs, dispatchMs: sendEndMs - tSend,
+        phasesInput: { startup, snapshotMs: report.timings.snapshotMs, claimStartMs: tClaim, claimEndMs, claimRpcs, sendStartMs: tSend, sendEndMs, remote: e.job && e.job.timing } });
       report.printed.push({ key, number: e.number, target: e.target, timings: e.timings });
     } catch (err) {
       markDispatchFailure(key, e, err, report);
@@ -609,6 +665,9 @@ function planOnly({ cfg, stateDir, noBalance, modesFile, print, windowStart = nu
 }
 
 async function main(argv) {
+  const mainAtMs = Date.now();
+  const rpcLog = [];
+  let signInMs = null;
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = arg("config") ? JSON.parse(fs.readFileSync(arg("config"), "utf8").replace(/^\uFEFF/, "")) : {};
   const stateDir = arg("state-dir", cfg.stateDir || DEFAULT_STATE_DIR);
@@ -636,10 +695,13 @@ async function main(argv) {
     let rpc = null;
     const wantsPrint = printRequested && flagPresent && ledgerMode === "enforce" && roleFor("print_auto", "edari", modesLoaded).role === "produce";
     if (wantsPrint) {
-      rpc = await require("./edari-price-live").supabaseRpcFromEnv();
+      const tSign = Date.now();
+      rpc = timedRpc(await require("./edari-price-live").supabaseRpcFromEnv(), rpcLog);
+      signInMs = Date.now() - tSign;
       dispatch = createRealDispatch(cfg);
     }
     const report = await runCycle({
+      startup: { processStartedAtMs: PROCESS_STARTED_MS, mainAtMs, signInMs }, rpcLog,
       mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, rpc, dispatch,
       takeSnapshot: createSnapshotTaker({
         alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
@@ -673,4 +735,4 @@ if (require.main === module) {
 }
 
 module.exports = {
-  reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+  receiptPhases, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
