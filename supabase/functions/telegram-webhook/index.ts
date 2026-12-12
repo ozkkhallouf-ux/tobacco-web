@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { GROK_URL, buildGrokRequestBody, parseGrokOutput } from "./grok-ask.mjs";
+import { profitDisplayState, frozenProfitText, PROFIT_PENDING_TEXT } from "../_shared/daily-profit-source.mjs";
 
 const SUPA_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -830,6 +831,24 @@ async function handleProfitToday(chatId: number) {
     await tg("sendMessage", { chat_id: chatId, text: `⚠️ آخر تقرير ربح من الأمين قديم (بتاريخ ${fmtDate(s.report_date)}).\nما رح أعرضه كربح اليوم حتى ما أعطيك رقم مضلل.` });
     return;
   }
+  // الأمين المجمّد بعد 10/12: «غير متاح» لا صفر. الإداري قبل اعتماد ربحه: المبيعات وحدها.
+  const profitState = profitDisplayState(s, s.report_date);
+  if (profitState === "frozen") {
+    await tg("sendMessage", { chat_id: chatId, text: `⚠️ ربح اليوم ${frozenProfitText(s.report_date)}` });
+    return;
+  }
+  if (profitState === "sales_only") {
+    let pending = `🧮 مبيعات اليوم من الإداري — ${fmtDate(s.report_date)}\n\n`;
+    pending += `• إجمالي المبيعات: ${fmtUSD(s.sales_gross)}\n`;
+    pending += `• الحسومات: ${fmtUSD(s.discounts)} | المرتجعات: ${fmtUSD(s.returns)}\n`;
+    pending += `• صافي المبيعات: ${fmtUSD(s.net_sales)}\n`;
+    pending += `الفواتير: ${fmtNum(s.sales_bill_count)} بيع`;
+    if (Number(s.return_bill_count ?? 0) > 0) pending += ` + ${fmtNum(s.return_bill_count)} مرتجع`;
+    pending += `\n\n⏳ ${PROFIT_PENDING_TEXT}`;
+    pending += `\n🕒 آخر مزامنة: ${ageLabel(ageMinutes(rows[0].created_at))}`;
+    await tg("sendMessage", { chat_id: chatId, text: pending });
+    return;
+  }
   let msg = `🧮 تقرير ربح اليوم — ${fmtDate(s.report_date)}\n\n`;
   msg += `1️⃣ إجمالي المبيعات: ${fmtUSD(s.sales_gross)}\n`;
   msg += `2️⃣ تكلفة البضاعة المباعة: ${fmtUSD(s.sales_cost)}\n`;
@@ -1003,8 +1022,15 @@ async function buildBusinessContext(question: string): Promise<string> {
     const profitRows = await restGet(`inventory_reports?source=eq.ameen_daily_profit&order=created_at.desc&limit=1&select=summary,created_at`);
     if (Array.isArray(profitRows) && profitRows.length && profitRows[0]?.summary) {
       const p = profitRows[0].summary;
-      lines.push(`ربح اليوم من الأمين (${fmtDate(p.report_date)}): مبيعات ${fmtUSD(p.sales_gross)}، تكلفة بضاعة ${fmtUSD(p.sales_cost)}، حسومات ${fmtUSD(p.discounts)}، مرتجعات ${fmtUSD(p.returns)}، مصاريف ${fmtUSD(p.expenses)}، صافي ربح ${fmtUSD(p.net_profit)}.`);
-      if (Number(p.missing_cost_lines ?? 0) > 0) lines.push(`تنبيه: ${fmtNum(p.missing_cost_lines)} سطر مبيع بلا تكلفة مكتملة؛ رقم الربح مؤقت.`);
+      const pState = profitDisplayState(p, p.report_date);
+      if (pState === "frozen") {
+        lines.push(`ربح اليوم: ${frozenProfitText(p.report_date)}`);
+      } else if (pState === "sales_only") {
+        lines.push(`مبيعات اليوم من الإداري (${fmtDate(p.report_date)}): صافي ${fmtUSD(p.net_sales)} في ${fmtNum(p.sales_bill_count)} فاتورة. ${PROFIT_PENDING_TEXT}`);
+      } else {
+        lines.push(`ربح اليوم من الأمين (${fmtDate(p.report_date)}): مبيعات ${fmtUSD(p.sales_gross)}، تكلفة بضاعة ${fmtUSD(p.sales_cost)}، حسومات ${fmtUSD(p.discounts)}، مرتجعات ${fmtUSD(p.returns)}، مصاريف ${fmtUSD(p.expenses)}، صافي ربح ${fmtUSD(p.net_profit)}.`);
+        if (Number(p.missing_cost_lines ?? 0) > 0) lines.push(`تنبيه: ${fmtNum(p.missing_cost_lines)} سطر مبيع بلا تكلفة مكتملة؛ رقم الربح مؤقت.`);
+      }
     } else {
       lines.push("لا يوجد تقرير ربح يومي متزامن من الأمين بعد.");
     }
