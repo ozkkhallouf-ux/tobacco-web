@@ -38,7 +38,7 @@ test("customer invoices: Ameen v2 shape with Ameen ids; retail stays in the invo
   assert.equal(out.ok, true, JSON.stringify(out.problems));
   assert.deepEqual(out.summary, {
     payloadVersion: 2, provider: "edari", currency: "USD", fromDate: "2026-11-01", periodDays: 31, customers: 1, bills: 3,
-    excludedNonUsd: 0, unmappedParties: [], unmappedItemLines: 0, balancesProven: 0,
+    excludedNonUsd: 0, excludedNonCustomer: 0, unmappedParties: [], unmappedItemLines: 0, balancesProven: 0,
     complete: true, refusedCount: 0, refusedDocuments: [], syncedAt: "2026-12-02T12:00:00.000Z",
   });
   const [g] = out.items;
@@ -86,6 +86,38 @@ test("customer invoices: USD only — an invoice in another currency is excluded
   assert.equal(out.ok, true, JSON.stringify(out.problems));
   assert.deepEqual(out.items[0].invoices.map((i) => [i.number, i.currency]), [["42", "USD"]]);
   assert.equal(out.summary.excludedNonUsd, 1);
+});
+
+test("customer invoices: a listed non-customer party (cash sales box) is not a customer group; its refused document does not mark the report incomplete", () => {
+  const ref = { ...REF, accounts_raw: [...REF.accounts_raw, { Seq: 90, Num: "135", Name1: "صندوق مبيعات المركز ل.س", SubCount: 0, Tot1: 0, Tot2: 0 }] };
+  const snap = {
+    invoice_heads_changed: [head(), head({ Seq: 2, Num: 43, Two: 90, Total: 310 }), head({ Seq: 3, Num: 44, Two: 90, Equa: 0 })],
+    invoice_lines_changed: [line(), line({ Seq: 2, BillSeq: 2, Quant: 1 }), line({ Seq: 3, BillSeq: 3 })],
+  };
+  const NC = { nonCustomerParties: [{ seq: "90", reason: "cash sales box", decision: "owner 2026-12-12" }] };
+  const out = buildEdariCustomerInvoices({ ...base, ref, snap, mapping: { ...PMAP, customerInvoices: NC } });
+  assert.equal(out.ok, true, JSON.stringify(out.problems));
+  assert.deepEqual(out.items.map((g) => g.customerGuid), ["cust-guid-1"]);
+  assert.deepEqual([out.summary.customers, out.summary.bills, out.summary.excludedNonCustomer], [1, 1, 1]);
+  assert.deepEqual(out.summary.unmappedParties, []);
+  assert.deepEqual([out.summary.complete, out.summary.refusedCount], [true, 0]);
+  // بلا القائمة: الصندوق يظهر كزبون مستقل (السلوك السابق)، فالقائمة هي ما يغيّره.
+  const before = buildEdariCustomerInvoices({ ...base, ref, snap });
+  assert.ok(before.items.some((g) => g.customerGuid === "edari-party:90"));
+  assert.equal(before.summary.excludedNonCustomer, 0);
+});
+
+test("customer invoices: a damaged nonCustomerParties list stops the report (BAD_MAPPING) instead of leaking a box into customers", () => {
+  const snap = { invoice_heads_changed: [head()], invoice_lines_changed: [line()] };
+  for (const list of ["90", [{ seq: "x", reason: "r", decision: "d" }], [{ seq: "90" }], [{ seq: "90", reason: "r", decision: "d" }, { seq: "90", reason: "r", decision: "d" }]]) {
+    assert.throws(() => buildEdariCustomerInvoices({ ...base, snap, mapping: { ...PMAP, customerInvoices: { nonCustomerParties: list } } }), (e) => e.code === "BAD_MAPPING", JSON.stringify(list));
+  }
+});
+
+test("customer invoices: the shipped mapping lists Edari seq 90 (SYP sales box) as not a customer, by owner decision", () => {
+  const list = mappingFile.customerInvoices.nonCustomerParties;
+  assert.deepEqual(list.map((p) => p.seq), ["90"]);
+  assert.ok(list.every((p) => p.reason && /owner 2026-12-12/.test(p.decision)));
 });
 
 test("customer invoices: balance before/after from the Edari ledger at that invoice, not the card balance now", () => {
