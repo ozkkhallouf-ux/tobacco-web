@@ -264,6 +264,19 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     };
   }
 
+  // اللحاق المعتمد لنسخة موجودة بالبصمة نفسها (Codex 69489a82): مهمة أوقفها رفض الدفتر قبل أي أثر (لا رفع ولا
+  // إرسال) تُعاد تأهيلها لمسار اللحاق. ما رُفع أو أُرسل أو فشل لسبب آخر يبقى كما هو ("same") فلا تكرار.
+  function adoptForCatchUp(latest) {
+    const job = store.jobs().find((j) => j.jobId === latest.jobId);
+    const ledgerHeld = job && job.provider === "edari" && job.status === STATUS.RENDERED && !job.drive && !job.telegram
+      && job.ownerRetryOnly && /^ledger_/.test(String(job.lastError || ""));
+    if (!ledgerHeld) return "same";
+    Object.assign(job, { catchUp: true, ownerRetryOnly: false, failed: false, failedAt: null, lastError: null, attempts: 0, nextAttemptAt: 0 });
+    store.saveJob(job);
+    emit("catch_up_adopted", { jobId: job.jobId, number: job.number });
+    return "adopted";
+  }
+
   // فاتورة ثابتة: نسخة جديدة فقط إن اختلفت بصمتها عن آخر نسخة (كما يفعل عامل الأمين).
   async function archiveInvoice(id, p, { catchUp = false } = {}) {
     const c = p.canonical;
@@ -271,7 +284,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const sourceGuid = derivedGuid("invoice", id);
     const versionHash = fingerprint(c);
     const latest = store.latestVersion(docType, sourceGuid);
-    if (latest && latest.versionHash === versionHash) return "same";
+    if (latest && latest.versionHash === versionHash) return catchUp ? adoptForCatchUp(latest) : "same";
     const expected = invoiceExpectations(p.model, c); // قبل الرسم: النموذج مقابل الإداري
     const version = store.nextVersionNumber(docType, sourceGuid);
     const jobId = jobIdFor(docType, sourceGuid, versionHash, version);
@@ -298,7 +311,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const sourceGuid = derivedGuid("voucher", `${v.fiscalYear}:${num}`);
     const versionHash = sha256(Buffer.from(JSON.stringify({ s: VOUCHER_HASH_SCHEMA, v, b: p.balance })));
     const latest = store.latestVersion(docType, sourceGuid);
-    if (latest && latest.versionHash === versionHash) return "same";
+    if (latest && latest.versionHash === versionHash) return catchUp ? adoptForCatchUp(latest) : "same";
     const expected = voucherExpectations(v, p.balance);
     const version = store.nextVersionNumber(docType, sourceGuid);
     const jobId = jobIdFor(docType, sourceGuid, versionHash, version);
@@ -674,7 +687,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       }
     }
     store.saveState();
-    emit("catch_up", { requested: want.invoices.size + want.vouchers.size, created: results.filter((r) => r.result === "created").length, missing: missing.length });
+    emit("catch_up", { requested: want.invoices.size + want.vouchers.size, created: results.filter((r) => r.result === "created").length, adopted: results.filter((r) => r.result === "adopted").length, missing: missing.length });
     const out = { status: "ok", mode, telegram: telegramOn, catchUp: { from: list.from, results, missing }, upload: null, notify: null, report: null };
     return effects(out, { mode, telegramOn, archiver, host, version });
   }

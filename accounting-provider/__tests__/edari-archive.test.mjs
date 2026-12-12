@@ -500,6 +500,39 @@ test("back-dated new document in the live cycle: the server ledger refuses it (s
   assert.equal(t.edgeFake.state.sent.length, 0);
   const list = t.listSince(full([HIST, BACK]), "2026-12-05T00:00:00Z");
   assert.deepEqual(list.invoices.map((x) => [x.number, x.date]), [["106", "2026-12-03"]], "listed for the owner's review");
+  // Codex 69489a82: اعتماد المهمة الموقوفة في قائمة اللحاق يعيد تأهيلها فتُرسل مرة واحدة، بلا نسخة ثانية.
+  t.restart();
+  const r1 = await t.catchUp(full([HIST, BACK]), list.suggested);
+  assert.deepEqual(r1.catchUp.results.map((x) => x.result), ["adopted"]);
+  assert.equal(t.store.jobs().length, 1, "same job, no new version");
+  assert.equal(t.drive.pdfFiles().length, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  assert.equal(t.store.jobs()[0].status, "notified");
+  const r2 = await t.catchUp(full([HIST, BACK]), list.suggested);
+  assert.deepEqual(r2.catchUp.results.map((x) => x.result), ["same"], "already sent ⇒ never again");
+  t.advance(3600);
+  await t.cycle(full([HIST, BACK]));
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+test("Codex 69489a82: a voucher held by the ledger is adopted by the owner's catch-up list and sent once", async () => {
+  const t = await setup();
+  const backV = vPair(11350, 20, 700, true, 40, { Date: "2026-12-03T00:00:00+03:00", DtCreated: "2026-12-05T11:30:00+03:00" });
+  t.baseline(vsnap([HIST], OLD_V()));
+  const snap = vsnap([HIST], [...OLD_V(), ...backV]);
+  await t.cycle(snap);
+  t.advance(300);
+  const held = await t.cycle(snap);
+  assert.equal(held.ledgerBlocked, 1);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  const list = t.listSince(snap, "2026-12-05T00:00:00Z");
+  const r = await t.catchUp(snap, list.suggested);
+  assert.deepEqual(r.catchUp.results.map((x) => [x.number, x.result]), [["11350", "adopted"]]);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  assert.equal(t.store.jobs().length, 1);
+  const again = await t.catchUp(snap, list.suggested);
+  assert.deepEqual(again.catchUp.results.map((x) => x.result), ["same"]);
+  assert.equal(t.edgeFake.state.sent.length, 1);
 });
 
 test("after migration 43: a back-dated new document created after cutover is archived and sent once in the live cycle, with its original date; old archive never", async () => {
