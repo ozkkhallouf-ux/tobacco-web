@@ -2038,6 +2038,8 @@ function invoicesSourceNote(report = state.customerInvoicesReport) {
   const parts = ["المصدر: الإداري — فواتير الدولار وحدها، بأرقام الإداري."];
   if (unmapped > 0) parts.push(`${unmapped} زبون بلا ربط معتمد بحساب الأمين: فواتيرهم تظهر في هذه القائمة باسمهم في الإداري، ولا تُربط ببطاقة أي زبون آخر.`);
   if (nonUsd > 0) parts.push(`${nonUsd} فاتورة بعملة غير الدولار (مفرق الليرة) غير معروضة هنا.`);
+  const nonCustomer = Number(summary.excludedNonCustomer || 0);
+  if (nonCustomer > 0) parts.push(`${nonCustomer} فاتورة على حساب ليس زبوناً (صندوق مبيعات) غير معروضة هنا.`);
   return parts.join(" ");
 }
 
