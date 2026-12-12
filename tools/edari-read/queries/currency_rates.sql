@@ -1,1 +1,1 @@
-SELECT Seq, Curr, Equal FROM File17n
+SELECT Seq, Curr, "Date", Equal FROM File17n
