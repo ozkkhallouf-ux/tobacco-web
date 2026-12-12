@@ -322,6 +322,24 @@ export async function loadAssistant(options = {}) {
   // المسار الذي يقرّر هل يُعرض الرقم نهائياً أم مبتوراً. فيُحقن سقف أصغر،
   // والمنطق المُختبَر هو نفسه بلا تغيير.
   let source = functionSource().replace(/^import\s+["']jsr:[^"']+["'];\s*$/m, "");
+  // النسخة المؤقتة في مجلد آخر: استيراد "../_shared/…" النسبي يُثبَّت على المسار الحقيقي.
+  // قاعدة الأمين المجمّد (daily-profit-source.mjs) مؤرّخة بيوم حقيقي (10/12/2026)، بينما تجهيزات هذه
+  // الحرّاس تؤرّخ تقارير الربح بـ«اليوم» لتختبر منطق ما قبل التجميد. فتُحمَّل نسخة منها بتاريخ تجميد بعيد،
+  // إلا إذا طُلبت القاعدة الحقيقية (realProfitSource) — وهو ما يختبره scripts/check-daily-profit-source.mjs.
+  const sharedDir = new URL("../../supabase/functions/_shared/", import.meta.url);
+  const tmpShared = fs.mkdtempSync(path.join(os.tmpdir(), "ozk-shared-"));
+  source = source.replace(/from\s+["']\.\.\/_shared\/([^"']+)["']/g, (_m, f) => {
+    let target = new URL(f, sharedDir);
+    if (f === "daily-profit-source.mjs" && !options.realProfitSource) {
+      const copy = path.join(tmpShared, f);
+      const text = fs.readFileSync(target, "utf8");
+      const patched = text.replace(/export const AMEEN_FROZEN_SINCE = "[^"]+";/, 'export const AMEEN_FROZEN_SINCE = "9999-12-31";');
+      if (patched === text) throw new Error("تعذّر حقن تاريخ التجميد — تغيّر تعريف AMEEN_FROZEN_SINCE");
+      fs.writeFileSync(copy, patched, "utf8");
+      target = pathToFileURL(copy);
+    }
+    return `from "${target.href}"`;
+  });
   if (options.hardRowCap !== undefined) {
     const before = source;
     source = source.replace(/const HARD_ROW_CAP = [\d_]+;/, `const HARD_ROW_CAP = ${Number(options.hardRowCap)};`);

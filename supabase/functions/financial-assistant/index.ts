@@ -26,6 +26,7 @@
 //      اعترافاً صريحاً بعدم توفر البيانات.
 // ============================================================================
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { profitDisplayState, frozenProfitText, PROFIT_PENDING_TEXT } from "../_shared/daily-profit-source.mjs";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -2182,6 +2183,32 @@ const TOOLS: Tool[] = [
           ? noProfitReport(ctx.period, latestAvailable)
           : noData("الأرباح", ["inventory_reports:ameen_daily_profit"]);
       }
+      // الأمين المجمّد بعد 10/12: أيامه «غير متاحة» لا صفر، ولا تدخل أي مجموع. الإداري قبل اعتماد
+      // ربحه: المبيعات وحدها (../_shared/daily-profit-source.mjs).
+      const stateOf = (d: ProfitDay) => profitDisplayState(d.summary, d.report_date);
+      const frozenDays = days.filter((d) => stateOf(d) === "frozen").map((d) => d.report_date).sort();
+      const usable = days.filter((d) => stateOf(d) !== "frozen");
+      const frozenNote = frozenDays.length
+        ? `\n\n> ⚠️ ${frozenDays.length === 1 ? frozenProfitText(frozenDays[0]) : `${frozenDays.length} يوم (${frozenDays[0]} → ${frozenDays[frozenDays.length - 1]}) غير متاحة (ليست صفراً): تقارير الأمين المجمّد منذ 10/12/2026، والحركات تُسجَّل في الإداري.`}`
+        : "";
+      if (!usable.length) {
+        return { ok: false, text: `**الأرباح**${frozenNote}`, sources: ["inventory_reports:ameen_daily_profit"] };
+      }
+      const salesOnly = usable.some((d) => stateOf(d) === "sales_only");
+      if (salesOnly) {
+        const ss = usable.map((d) => d.summary as Record<string, unknown>);
+        const cur = String(ss[0]?.currency ?? "USD");
+        const add = (field: string) => ss.reduce((total, s) => total + num(s[field]), 0);
+        const newestUsable = usable.reduce((latest, d) => (d.created_at > latest ? d.created_at : latest), usable[0].created_at);
+        const text = `**المبيعات — ${usable.length === 1 ? usable[0].report_date : `${usable.length} يوم`}**\n`
+          + `- المبيعات الإجمالية: **${money(add("sales_gross"), cur)}**\n`
+          + `- الحسومات: ${money(add("discounts"), cur)} / المرتجعات: ${money(add("returns"), cur)}\n`
+          + `- صافي المبيعات: **${money(add("net_sales"), cur)}**\n`
+          + `- عدد الفواتير: ${num(add("sales_bill_count"))}`
+          + `\n\n> ⏳ ${PROFIT_PENDING_TEXT}` + frozenNote;
+        return { ok: true, text: text + freshnessNote(newestUsable), sources: ["inventory_reports:ameen_daily_profit"], asOf: newestUsable };
+      }
+      days.splice(0, days.length, ...usable);
       const summaries = days.map((d) => d.summary as Record<string, unknown>);
       const currency = String(summaries[0]?.currency ?? "USD");
       const sum = (field: string) => summaries.reduce((total, s) => total + num(s[field]), 0);
@@ -2213,7 +2240,7 @@ const TOOLS: Tool[] = [
           ? `\n\n> ⚠️ ${missingCostLines} سطر بلا تكلفة معروفة عبر ${single ? "هذا اليوم" : "أيام الفترة"}، فالربح أعلاه ناقص بمقدار تكلفتها.`
           : "")
         + (!complete ? `\n\n> ⚠️ تقرير يوم واحد على الأقل غير مكتمل حسب مصدره.` : "")
-        + (periodIsMultiDay ? missingDaysNote(missingDays) : "");
+        + (periodIsMultiDay ? missingDaysNote(missingDays) : "") + frozenNote;
       return { ok: true, text: text + freshnessNote(newest), sources: ["inventory_reports:ameen_daily_profit"], asOf: newest };
     }
   },
@@ -3112,6 +3139,11 @@ const TOOLS: Tool[] = [
         sources.push("inventory_reports:ameen_daily_profit");
         if (!report?.summary) return null;
         const s = report.summary as Record<string, unknown>;
+        const pState = profitDisplayState(s, String(report.report_date ?? ""));
+        if (pState === "frozen") return `**ربح ${report.report_date}**: ${frozenProfitText(String(report.report_date ?? ""))}`;
+        if (pState === "sales_only") {
+          return `**مبيعات ${report.report_date} (الإداري)**: صافي ${money(s.net_sales, String(s.currency ?? "USD"))}. ${PROFIT_PENDING_TEXT}`;
+        }
         // رصدها Codex #29: لا تعرض رقم ربح قاطع إذا كان التقرير غير مكتمل أو
         // ناقص تكلفة سطور — نفس معيار الثقة المعتمد بأداة الأرباح (complete/missing_cost_lines).
         if (s.complete === false || num(s.missing_cost_lines) > 0) {

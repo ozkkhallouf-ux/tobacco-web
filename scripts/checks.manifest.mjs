@@ -60,6 +60,7 @@ export const CHECKS = [
   'check-customer-invoice-identity.mjs',
   'check-customer-payment-rule.mjs',
   'check-daily-profit-recompute.mjs',
+  'check-daily-profit-source.mjs',
   'check-daily-pull-not-silently-stuck.mjs',
   'check-daily-report-once-per-date.mjs',
   'check-daily-sales-chart.mjs',
