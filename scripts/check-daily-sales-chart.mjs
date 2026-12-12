@@ -183,8 +183,9 @@ assert.match(fetchBody, /net_sales:summary->net_sales/);
 const selectArg = (fetchBody.match(/\.select\("([^"]*)"\)/) || [])[1] || "";
 assert.equal(
   selectArg.split(",").map((f) => f.trim().split(":")[0]).join("|"),
-  "report_date|net_sales|sales_bill_count|return_bill_count|synced_at",
-  "الحقول المطلوبة محصورة بالمبيعات"
+  // provider/source: علامة مزوّد التقرير فقط (الإداري أم الأمين المجمّد)، بلا أي قيمة مالية.
+  "report_date|net_sales|sales_bill_count|return_bill_count|synced_at|provider|source",
+  "الحقول المطلوبة محصورة بالمبيعات وعلامة المزوّد"
 );
 assert.doesNotMatch(selectArg, /cost|profit|expenses|\*/);
 assert.match(fetchBody, /\.gte\("report_date"/);

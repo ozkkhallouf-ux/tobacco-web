@@ -136,4 +136,32 @@ assert.doesNotMatch(loader, /state\.liquidityReport = null/, "الفشل لا ي
 assert.match(app, /state\.route === "dailySummary" && state\.session && isOwner\(\) && !state\.dailyMovementLoading/);
 assert.doesNotMatch(app, /state\.route === "dashboard" && state\.session && !state\.dailyMovementLoading/, "صفحة التقارير لا تجلب الحركة اليومية");
 
+
+// ── 5) المصدر المجمّد: «غير متاح» بدل الصفر الخاطئ ─────────────────────────────
+const frozenSource = between("const AMEEN_FROZEN_SINCE_ISO", "function frozenSourceMarkup(");
+const fz = new Function("state", `${frozenSource}\nreturn { frozenAmeenDay, liveSalesRows, lastAmeenActivityDate, frozenSourceText };`);
+const fakeState = { salesChartCache: { "2026-12": { rows: [
+  { report_date: "2026-12-08", net_sales: 387.86, sales_bill_count: 4 },
+  { report_date: "2026-12-09", net_sales: 39149.15, sales_bill_count: 30 },
+  { report_date: "2026-12-10", net_sales: 0, sales_bill_count: 0 },
+  { report_date: "2026-12-12", net_sales: 0, sales_bill_count: 0, complete: true },
+  { report_date: "2026-12-13", net_sales: 900.47, sales_bill_count: 13, source: "edari" }
+] } } };
+const f = fz(fakeState);
+assert.equal(f.frozenAmeenDay("2026-12-09", {}), false, "ما قبل التجميد من الأمين حيّ");
+assert.equal(f.frozenAmeenDay("2026-12-10", {}), true, "تقرير أمين يوم التجميد غير متاح");
+assert.equal(f.frozenAmeenDay("2026-12-12", { provider: "edari" }), false, "تقرير الإداري (provider) يُعرض");
+assert.equal(f.frozenAmeenDay("2026-12-12", { source: "edari" }), false, "تقرير ربح الإداري (source) يُعرض");
+assert.equal(f.frozenAmeenDay("2026-12-12", { source: "ameen_daily_profit" }), true);
+assert.deepEqual(f.liveSalesRows(fakeState.salesChartCache["2026-12"].rows).map((r) => r.report_date),
+  ["2026-12-08", "2026-12-09", "2026-12-13"], "صفوف الأمين الصفرية بعد التجميد خارج الرسم والمجاميع");
+assert.equal(f.lastAmeenActivityDate(), "2026-12-09", "آخر حركة فعلية = آخر يوم بفواتير قبل التجميد");
+assert.match(f.frozenSourceText(), /مجمّد منذ 10\/12\/2026.*آخر حركة فعلية في الأمين: 9\/12\/2026/);
+
+// الاستعمال: بطاقة المبيعات، تقرير الحركة، والرسم.
+assert.match(between("function dailySalesValueFor(", "function dailySummaryCard("), /if \(frozenAmeenDay\(date, row \|\| \{\}\)\) return \{ state: "frozen"/);
+assert.match(between("function dailySalesSummarySection(", "function dailyMovementDetailsSection("), /sales\.state === "frozen"[\s\S]*"غير متاح"/);
+assert.match(between("function dailyMovementStatusMarkup(", "function dailySummaryCard("), /frozenAmeenDay\([^)]*rep\.payload\)\) return frozenSourceMarkup\(\)/);
+assert.match(between("function dailySalesChartSection(", "const OWNER_EMAILS"), /chart\.buildMonth\(liveRows,/);
+
 console.log("daily summary: OK");

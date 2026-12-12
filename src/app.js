@@ -1167,8 +1167,14 @@ function dailySalesChartSection() {
   const loading = state.salesChartLoading === monthKey;
   const header = `<div class="dsc-head"><div class="dsc-title">📈 حركة المبيعات اليومية</div>${salesChartNavMarkup(chart, monthKey, currentMonth)}</div>`;
   if (!cached) return `<div class="dsc-panel">${header}${salesChartPendingMarkup(monthKey, loading)}</div>`;
-  const month = chart.buildMonth(cached.rows, monthKey, today);
+  // أيام الأمين بعد التجميد تُعامل «بلا بيانات» في الرسم والمؤشرات، لا صفراً.
+  const liveRows = liveSalesRows(cached.rows);
+  const month = chart.buildMonth(liveRows, monthKey, today);
   const stats = chart.monthStats(month);
+  const frozenInMonth = month.days.some((d) => d.state === "missing" && d.date >= AMEEN_FROZEN_SINCE_ISO);
+  const frozenNote = frozenInMonth
+    ? `<p class="muted dsc-note ds-frozen">الأيام من ${escapeHtml(shortIsoDate(AMEEN_FROZEN_SINCE_ISO))} غير متاحة (ليست صفراً): ${escapeHtml(frozenSourceText())}</p>`
+    : "";
   const missingNote = stats.missingDays
     ? ` · <span class="dsc-legend-missing"></span> ${stats.missingDays} ${stats.missingDays === 1 ? "يوم" : "أيام"} بلا بيانات (ليست صفراً)`
     : "";
@@ -1178,6 +1184,7 @@ function dailySalesChartSection() {
       ${salesChartKpisMarkup(chart, stats, monthKey === currentMonth)}
       ${salesChartBodyMarkup(month, stats)}
       <p class="muted dsc-note">صافي المبيعات بالدولار من الأمين (مبيعات − حسومات − مرتجعات، بلا دفعات ولا مصاريف) بتوقيت دمشق${loading ? " · جاري التحديث…" : ""}${missingNote}</p>
+      ${frozenNote}
     </div>`;
 }
 
@@ -10033,6 +10040,55 @@ function remote() {
 // نُقل إليه رسم المبيعات وملخص الحركة اليومية من صفحة التقارير كما هما: نفس
 // المصدر (daily_movement_reports وameen_daily_profit) ونفس المعادلات، بلا نسخة ثانية.
 
+// ── مصدر مجمّد: «غير متاح» بدل صفر خاطئ ─────────────────────────────────────
+// منذ 10/12/2026 تُسجَّل الحركات في الإداري والأمين مجمّد (قرار المالك). وكيل الأمين ما زال يكتب تقارير
+// يومية «مكتملة» بمبيعات 0 ووقت مزامنة حديث، فتبدو حيّة وهي فارغة. كل تقرير يومي بتاريخ التجميد أو بعده
+// ولا يحمل علامة الإداري (provider أو source = "edari") يُعرض «غير متاح» مع مصدره وآخر حركة فعلية فيه،
+// ولا يدخل أي مجموع أو رسم. تقارير الإداري تُعرض كما هي حين يُحوَّل مجالها.
+const AMEEN_FROZEN_SINCE_ISO = "2026-12-10";
+
+function dailyReportProvider(obj) {
+  const v = obj?.provider || (String(obj?.source || "").toLowerCase() === "edari" ? "edari" : "");
+  return String(v || "").toLowerCase();
+}
+
+function frozenAmeenDay(date, obj) {
+  const day = String(date || "").slice(0, 10);
+  return !!day && day >= AMEEN_FROZEN_SINCE_ISO && dailyReportProvider(obj) !== "edari";
+}
+
+function liveSalesRows(rows) {
+  return (rows || []).filter((r) => !frozenAmeenDay(r.report_date, r));
+}
+
+function shortIsoDate(iso) {
+  const p = String(iso || "").slice(0, 10).split("-");
+  return p.length === 3 ? `${Number(p[2])}/${Number(p[1])}/${p[0]}` : "";
+}
+
+// آخر يوم فيه مبيعات فعلية في الأمين قبل التجميد، من صفوف الرسم المحمّلة (أي شهر). بلا صفوف: "".
+function lastAmeenActivityDate(cache = state.salesChartCache) {
+  let last = "";
+  for (const entry of Object.values(cache || {})) {
+    for (const r of entry?.rows || []) {
+      const day = String(r.report_date || "").slice(0, 10);
+      if (!day || day >= AMEEN_FROZEN_SINCE_ISO || dailyReportProvider(r) === "edari") continue;
+      if (Number(r.sales_bill_count || 0) > 0 && day > last) last = day;
+    }
+  }
+  return last;
+}
+
+function frozenSourceText() {
+  const last = lastAmeenActivityDate();
+  return `مصدر هذه البيانات «الأمين»، وهو مجمّد منذ ${shortIsoDate(AMEEN_FROZEN_SINCE_ISO)} والحركات تُسجَّل في الإداري`
+    + (last ? `. آخر حركة فعلية في الأمين: ${shortIsoDate(last)}` : "") + ".";
+}
+
+function frozenSourceMarkup() {
+  return `<div class="report-status ds-frozen">غير متاح لهذا اليوم (ليس صفراً): ${escapeHtml(frozenSourceText())}</div>`;
+}
+
 // إجماليات تقرير الحركة اليومية لتاريخه. المعادلات منقولة حرفياً من العرض السابق:
 // الكمية = units (الكمية ÷ معامل الوحدة الثانية من الأمين)، والمرتجع (billClass=3)
 // يُطرح من البطاقات، والجدول التفصيلي يجمع كل نوع فاتورة كما هو.
@@ -10095,6 +10151,7 @@ function dailyMovementStatusMarkup() {
   if (!rep || !rep.payload) {
     return `<div class="report-status">لا يوجد تقرير لهذا اليوم بعد. يُنشأ تلقائياً من «الأمين»، أو شغّل الوكيل على لابتوب الأمين.</div>`;
   }
+  if (frozenAmeenDay(rep.report_date || rep.payload.date || state.dailyMovementDate, rep.payload)) return frozenSourceMarkup();
   return null;
 }
 
@@ -10110,6 +10167,8 @@ function dailySalesValueFor(date) {
     return { state: failed ? "error" : "loading", monthKey };
   }
   const row = (cached.rows || []).find((r) => String(r.report_date || "").slice(0, 10) === date);
+  // تقرير أمين بعد التجميد، أو يوم بعده بلا تقرير إداري: غير متاح، لا صفر ولا «لا بيانات».
+  if (frozenAmeenDay(date, row || {})) return { state: "frozen", monthKey };
   const value = row ? Number(row.net_sales) : NaN;
   return Number.isFinite(value) ? { state: "ok", value } : { state: "missing", monthKey };
 }
@@ -10123,6 +10182,8 @@ function dailySalesSummarySection(date) {
   const sales = dailySalesValueFor(date);
   const salesCard = sales.state === "ok"
     ? dailySummaryCard(dailySummaryUsd(sales.value), "قيمة المبيعات", "صافي: مبيعات − حسومات − مرتجعات")
+    : sales.state === "frozen"
+    ? dailySummaryCard("غير متاح", "قيمة المبيعات", "الأمين مجمّد — ليست صفراً")
     : dailySummaryCard(sales.state === "loading" ? "…" : "—", "قيمة المبيعات", sales.state === "loading" ? "جاري التحميل" : sales.state === "error" ? "تعذّر التحميل" : "لا بيانات لهذا اليوم (ليست صفراً)");
   if (status) {
     return `<div class="dm-cards ds-cards">${salesCard}</div>${status}`;
