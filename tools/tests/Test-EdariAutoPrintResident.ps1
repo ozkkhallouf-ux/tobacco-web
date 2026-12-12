@@ -32,7 +32,7 @@ foreach ($d in $defs) { . ([scriptblock]::Create($d.Extent.Text)) }
 # (Codex P2 on #521): nothing to clear, and Get-AutoPrintPlan children never inherit the password.
 $text = [IO.File]::ReadAllText($src)
 $iRes = $text.IndexOf('Send-ResidentRequest -Request ([ordered]@{ id = [string]$script:rwSeq')
-$iEnv = $text.IndexOf("SetEnvironmentVariable($k, $l.Substring")
+$iEnv = $text.IndexOf('SetEnvironmentVariable($k, $l.Substring')
 Assert 'resident branch comes before the identity is loaded into the watcher environment' ($iRes -gt 0 -and $iEnv -gt $iRes)
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('ozk-resident-' + [guid]::NewGuid().ToString('N'))
