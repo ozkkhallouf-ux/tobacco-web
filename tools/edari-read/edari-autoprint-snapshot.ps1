@@ -15,7 +15,8 @@
 #      (adapters/edari-odbc/ledger-running.js) needs exactly the whole history of the party account
 #      and its card (Tot1/Tot2); nothing else of File12n/File11n/File13n is used for printing.
 # The output files keep the names the worker already reads (invoice_heads_changed,
-# invoice_lines_changed, items_raw, accounts_raw, ledger_raw), filtered to those bills, so the
+# invoice_lines_changed, items_raw, accounts_raw, ledger_raw), filtered to those bills (plus the small
+# currency_rates table whenever a bill changed), so the
 # worker, the sync state and the balance proof run unchanged. No changed bill => empty arrays,
 # no phase-2 query. More than -BillLimit bills (catch-up after a stop) => the same queries with
 # the subquery instead of a literal list (same rows, no huge parameter list).
@@ -99,6 +100,10 @@ function Save-EdariAutoPrintSnapshot {
     $outputs['accounts_raw'] = 'autoprint_accounts'
     $bigSubquery = 'SELECT BillSeq FROM file14n WHERE DtCreated > ? OR DtModified > ?'
     $accounts = @()
+    # The user-set SYP rates (File17n, a few rows): a retail invoice saved in USD without a rate in its
+    # remarks is printed in SYP at the rate documented here on the invoice date (print-source.js).
+    # Read only when there is something to print; idle polls stay at two statements.
+    if ($ids.Count -gt 0) { [void](Save-One 'currency_rates' (Read-EdariAutoPrintQuery 'currency_rates') @()) }
     foreach ($outName in $outputs.Keys) {
       $template = Read-EdariAutoPrintQuery $outputs[$outName]
       if (-not $template.Contains('{BILLS}')) { throw "query $($outputs[$outName]) has no bill list" }

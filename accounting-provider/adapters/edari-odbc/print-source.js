@@ -13,6 +13,7 @@ const { invoices } = require("./normalize");
 const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
 const fs = require("fs");
 const { ledgerByAccount, invoiceBalanceProof } = require("./ledger-running");
+const { fileSypPerUsd } = require("../../lib/edari-syp-rate");
 
 // retailSypRate: { pattern, min, max } أو false صراحةً — لا قيمة ضمنية لعملة إيصال المفرق.
 const REQUIRED = Object.freeze(["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]);
@@ -61,6 +62,8 @@ function assertPrintMapping(mapping) {
 }
 
 const str = (v) => (v == null ? "" : String(v).trim());
+// رموز عملة الليرة في الإداري كما يعرّفها الـmapping (currencyByCurr)، لا رمز مكتوب هنا.
+const sypCurrCodes = (p) => Object.entries(p.currencyByCurr || {}).filter(([, c]) => String(c).toUpperCase() === "SYP").map(([k]) => k);
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const r6 = (x) => Math.round(x * 1e6) / 1e6;
 
@@ -139,10 +142,19 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
             suppressed.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: "suppress_migrated", code: "RETAIL_SYP_RATE_MISSING", ameenRef: migration.fields.ameenRef });
             continue;
           }
-          const fb = retailFallback();
-          if (fb.rate === null) throw refusal("RETAIL_SYP_RATE_MISSING", `retail invoice without a valid SYP rate in remarks${opts.retailSypRateFallback ? ` (fallback ${fb.why})` : ""}`);
-          syp = fb.rate;
-          sypRate = { value: syp, source: "fallback", path: fb.path, setAt: fb.setAt };
+          // البيان بلا أي سعر (لا رقم ولا رقم خارج الحدود) ⇒ سعر الليرة الموثّق في الإداري (File17n) بتاريخ الفاتورة.
+          // رقم موجود في البيان لكنه خارج الحدود يُعدّ خطأ إدخال ولا يُستبدل صامتاً. تعذّر الإثبات ⇒ الاحتياطي المعطّل
+          // افتراضياً ثم الرفض كما كان، بلا تخمين.
+          const filed = !m ? fileSypPerUsd(ref.currency_rates, h.date, { sypCurrCodes: sypCurrCodes(p), min: p.retailSypRate.min, max: p.retailSypRate.max }) : null;
+          if (filed) {
+            syp = filed.rate;
+            sypRate = { value: syp, source: "file17n", effectiveFrom: filed.from };
+          } else {
+            const fb = retailFallback();
+            if (fb.rate === null) throw refusal("RETAIL_SYP_RATE_MISSING", `retail invoice without a valid SYP rate in remarks${!m ? " or a documented File17n rate on the invoice date" : ""}${opts.retailSypRateFallback ? ` (fallback ${fb.why})` : ""}`);
+            syp = fb.rate;
+            sypRate = { value: syp, source: "fallback", path: fb.path, setAt: fb.setAt };
+          }
         }
         currency = "SYP";
         rate = syp;
