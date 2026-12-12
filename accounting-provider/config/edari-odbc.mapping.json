@@ -69,8 +69,10 @@
   "ledgerIncludesUnpostedEvidence": "Read-only reconciliation on OZK2026 2026-12-02 (recon-20261202): Edari's official trial balance equals opening + ALL File12n lines including UnPosted for 385/385 accounts; cash boxes at cut-off 2026-12-01 match the official figures only when unposted lines are counted. Each line counts once; nothing is posted or adjusted.",
   "journalAdjustments": {
     "discountAccountCodes": ["34"],
-    "extraAccountCodes": ["333"]
+    "extraAccountCodes": ["333"],
+    "invoiceDiscountExpenseCodes": ["4111"]
   },
+  "invoiceDiscountExpenseEvidence": "Read-only check on OZK2026 2026-12-12 (cutover-recon-20261212/sales-switch/discount-check, sample bills vs Edari GL): each sale invoice with a head discount generates a line (BillKind != 0) on expense account 4111 for the same amount. The head discount is already subtracted from net sales, so counting that line as an expense subtracted it from net profit a second time (12-10: 292.5006 instead of 326.0197; 12-12: 31.4671 instead of 31.9874). Only invoice-generated lines on 4111 are skipped; manual vouchers on 4111 stay expenses. Net sales are unchanged.",
   "journalAdjustmentsEvidence": "Read-only reconciliation on OZK2026 2026-12-02: Edari invoice heads carry no Ameen discount or rounding (DisCnt = Discnt2 = 0, Total = gross); discounts were corrected by manual journal vouchers on account 34 (discount granted), rounding belongs to account 333 (invoice extras). Daily profit counts only manual voucher lines (BillKind 0) on these accounts; invoice-generated lines are the head discount already counted. Owner approved the method 2026-12-02 on condition it matches the official reports without double counting. Every code in this file is an Edari chart code: 23 general-ledger codes mean different accounts in the Ameen chart (34 is discount earned there, 31 cost of sales; gl-code-collisions.csv on the device), so no general-ledger account is ever matched across the two by code.",
   "dailyMovement": {
     "cashboxGroups": [

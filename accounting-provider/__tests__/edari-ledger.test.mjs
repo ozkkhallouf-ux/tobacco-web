@@ -277,3 +277,38 @@ test("journal adjustment mapping: bad value rejected; an expense account is refu
   const a = createEdariOdbcAdapter({ runQuery: adjRaw(), mapping: { ...MAP, journalAdjustments: { discountAccountCodes: ["4401"], extraAccountCodes: null } } });
   await assert.rejects(() => a.getDailyProfit("2026-12-02"), /expense account/);
 });
+
+// حسم الفاتورة على حساب مصاريف (مطابقة 2026-12-12): الإداري يولّد للفاتورة قيداً على حساب الحسم 4111 ضمن المصاريف.
+// حسم الرأس مطروح من صافي المبيعات، فسطر الفاتورة لا يُعدّ مصروفاً ثانياً؛ السند اليدوي على الحساب نفسه يبقى مصروفاً.
+function invDiscRaw() {
+  const raw = structuredClone(RAW);
+  raw.accounts_raw.push({ Seq: 4111, Num: "4111", Name1: "حسم ممنوح", Master: 44, Acur: 0, SubCount: 0 });
+  raw.ledger_raw.push(
+    // سطر تولّده الفاتورة S1 (حسم رأسها 5)
+    { Seq: 50, Num: "60", Date: D("2026-12-02"), Acc: 4111, Two: 8201, Dept: true, Am: 5, Equal: 1, Curr: "1", BillKind: 4, BillNum: "1", UnPosted: false, DtCreated: "2026-12-02T18:20:00+03:00" },
+    // سند يدوي على الحساب نفسه
+    { Seq: 51, Num: "61", Date: D("2026-12-02"), Acc: 4111, Two: 701, Dept: true, Am: 3, Equal: 1, Curr: "1", BillKind: 0, UnPosted: false, DtCreated: "2026-12-02T18:25:00+03:00" });
+  return async (name) => (name in INV ? structuredClone(INV[name]) : N.runQueryFromRaw(structuredClone(raw))(name));
+}
+const MASTERS44 = { ...MAP, accountMasters: { ...(MAP.accountMasters || {}), expenses: ["44"] } };
+
+test("invoice discount on an expense account: not counted twice; manual voucher on it stays an expense", async () => {
+  const before = await createEdariOdbcAdapter({ runQuery: invDiscRaw(), mapping: MASTERS44 }).getDailyProfit("2026-12-02");
+  assert.equal(before.expenses, 20 + 5 + 3);
+  const p = await createEdariOdbcAdapter({ runQuery: invDiscRaw(), mapping: { ...MASTERS44, journalAdjustments: { invoiceDiscountExpenseCodes: ["4111"] } } }).getDailyProfit("2026-12-02");
+  assert.equal(p.discounts, 5);
+  assert.equal(p.expenses, 20 + 3);
+  assert.equal(p.expenses_skipped_invoice_discount, 5);
+  assert.equal(p.expenses_skipped_invoice_discount_lines, 1);
+  assert.equal(p.invoice_discount_accounts_found, 1);
+  assert.equal(p.net_sales, before.net_sales);
+  assert.equal(p.net_profit, before.net_profit + 5);
+});
+
+test("invoiceDiscountExpenseCodes: unknown code flagged (report kept), non-expense account refused", async () => {
+  const unknown = await createEdariOdbcAdapter({ runQuery: invDiscRaw(), mapping: { ...MASTERS44, journalAdjustments: { invoiceDiscountExpenseCodes: ["9999"] } } }).getDailyProfit("2026-12-02");
+  assert.equal(unknown.invoice_discount_accounts_found, 0);
+  assert.equal(unknown.expenses, 20 + 5 + 3);
+  const notExp = createEdariOdbcAdapter({ runQuery: invDiscRaw(), mapping: { ...MASTERS44, journalAdjustments: { invoiceDiscountExpenseCodes: ["701"] } } });
+  await assert.rejects(() => notExp.getDailyProfit("2026-12-02"), /not an expense account/);
+});
