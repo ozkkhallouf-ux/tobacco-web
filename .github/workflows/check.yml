@@ -405,6 +405,12 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-CashierReprintEdari.ps1
 
+      # الرسّام المقيم لعامل الطباعة: عملية واحدة تطبع إيصالات متتالية بلا إعادة تحميل، تعلن بصمة ما حمّلته،
+      # وتُقتل عند التعليق أو الموت أو تغيّر البصمة؛ التصنيف (مطبوع/لم يُطبع/غير مؤكد) كما في المسار القديم. رسّام وهمي.
+      - name: Cashier reprint - persistent receipt renderer host (warm, pinned, killed on doubt)
+        shell: powershell
+        run: .\tools\tests\Test-CashierEdariRendererHost.ps1
+
       # قراءة الطباعة التلقائية الموجّهة (edari-autoprint-snapshot.ps1): الفواتير المتغيرة وحدها وقيود حسابات زبائنها
       # كاملة، بلا قيود الحسابات النقدية «بلا رصيد»، كل قراءة SELECT محروس. قارئ وهمي بلا NexusDB.
       - name: Edari autoprint - targeted snapshot (new invoice only, party journal)
