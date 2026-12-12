@@ -2619,7 +2619,7 @@ for (const contract of [
   for (const contract of [
     '"ozk.kh@outlook.com": { name: "موظف OZK", role: "موظف", accessRole: "employee" }',
     'user.app_metadata?.role',
-    'const OWNER_ONLY_ROUTES = new Set(["decision", "command", "customerIntel"])',
+    'const OWNER_ONLY_ROUTES = new Set(["decision", "command", "customerIntel", "dailySummary"])',
     'window.ozkCanAccessRoute = canAccessRoute',
     'requestPasswordReset(emailInput)',
     'verifyPasswordRecoveryOtp(emailInput, tokenInput)',
