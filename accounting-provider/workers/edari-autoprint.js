@@ -103,11 +103,15 @@ function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
 // سطر الدفتر القديم ولا سجل الطباعة التاريخي، ويبقى منع التكرار بمعرّف المستند كما هو. بلا مرور كامل ⇒ انتظار (تأجيل
 // يفرض مروراً كاملاً في الدورة التالية، وحارس التقادم يحسم إن طال)؛ المستند القديم ما زال موجوداً أو صاحب المفتاح
 // مجهول ⇒ الحجب كما هو والطباعة يدوية.
+// المفتاح المحاسبي الأصلي بلا لاحقة «~<المعرّف>»: بديل طُبع سابقاً بمفتاح مميَّز (A حُذفت ⇒ B طُبعت) يبقى صاحباً للرقم
+// نفسه، فيدخل فحص الوجود والبصمة لأي بديل لاحق (Codex P2 على #509: B حُذفت وأُعيد إدراجها C بالمحتوى نفسه).
+const baseDocKey = (k) => String(k).trim().toLowerCase().split("~")[0];
+
 function reusedNumberDecision(e, printLog, cycle) {
-  const key = String(e.ledgerDoc.docKey).trim().toLowerCase();
+  const key = baseDocKey(e.ledgerDoc.docKey);
   const id = (x) => String(x).trim().toLowerCase();
   const holders = Object.values(printLog.entries).filter((x) => x !== e && x.ledgerDoc && LEDGER_HOLDER_STATES.has(x.state)
-    && String(x.ledgerDoc.docKey).trim().toLowerCase() === key && id(x.docId) !== id(e.docId));
+    && baseDocKey(x.ledgerDoc.docKey) === key && id(x.docId) !== id(e.docId));
   const previous = holders.map((x) => ({ docId: x.docId, number: x.number }));
   if (!holders.length) return { decision: "blocked", reason: "doc_key_conflict_unknown_holder", previous };
   if (!cycle || !cycle.full) return { decision: "wait", reason: "doc_key_reuse_awaiting_full_pass", previous };

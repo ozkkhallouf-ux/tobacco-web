@@ -1059,3 +1059,24 @@ test("reusedNumberDecision: same content under a new identity ⇒ blocked; diffe
     assert.equal(reusedNumberDecision(e, { entries: { a: { ...old, state }, b: e } }, gone).reason, "doc_key_conflict_unknown_holder", state);
   }
 });
+
+// Codex P2 على #509: بديل طُبع بمفتاح مميَّز (~المعرّف) يبقى صاحباً للرقم لأي بديل لاحق.
+test("reusedNumberDecision: an earlier printed replacement (key~id) still guards later reuses of the same number", () => {
+  const { reusedNumberDecision } = require("../workers/edari-autoprint.js");
+  const base = "sale:retail:102:2026-12-05";
+  const a = { docId: "2", number: "102", state: "printed", ledgerDoc: { docKey: base, fingerprint: "AAA" } };
+  const b = { docId: "3", number: "102", state: "printed", ledgerDoc: { docKey: `${base}~3`, fingerprint: "BBB" } };
+  const mk = (fp) => ({ docId: "4", number: "102", ledgerDoc: { docKey: base, fingerprint: fp } });
+  const log = (c) => ({ entries: { "edari:2": a, "edari:3": b, "edari:4": c } });
+  let c = mk("BBB");
+  // B حُذفت وأُعيد إدراجها C بالمحتوى نفسه ⇒ لا ورق ثانٍ.
+  assert.equal(reusedNumberDecision(c, log(c), { full: true, fingerprints: { 4: "x" } }).reason, "doc_key_reuse_same_content");
+  // B ما زالت موجودة ⇒ حجب، مهما اختلف محتوى C.
+  c = mk("CCC");
+  assert.equal(reusedNumberDecision(c, log(c), { full: true, fingerprints: { 3: "y", 4: "x" } }).reason, "doc_key_conflict_previous_exists");
+  // A وB كلتاهما محذوفتان وC محتوى جديد ⇒ مفتاح مميَّز من الأصل (لا تراكم لواحق).
+  const d = reusedNumberDecision(c, log(c), { full: true, fingerprints: { 4: "x" } });
+  assert.equal(d.decision, "distinct");
+  assert.equal(d.docKey, `${base}~4`);
+  assert.deepEqual(d.previous.map((x) => x.docId).sort(), ["2", "3"]);
+});
