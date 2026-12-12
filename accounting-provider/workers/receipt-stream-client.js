@@ -31,7 +31,8 @@ function findSsh(env = process.env, exists = fs.existsSync) {
 // نفس فحوص Read-CashierReprintConfig للوضع البعيد.
 function validateRemoteConfig(c) {
   const need = (cond, msg) => { if (!cond) throw new Error(`receipt stream config: ${msg}`); };
-  need(c && c.mode === "remote", "mode must be remote");
+  if (c === null || c === undefined || typeof c !== "object") throw new Error("receipt stream config: mode must be remote");
+  need(c.mode === "remote", "mode must be remote");
   need(/^[A-Za-z0-9.-]{1,253}$/.test(c.remoteHost || ""), "remoteHost");
   need(/^[A-Za-z0-9._-]{1,64}$/.test(c.remoteUser || ""), "remoteUser");
   need(/^[A-Za-z0-9-]{1,15}$/.test(c.remoteExpectedHostName || ""), "remoteExpectedHostName");

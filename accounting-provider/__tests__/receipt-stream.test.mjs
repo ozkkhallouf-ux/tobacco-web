@@ -85,6 +85,9 @@ test("القناة: معرّف أو حجم غير صالح لا يكتب شيئ�
 test("الإعداد البعيد: يرفض الوضع المحلي وأسماء مشوّهة", () => {
   assert.throws(() => createReceiptStream({ ...CFG, mode: "local" }), /mode must be remote/);
   assert.throws(() => createReceiptStream({ ...CFG, remoteHost: "a b" }), /remoteHost/);
+  for (const bad of [null, undefined, "x", 5]) assert.throws(() => createReceiptStream(bad), /mode must be remote/);
+  assert.ok(createReceiptStream(CFG));
+  assert.throws(() => createReceiptStream({ ...CFG, remotePort: 70000 }), /remotePort/);
   assert.ok(sshArgs({ ...CFG, remotePort: 22 }).includes("-T"));
 });
 
