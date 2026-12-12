@@ -27,6 +27,7 @@ type AlertPlan = {
   deleteKeys: string[];
 };
 type Engine = {
+  applyInvoicesSyncStatus?: (report: unknown, status: unknown, now?: Date) => unknown;
   build: (input: Record<string, unknown>) => Record<string, unknown>;
   buildInactivityAlert: (result: unknown, alertedRows: Record<string, unknown>[]) => AlertPlan;
   CONFIG: { keyCustomerAlert: { messageDedupeMinutes: number } };
@@ -79,6 +80,22 @@ export default {
       if (error) throw new Error(`report_${source}_failed`);
       return (data && data[0]) || null;
     };
+    // مؤشر آخر مزامنة ناجحة لمجال الفواتير (الهجرة 41): الناشر لا يعيد نشر تقرير لم يتغيّر، فحالة المجال تشهد أن
+    // التقرير ما زال مطابقاً للإداري حتى وقتها. تعذّر قراءتها لا يوقف الدالة: يبقى وقت التقرير نفسه.
+    const invoicesSyncStatus = async () => {
+      try {
+        const { data, error } = await admin
+          .from("accounting_provider_status")
+          .select("provider, connection, last_sync_at")
+          .eq("domain", "invoices")
+          .eq("provider", "edari")
+          .maybeSingle();
+        if (error || !data) return null;
+        return { provider: data.provider, connection: data.connection, lastSyncAt: data.last_sync_at };
+      } catch {
+        return null;
+      }
+    };
     const readState = async () => {
       const rows: Record<string, unknown>[] = [];
       for (let from = 0; ; from += STATE_PAGE) {
@@ -96,7 +113,8 @@ export default {
     let plan: AlertPlan;
     try {
       const [invoicesReport, balancesReport, movementsReport, alerted] = await Promise.all([
-        latestReport("ameen_customer_invoices"),
+        latestReport("ameen_customer_invoices").then(async (report) =>
+          engine.applyInvoicesSyncStatus ? engine.applyInvoicesSyncStatus(report, await invoicesSyncStatus(), new Date()) : report),
         latestReport("ameen_customer_balances"),
         latestReport("ameen_customer_movements"),
         readState()
