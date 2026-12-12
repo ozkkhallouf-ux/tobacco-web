@@ -35,6 +35,7 @@ function Read-CashierEdariConfig([string]$Root) {
         expectedRendererSha256 = ""
         logoPath = ""
         ledgerMode = "off"
+        rendererHost = "persistent"
         nodeTimeoutSeconds = 120
         printTimeoutSeconds = 120
         Error = ""
@@ -47,7 +48,7 @@ function Read-CashierEdariConfig([string]$Root) {
             if ($null -ne $raw.PSObject.Properties["edari"]) { $section = $raw.edari }
         }
         if ($null -ne $section) {
-            foreach ($name in @("modesPath", "nodePath", "workerScript", "snapshotScript", "alias", "mappingPath", "noBalancePartiesPath", "rendererPath", "expectedRendererSha256", "logoPath", "ledgerMode")) {
+            foreach ($name in @("modesPath", "nodePath", "workerScript", "snapshotScript", "alias", "mappingPath", "noBalancePartiesPath", "rendererPath", "expectedRendererSha256", "logoPath", "ledgerMode", "rendererHost")) {
                 if ($null -ne $section.PSObject.Properties[$name]) { $cfg[$name] = [Environment]::ExpandEnvironmentVariables(([string]$section.$name).Trim()) }
             }
             foreach ($name in @("port", "lookbackDays", "nodeTimeoutSeconds", "printTimeoutSeconds")) {
@@ -55,6 +56,8 @@ function Read-CashierEdariConfig([string]$Root) {
             }
         }
         $cfg.ledgerMode = $cfg.ledgerMode.ToLowerInvariant()
+        $cfg.rendererHost = $cfg.rendererHost.ToLowerInvariant()
+        if (@("persistent", "process") -notcontains $cfg.rendererHost) { throw "edari.rendererHost يجب أن يكون persistent أو process." }
         $cfg.expectedRendererSha256 = $cfg.expectedRendererSha256.ToLowerInvariant()
         if (@("off", "observe", "enforce") -notcontains $cfg.ledgerMode) { throw "edari.ledgerMode يجب أن يكون off أو observe أو enforce." }
         if ($cfg.alias -notmatch '^[A-Za-z0-9_]{1,64}$') { throw "edari.alias غير صالح." }
@@ -217,6 +220,141 @@ function Invoke-CashierEdariPrintProcess($Config, $EdariConfig, [string]$Receipt
     return [pscustomobject]@{ ExitCode = $exitCode; Output = $output; TimedOut = $timedOut }
 }
 
+# ── الرسّام المقيم (عامل الطباعة وحده، طلب المالك 2026-12-12 بعد نافذة 7238) ──────────────────────────────
+# كان كل إيصال يشغّل powershell.exe جديداً يستورد الرسّام ويترجم كود الطابعة (Add-Type) من الصفر: نحو 5 ثوانٍ.
+# الآن عملية فرعية واحدة تبقى حيّة بجانب العامل وتستقبل الإيصالات سطراً سطراً على stdin. العزل نفسه باقٍ (عملية
+# منفصلة تُقتل عند المهلة)، والتثبيت أقوى: العملية تحسب بصمة البايتات نفسها التي حمّلتها (لا قراءة ثانية للملف)
+# وترسلها مع كل رد، والعامل يرفض أي بصمة غير المعتمدة. أي شك ⇒ تُقتل العملية وتُبنى من جديد عند الإيصال التالي.
+# الرجوع للسلوك القديم بلا كود: edari.rendererHost = "process" في config.json.
+$script:CashierEdariHost = $null
+$script:CashierEdariHostStartSeconds = 60
+
+function Get-CashierEdariHostCommand([string]$RendererPath) {
+    $q = "'" + $RendererPath.Replace("'", "''") + "'"
+    return @"
+`$ErrorActionPreference = 'Stop'
+function Out-Line([string]`$s) { [Console]::Out.WriteLine([regex]::Replace(`$s, '[^\x00-\x7F]', { param(`$m) '\u{0:x4}' -f [int][char]`$m.Value })); [Console]::Out.Flush() }
+try {
+    `$bytes = [IO.File]::ReadAllBytes($q)
+    `$hasher = [Security.Cryptography.SHA256]::Create()
+    `$sha = ([BitConverter]::ToString(`$hasher.ComputeHash(`$bytes))).Replace('-', '').ToLowerInvariant()
+    `$text = (New-Object Text.UTF8Encoding(`$false)).GetString(`$bytes).TrimStart([char]0xFEFF)
+    `$null = New-Module -Name OzkReceiptRenderer -ScriptBlock ([scriptblock]::Create(`$text))
+} catch { Out-Line ('FAILED ' + ([string]`$_.Exception.Message -replace '\s+', ' ')); exit 1 }
+# stdin الخام لا [Console]::In: مضيف powershell.exe يحجز stdin المحوَّل لنفسه فلا يصل السطر (مثل Read-CashierServeReceipt).
+`$stdin = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding(`$false)))
+Out-Line ('READY ' + `$sha)
+while (`$true) {
+    `$line = `$stdin.ReadLine()
+    if (`$null -eq `$line) { break }
+    try {
+        `$req = `$line | ConvertFrom-Json
+        `$receipt = [IO.File]::ReadAllText([string]`$req.receipt, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        `$sent = Send-OzkReceiptToPrinter -Receipt `$receipt -LogoPath ([string]`$req.logo) -PrinterName ([string]`$req.printer) -ConfirmPhysicalPrint
+        `$out = [ordered]@{ id = [string]`$req.id; ok = `$true; jobId = [int]`$sent.JobId; sha = `$sha }
+    } catch {
+        `$out = [ordered]@{ id = [string]`$req.id; ok = `$false; error = [string]`$_.Exception.Message; sha = `$sha }
+    }
+    Out-Line (([pscustomobject]`$out) | ConvertTo-Json -Compress)
+}
+"@
+}
+
+# سطر واحد من العملية خلال المهلة. $null ⇒ انتهت المهلة أو أُغلق الخرج (ماتت العملية).
+function Read-CashierEdariHostLine($Process, [int]$TimeoutMs) {
+    $task = $Process.StandardOutput.ReadLineAsync()
+    if (-not $task.Wait($TimeoutMs)) { return $null }
+    return $task.Result
+}
+
+function Stop-CashierEdariRendererHost {
+    $h = $script:CashierEdariHost
+    $script:CashierEdariHost = $null
+    if ($null -eq $h) { return }
+    try { if (-not $h.Process.HasExited) { $h.Process.Kill(); [void]$h.Process.WaitForExit(5000) } } catch { $null = $_ }
+    try { $h.Process.Dispose() } catch { $null = $_ }
+}
+
+# يبني العملية المقيمة. ينجح فقط إن أعلنت جاهزيتها ببصمة ما حمّلته فعلاً.
+function Start-CashierEdariRendererHost($EdariConfig, [string]$PowerShellPath = (Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe")) {
+    Stop-CashierEdariRendererHost
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $PowerShellPath
+    $info.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-CashierEdariHostCommand ([string]$EdariConfig.rendererPath))))
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    [void]$process.StandardError.ReadToEndAsync()
+    $line = Read-CashierEdariHostLine $process ($script:CashierEdariHostStartSeconds * 1000)
+    if ($null -eq $line -or $line -notmatch '^READY ([0-9a-f]{64})$') {
+        try { if (-not $process.HasExited) { $process.Kill() } } catch { $null = $_ }
+        throw ("Receipt renderer host not started: " + [string]$line)
+    }
+    $script:CashierEdariHost = [pscustomobject]@{ Process = $process; Sha = $Matches[1]; Path = [string]$EdariConfig.rendererPath; Prints = 0 }
+    return $script:CashierEdariHost
+}
+
+# مُنفِّذ العامل: بصيغة Invoke-CashierEdariPrintProcess نفسها ({ExitCode, Output, TimedOut}) فيصنّفها
+# Get-CashierBridgeOutcome كما هي. كل فشل قبل وصول الطلب للعملية نصّه من CashierPreSpoolErrorPatterns
+# (لم يُطبع يقيناً)؛ مهلة أو موت العملية بعد وصول الطلب ⇒ TimedOut (غير مؤكد) كما في المسار القديم.
+function Invoke-CashierEdariHostedPrint($Config, $EdariConfig, [string]$ReceiptPath, [scriptblock]$Start = { param($e) Start-CashierEdariRendererHost $e }) {
+    $want = [string]$EdariConfig.expectedRendererSha256
+    $h = $script:CashierEdariHost
+    $started = $false
+    $reuse = ($null -ne $h -and -not $h.Process.HasExited -and $h.Sha -eq $want -and $h.Path -eq [string]$EdariConfig.rendererPath)
+    if (-not $reuse) {
+        try { $h = & $Start $EdariConfig; $started = $true }
+        catch { return [pscustomobject]@{ ExitCode = 1; Output = [string]$_.Exception.Message; TimedOut = $false; RendererHost = "start_failed" } }
+        if ($h.Sha -ne $want) {
+            Stop-CashierEdariRendererHost
+            return [pscustomobject]@{ ExitCode = 1; Output = "Receipt renderer host not pinned: loaded $($h.Sha.Substring(0, 12))"; TimedOut = $false; RendererHost = "not_pinned" }
+        }
+    }
+    $mode = $(if ($started) { "started" } else { "warm" })
+    $id = [guid]::NewGuid().ToString("N")
+    # ASCII فقط (\uXXXX) كي لا يتشوّه أي مسار بصفحة ترميز الأنبوب.
+    $request = ConvertTo-CashierAsciiJson ([pscustomobject]@{ id = $id; receipt = $ReceiptPath; logo = [string]$EdariConfig.logoPath; printer = $script:CashierPrinterName })
+    try {
+        $h.Process.StandardInput.WriteLine($request)
+        $h.Process.StandardInput.Flush()
+    } catch {
+        # الأنبوب مغلق: العملية ميتة قبل أن تقرأ الطلب ⇒ لم يصل أي شيء للطابعة.
+        Stop-CashierEdariRendererHost
+        return [pscustomobject]@{ ExitCode = 1; Output = "Receipt renderer host not reachable"; TimedOut = $false; RendererHost = $mode }
+    }
+    $line = Read-CashierEdariHostLine $h.Process ($EdariConfig.printTimeoutSeconds * 1000)
+    $reply = $null
+    if ($null -ne $line) { try { $reply = $line | ConvertFrom-Json } catch { $reply = $null } }
+    if ($null -eq $reply -or [string]$reply.id -ne $id -or [string]$reply.sha -ne $want) {
+        Stop-CashierEdariRendererHost
+        return [pscustomobject]@{ ExitCode = -1; Output = ""; TimedOut = $true; RendererHost = $mode }
+    }
+    $h.Prints++
+    if ($reply.ok -eq $true) { return [pscustomobject]@{ ExitCode = 0; Output = "JobId : " + [int]$reply.jobId; TimedOut = $false; RendererHost = $mode } }
+    return [pscustomobject]@{ ExitCode = 1; Output = [string]$reply.error; TimedOut = $false; RendererHost = $mode }
+}
+
+# ما يستعمله العامل لكل تذكرة: المقيم افتراضياً، والقديم إن طُلب في config.json.
+function Invoke-CashierEdariAgentRunner($Config, $EdariConfig, [string]$ReceiptPath) {
+    if ($EdariConfig.rendererHost -eq "process") { return (Invoke-CashierEdariPrintProcess $Config $EdariConfig $ReceiptPath) }
+    return (Invoke-CashierEdariHostedPrint $Config $EdariConfig $ReceiptPath)
+}
+
+# تسخين عند إقلاع العامل: الإيصال الأول لا ينتظر بناء العملية. أي فشل يُترك للإيصال نفسه ليحسمه.
+function Initialize-CashierEdariRendererHost([string]$Root) {
+    try {
+        $edari = Read-CashierEdariConfig $Root
+        if ($edari.Error -or $edari.rendererHost -ne "persistent" -or -not $edari.rendererPath) { return $false }
+        [void](Assert-CashierEdariRendererPinned $edari)
+        $h = Start-CashierEdariRendererHost $edari
+        if ($h.Sha -ne $edari.expectedRendererSha256) { Stop-CashierEdariRendererHost; return $false }
+        return $true
+    } catch { return $false }
+}
+
 # إرسال الإيصال المرسوم للطابعة وتصنيف النتيجة (مشترك بين إعادة الطباعة وتذكرة الإيصال الجاهز).
 # $Extra يُكمَّل بتفاصيل الإرسال. «sent» يعني أن المهمة أُرسلت فقط، والتأكيد الفعلي في confirmation.
 function Invoke-CashierEdariPrintRun {
@@ -224,6 +362,7 @@ function Invoke-CashierEdariPrintRun {
     $renderClock = [Diagnostics.Stopwatch]::StartNew()
     $run = & $Runner $Config $EdariConfig $ReceiptPath
     $Extra.renderMs = $renderClock.ElapsedMilliseconds
+    if ($null -ne $run.PSObject.Properties["RendererHost"]) { $Extra.rendererHost = [string]$run.RendererHost }
     $outcome = Get-CashierBridgeOutcome $run.ExitCode $run.Output $run.TimedOut
     $Extra.rendererSha256 = $RendererHash
     $Extra.exitCode = $run.ExitCode

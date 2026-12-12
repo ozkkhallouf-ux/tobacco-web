@@ -627,7 +627,8 @@ $script:CashierPreSpoolErrorPatterns = @(
     "Receipt transport not recognised", "Driver paper not found", "DeviceCapabilities failed", "DocumentProperties failed",
     "CreateDC failed", "Driver page refused", "StartDoc failed",
     "network-related", "Login failed", "Cannot open database", "Connection Timeout Expired", "server was not found",
-    "transport-level error", "A connection was successfully established"
+    "transport-level error", "A connection was successfully established",
+    "Receipt renderer host not started", "Receipt renderer host not pinned", "Receipt renderer host not reachable"
 )
 
 function Get-CashierBridgeOutcome([int]$ExitCode, [string]$Output, [bool]$TimedOut) {

@@ -176,7 +176,9 @@ try {
             Write-CashierAgentHeartbeat $Root
             $recovered = @(Restore-CashierAgentState $Root)
             $print = { param($n, $d, $id, $from) Invoke-LocalPrint $config $Root $lookup $n $d $id $from }
-            $printReceipt = { param($ticket) Invoke-CashierEdariReceiptTicket -Config $config -Root $Root -Ticket $ticket }
+            # الرسّام المقيم: يُسخَّن هنا مرة، ويُعاد بناؤه تلقائياً عند أي شك (cashier-reprint-edari.ps1).
+            [void](Initialize-CashierEdariRendererHost $Root)
+            $printReceipt = { param($ticket) Invoke-CashierEdariReceiptTicket -Config $config -Root $Root -Ticket $ticket -Runner { param($c, $e, $p) Invoke-CashierEdariAgentRunner $c $e $p } }
             $handled = 0
             $beat = [Diagnostics.Stopwatch]::StartNew()
             Write-CashierAgentHeartbeat $Root
@@ -189,6 +191,7 @@ try {
             }
             Out-Result ([pscustomobject]@{ Status = "ok"; Handled = $handled; Recovered = $recovered.Count; Inbox = $paths.Inbox }) 0
         } finally {
+            Stop-CashierEdariRendererHost
             $agentLock.Dispose()
         }
     }
