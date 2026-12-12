@@ -90,7 +90,7 @@ function validateMapping(mapping) {
   }
   const ja = m.journalAdjustments || {};
   const journalAdjustments = {};
-  for (const k of ["discountAccountCodes", "extraAccountCodes"]) {
+  for (const k of ["discountAccountCodes", "extraAccountCodes", "invoiceDiscountExpenseCodes"]) {
     if (ja[k] == null) { journalAdjustments[k] = null; continue; }
     if (!Array.isArray(ja[k]) || !ja[k].length || ja[k].some((c) => typeof c !== "string" || !c.trim())) throw new EdariAdapterError("BAD_MAPPING", `journalAdjustments.${k} must be a non-empty array of account codes or null`);
     journalAdjustments[k] = ja[k].map((c) => c.trim());
@@ -409,7 +409,21 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       }
     }
     const { acc, entries } = await allEntries();
-    const exp = entries.filter((e) => counted(e) && e.date === day && inGroup(acc, e.accountId, masters.expenses));
+    // حسم الفاتورة يولّده الإداري قيداً على حساب حسم ضمن المصاريف (BillKind ≠ 0). هو نفسه حسم الرأس المطروح من
+    // صافي المبيعات أعلاه، فعدّه مصروفاً يطرحه من الربح مرة ثانية (مطابقة 2026-12-12). السند اليدوي (BillKind 0)
+    // على الحساب نفسه يبقى مصروفاً.
+    const invDiscIds = new Set();
+    for (const code of map.journalAdjustments.invoiceDiscountExpenseCodes || []) {
+      // رمز غير موجود في الدليل لا يُسقط التقرير (كحسابات الحسم والإضافات)، لكنه يظهر في invoice_discount_accounts_found.
+      for (const a of [...acc.values()].filter((x) => str(x.code) === code)) {
+        if (!inGroup(acc, a.account_id, masters.expenses)) throw new EdariAdapterError("BAD_MAPPING", `journalAdjustments.invoiceDiscountExpenseCodes: account ${code} is not an expense account`);
+        invDiscIds.add(a.account_id);
+      }
+    }
+    const invoiceDiscountLine = (e) => e.billKind !== 0 && invDiscIds.has(e.accountId);
+    const dayExp = entries.filter((e) => counted(e) && e.date === day && inGroup(acc, e.accountId, masters.expenses));
+    const skippedInvDisc = dayExp.filter(invoiceDiscountLine);
+    const exp = dayExp.filter((e) => !invoiceDiscountLine(e));
     const expenses = exp.reduce((s, e) => s + (e.debit ? e.amountUsd : -e.amountUsd), 0);
     const expensesByCurrency = sumByCurrency(exp, (e) => (e.debit ? e.amount : -e.amount));
     // الحسم والتدوير اليدويان: رؤوس الإداري لا تحمل حسم الأمين ولا تدويره (DisCnt = 0)، فصُحّحا بسندات قيد على
@@ -444,6 +458,9 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       expenses_by_currency: expensesByCurrency,
       discounts_from_heads: r4(headDiscounts), discounts_from_journal: r4(jDisc.amount), discount_journal_lines: jDisc.count,
       extras_from_heads: r4(headExtras), extras_from_journal: r4(jExtra.amount), extra_journal_lines: jExtra.count,
+      expenses_skipped_invoice_discount: r4(skippedInvDisc.reduce((t, e) => t + (e.debit ? e.amountUsd : -e.amountUsd), 0)),
+      expenses_skipped_invoice_discount_lines: skippedInvDisc.length,
+      invoice_discount_accounts_found: invDiscIds.size,
       journal_adjustments_mapped: map.journalAdjustments.discountAccountCodes != null && map.journalAdjustments.extraAccountCodes != null,
     };
   }
