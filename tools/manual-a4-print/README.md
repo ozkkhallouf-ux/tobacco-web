@@ -126,6 +126,31 @@
 `source: "edari"` لأحداث الإداري وحدها. الأداة لا تستدعي `accounting_reprint_authorize` (تعمل بلا Supabase)؛ حارس
 التكرار المحلي نفسه (رمز المعاينة، التهدئة، تأكيد إعادة الطباعة) يسري على الإداري.
 
+## مستمع OZK2026 عند الإقلاع (قرار المالك 2026-12-12، الخيار A)
+
+جهاز المحاسب يقرأ الإداري عبر مستمع TLS على OZK2026 (`node server.js --serve-edari-remote`، منفذ 47617). كان يعمل
+بمهمة «OZK Edari Remote A4» عند دخول LOQ. `edari-remote-setup.ps1 -Role ServerBoot` (مدير، OZK2026، بعد `-Role Server`)
+يجعله يعمل **عند إقلاع Windows** بلا دخول أحد:
+
+- **الحساب:** `NT AUTHORITY\LOCAL SERVICE` (S-1-5-19): بلا كلمة سر مخزّنة أو مكتوبة، ليس مديراً، `Limited`، إعادة كل دقيقة
+  عند الفشل، نسخة واحدة. اختبار الجدوى على OZK2026 (2026-12-12): قرأ 7193 عبر Devart ODBC بهذا الحساب في 5 ث.
+- **مجلد الأداة** `ProgramData\OZK\ManualA4Print` (ومعه `app\`): قائمة محمية، المدراء وSYSTEM تحكم كامل، Users قراءة
+  وتنفيذ فقط. يُغلق بذلك «إنشاء ملفات/مجلدات» الموروث من ProgramData لكل المستخدمين، فلا يزرع أحد غير المدير كوداً يشغّله
+  LOCAL SERVICE أو مستخدم الأداة. ملف إعدادات SumatraPDF وحده يبقى قابلاً للكتابة لمالكه.
+- **الأسرار** (الرمز، pfx، كلمة سر pfx): المدراء وSYSTEM + LOCAL SERVICE قراءة، لا أحد غيرهم (تُحذف قراءة LOQ؛ واجهة
+  الأداة على OZK2026 لا تقرؤها).
+- **ملفا البيانات** `modes.json` و`no-balance-parties.json`: قاعدة واحدة تُضاف (LOCAL SERVICE قراءة) ولا يُحذف شيء. إن
+  استُبدل أحدهما لاحقاً بملف جديد ⇒ المستمع يرفض برسالة واضحة (لا رجوع للأمين)، وإعادة `ServerBoot` تعيد القاعدة.
+- **تأخر خادم الإداري:** لا اتصال دائم؛ كل طلب لقطة جديدة. فشل فتح الاتصال وحده يُعاد 4 مرات بفاصل 5 ث (أقل من مهلة
+  جهاز المحاسب 130 ث)، وأي خطأ آخر يُرفع فوراً.
+- **قبل أي تغيير:** نسخة `ManualA4Print\boot-backups\boot-<التاريخ>\` (قوائم الصلاحيات DACL لكل مسار + XML المهمة القديمة).
+  أي فشل (المستمع لا يستمع خلال 30 ث، مالك العملية ليس LOCAL SERVICE، صلاحية كتابة متبقية) ⇒ استرجاع تلقائي.
+- **الرجوع الكامل:** `-Role BootRollback [-BootBackup <مجلد>]` يعيد القوائم والمهمة كما كانت (عند دخول LOQ).
+- `-Role Check` يعرض `SERVER_MODE` (boot/logon) ومالك عملية المستمع. `-Role Server` يرفض العمل فوق وضع الإقلاع.
+- السجل: `C:\Windows\ServiceProfiles\LocalService\AppData\Local\OZK\ManualA4Print\edari-remote.log`.
+- الاختبار: `tools/tests/Test-EdariRemoteBoot.ps1` (CI على PowerShell 5.1: صلاحيات، نسخ واسترجاع حرفي، مهمة حقيقية مؤقتة
+  بـLOCAL SERVICE)، وإعادة الاتصال في `__tests__/edari-source.test.mjs`.
+
 ## التحديث: `install-or-update.ps1`
 
 ينسخ نسخة المستودع (قائمة `bundle-files.json`، المصدر نفسه لـ`build-manual-a4-print-bundle.mjs`) إلى
