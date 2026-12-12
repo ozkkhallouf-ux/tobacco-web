@@ -926,8 +926,11 @@ test("watcher log: shared append, retried, kept in memory on failure and flushed
 
 // ---- رقم فاتورة أعاد الإداري استعماله (قرار المالك 2026-12-12: 13824 أخذت رقم 7238 بعد حذف فاتورة الاختبار 13823) ----
 // A = Seq 2 رقم 102 (تُطبع ثم تُحذف)، B = Seq 3 بالرقم نفسه والتاريخ نفسه وهوية مختلفة.
-const B3 = head({ Seq: 3, Num: 102 });
-const reusedSale = () => sale(3, { Num: 102 });
+// B بيعة مختلفة المحتوى (سعر ومبلغ آخران)؛ B3same/sameSale = المحتوى نفسه بمعرّف جديد.
+const B3 = head({ Seq: 3, Num: 102, Total: 30 });
+const reusedSale = () => sale(3, { Num: 102, Total: 30 }, { Price: 15 });
+const B3same = head({ Seq: 3, Num: 102 });
+const sameSale = () => sale(3, { Num: 102 });
 const logEntries = (h) => JSON.parse(fs.readFileSync(path.join(h.stateDir, "print-log.json"), "utf8")).entries;
 
 async function printedThenReused() {
@@ -1025,4 +1028,34 @@ test("number reuse: the reused invoice edited after printing is never auto-print
   const r = await h.cycle();
   assert.deepEqual(r.changed, [{ docId: "3", action: "manual_reprint_only" }]);
   assert.equal(h.printed.length, 2);
+});
+
+test("number reuse: the same sale re-inserted under a new identity (same content) is not a new sale ⇒ blocked, no second paper", async () => {
+  const { h } = await printedThenReused();
+  // نفس الصنف والكمية والسعر والزبون والمبلغ، بمعرّف داخلي جديد.
+  h.push(incRaw([sameSale()], "2026-12-05T10:06:00+03:00"));
+  await h.cycle();
+  assert.equal(logEntries(h)["edari:3"].ledgerDoc.fingerprint, logEntries(h)["edari:2"].ledgerDoc.fingerprint, "same accounting content");
+  h.push(fullRaw([H1, B3same]));
+  const r = await h.cycle();
+  assert.deepEqual(r.printed, []);
+  assert.deepEqual(r.numberReuse.map((x) => [x.decision, x.reason]), [["blocked", "doc_key_reuse_same_content"]]);
+  assert.equal(h.printed.length, 1);
+});
+
+test("reusedNumberDecision: same content under a new identity ⇒ blocked; different content after a proven deletion ⇒ distinct key", () => {
+  const { reusedNumberDecision } = require("../workers/edari-autoprint.js");
+  const old = { docId: "2", number: "102", state: "printed", ledgerDoc: { docKey: "sale:retail:102:2026-12-05", fingerprint: "AAA" } };
+  const mk = (fp) => ({ docId: "3", number: "102", ledgerDoc: { docKey: "sale:retail:102:2026-12-05", fingerprint: fp } });
+  const log = (e) => ({ entries: { "edari:2": old, "edari:3": e } });
+  const gone = { full: true, fingerprints: { 1: "x", 3: "y" } };
+  let e = mk("AAA");
+  assert.equal(reusedNumberDecision(e, log(e), gone).reason, "doc_key_reuse_same_content");
+  e = mk("BBB");
+  assert.deepEqual(reusedNumberDecision(e, log(e), gone).docKey, "sale:retail:102:2026-12-05~3");
+  assert.equal(reusedNumberDecision(e, log(e), { full: false, fingerprints: {} }).reason, "doc_key_reuse_awaiting_full_pass");
+  assert.equal(reusedNumberDecision(e, log(e), { full: true, fingerprints: { 2: "z" } }).reason, "doc_key_conflict_previous_exists");
+  for (const state of ["skipped", "failed", "abandoned", "cancelled", "deferred"]) {
+    assert.equal(reusedNumberDecision(e, { entries: { a: { ...old, state }, b: e } }, gone).reason, "doc_key_conflict_unknown_holder", state);
+  }
 });

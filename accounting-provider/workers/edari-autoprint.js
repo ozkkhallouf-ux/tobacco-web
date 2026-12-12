@@ -98,6 +98,7 @@ function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
 // (نوع+قناة+رقم+تاريخ) لأن مستنداً آخر من الإداري طُبع به (doc_key_conflict). يُسمح بالطباعة فقط إن:
 //   * صاحب المفتاح سطر معروف في سجل الطباعة نفسه، بمعرّف داخلي مختلف (هوية مختلفة)، وحمل مطالبة في الدفتر؛ و
 //   * مرور كامل في هذه الدورة (وحده يكشف الحذف) يُثبت أن ذلك المستند لم يعد موجوداً في الإداري.
+//   * ومحتواها (بصمة الفاتورة المحاسبية) يختلف عن المحذوفة: المحتوى نفسه بمعرّف جديد = البيعة نفسها أُعيد إدراجها ⇒ حجب.
 // عندها تُطالَب الفاتورة الجديدة بمفتاح مميَّز بمعرّفها (<المفتاح>~<المعرّف>، اصطلاح distinct_document نفسه)، فلا يُمسّ
 // سطر الدفتر القديم ولا سجل الطباعة التاريخي، ويبقى منع التكرار بمعرّف المستند كما هو. بلا مرور كامل ⇒ انتظار (تأجيل
 // يفرض مروراً كاملاً في الدورة التالية، وحارس التقادم يحسم إن طال)؛ المستند القديم ما زال موجوداً أو صاحب المفتاح
@@ -113,6 +114,9 @@ function reusedNumberDecision(e, printLog, cycle) {
   const fps = cycle.fingerprints || {};
   const alive = holders.filter((x) => Object.prototype.hasOwnProperty.call(fps, String(x.docId).trim()));
   if (alive.length) return { decision: "blocked", reason: "doc_key_conflict_previous_exists", previous };
+  // المحتوى نفسه بمعرّف جديد (حذف وإعادة إدراج للبيعة نفسها) ليس بيعة جديدة ⇒ لا ورق ثانٍ.
+  const fp = e.ledgerDoc.fingerprint;
+  if (fp && holders.some((x) => x.ledgerDoc.fingerprint === fp)) return { decision: "blocked", reason: "doc_key_reuse_same_content", previous };
   return { decision: "distinct", reason: "previous_deleted", docKey: `${key}~${id(e.docId)}`.slice(0, 200), previous };
 }
 
