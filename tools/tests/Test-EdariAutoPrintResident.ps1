@@ -28,6 +28,13 @@ $defs = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language
 Assert 'the five resident functions exist' ($defs.Count -eq 5)
 foreach ($d in $defs) { . ([scriptblock]::Create($d.Extent.Text)) }
 
+# The resident answer is returned before the one-shot path loads the identity into the watcher's own environment
+# (Codex P2 on #521): nothing to clear, and Get-AutoPrintPlan children never inherit the password.
+$text = [IO.File]::ReadAllText($src)
+$iRes = $text.IndexOf('Send-ResidentRequest -Request ([ordered]@{ id = [string]$script:rwSeq')
+$iEnv = $text.IndexOf("SetEnvironmentVariable($k, $l.Substring")
+Assert 'resident branch comes before the identity is loaded into the watcher environment' ($iRes -gt 0 -and $iEnv -gt $iRes)
+
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('ozk-resident-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $dir | Out-Null
 $cfg = Join-Path $dir 'config.json'

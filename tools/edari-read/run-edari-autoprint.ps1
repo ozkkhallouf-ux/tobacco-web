@@ -237,20 +237,6 @@ function Invoke-AutoPrintCycle {
     if ($doPrint) { $nodeArgs += '--print' }
     if ($SnapshotDir) { $nodeArgs += @('--snapshot-dir', $SnapshotDir) }
     if ($DetectedAt) { $nodeArgs += @('--detected-at', $DetectedAt) }
-    if ($doPrint) {
-        # Worker identity for the emitter ledger: only these three keys are taken from the file.
-        if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-WorkerLog 'FAIL env file missing'; throw 'edari autoprint: worker env file missing' }
-        foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
-            $l = $raw.Trim()
-            if ($l -eq '' -or $l.StartsWith('#')) { continue }
-            $i = $l.IndexOf('=')
-            if ($i -lt 1) { continue }
-            $k = $l.Substring(0, $i).Trim()
-            if ($allowed -notcontains $k) { continue }
-            [Environment]::SetEnvironmentVariable($k, $l.Substring($i + 1).Trim().Trim('"'), 'Process')
-        }
-    }
-
     if ($doPrint -and $script:residentEnabled -and $null -ne $script:rw) {
         $script:rwSeq++
         $reply = Send-ResidentRequest -Request ([ordered]@{ id = [string]$script:rwSeq; argv = @($nodeArgs | Select-Object -Skip 1) }) -TimeoutMs $ResidentCycleTimeoutMs
@@ -265,6 +251,20 @@ function Invoke-AutoPrintCycle {
         }
         # No usable answer: the resident was stopped; this cycle runs as a one-shot node process below. The
         # in-flight invoice (if any) is protected by the print log / ledger exactly as after any interruption.
+    }
+
+    if ($doPrint) {
+        # Worker identity for the emitter ledger: only these three keys are taken from the file.
+        if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Write-WorkerLog 'FAIL env file missing'; throw 'edari autoprint: worker env file missing' }
+        foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
+            $l = $raw.Trim()
+            if ($l -eq '' -or $l.StartsWith('#')) { continue }
+            $i = $l.IndexOf('=')
+            if ($i -lt 1) { continue }
+            $k = $l.Substring(0, $i).Trim()
+            if ($allowed -notcontains $k) { continue }
+            [Environment]::SetEnvironmentVariable($k, $l.Substring($i + 1).Trim().Trim('"'), 'Process')
+        }
     }
 
     # Under 5.1 a native command's stderr redirected with 2>&1 becomes a terminating NativeCommandError when
