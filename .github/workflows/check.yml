@@ -450,6 +450,11 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-EdariAutoPrintSnapshot.ps1
 
+      # العامل المقيم (م1): يبدأ ويجيب بنتيجة العامل نفسها، والميت لا يُستعمل (الاحتياط عملية node عادية)، والهوية لا تبقى في بيئة المراقب.
+      - name: Edari autoprint - resident worker (start, answer, dead = fallback)
+        shell: powershell
+        run: .\tools\tests\Test-EdariAutoPrintResident.ps1
+
       # سجل المراقب لا يُسقطه ولا يُضيّع سطراً: قارئ يحجز الملف (نافذة 2026-12-10 19:01Z) ⇒ السطر ينتظر ثم يُكتب.
       - name: Edari autoprint - watcher log never stops the watcher
         shell: powershell

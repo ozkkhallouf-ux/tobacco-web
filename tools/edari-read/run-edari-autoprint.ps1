@@ -133,6 +133,101 @@ function Close-WorkerLog {
 
 $allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTING_WORKER_PASSWORD')
 
+# --- M1: resident worker (config.json "residentWorker": true; off by default) -------------------------------------
+# A node process that stays alive (worker --serve) and answers one JSON line per cycle over stdin/stdout, so the
+# per-invoice node start and Supabase sign-in disappear from the critical path. Same main() runs per request (lock,
+# print log, flag, modes and snapshot are read afresh each cycle), so every print protection is unchanged. It lives
+# only while print-enabled.flag exists; it ends when the watcher ends (stdin closes). If it is missing, slow to
+# start or dead, the cycle falls back to the one-shot node process exactly as before; a hung resident is killed
+# (an unfinished dispatch is then in_doubt on the next cycle, never reprinted automatically).
+$script:residentEnabled = $false
+$script:rw = $null
+$script:rwNextTryAt = [datetime]::MinValue
+$script:rwSeq = 0
+$ResidentCycleTimeoutMs = 330000
+
+function Read-WorkerIdentity {
+    $id = @{}
+    if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { return $id }
+    foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
+        $l = $raw.Trim()
+        if ($l -eq '' -or $l.StartsWith('#')) { continue }
+        $i = $l.IndexOf('=')
+        if ($i -lt 1) { continue }
+        $k = $l.Substring(0, $i).Trim()
+        if ($allowed -notcontains $k) { continue }
+        $id[$k] = $l.Substring($i + 1).Trim().Trim('"')
+    }
+    return $id
+}
+
+function Stop-ResidentWorker([string]$Why) {
+    $w = $script:rw
+    $script:rw = $null
+    if ($null -eq $w) { return }
+    try { $w.Proc.StandardInput.Close() } catch { }
+    try { if (-not $w.Proc.WaitForExit(3000)) { $w.Proc.Kill() } } catch { }
+    try { $w.Proc.Dispose() } catch { }
+    Write-WorkerLog ('RESIDENT stop ({0})' -f $Why)
+}
+
+function Start-ResidentWorker {
+    if ((Get-Date) -lt $script:rwNextTryAt) { return }
+    $script:rwNextTryAt = (Get-Date).AddSeconds(30)
+    try {
+        $id = Read-WorkerIdentity
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $NodeExe
+        $stderrFile = Join-Path $StateDir 'resident-stderr.log'
+        $psi.Arguments = ('"{0}" --serve --stderr-file "{1}"' -f $worker, $stderrFile)
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        foreach ($k in $id.Keys) { $psi.EnvironmentVariables[$k] = [string]$id[$k] }
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $first = $p.StandardOutput.ReadLineAsync()
+        if (-not $first.Wait(20000)) { try { $p.Kill() } catch { }; throw 'resident did not report ready in 20 s' }
+        $hello = ConvertFrom-Json $first.Result
+        if (-not $hello.ready) { try { $p.Kill() } catch { }; throw 'resident ready line missing' }
+        $script:rw = [pscustomobject]@{ Proc = $p; Pending = $null }
+        Write-WorkerLog ('RESIDENT start pid={0} identity={1}' -f $p.Id, [bool]$hello.identity)
+        # Warm the Supabase session now (before the first invoice), not on it.
+        [void](Send-ResidentRequest -Request ([ordered]@{ id = 'warm'; op = 'warm' }) -TimeoutMs 30000)
+    } catch {
+        Write-WorkerLog ('RESIDENT start failed (falls back to one-shot node): ' + [string]$_.Exception.Message)
+        Stop-ResidentWorker 'start failed'
+    }
+}
+
+# One request/response line. $null = no usable answer (the resident is stopped; the caller falls back).
+function Send-ResidentRequest($Request, [int]$TimeoutMs) {
+    $w = $script:rw
+    if ($null -eq $w -or $w.Proc.HasExited) { Stop-ResidentWorker 'not running'; return $null }
+    try {
+        $w.Proc.StandardInput.WriteLine((ConvertTo-Json -InputObject $Request -Compress -Depth 6))
+        $w.Proc.StandardInput.Flush()
+        $r = $w.Proc.StandardOutput.ReadLineAsync()
+        if (-not $r.Wait($TimeoutMs)) { Stop-ResidentWorker 'timeout'; return $null }
+        if ($null -eq $r.Result) { Stop-ResidentWorker 'closed'; return $null }
+        return (ConvertFrom-Json $r.Result)
+    } catch {
+        Write-WorkerLog ('RESIDENT request failed: ' + [string]$_.Exception.Message)
+        Stop-ResidentWorker 'request failed'
+        return $null
+    }
+}
+
+# Called every watch iteration: the resident exists while the print flag does, and not otherwise (no identity kept
+# in memory while printing is off).
+function Sync-ResidentWorker {
+    if (-not $script:residentEnabled) { return }
+    $flagOn = $Print -and (Test-Path -LiteralPath $flag -PathType Leaf)
+    if ($flagOn -and $null -eq $script:rw) { Start-ResidentWorker }
+    elseif (-not $flagOn -and $null -ne $script:rw) { Stop-ResidentWorker 'print flag removed' }
+}
+
 # One worker cycle. The flag is read here, so removing it stops paper from the next cycle.
 # -SnapshotDir: a snapshot the watcher has just read (used only if the worker's plan still matches).
 function Invoke-AutoPrintCycle {
@@ -154,6 +249,22 @@ function Invoke-AutoPrintCycle {
             if ($allowed -notcontains $k) { continue }
             [Environment]::SetEnvironmentVariable($k, $l.Substring($i + 1).Trim().Trim('"'), 'Process')
         }
+    }
+
+    if ($doPrint -and $script:residentEnabled -and $null -ne $script:rw) {
+        $script:rwSeq++
+        $reply = Send-ResidentRequest -Request ([ordered]@{ id = [string]$script:rwSeq; argv = @($nodeArgs | Select-Object -Skip 1) }) -TimeoutMs $ResidentCycleTimeoutMs
+        if ($null -ne $reply -and ($reply.PSObject.Properties.Name -contains 'code')) {
+            $rsum = ''
+            if ($reply.PSObject.Properties.Name -contains 'summary' -and $null -ne $reply.summary) { $rsum = ConvertTo-Json -InputObject $reply.summary -Compress -Depth 8 }
+            elseif ($reply.PSObject.Properties.Name -contains 'error') { $rsum = [string]$reply.error }
+            if ($rsum.Length -gt 600) { $rsum = $rsum.Substring(0, 600) }
+            Write-WorkerLog ('cycle print={0} exit={1} resident=1 {2}' -f $doPrint, $reply.code, $rsum)
+            Write-Output $rsum
+            return [int]$reply.code
+        }
+        # No usable answer: the resident was stopped; this cycle runs as a one-shot node process below. The
+        # in-flight invoice (if any) is protected by the print log / ledger exactly as after any interruption.
     }
 
     # Under 5.1 a native command's stderr redirected with 2>&1 becomes a terminating NativeCommandError when
@@ -214,6 +325,7 @@ if ($Watch) {
         $probeSql = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'queries\autoprint_probe.sql'), [Text.Encoding]::UTF8).Trim()
         Assert-EdariReadOnlySelect -Sql $probeSql
         $conn = $null; $last = $null; $backoff = 0
+        if (($cfgObj.PSObject.Properties.Name -contains 'residentWorker') -and [bool]$cfgObj.residentWorker) { $script:residentEnabled = $true }
         $lastCycle = [Diagnostics.Stopwatch]::StartNew()
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Write-WorkerLog ('WATCH start alias={0} pollMs={1} settleMs={2} backstopS={3}' -f $alias, $PollMilliseconds, $SettleMilliseconds, $BackstopSeconds)
@@ -231,6 +343,7 @@ if ($Watch) {
             # A deploy is starting: leave at once so the gate can drain and swap the files; the task
             # starts the watcher again after the deploy (the launcher skips while the flag is fresh).
             if ($DeployFlagPath -and (Test-Path -LiteralPath $DeployFlagPath)) { Write-WorkerLog 'WATCH stop (deploy in progress)'; break }
+            Sync-ResidentWorker
             try {
                 if ($null -eq $conn) {
                     $script:conn = Open-EdariConnection -Alias $alias
@@ -295,6 +408,7 @@ if ($Watch) {
         Write-WorkerLog 'WATCH stop'
     } finally {
         if ($null -ne $conn) { Close-WatchConnection $conn }
+        Stop-ResidentWorker 'watcher ended'
         Close-WorkerLog
         $mutex.ReleaseMutex(); $mutex.Dispose()
     }
