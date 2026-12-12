@@ -468,6 +468,13 @@ test("catch-up refuses a foreign list schema and reports numbers that are not in
   const r = await t.catchUp(all, { schema: EA.CATCH_UP_SCHEMA, from: "2026-12-04", invoices: ["999"], vouchers: ["77777"] });
   assert.deepEqual(r.catchUp.missing, [{ kind: "invoice", number: "999" }, { kind: "voucher", number: "77777" }]);
   assert.equal(t.edgeFake.state.sent.length, 0);
+  // فاتورة يرفضها مصدر الطباعة لا تختفي من القائمة: refused مع سببها، ولا تدخل المقترح.
+  const badBook = { h: head(9, { Book: 77 }), l: [line(9, { Book: 77 })] };
+  const withRefused = t.listSince(vsnap([HIST, W, badBook], OLD_V()), "2026-12-04");
+  const refused = withRefused.invoices.find((x) => x.number === "109");
+  assert.equal(refused.decision, "refused");
+  assert.equal(refused.reason, "BOOK_UNMAPPED");
+  assert.ok(!withRefused.suggested.invoices.includes("9"));
   // «من» لحظة دقيقة: ما قبلها (الأمين) خارج القائمة.
   const exact = t.listSince(all, "2026-12-05T10:30:00+03:00");
   assert.equal(exact.fromAt, "2026-12-05T07:30:00.000Z");

@@ -569,6 +569,14 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
         lines: c.lines.length, decision, alreadySent: Boolean(archived && archived.status === STATUS.NOTIFIED),
       });
     }
+    // فاتورة لم يقبلها مصدر الطباعة (مثل RETAIL_SYP_RATE_MISSING) تظهر في القائمة بقرار refused وسببه، لا تختفي.
+    const heads = new Map((snap.invoice_heads_raw || []).map((h) => [String(h.Seq).trim().toLowerCase(), h]));
+    for (const r of built.refused) {
+      const h = heads.get(String(r.docId).trim().toLowerCase());
+      const date = h ? String(h.Date || "").slice(0, 10) : "";
+      if (date && date < damascusDate(fromAt)) continue;
+      invoicesOut.push({ number: String(r.number), docId: String(r.docId), book: r.book, date: date || null, createdAt: null, decision: "refused", reason: r.code || String(r.reason || "").slice(0, 120), alreadySent: false });
+    }
     const vouchersOut = [];
     for (const num of vouchers.voucherRows(snap).keys()) {
       const r = vouchers.classify(snap, num, { cutoverAt: fromAt, mapping, noBalance });
