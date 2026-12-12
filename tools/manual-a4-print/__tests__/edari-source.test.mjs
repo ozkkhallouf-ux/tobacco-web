@@ -231,7 +231,10 @@ test("الإداري: فاتورة بالليرة بسعر الصرف المحد
   assert.doesNotMatch(text, /المدفوع|المتبقي|الرصيد الحالي|غير متاح/);
   for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
   assert.equal(p.invoice.customerPhone, true);
-  assert.doesNotMatch(JSON.stringify(p), /0944|682|8,184,000|8184000/);
+  // token وpdfUrl عشوائيان (hex) وقد يحويان «0944» أو «682» بالصدفة (فشل نشر a794e43e): يُستثنيان من الفحص.
+  assert.doesNotMatch(JSON.stringify(p, (k, v) => (k === "token" || k === "pdfUrl" ? undefined : v)), /0944|682|8,184,000|8184000/);
+  assert.match(String(p.token), /^[0-9a-f]+$/i, "الرمز hex فقط (لا بيانات فيه)");
+  assert.equal(p.pdfUrl, `/preview/${p.token}.pdf`);
 
   // ملف سعر الطريق لا أثر له على مسار الإداري: السعر من الإداري وحده.
   fs.mkdirSync(path.dirname(cfg.roadRateFile), { recursive: true });
@@ -431,6 +434,51 @@ test("قراءة اللقطة: مجلد داخل جذر البحث يُقرأ ث
   const outside = edariLib.createSnapshotLookup({ script: "s", alias: "a", outRoot: root, run: (_e, _a, _o, cb) => cb(null, os.tmpdir()) });
   await assert.rejects(outside(500), /outside the lookup root/);
   await assert.rejects(lookup(0), /bad number/);
+});
+
+test("قراءة اللقطة بعد الإقلاع: فشل فتح اتصال الإداري يُعاد حتى يجهز الخادم؛ أي خطأ آخر لا يُعاد", async () => {
+  const root = tmp();
+  const openFailed = () => Object.assign(new Error("Command failed: powershell.exe\nedari connection: open failed: [Devart] Unable to connect"), { code: 1 });
+  const okRun = (args, cb) => {
+    const out = path.join(root, `20261212T060000Z-n${args[args.indexOf("-Number") + 1]}-${Math.random().toString(36).slice(2)}`);
+    fs.mkdirSync(out);
+    const snap = baseSnapshot();
+    const queries = {};
+    for (const [k, rows] of Object.entries(snap)) { fs.writeFileSync(path.join(out, `${k}.json`), JSON.stringify(rows)); queries[k] = { rows: rows.length }; }
+    fs.writeFileSync(path.join(out, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", profile: "by_number", queries }));
+    cb(null, `${out}\r\n`);
+  };
+  const sleeps = [];
+  const sleep = async (ms) => { sleeps.push(ms); };
+  // الخادم يجهز في المحاولة الثالثة.
+  let calls = 0;
+  const lookup = edariLib.createSnapshotLookup({
+    script: "s", alias: "edari2026", outRoot: root, retry: { attempts: 4, delayMs: 5000 }, sleep,
+    run: (_e, args, _o, cb) => (++calls < 3 ? cb(openFailed()) : okRun(args, cb)),
+  });
+  const snap = await lookup(7193);
+  assert.equal(snap.invoice_heads_by_number.length, 5);
+  assert.equal(calls, 3);
+  assert.deepEqual(sleeps, [5000, 5000]);
+  // الخادم لا يجهز أبداً: 4 محاولات ثم الخطأ الأصلي.
+  calls = 0; sleeps.length = 0;
+  const never = edariLib.createSnapshotLookup({ script: "s", alias: "a", outRoot: root, retry: { attempts: 4, delayMs: 5000 }, sleep, run: (_e, _a, _o, cb) => { calls++; cb(openFailed()); } });
+  await assert.rejects(never(1), /open failed/);
+  assert.equal(calls, 4);
+  assert.equal(sleeps.length, 3);
+  // خطأ استعلام أو مهلة: لا إعادة (لا تكرار قراءة على خادم الإنتاج لغير سبب الجاهزية).
+  calls = 0;
+  const queryErr = edariLib.createSnapshotLookup({ script: "s", alias: "a", outRoot: root, retry: { attempts: 4, delayMs: 5000 }, sleep, run: (_e, _a, _o, cb) => { calls++; cb(new Error("sql guard: forbidden word: update")); } });
+  await assert.rejects(queryErr(1), /forbidden word/);
+  assert.equal(calls, 1);
+  // بلا retry (أداة OZK2026 المحلية كما كانت): محاولة واحدة.
+  calls = 0;
+  const plain = edariLib.createSnapshotLookup({ script: "s", alias: "a", outRoot: root, sleep, run: (_e, _a, _o, cb) => { calls++; cb(openFailed()); } });
+  await assert.rejects(plain(1), /open failed/);
+  assert.equal(calls, 1);
+  // المستمع يضبط 4×5 ث: أقصى انتظار للجاهزية دون مهلة جهاز المحاسب (130 ث) مع مهلة فتح الاتصال 15 ث لكل محاولة.
+  assert.deepEqual({ ...server.EDARI_REMOTE_OPEN_RETRY }, { attempts: 4, delayMs: 5000 });
+  assert.ok(4 * 15_000 + 3 * 5_000 < 130_000);
 });
 
 // نص مرئي فقط: بلا style ولا بيانات مضمّنة (الخط base64 قد يحوي أرقاماً بالصدفة).
