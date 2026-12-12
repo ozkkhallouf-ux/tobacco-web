@@ -1,0 +1,1 @@
+SELECT * FROM File13n WHERE Seq IN (SELECT Mat FROM file14n WHERE BillSeq IN ({BILLS}))

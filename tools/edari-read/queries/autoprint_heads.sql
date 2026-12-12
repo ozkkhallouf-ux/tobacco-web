@@ -1,0 +1,1 @@
+SELECT * FROM File15n WHERE Seq IN ({BILLS})

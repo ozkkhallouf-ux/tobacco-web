@@ -819,7 +819,8 @@ function Watch-CashierPrintJob($Config, [int]$JobId, [scriptblock]$GetStatus = {
             if ($status -lt 0) { return "spooler_completed" }
             if (($status -band $script:CashierJobErrorBits) -ne 0) { return "printer_error" }
             if ((Get-Date) -ge $deadline) { return "queued" }
-            Start-Sleep -Milliseconds 500
+            # 150 ms (كان 500): تأكيد مغادرة الطابور أسرع؛ الفحص قراءة حالة فقط (طلب المالك 2026-12-10 16:09Z).
+            Start-Sleep -Milliseconds 150
         }
     } catch {
         return "unknown"
@@ -1090,7 +1091,8 @@ function Write-CashierAgentResult([string]$Root, [string]$RequestId, $Result) {
     $body = [pscustomobject]@{
         requestId = $id.ToString(); status = [string]$Result.Status; message = [string]$Result.Message
         confirmation = [string]$Result.Confirmation; at = [datetime]::UtcNow.ToString("o"); agentHost = $env:COMPUTERNAME
-    } | ConvertTo-Json -Compress
+        timing = $(if ($Result.PSObject.Properties['Timing']) { $Result.Timing } else { $null })
+    } | ConvertTo-Json -Compress -Depth 4
     [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding($false)))
     try { [IO.File]::Move($tmp, $final) }
     catch [IO.IOException] { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; return $false }
@@ -1103,7 +1105,8 @@ function Read-CashierAgentResult([string]$Root, [string]$RequestId) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
     try { $raw = [IO.File]::ReadAllText($path, (New-Object Text.UTF8Encoding($false))) | ConvertFrom-Json }
     catch { return $null }
-    return [pscustomobject]@{ Status = [string]$raw.status; Message = [string]$raw.message; Confirmation = [string]$raw.confirmation; At = [string]$raw.at }
+    $timing = $(if ($raw.PSObject.Properties['timing']) { $raw.timing } else { $null })
+    return [pscustomobject]@{ Status = [string]$raw.status; Message = [string]$raw.message; Confirmation = [string]$raw.confirmation; At = [string]$raw.at; Timing = $timing }
 }
 
 function Write-CashierAgentHeartbeat([string]$Root) {
@@ -1257,7 +1260,8 @@ function Submit-CashierAgentPrint {
         [string]$RequestId,
         [string]$RequestedFrom,
         [scriptblock]$Clock = { [datetime]::UtcNow },
-        [scriptblock]$Sleep = { Start-Sleep -Milliseconds 500 },
+        # 150 ms (كان 500): قراءة ملف النتيجة فقط، فالرد يعود فور انتهاء العامل.
+        [scriptblock]$Sleep = { Start-Sleep -Milliseconds 150 },
         # غير فارغ ⇒ تذكرة إيصال جاهز (edari_receipt) بدل تذكرة رقم فاتورة.
         [string]$ReceiptJson = ""
     )
@@ -1281,7 +1285,12 @@ function Submit-CashierAgentPrint {
     $resultDeadline = $start.AddSeconds($Config.agentResultTimeoutSeconds)
     while ($true) {
         $result = Read-CashierAgentResult $Root $id
-        if ($null -ne $result) { return [pscustomobject]@{ Status = $result.Status; Message = $result.Message; Confirmation = $result.Confirmation } }
+        if ($null -ne $result) {
+            # القياس: من نشر التذكرة حتى وصول النتيجة هنا، ومراحل العامل إن سجّلها (renderMs، watchMs).
+            $timing = [ordered]@{ serveWaitMs = [int]([datetime](& $Clock) - $start).TotalMilliseconds }
+            if ($null -ne $result.Timing) { foreach ($p in $result.Timing.PSObject.Properties) { $timing[$p.Name] = $p.Value } }
+            return [pscustomobject]@{ Status = $result.Status; Message = $result.Message; Confirmation = $result.Confirmation; Timing = [pscustomobject]$timing }
+        }
         $now = [datetime](& $Clock)
         if ((Test-Path -LiteralPath $ticketPath -PathType Leaf) -and $now -gt $pickupDeadline) {
             # العامل يرفض أي تذكرة تجاوزت المهلة بعد التقاطها، فهذه لن تُطبع يقيناً.
@@ -1461,6 +1470,7 @@ function Invoke-CashierRemotePrint {
     }
 
     $sendError = $null
+    $sendClock = [Diagnostics.Stopwatch]::StartNew()
     try { $run = & $Transport $Config $command $payload } catch { $sendError = $_; $run = $null }
     $reply = $null
     if ($null -ne $run) { $reply = Get-CashierRemoteJson $run.Output }
@@ -1468,7 +1478,12 @@ function Invoke-CashierRemotePrint {
         return (Finish "wrong_host" "ردّ جهاز غير متوقع ($($reply.Host)) بدل $($Config.remoteExpectedHostName). لن يُعتمد الرد.")
     }
     if ($null -ne $reply -and $reply.Status) {
-        return (Finish ([string]$reply.Status) ([string]$reply.Message) ([string]$reply.Confirmation))
+        $done = Finish ([string]$reply.Status) ([string]$reply.Message) ([string]$reply.Confirmation)
+        # القياس فقط (لا يغيّر الحكم): زمن ssh ذهاباً وإياباً ومراحل جهاز الطابعة إن أرسلها.
+        $timing = [ordered]@{ sshRoundTripMs = $sendClock.ElapsedMilliseconds }
+        if ($reply.PSObject.Properties['Timing'] -and $null -ne $reply.Timing) { foreach ($p in $reply.Timing.PSObject.Properties) { $timing[$p.Name] = $p.Value } }
+        $done | Add-Member -NotePropertyName Timing -NotePropertyValue ([pscustomobject]$timing) -Force
+        return $done
     }
 
     # لا رد مفهوم: لا افتراض نجاح ولا فشل. نسأل عن المعرّف نفسه.

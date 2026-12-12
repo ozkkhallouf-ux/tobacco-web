@@ -81,7 +81,7 @@ try {
   $wiring = @(
     @('tools\ameen-sync-agent.ps1', 'stock'),
     @('tools\ameen-sync-agent.ps1', 'receivables'),
-    @('tools\push-customer-invoices.ps1', 'receivables'),
+    @('tools\push-customer-invoices.ps1', 'invoices'),
     @('tools\push-daily-movement.ps1', 'supabase_sync'),
     @('tools\push-daily-profit.ps1', 'reports_profit'),
     @('tools\recompute-daily-profit.ps1', 'reports_profit')

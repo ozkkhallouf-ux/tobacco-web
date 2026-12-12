@@ -21,7 +21,9 @@ const edariLib = require("./edari-source");
 
 const SCHEMA = "ozk.edari-remote.v1";
 const MAX_BODY = 1024;
-const MAX_RESPONSE = 8 * 1024 * 1024;
+// لقطة by_number تحمل دفتر اليومية الكامل لحسابات الفاتورة (ledger_raw) لحساب الرصيد: الفاتورة 7190 في 10/12/2026
+// كانت 17.5 MB فرفضها حدّ 8 MB القديم. الخادم مثبّت بشهادته، والحدّ حماية ذاكرة فقط مع هامش لنموّ السنة.
+const MAX_RESPONSE = 128 * 1024 * 1024;
 const TOKEN_RE = /^[A-Za-z0-9_-]{32,256}$/;
 
 function readTokenFile(file) {

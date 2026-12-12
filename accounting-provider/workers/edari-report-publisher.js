@@ -7,7 +7,7 @@
 // الحمولة ← المجال ← الهدف (الهدف نفسه الذي تكتبه سكربتات الأمين اليوم؛ تفصيله في الهجرة 37):
 //   stock-report.json      ← stock          ← inventory_reports / ameen_sql_agent
 //   balance-report.json    ← receivables    ← inventory_reports / ameen_customer_balances
-//   customer-invoices.json ← receivables    ← inventory_reports / ameen_customer_invoices
+//   customer-invoices.json ← invoices       ← inventory_reports / ameen_customer_invoices (الهجرة 39)
 //   customer-movements.json ← receivables   ← inventory_reports / ameen_customer_movements (كشف الحساب)
 //   daily-movement.json    ← supabase_sync  ← daily_movement_reports
 //   daily-profit.json      ← reports_profit ← inventory_reports / ameen_daily_profit
@@ -17,9 +17,10 @@
 // مخزون النشرة (approved_price_items.stock_qty) لا يكتبه هذا الناشر: العامل معزول عن جداول الموقع. بعد تحويل
 // مجال stock يأخذه tools/ameen-sync-agent.ps1 من أحدث تقرير إداري منشور هنا (summary.provider = "edari") ويطبّق
 // عليه Sync-PriceListStockOnFullUnitChange نفسها، فلا تتجمّد النشرة على كميات ما قبل التحويل.
-// لماذا فواتير الزبائن على receivables لا invoices: الموقع يطابق تقرير الفواتير مع دفتر الحركات والأرصدة
-// (كشف الحساب وزر PDF)، فيجب أن يأتي من مزوّد الذمم نفسه؛ ومجال invoices تتبعه مُصدِرات الطباعة والأرشفة، وربط
-// تقرير الموقع به يجعل تحويل الكشف مشروطاً بتحويل الطباعة.
+// فواتير الزبائن على invoices لا receivables (الهجرة 39، قرار المالك 2026-12-10: الفواتير بالدولار قبل الذمم).
+// كانت على receivables لأن زر PDF في الموقع يأخذ رصيدَي الفاتورة من دفتر الحركات؛ صار المنتِج يضع في كل فاتورة
+// رصيدَيها من دفتر الإداري نفسه (balanceProof = edari_ledger)، والموقع يستعملهما ولا يطابق فاتورة إداري مع دفتر
+// الأمين. ومجال invoices هو مجال الطباعة والأرشفة نفسه، فتأتي فاتورة الموقع ونسختها المطبوعة من مزوّد واحد.
 //
 // الأمان (fail closed):
 //   1. الأوضاع من الملف المحلي (local-modes، كعامل الأسعار): ملف غائب أو تالف ⇒ كل شيء idle بلا أي اتصال.
@@ -44,7 +45,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const PAYLOADS = Object.freeze([
   { kind: "stock", domain: "stock", summaryKey: "stock", file: "stock-report.json" },
   { kind: "balances", domain: "receivables", summaryKey: "balances", file: "balance-report.json" },
-  { kind: "customer_invoices", domain: "receivables", summaryKey: "customerInvoices", file: "customer-invoices.json" },
+  { kind: "customer_invoices", domain: "invoices", summaryKey: "customerInvoices", file: "customer-invoices.json" },
   { kind: "customer_movements", domain: "receivables", summaryKey: "customerMovements", file: "customer-movements.json" },
   { kind: "daily_movement", domain: "supabase_sync", summaryKey: "dailyMovement", file: "daily-movement.json" },
   { kind: "daily_profit", domain: "reports_profit", summaryKey: "dailyProfit", file: "daily-profit.json" },

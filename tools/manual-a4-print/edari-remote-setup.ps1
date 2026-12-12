@@ -101,6 +101,9 @@ function New-ServerCertificate([string]$readerUser) {
 }
 function Invoke-NodePing {
     Push-Location $AppDir
+    # Continue here: under Stop, PS 5.1 turns node's stderr line into a terminating error, so the Client
+    # role never reached its config.json restore after a failed ping.
+    $ErrorActionPreference = 'Continue'
     try { $out = & (Find-Node) server.js --edari-remote-ping 2>&1; return @{ code = $LASTEXITCODE; text = ($out -join ' ') } } finally { Pop-Location }
 }
 function Test-Listening([int]$p) {
@@ -161,7 +164,9 @@ switch ($Role) {
         Start-Sleep -Seconds 4
         Write-Host ("LISTENER: " + $(if (Test-Listening $Port) { "OK on TCP $Port (TLS)" } else { "NOT LISTENING - see %LOCALAPPDATA%\OZK\ManualA4Print\edari-remote.log" }))
         # Pairing code = token + public certificate (no private key). Paste it on the accountant PC.
-        $pair = @{ v = 1; token = $token; cert = (Get-Content -Raw $CertFile) } | ConvertTo-Json -Compress
+        # [IO.File] read: a PS 5.1 Get-Content string carries PSPath note properties, and ConvertTo-Json then
+        # writes the certificate as an object instead of the PEM text (the accountant PC rejected it).
+        $pair = @{ v = 1; token = $token; cert = [IO.File]::ReadAllText($CertFile) } | ConvertTo-Json -Compress
         Set-Clipboard -Value ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair)))
         Write-Host 'NEXT: the pairing code is on the clipboard. On OZKUSER (admin): .\edari-remote-setup.ps1 -Role Client, then paste it.'
     }
@@ -171,7 +176,7 @@ switch ($Role) {
         $sec = Read-Host -AsSecureString 'Paste the pairing code from OZK2026'
         $code = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)).Trim()
         try { $pair = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($code)) | ConvertFrom-Json } catch { throw 'pairing code is invalid' }
-        if ($pair.v -ne 1 -or -not (Test-TokenText ([string]$pair.token)) -or ([string]$pair.cert) -notmatch 'BEGIN CERTIFICATE') { throw 'pairing code is invalid' }
+        if ($pair.v -ne 1 -or -not (Test-TokenText ([string]$pair.token)) -or $pair.cert -isnot [string] -or $pair.cert -notmatch '^-----BEGIN CERTIFICATE-----') { throw 'pairing code is invalid' }
         if ($Url -notmatch '^https://') { throw 'Url must be https://' }
         $reader = (Get-CimInstance Win32_ComputerSystem).UserName
         if (-not $reader) { $reader = 'BUILTIN\Users' }
