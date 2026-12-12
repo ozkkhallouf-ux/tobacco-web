@@ -49,7 +49,7 @@ const MIGRATED = { h: head(4, { remarks: "أمين مبيعات 5512" }), l: [li
 const BEFORE = { h: head(5, { Date: "2026-12-04T00:00:00+03:00" }), l: [line(5, { DtCreated: "2026-12-04T11:00:00+03:00" })] };
 
 // دفتر مُصدِرات وهمي بدلالة accounting_emitter_claim/begin_effect/finish: سطر فريد لكل (emitter, provider, doc_type, doc_id).
-function fakeLedger() {
+function fakeLedger({ m43 = false } = {}) {
   const rows = new Map();
   const calls = [];
   const key = (a) => `${a.p_emitter}|${a.p_provider}|${a.p_doc_type}|${a.p_doc_id}`;
@@ -58,7 +58,8 @@ function fakeLedger() {
     if (name === "accounting_emitter_claim") {
       if (a.p_migrated !== false) return { emit: false, reason: "suppress_migrated" };
       // كالخادم: تاريخ محاسبي قبل يوم التحويل (دمشق) ⇒ رفض حتى لو أُنشئ المستند بعده.
-      if (a.p_doc_date < "2026-12-05") return { emit: false, reason: "suppress_historical_date" };
+      // بعد الهجرة 43: الأرشيف وتيليغرام بوقت الإنشاء وحده (الطباعة على شرط التاريخ).
+      if (!(m43 && ["archive", "telegram"].includes(a.p_emitter)) && a.p_doc_date < "2026-12-05") return { emit: false, reason: "suppress_historical_date" };
       const r = rows.get(key(a));
       if (!r) { rows.set(key(a), { token: a.p_token, confirmed: false, started: false, docKey: a.p_doc_key }); return { emit: true, reason: "claimed" }; }
       return { emit: false, reason: r.confirmed ? "already_emitted" : "in_progress" };
@@ -499,6 +500,84 @@ test("back-dated new document in the live cycle: the server ledger refuses it (s
   assert.equal(t.edgeFake.state.sent.length, 0);
   const list = t.listSince(full([HIST, BACK]), "2026-12-05T00:00:00Z");
   assert.deepEqual(list.invoices.map((x) => [x.number, x.date]), [["106", "2026-12-03"]], "listed for the owner's review");
+});
+
+test("after migration 43: a back-dated new document created after cutover is archived and sent once in the live cycle, with its original date; old archive never", async () => {
+  const t = await setup({ ledger: fakeLedger({ m43: true }) });
+  const BACK = { h: head(6, { Date: "2026-12-03T00:00:00+03:00" }), l: [line(6, { DtCreated: "2026-12-05T11:00:00+03:00" })] };
+  t.baseline(full([HIST]));
+  await t.cycle(full([HIST, BACK]));
+  t.advance(300);
+  const r = await t.cycle(full([HIST, BACK]));
+  assert.equal(r.ledgerBlocked, 0);
+  assert.equal(t.drive.pdfFiles().length, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  const cap = t.edgeFake.state.sent[0].caption.replace(/[\u2066-\u2069\u200f]/g, "");
+  assert.match(cap, /رقم 106 - 03-12-2026/, "the PDF and message keep the original accounting date");
+  assert.equal(t.store.jobs()[0].date, "2026-12-03");
+  t.advance(300);
+  await t.cycle(full([HIST, BACK]));
+  assert.equal(t.edgeFake.state.sent.length, 1, "no resend");
+  assert.ok(!t.edgeFake.state.sent.some((m) => /رقم 101/.test(m.caption.replace(/[\u2066-\u2069\u200f]/g, ""))), "historical invoice never sent");
+});
+
+test("internet outage: nothing is lost or duplicated; after reconnect and a reboot each document goes once with its PDF", async () => {
+  const t = await setup();
+  t.baseline(vsnap([HIST], OLD_V()));
+  const snap = vsnap([HIST, W], [...OLD_V(), ...RECEIPT_V()]);
+  await t.cycle(snap);
+  t.drive.state.offline = true;
+  t.edgeFake.state.down = true;
+  t.advance(300);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 2, "both documents queued locally");
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  t.advance(600);
+  await t.cycle(snap);
+  assert.equal(t.edgeFake.state.sent.length, 0, "still offline ⇒ still queued");
+  // عودة الإنترنت بعد إعادة تشغيل الجهاز.
+  t.drive.state.offline = false;
+  t.edgeFake.state.down = false;
+  t.restart();
+  for (let i = 0; i < 4; i++) { t.advance(3600); await t.cycle(snap); }
+  assert.equal(t.drive.pdfFiles().length, 2);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  assert.ok(t.edgeFake.state.sent.every((m) => m.fileName && m.bytes > 0), "each with its PDF");
+  assert.ok(t.store.jobs().every((j) => j.status === "notified"));
+});
+
+test("reboot mid-send (Telegram delivered, reply lost): the retry after restart does not repeat the message", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W]);
+  await t.cycle(snap);
+  t.edgeFake.state.loseResponse = 1;
+  t.advance(300);
+  await t.cycle(snap);
+  assert.equal(t.edgeFake.state.sent.length, 1, "delivered once");
+  assert.notEqual(t.store.jobs()[0].status, "notified", "client did not see the reply");
+  t.restart();
+  for (let i = 0; i < 3; i++) { t.advance(3600); await t.cycle(snap); }
+  assert.equal(t.edgeFake.state.sent.length, 1, "no second message");
+  assert.equal(t.drive.pdfFiles().length, 1);
+  assert.equal(t.store.jobs()[0].status, "notified");
+});
+
+test("multi-account journal entry (one box, two counter accounts) is not a voucher and is never sent", async () => {
+  const t = await setup();
+  t.baseline(vsnap([HIST], OLD_V()));
+  const MULTI = [
+    VL({ Num: 11388, Acc: 20, Two: 700, Dept: true, Am: 300 }),
+    VL({ Num: 11388, Acc: 700, Two: 20, Dept: false, Am: 100 }),
+    VL({ Num: 11388, Acc: 419, Two: 20, Dept: false, Am: 200 }),
+  ];
+  const snap = vsnap([HIST], [...OLD_V(), ...MULTI]);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 0);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  assert.equal(t.drive.pdfFiles().length, 0);
 });
 
 test("owner's permanent rules: every saved edit of a sent wholesale invoice ⇒ new PDF + «فاتورة معدّلة» with number and edit time; unchanged ⇒ nothing; many edits ⇒ one message each with its PDF", async () => {
