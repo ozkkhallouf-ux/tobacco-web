@@ -468,3 +468,7 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 (فحص ثابت يفرض ذلك). الدليل يسجّله `accounting-provider/workers/edari-cutover-evidence.js` من نتيجة
 `movement-reconcile` (الفواتير والصناديق) ومقارنة الربح اليومي، بحساب العامل؛ ملف قديم أو فارغ أو قراءتان متباعدتان
 يُرفض قبل تسجيل الدخول. مختبر في `scripts/check-accounting-provider-sql.mjs`. **لا يُشغَّل إلا بموافقة المالك.**
+
+## Migration 43 — مطالبة وبدء أثر بطلب واحد (مقترح، غير مطبَّق)
+
+`43-emitter-claim-begin.sql` يضيف `accounting_emitter_claim_begin` (تستدعي `accounting_emitter_claim` ثم `accounting_emitter_begin_effect` القائمتين في معاملة واحدة، بلا نسخ منطق) ومسارها في حارس العامل (سطر واحد في الجسم الحي). لا يمسّ جدولاً ولا وضعاً. العميل لا يستعملها إلا بـ`ledgerMergedClaim: true`، وبغيابها يعود للطلبين. التراجع: `43-emitter-claim-begin-rollback.sql`. الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**

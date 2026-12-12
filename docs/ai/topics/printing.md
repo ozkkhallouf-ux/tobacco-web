@@ -640,3 +640,4 @@ mutex. كل تصميم «اقرأ ثم قرّر ثم اكتب» يترك فجو�
   بنسخ حزمة `build-manual-a4-print-bundle.mjs`؛ الآن قائمة واحدة `bundle-files.json` للحزمة والتحديث، ونسخة احتياطية
   مؤرّخة وSHA256 و`-Rollback` و`-DryRun/-WhatIf`، ويرفض والخادم يعمل إلا بـ`-StopServer`. الحزمة كانت تُسقط
   `set-road-invoice-rate.ps1` — صارت ضمن القائمة.
+- **مطالبة وبدء أثر بطلب واحد (م4، هجرة 43 مقترحة غير مطبّقة):** `accounting_emitter_claim_begin` تستدعي `accounting_emitter_claim` ثم `accounting_emitter_begin_effect` نفسيهما داخل معاملة واحدة بلا نسخ لمنطقهما، فتوفّر طلب REST (≈0.45 ث). يستعملها العميل فقط بالإعداد `ledgerMergedClaim: true`؛ غيابها أو رفض الحارس لمسارها ⇒ يعود للطلبين تلقائياً. الاختبار: `scripts/check-accounting-provider-sql.mjs` (يحتاج مستخدماً غير root لـ initdb).

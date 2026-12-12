@@ -28,14 +28,29 @@ function claimArgs(emitter, doc, token) {
   };
 }
 
-function createEmitterLedger({ mode = "off", rpc, log = () => {} } = {}) {
+// م4 (هجرة 43): مطالبة وبدء أثر في استدعاء واحد. غياب الدالة أو رفض الحارس لمسارها ⇒ يعود للطلبين المعتادين ولا يعاود المحاولة.
+const MERGED_UNAVAILABLE = /HTTP 404|PGRST202|Could not find the function|accounting_worker_not_allowed/;
+
+function createEmitterLedger({ mode = "off", rpc, log = () => {}, mergedClaim = false } = {}) {
   if (!MODES.includes(mode)) throw new Error(`emitter ledger mode must be one of ${MODES}`);
   if (mode !== "off" && typeof rpc !== "function") throw new Error("rpc required unless mode is off");
+  let merged = Boolean(mergedClaim);
 
   async function claim(emitter, doc) {
     if (mode === "off") return { emit: true, reason: "ledger_off", token: null };
     const token = `${emitter}-${crypto.randomUUID()}`;
     try {
+      if (merged) {
+        let m = null;
+        try { m = await rpc("accounting_emitter_claim_begin", claimArgs(emitter, doc, token)); }
+        catch (err) {
+          // الدالة غير مطبّقة بعد (أو الحارس لا يعرف مسارها): لم يحدث شيء في الدفتر ⇒ المسار القديم نفسه.
+          if (!MERGED_UNAVAILABLE.test(String(err && err.message))) throw err;
+          merged = false;
+          log({ event: "claim_begin_unavailable", mode, emitter, error: String(err && err.message).slice(0, 200) });
+        }
+        if (merged) return interpretMerged(m, { mode, emitter, doc, token });
+      }
       const r = await rpc("accounting_emitter_claim", claimArgs(emitter, doc, token));
       const reason = r && r.reason;
       const ledgerSaysEmit = !!(r && r.emit);
@@ -57,6 +72,24 @@ function createEmitterLedger({ mode = "off", rpc, log = () => {} } = {}) {
       log({ event: "claim_error", mode, emitter, docId: doc.docId, error: String(err && err.message) });
       return { emit: true, reason: "ledger_unreachable", token: null };
     }
+  }
+
+  // نفس قرارات المسار ذي الطلبين حرفياً، من ردّ واحد {emit, reason, claim, begin}.
+  function interpretMerged(m, { mode, emitter, doc, token }) {
+    const c = (m && m.claim) || {};
+    const ledgerSaysEmit = !!c.emit;
+    const reason = c.reason;
+    log({ event: "claim", mode, emitter, docId: doc.docId, reason, ledgerSaysEmit, merged: true });
+    if (!ledgerSaysEmit) {
+      if (mode === "observe") return { emit: true, reason: `observe:${reason}`, token: null };
+      return { emit: false, reason: reason || "ledger_refused", token: null };
+    }
+    const b = m.begin || {};
+    const go = !!b.go && !!m.emit;
+    log({ event: "begin_effect", mode, emitter, docId: doc.docId, reason: b.reason, go, merged: true });
+    if (mode === "observe") return { emit: true, reason: `observe:${go ? reason : b.reason}`, token: go ? token : null };
+    if (go) return { emit: true, reason, token };
+    return { emit: false, reason: b.reason || "begin_refused", token: null };
   }
 
   async function finish(emitter, doc, claimResult, success) {
