@@ -100,6 +100,12 @@
     "siteField": "approved_price_items.item_code",
     "evidence": "item 0005 «ماستر سليم أزرق»: Edari card number 0005 = site item_code 0005 (item_number 131 is the Ameen number). To be checked on all items before any write."
   },
+  "customerInvoices": {
+    "nonCustomerParties": [
+      { "seq": "90", "name": "صندوق مبيعات المركز ل.س", "reason": "cash sales box, not a customer: invoices booked on it are cash sales, not a customer account", "decision": "owner 2026-12-12 11:33Z item 3: do not classify the SYP sales box as a customer" }
+    ],
+    "evidence": "Published Edari invoices report 2026-12-12 10:20Z: summary.unmappedParties listed edariSeq 90 «صندوق مبيعات المركز ل.س» with 3 USD invoices, shown as customer group edari-party:90. Explicit list only: no classification by name or by account tree."
+  },
   "print": {
     "unitByOUnt": { "0": "unit1", "1": "unit1", "2": "unit2" },
     "qtyIn": "base",

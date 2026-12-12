@@ -127,6 +127,9 @@ test("الشاشة تقول المصدر وما لم يُعرض، ورقم ال�
   assert.match(note, /المصدر: الإداري/);
   assert.match(note, /1 زبون بلا ربط معتمد/);
   assert.match(note, /3 فاتورة بعملة غير الدولار/);
+  assert.doesNotMatch(note, /ليس زبوناً/, "لا سطر بلا فواتير مستبعدة");
+  const withBox = site({ ...edariReport(), summary: { ...edariReport().summary, excludedNonCustomer: 3 } }, []).invoicesSourceNote();
+  assert.match(withBox, /3 فاتورة على حساب ليس زبوناً \(صندوق مبيعات\) غير معروضة هنا/);
   assert.equal(s.invoiceAmeenRefNote({ migratedFromAmeen: true, ameenRef: "مبيعات 6969" }), " (رقم الأمين القديم مبيعات 6969)");
   assert.equal(s.invoiceAmeenRefNote({ number: "7301" }), "");
   assert.equal(s.isEdariInvoice({ guid: "edari:1" }), true);
