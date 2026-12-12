@@ -15748,7 +15748,7 @@ function render() {
     const shownKey = state.salesChartMonth || salesChartCurrentMonth();
     const cached = state.salesChartCache[shownKey];
     if (host && cached) {
-      window.ozkDailySalesChart.mount(host, window.ozkDailySalesChart.buildMonth(cached.rows, shownKey, window.ozkDailySalesChart.damascusToday()));
+      window.ozkDailySalesChart.mount(host, window.ozkDailySalesChart.buildMonth(liveSalesRows(cached.rows), shownKey, window.ozkDailySalesChart.damascusToday()));
     }
     loadSalesChartMonth(shownKey);
   }

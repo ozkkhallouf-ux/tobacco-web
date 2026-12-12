@@ -163,5 +163,11 @@ assert.match(between("function dailySalesValueFor(", "function dailySummaryCard(
 assert.match(between("function dailySalesSummarySection(", "function dailyMovementDetailsSection("), /sales\.state === "frozen"[\s\S]*"غير متاح"/);
 assert.match(between("function dailyMovementStatusMarkup(", "function dailySummaryCard("), /frozenAmeenDay\([^)]*rep\.payload\)\) return frozenSourceMarkup\(\)/);
 assert.match(between("function dailySalesChartSection(", "const OWNER_EMAILS"), /chart\.buildMonth\(liveRows,/);
+// الرسم التفاعلي المركَّب يأخذ الصفوف المصفّاة نفسها، فلا تظهر أيام الأمين المجمّد صفراً مؤكداً في الأعمدة والتلميحات
+// بينما يقول الملخص إنها غير متاحة (Codex على 7ac9a9e). وكل buildMonth في الملف يمرّ بالتصفية.
+assert.match(app, /ozkDailySalesChart\.buildMonth\(liveSalesRows\(cached\.rows\), shownKey,/);
+for (const m of app.matchAll(/buildMonth\(([^,]+),/g)) {
+  assert.ok(/^(liveRows|liveSalesRows\()/.test(m[1].trim()), `buildMonth بلا تصفية التجميد: ${m[0]}`);
+}
 
 console.log("daily summary: OK");
