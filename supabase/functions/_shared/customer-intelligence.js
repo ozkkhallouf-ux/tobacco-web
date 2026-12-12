@@ -401,9 +401,15 @@
     for (const group of items) {
       const groupName = text(group?.name);
       const groupGuid = normalizeGuid(group?.customerGuid ?? group?.customer_guid);
-      if (group?.truncated === true) {
+      // تقرير الإداري: زبون بلا ربط معتمد بحساب أمين مفتاحه "edari-party:<Seq>" (ليس GUID). لا يُطابق بالاسم
+      // مع زبون أمين — مطابقة الاسم تخمين قد تنسب مبيعات زبون لآخر — فمفتاح اسمه هو مفتاحه نفسه.
+      const rawGroupKey = text(group?.customerGuid ?? group?.customer_guid).toLowerCase();
+      const groupNameKey = rawGroupKey.startsWith("edari-party:") ? rawGroupKey : normalizeName(groupName);
+      // مجموعة ناقصة (incomplete=true: فاتورة لها في الإداري رُفضت وعُزلت) تُعامل كالمقتطعة: قائمتها ليست
+      // كل مشترياته، فلا اتجاه ولا «غياب» منها (قد تكون الفاتورة المعزولة شراء اليوم).
+      if (group?.truncated === true || group?.incomplete === true) {
         if (groupGuid) truncatedGuids.add(groupGuid);
-        else truncatedNameKeys.add(normalizeName(groupName));
+        else truncatedNameKeys.add(groupNameKey);
       }
       const invoices = Array.isArray(group?.invoices) ? group.invoices : [];
 
@@ -439,7 +445,7 @@
         rows.push({
           customerName: groupName,
           customerGuid: guid,
-          nameKey: normalizeName(groupName),
+          nameKey: groupNameKey,
           day,
           date: dayNumberToKey(day),
           isReturn,
@@ -456,7 +462,16 @@
       }
     }
 
-    return { rows, truncatedGuids, truncatedNameKeys };
+    // تقرير غير مكتمل بمستند مرفوض لا يُعرف صاحبه: لا يمكن معرفة أي زبون نقصت قائمته، فتُعلَّق
+    // استنتاجات المبيعات للجميع بدل افتراض أن القائمة كاملة.
+    const summary = report?.summary || {};
+    const refusedDocs = Array.isArray(summary.refusedDocuments) ? summary.refusedDocuments : [];
+    const refusedCount = Number(summary.refusedCount || refusedDocs.length || 0);
+    const ownedRefused = refusedDocs.filter((d) => text(d?.customerGuid)).length;
+    const incompleteAll = summary.complete === false
+      && (refusedDocs.length < refusedCount || ownedRefused < refusedDocs.length || refusedCount === 0);
+
+    return { rows, truncatedGuids, truncatedNameKeys, incompleteAll };
   }
 
   // --------------------------------------------------------------------------
@@ -2478,7 +2493,7 @@
     const creditHistoryRows = Array.isArray(input.creditHistory) ? input.creditHistory : null;
 
     const balanceItems = Array.isArray(balancesReport?.items) ? balancesReport.items : [];
-    const { rows: invoiceRows, truncatedGuids, truncatedNameKeys } = flattenInvoices(invoicesReport);
+    const { rows: invoiceRows, truncatedGuids, truncatedNameKeys, incompleteAll } = flattenInvoices(invoicesReport);
     const identity = buildIdentityIndex(balanceItems);
     const window = resolveWindow(invoicesReport, invoiceRows, now);
     const historyIndex = creditHistoryRows ? indexCreditHistory(creditHistoryRows, window.referenceDay) : null;
@@ -2572,7 +2587,7 @@
     const creditWindowStart = window.referenceDay - autoConfig.salesWindowDays;
     const invoiceCoverageStart = dayNumber(invoicesReport?.summary?.fromDate)
       ?? (invoiceRows.length ? Math.min(...invoiceRows.map((row) => row.day)) : null);
-    const invoicesProveSales = invoicesAvailable && !sourcesFreshness.invoices.stale
+    const invoicesProveSales = invoicesAvailable && !incompleteAll && !sourcesFreshness.invoices.stale
       && invoiceCoverageStart !== null && invoiceCoverageStart <= creditWindowStart
       && invoiceRows.every((row) => row.customerGuid);
     const invoicedSalesByGuid = new Map();
@@ -2881,7 +2896,7 @@
       const ambiguousIdentity = ambiguousUnresolvedNames.has(record.nameKey);
       // اقتطاع: إذا كان المنتج قيّد السجل إلى آخر 200 فاتورة فقط، تُعدّ البيانات
       // غير مكتملة وتُعطَّل مؤشرات المبيعات حتى لا يُقرأ الاتجاه قراءة خاطئة.
-      const truncated = (record.customerGuid ? truncatedGuids.has(record.customerGuid) : false)
+      const truncated = incompleteAll || (record.customerGuid ? truncatedGuids.has(record.customerGuid) : false)
         || truncatedNameKeys.has(record.nameKey);
       const usableSales = invoicesAvailable && !currencyMixed && !ambiguousIdentity && !truncated;
 
@@ -3154,7 +3169,7 @@
       if (!draft.usableSales) {
         if (draft.ambiguousIdentity) reasons.push("اسم الزبون يقابل أكثر من معرّف في الأمين، فلا تُنسب له مبيعات.");
         else if (draft.currencyMixed) reasons.push("فواتير هذا الزبون بأكثر من عملة، ولا يجوز جمعها.");
-        else if (draft.truncated) reasons.push("سجل هذا الزبون مقتطع (تجاوز الحد الأقصى للفواتير)، فلا تُحسب مؤشراته.");
+        else if (draft.truncated) reasons.push("سجل فواتير هذا الزبون مقتطع أو ناقص (حد أقصى للفواتير أو فاتورة مرفوضة في الإداري)، فلا تُحسب مؤشراته.");
         else if (!invoicesAvailable) reasons.push("لا يتوفّر تقرير فواتير لحساب مبيعات هذا الزبون.");
         else reasons.push("لا توجد فواتير لهذا الزبون ضمن النافذة المتاحة.");
       } else {

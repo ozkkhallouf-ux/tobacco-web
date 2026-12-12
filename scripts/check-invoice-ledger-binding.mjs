@@ -65,10 +65,16 @@ const PATTERNS = {
   invoiceLineUnitPrice: /function invoiceLineUnitPrice\(line, inv\) \{[\s\S]*?\n\}\n/,
   invoiceLinePrice: /function invoiceLinePrice\(line, inv\) \{[\s\S]*?\n\}\n/,
   returnLedgerBalances: /function returnLedgerBalances\(inv, docPrev, docNew\) \{[\s\S]*?\n\}\n/,
+  EDARI_BALANCE_TOLERANCE: /const EDARI_BALANCE_TOLERANCE = [^\n]*\n/,
+  isEdariInvoice: /function isEdariInvoice\(inv\) \{[\s\S]*?\n\}\n/,
+  customerInvoicesFromEdari: /function customerInvoicesFromEdari\(report = state\.customerInvoicesReport\) \{[\s\S]*?\n\}\n/,
+  EDARI_LEDGER_SPLIT_REFUSAL: /const EDARI_LEDGER_SPLIT_REFUSAL = [^\n]*\n/,
+  edariInvoiceDocFields: /function edariInvoiceDocFields\(inv\) \{[\s\S]*?\n\}\n/,
   applyReturnLedger: /function applyReturnLedger\(opts, inv, docPrev, docNew\) \{[\s\S]*?\n\}\n/,
   balanceText: /function balanceText\(bal, cur, money = formatMoney\) \{[\s\S]*?\n\}\n/,
   voucherLedgerRows: /function voucherLedgerRows\(v\) \{[\s\S]*?\n\}\n/,
   voucherAccountBalanceRow: /function voucherAccountBalanceRow\(rows, v, balCur\) \{[\s\S]*?\n\}\n/,
+  voucherHeaderAmountRows: /function voucherHeaderAmountRows\(rows, v, cur, isRet\) \{[\s\S]*?\n\}\n/,
   voucherInvoiceBalanceRows: /function voucherInvoiceBalanceRows\(rows, v, cur, balCur, isRet\) \{[\s\S]*?\n\}\n/,
   pushInvoiceRoundingDrift: /function pushInvoiceRoundingDrift\(rows, v, cur, balCur, isRet\) \{[\s\S]*?\n\}\n/,
   voucherSingleBalanceRows: /function voucherSingleBalanceRows\(rows, v, cur, balCur, isInv, isRet, balLabel\) \{[\s\S]*?\n\}\n/,
@@ -132,12 +138,12 @@ const MV_1095_796 = mv({ debit: 796, docPrev: 3649, docNew: 4445, balance: 5454.
 
 // ===== مُشغّل المعالجَين =====
 
-function harness({ movements, invoices, account = CUST.balance }) {
+function harness({ movements, invoices, account = CUST.balance, provider = "", creditKind = null }) {
   const notices = [];
   const exported = [];
   const handlers = {};
   const report = { summary: { fromDate: "2026-07-24", syncedAt: "2026-10-24T15:53:00Z" }, items: [{ name: CUST.name, customerGuid: CUST_GUID, movements }] };
-  const invoicesReport = { items: [{ name: CUST.name, customerGuid: CUST_GUID, invoices }] };
+  const invoicesReport = { ...(provider ? { summary: { provider } } : {}), items: [{ name: CUST.name, customerGuid: CUST_GUID, invoices }] };
   const item = { ...CUST, balance: account };
   const sandbox = {
     console, Intl,
@@ -165,7 +171,7 @@ function harness({ movements, invoices, account = CUST.balance }) {
     smartNameMatch: (list, getName, name) => list.find((x) => getName(x) === name) || null,
     movementReturnLink: () => null,
     movementDocTypeFromButton: (kind) => (kind === "payment_out" ? "payment" : "invoice"),
-    creditMovementKind: () => ({ kind: "receipt" }),
+    creditMovementKind: () => creditKind || ({ kind: "receipt" }),
     exportMovementReceipt: () => { exported.push({ receipt: true }); },
     applyReturnLedgerForBill: () => {},
     showNoticeNow: (type, text) => { notices.push({ type, text }); },
@@ -186,7 +192,7 @@ function harness({ movements, invoices, account = CUST.balance }) {
     sandbox, notices, exported,
     // زر «📄 فاتورة PDF» على سطر الدفتر — نفس سمات data-* التي يرسمها customerDetailsPanel.
     clickMovement: (m) => click("[data-action='gen-movement-doc']", {
-      debit: String(m.debit || 0), credit: "0", date: m.date, notes: m.notes || "",
+      debit: String(m.debit || 0), credit: String(m.credit || 0), date: m.date, notes: m.notes || "",
       balance: String(m.balance), balanceChrono: String(m.balanceChrono),
       docNew: String(m.docNew), docPrev: String(m.docPrev), billGuid: m.billGuid || ""
     }),
@@ -421,6 +427,111 @@ test("فاتورة على صندوق (لا قيد على ذمة الزبون): �
   const opts = onlyExport(h);
   assert.ok(!("prevBalance" in opts) && !("adjust" in opts));
   assert.equal(opts.accountBalance, 4445);
+});
+
+// ===== 4ب) فاتورة من الإداري: رصيداها من دفتر الإداري مع الفاتورة، لا من دفتر الأمين ولا من بطاقة بالاسم =====
+// الشاهد: دفتر الأمين المجمّد يحمل قيد 1091 نفسه (806.60) بنفس اليوم والمبلغ. فاتورة الإداري 7301 بالقيمة
+// والتاريخ نفسيهما يجب ألّا تأخذ رصيدَي قيد الأمين (2,791.80 ← 3,598.00)، بل رصيدَيها من الإداري.
+const EDARI_INV = { guid: "edari:13901", number: "7301", date: DAY, total: 806.6, discount: 0.4, payment: 0, isReturn: false, provider: "edari",
+  balanceProof: "edari_ledger", prevBalance: 1200, newBalance: 2006.2, lines: INV_1091.lines };
+
+test("فاتورة الإداري: رصيدا دفتر الإداري (1,200.00 ← 2,006.20) لا قيد الأمين المطابق بالتاريخ والمبلغ", () => {
+  const h = harness({ movements: [...LEDGER_COMMON, MV_1095_451], invoices: [INV_1091, EDARI_INV] });
+  h.clickInvoice(EDARI_INV);
+  const opts = onlyExport(h);
+  assert.equal(opts.no, "7301");
+  assert.equal(opts.prevBalance, 1200);
+  assert.equal(opts.newBalance, 2006.2);
+  assert.equal(opts.discount, 0.4);
+  assert.ok(!("adjust" in opts) && !("accountBalance" in opts));
+  const text = visible(pdf(h, opts));
+  assert.ok(!/2,791\.80|3,598\.00|تسوية/.test(text), "رقم من دفتر الأمين ظهر على فاتورة الإداري");
+});
+
+test("فاتورة الإداري: دفعة على الفاتورة سطر مستقل، والمعادلة تُغلق", () => {
+  const inv = { ...EDARI_INV, payment: 300, newBalance: 1706.2 };
+  const h = harness({ movements: LEDGER_COMMON, invoices: [inv] });
+  h.clickInvoice(inv);
+  const opts = onlyExport(h);
+  assert.deepEqual([opts.prevBalance, opts.payment, opts.newBalance], [1200, 300, 1706.2]);
+  assert.deepEqual(ledgerRows(pdf(h, opts)).filter((r) => r[0] !== "التاريخ"), [
+    ["الرصيد السابق", "1,200.00 $ (عليكم)"], ["قيمة هذه الفاتورة", "806.60 $"], ["الحسم", "− 0.40 $"],
+    ["دفعة من الزبون", "− 300.00 $"], ["الرصيد الجديد", "1,706.20 $ (عليكم)"]
+  ]);
+});
+
+test("فاتورة الإداري: أرصدة لا تُغلق ⇒ لا PDF؛ رصيد غير مثبت ⇒ PDF بلا أي سطر رصيد", () => {
+  const broken = { ...EDARI_INV, newBalance: 2100 };
+  let h = harness({ movements: LEDGER_COMMON, invoices: [broken] });
+  h.clickInvoice(broken);
+  onlyRefusal(h, /دفتر الإداري لا تُغلق/);
+  const unproven = { ...EDARI_INV, balanceProof: "unproven", prevBalance: undefined, newBalance: undefined };
+  h = harness({ movements: [...LEDGER_COMMON, MV_1095_451], invoices: [unproven] });
+  h.clickInvoice(unproven);
+  const opts = onlyExport(h);
+  assert.ok(!("prevBalance" in opts) && !("newBalance" in opts) && !("accountBalance" in opts), "رقم رصيد بلا إثبات");
+  assert.match(opts.ledgerWarning, /غير مثبت من دفتر الإداري/);
+  assert.ok(!/الرصيد السابق|الرصيد الجديد|رصيد الحساب/.test(visible(pdf(h, opts))));
+});
+
+test("Codex P1: فاتورة إداري برصيد غير مثبت تحتفظ بحسمها ودفعتها (100$، حسم 10$، دفعة 50$) بلا أي رصيد", () => {
+  const inv = { ...EDARI_INV, total: 100, discount: 10, payment: 50, balanceProof: "unproven", prevBalance: undefined, newBalance: undefined };
+  const h = harness({ movements: LEDGER_COMMON, invoices: [inv] });
+  h.clickInvoice(inv);
+  const opts = onlyExport(h);
+  assert.deepEqual([opts.discount, opts.payment, opts.headerAmountsOnly], [10, 50, true]);
+  assert.ok(!("prevBalance" in opts) && !("newBalance" in opts));
+  assert.deepEqual(ledgerRows(pdf(h, opts)).filter((r) => r[0] !== "التاريخ"), [
+    ["الحسم", "10.00 $"], ["دفعة من الزبون على الفاتورة", "50.00 $"]
+  ]);
+  assert.ok(!/الرصيد السابق|الرصيد الجديد|رصيد الحساب/.test(visible(pdf(h, opts))));
+  // بلا حسم ولا دفعة: كما كان، لا سطر سوى التاريخ.
+  const bare = { ...inv, discount: 0, payment: 0 };
+  const h2 = harness({ movements: LEDGER_COMMON, invoices: [bare] });
+  h2.clickInvoice(bare);
+  const o2 = onlyExport(h2);
+  assert.ok(!("headerAmountsOnly" in o2));
+  assert.deepEqual(ledgerRows(pdf(h2, o2)).filter((r) => r[0] !== "التاريخ"), []);
+});
+
+test("مرتجع من الإداري: الجديد = السابق − القيمة + الحسم؛ واسترداد نقدي على المرتجع ⇒ بلا رصيد", () => {
+  const ret = { ...EDARI_INV, guid: "edari:13902", number: "55", isReturn: true, total: 100, discount: 2, prevBalance: 500, newBalance: 402 };
+  let h = harness({ movements: LEDGER_COMMON, invoices: [ret] });
+  h.clickInvoice(ret);
+  let opts = onlyExport(h);
+  assert.deepEqual([opts.type, opts.prevBalance, opts.newBalance, opts.discount], ["return", 500, 402, 2]);
+  const cash = { ...ret, payment: 98 };
+  h = harness({ movements: LEDGER_COMMON, invoices: [cash] });
+  h.clickInvoice(cash);
+  opts = onlyExport(h);
+  assert.ok(!("newBalance" in opts));
+  assert.match(opts.ledgerWarning, /استرداد نقدي/);
+});
+
+test("Codex P1: تقرير الإداري ودفتر الأمين — زر سطر الدفتر لا يربط فاتورة إداري بقيد أمين بالتاريخ والمبلغ", () => {
+  // الشاهد: فاتورة الإداري 7301 (806.60، 1,200.00 ← 2,006.20) وقيد أمين بنفس اليوم والمبلغ (2,791.80 ← 3,598.00).
+  const h = harness({ movements: [...LEDGER_COMMON, MV_1095_451], invoices: [EDARI_INV], provider: "edari" });
+  h.clickMovement(LEDGER_COMMON[1]);
+  onlyRefusal(h, /لا تُربط فاتورة إداري بقيد أمين/);
+  // زر القائمة للفاتورة نفسها يبقى المسار الوحيد، بأرصدة الإداري.
+  h.clickInvoice(EDARI_INV);
+  assert.equal(h.exported.length, 1);
+  assert.deepEqual([h.exported[0].prevBalance, h.exported[0].newBalance], [1200, 2006.2]);
+});
+
+test("Codex P1: مرتجع من الإداري لا يأخذ رصيدَي قيد دائن في دفتر الأمين", () => {
+  const ret = { ...EDARI_INV, guid: "edari:13902", number: "55", isReturn: true, total: 100, discount: 0, prevBalance: 500, newBalance: 400 };
+  const credit = mv({ credit: 100, docPrev: 3649, docNew: 3549, balance: 3549, balanceChrono: 3549, lineKind: "return" });
+  const h = harness({ movements: [...LEDGER_COMMON, credit], invoices: [ret], provider: "edari", creditKind: { kind: "return", invoice: ret } });
+  h.clickMovement(credit);
+  onlyRefusal(h, /لا تُربط فاتورة إداري بقيد أمين/);
+});
+
+test("قبل التفعيل (تقرير أمين): زر سطر الدفتر كما كان", () => {
+  const h = harness({ movements: [...LEDGER_COMMON, MV_1095_451], invoices: [INV_1091, INV_1092] });
+  h.clickMovement(LEDGER_COMMON[1]);
+  const opts = onlyExport(h);
+  assert.deepEqual([opts.no, opts.prevBalance, opts.newBalance], ["1091", 2791.8, 3598]);
 });
 
 // ===== 5) لا سقوط إلى التاريخ وحده أو المبلغ وحده في المصدر =====

@@ -1057,13 +1057,16 @@
       const session = await getSupabaseSession();
       if (!session) return null;
 
+      // مجال الفواتير مصدره الإداري (الهجرة 39، قرار المالك 2026-12-10): يُقرأ تقرير الإداري وحده
+      // (summary.provider = "edari"، يختمه الخادم عند النشر). لا رجوع إلى تقرير الأمين المجمّد حين يغيب تقرير
+      // الإداري: الموقع يقول «لم يصل تقرير فواتير الإداري بعد» بدل عرض أرقام الأمين القديمة كأنها الحالية.
       const { data, error } = await client
         .from(inventoryReportsTable)
         .select("id, report_date, source, summary, items, created_at")
         .eq("source", "ameen_customer_invoices")
+        .eq("summary->>provider", "edari")
         .order("created_at", { ascending: false })
         .limit(1);
-
       if (error) throw new Error(translateDbError(error.message));
       return (data && data[0]) || null;
     },

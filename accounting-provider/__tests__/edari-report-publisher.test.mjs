@@ -20,7 +20,7 @@ function modesFor(edariDomains = []) {
   for (const d of edariDomains) m.domains[d] = { ...edariEntry };
   return { state: "ok", modes: modesLib.validateModes(m, FAKE_READ) };
 }
-const ALL = ["stock", "receivables", "supabase_sync", "reports_profit"];
+const ALL = ["stock", "receivables", "invoices", "print_auto", "print_manual", "reprint", "archive", "supabase_sync", "reports_profit"];
 
 function producerDir({ finishedAt = "2026-12-05T09:55:00Z", ok = {}, drop = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-pub-"));
@@ -54,13 +54,21 @@ function fakeRpc({ fail = {} } = {}) {
   return { getRpc, calls, created: () => created };
 }
 
-test("mapping: every payload kind maps to the domain documented in migration 37", () => {
+test("mapping: every payload kind maps to the domain documented in migration 37 (customer_invoices: migration 39)", () => {
   assert.deepEqual(Object.fromEntries(PAYLOADS.map((p) => [p.kind, p.domain])), {
-    stock: "stock", balances: "receivables", customer_invoices: "receivables", customer_movements: "receivables", daily_movement: "supabase_sync", daily_profit: "reports_profit",
+    stock: "stock", balances: "receivables", customer_invoices: "invoices", customer_movements: "receivables", daily_movement: "supabase_sync", daily_profit: "reports_profit",
   });
   for (const p of PAYLOADS) assert.equal(modesLib.BUSINESS_DOMAINS[p.domain].kind, "read", `${p.domain} is a read domain`);
   const sql = fs.readFileSync(new URL("../../supabase/proposed/37-edari-report-publish.sql", import.meta.url), "utf8");
-  for (const p of PAYLOADS) assert.match(sql, new RegExp(`when '${p.kind}' then '${p.domain}'`), `SQL maps ${p.kind} to ${p.domain}`);
+  const sql39 = fs.readFileSync(new URL("../../supabase/proposed/39-customer-invoices-domain.sql", import.meta.url), "utf8");
+  for (const p of PAYLOADS) {
+    if (p.kind === "customer_invoices") {
+      assert.match(sql, /when 'customer_invoices' then 'receivables'/, "37 as applied");
+      assert.match(sql39, /c_to\s+constant text := 'when ''customer_invoices'' then ''invoices''';/, "39 moves it to invoices");
+      continue;
+    }
+    assert.match(sql, new RegExp(`when '${p.kind}' then '${p.domain}'`), `SQL maps ${p.kind} to ${p.domain}`);
+  }
 });
 
 test("today (every domain on ameen): idle, no rpc, no sign-in", async () => {
@@ -104,14 +112,14 @@ test("all domains on edari, apply: one rpc per payload, then one status per doma
   const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(ALL), apply: true, getRpc: f.getRpc, now: NOW });
   assert.equal(r.status, "published", JSON.stringify(r.results));
   const pubs = f.calls.filter((c) => c.name === "accounting_edari_publish_report");
-  assert.deepEqual(pubs.map((c) => `${c.args.p_kind}>${c.args.p_domain}`), ["stock>stock", "balances>receivables", "customer_invoices>receivables", "customer_movements>receivables", "daily_movement>supabase_sync", "daily_profit>reports_profit"]);
+  assert.deepEqual(pubs.map((c) => `${c.args.p_kind}>${c.args.p_domain}`), ["stock>stock", "balances>receivables", "customer_invoices>invoices", "customer_movements>receivables", "daily_movement>supabase_sync", "daily_profit>reports_profit"]);
   assert.deepEqual(pubs.map((c) => c.args.p_payload.report_date), Array(6).fill(DATE));
   const profit = pubs[5].args.p_payload.summary;
   assert.equal(profit.complete, true);
   assert.equal(profit.sync_mode, "today");
   assert.equal(profit.synced_at, new Date(NOW).toISOString());
   const status = f.calls.filter((c) => c.name === "accounting_provider_report_status");
-  assert.deepEqual(status.map((c) => `${c.args.p_domain}:${c.args.p_provider}:${c.args.p_connection}`), ["stock:edari:ok", "receivables:edari:ok", "supabase_sync:edari:ok", "reports_profit:edari:ok"]);
+  assert.deepEqual(status.map((c) => `${c.args.p_domain}:${c.args.p_provider}:${c.args.p_connection}`), ["stock:edari:ok", "receivables:edari:ok", "invoices:edari:ok", "supabase_sync:edari:ok", "reports_profit:edari:ok"]);
   assert.equal(f.created(), 1, "one sign-in per cycle");
 });
 
