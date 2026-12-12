@@ -411,6 +411,75 @@ test("print source: migrated retail without a rate is suppressed (not refused); 
   assert.match(n.refused[0].reason, /SYP rate/);
 });
 
+// سعر الليرة الموثّق (File17n) بتاريخ الفاتورة حين يغيب السعر من البيان (طلب عمر 2026-12-12، تنسيق مع #518).
+const RATES = [
+  { Seq: 1, Curr: "2", Date: null, Equal: 1 / 15500 },
+  { Seq: 2, Curr: "2", Date: "2026-12-12T00:00:00+03:00", Equal: 1 / 15675 },
+  { Seq: 3, Curr: "1", Date: null, Equal: 0.5 },
+];
+const withRates = (rows) => ({ ...REF, currency_rates: rows });
+const usdRetail = (date, remarks = "") => incRaw([sale(2, { Book: 0, Date: date, remarks })]);
+
+test("print source: retail USD without a remark rate takes the File17n SYP rate effective on the invoice date", () => {
+  const a = buildCanonicalInvoices(usdRetail("2026-12-05T00:00:00+03:00"), withRates(RATES), MAPPING);
+  assert.deepEqual(a.refused, []);
+  assert.equal(a.printable[0].canonical.currency, "SYP");
+  assert.ok(Math.abs(a.printable[0].canonical.rate - 15500) < 1e-6);
+  assert.equal(a.printable[0].sypRate.source, "file17n");
+  const b = buildCanonicalInvoices(usdRetail("2026-12-13T09:00:00+03:00"), withRates(RATES), MAPPING);
+  assert.ok(Math.abs(b.printable[0].canonical.rate - 15675) < 1e-6);
+  assert.equal(b.printable[0].sypRate.effectiveFrom, "2026-12-12");
+  const c = buildCanonicalInvoices(usdRetail("2026-12-11T23:00:00+03:00"), withRates(RATES), MAPPING);
+  assert.ok(Math.abs(c.printable[0].canonical.rate - 15500) < 1e-6, "the day before the change keeps the old rate");
+});
+
+test("print source: a day on which the rate changed is never decided from File17n (the table has no time of day)", () => {
+  // 12/12 الحقيقي: فاتورتا الليرة 13813/13814 على 15,500 والباقي على 15,675 والجدول يحمل صفاً مؤرَّخاً 12/12 بلا وقت.
+  for (const hour of ["06:00", "09:00", "20:00"]) {
+    const r = buildCanonicalInvoices(usdRetail(`2026-12-12T${hour}:00+03:00`), withRates(RATES), MAPPING);
+    assert.deepEqual(r.printable, [], hour);
+    assert.equal(r.refused[0].code, "RETAIL_SYP_RATE_MISSING");
+  }
+  // نفس اليوم والصف الوحيد المؤرَّخ به (لا صف أساسي) ⇒ محجوبة أيضاً
+  const only = buildCanonicalInvoices(usdRetail("2026-12-12T09:00:00+03:00"), withRates([RATES[1], RATES[2]]), MAPPING);
+  assert.deepEqual(only.printable, []);
+  // سعر البيان يبقى أسبق ويطبع في يوم التغيير
+  const remark = buildCanonicalInvoices(usdRetail("2026-12-12T09:00:00+03:00", "ل.س. سعر 15500"), withRates(RATES), MAPPING);
+  assert.equal(remark.refused.length, 0);
+  assert.ok(Math.abs(remark.printable[0].canonical.rate - 15500) < 1e-6);
+});
+
+test("print source: File17n rate is never guessed - ambiguous, missing, odd date or out-of-range stays refused", () => {
+  const refusedWith = (rows, date = "2026-12-12T00:00:00+03:00") => {
+    const r = buildCanonicalInvoices(usdRetail(date), withRates(rows), MAPPING);
+    assert.deepEqual(r.printable, []);
+    assert.equal(r.refused[0].code, "RETAIL_SYP_RATE_MISSING");
+  };
+  refusedWith([...RATES, { Seq: 4, Curr: "2", Date: "2026-12-12T00:00:00+03:00", Equal: 1 / 16000 }]); // صفّان بنفس أحدث تاريخ
+  refusedWith([{ Seq: 3, Curr: "1", Date: null, Equal: 0.5 }]); // لا صف ليرة
+  refusedWith([{ Seq: 1, Curr: "2", Date: "2026-12-13T00:00:00+03:00", Equal: 1 / 15675 }]); // أول سعر بعد تاريخ الفاتورة
+  refusedWith([{ Seq: 1, Curr: "2", Date: "غير مفهوم", Equal: 1 / 15500 }]);
+  refusedWith([{ Seq: 1, Curr: "2", Date: null, Equal: 1 / 100 }]); // 100 خارج 5,000–50,000
+  refusedWith([{ Seq: 1, Curr: "2", Date: null, Equal: 0 }]);
+  const none = buildCanonicalInvoices(usdRetail("2026-12-05T00:00:00+03:00"), REF, MAPPING); // لقطة بلا currency_rates
+  assert.equal(none.refused[0].code, "RETAIL_SYP_RATE_MISSING");
+});
+
+test("print source: a rate written in the remarks wins; a bad remark rate is not silently replaced by File17n", () => {
+  const ok = buildCanonicalInvoices(usdRetail("2026-12-05T00:00:00+03:00", "ل.س. سعر 15000"), withRates(RATES), MAPPING);
+  assert.equal(ok.printable[0].sypRate.source, "remarks");
+  assert.ok(Math.abs(ok.printable[0].canonical.rate - 15000) < 1e-6);
+  const bad = buildCanonicalInvoices(usdRetail("2026-12-05T00:00:00+03:00", "ل.س. سعر 99"), withRates(RATES), MAPPING);
+  assert.deepEqual(bad.printable, []);
+  assert.equal(bad.refused[0].code, "RETAIL_SYP_RATE_MISSING");
+});
+
+test("print source: migrated-from-Ameen retail without a rate stays suppressed even when File17n has a rate", () => {
+  const m = buildCanonicalInvoices(usdRetail("2026-12-05T00:00:00+03:00", "أمين مبيعات مركز 518"), withRates(RATES), MAPPING);
+  assert.deepEqual(m.printable, []);
+  assert.equal(m.suppressed.length, 1);
+});
+
 test("print source: a retail invoice entered in Edari's SYP currency prints in SYP from its head, no remark needed", () => {
   // Equa = دولار لكل ليرة (الفاتورة 7206 الحقيقية: 1/15,500)، والسعر الموحّد مقلوبها.
   const syp = buildCanonicalInvoices(incRaw([sale(2, { Book: 0, curr: 2, Equa: 1 / 15000, Total: 300000, remarks: "" }, { Price: 150000 })]), REF, MAPPING);

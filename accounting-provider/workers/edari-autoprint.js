@@ -465,8 +465,8 @@ async function runCycle(deps) {
 // الفواتير المتغيرة وحدها وموادها وحسابات زبائنها وكل قيود حسابات أولئك الزبائن (الإثبات يحتاج تاريخ الحساب كاملاً)،
 // بأسماء الملفات نفسها أدناه، فالبناء والإثبات ومنع التكرار لا تتغيّر. يُستثنى من القيود فقط حسابات «بلا رصيد»
 // (no-balance-parties.json) لأن رصيدها لا يُطبع أصلاً. خط الأساس يبقى كما هو.
-const INCREMENTAL_QUERIES = ["lines_watermark", "invoice_heads_changed", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw"];
-const FULL_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw"];
+const INCREMENTAL_QUERIES = ["lines_watermark", "invoice_heads_changed", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw", "currency_rates"];
+const FULL_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint", "invoice_lines_changed", "items_raw", "accounts_raw", "ledger_raw", "currency_rates"];
 const BASELINE_QUERIES = ["lines_watermark", "invoice_heads_raw", "invoice_fingerprint"];
 const PRETAKEN_MAX_AGE_MS = 120000;
 
