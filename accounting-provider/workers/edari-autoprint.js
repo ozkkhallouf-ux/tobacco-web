@@ -43,7 +43,9 @@ const TARGETS = Object.freeze(["a4", "receipt", "none"]);
 const DEFAULT_TARGETS = Object.freeze({ wholesale: "a4", retail: "receipt" });
 
 // أسباب «لا» من الدفتر: مؤقتة ⇒ تأجيل وإعادة في الدورة التالية؛ غير محسومة ⇒ in_doubt للمصالحة اليدوية؛ غير ذلك ⇒ تخطٍّ نهائي.
-const DEFER_REASONS = new Set(["ledger_unreachable", "in_progress", "retry", "in_progress_other_provider"]);
+const DEFER_REASONS = new Set(["ledger_unreachable", "in_progress", "retry", "in_progress_other_provider", "doc_key_reuse_awaiting_full_pass"]);
+// صفوف سجل الطباعة التي تحمل مطالبة قائمة في الدفتر (أُرسلت أو بقيت معلّقة): وحدها تُعدّ «صاحبة» المفتاح المحاسبي.
+const LEDGER_HOLDER_STATES = new Set(["printed", "in_doubt", "dispatching"]);
 const DOUBT_REASONS = new Set(["in_doubt", "claim_stale", "effect_already_started", "already_claimed"]);
 
 const emptyLog = () => ({ schema: LOG_SCHEMA, entries: {} });
@@ -92,6 +94,46 @@ function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs }) {
   };
 }
 
+// رقم فاتورة أعاد الإداري استعماله (قرار المالك 2026-12-12 بعد 13824 = 7238): الدفتر يرفض المفتاح المحاسبي
+// (نوع+قناة+رقم+تاريخ) لأن مستنداً آخر من الإداري طُبع به (doc_key_conflict). يُسمح بالطباعة فقط إن:
+//   * صاحب المفتاح سطر معروف في سجل الطباعة نفسه، بمعرّف داخلي مختلف (هوية مختلفة)، وحمل مطالبة في الدفتر؛ و
+//   * مرور كامل في هذه الدورة (وحده يكشف الحذف) يُثبت أن ذلك المستند لم يعد موجوداً في الإداري.
+//   * ومحتواها (بصمة الفاتورة المحاسبية) يختلف عن المحذوفة: المحتوى نفسه بمعرّف جديد = البيعة نفسها أُعيد إدراجها ⇒ حجب.
+// عندها تُطالَب الفاتورة الجديدة بمفتاح مميَّز بمعرّفها (<المفتاح>~<المعرّف>، اصطلاح distinct_document نفسه)، فلا يُمسّ
+// سطر الدفتر القديم ولا سجل الطباعة التاريخي، ويبقى منع التكرار بمعرّف المستند كما هو. بلا مرور كامل ⇒ انتظار (تأجيل
+// يفرض مروراً كاملاً في الدورة التالية، وحارس التقادم يحسم إن طال)؛ المستند القديم ما زال موجوداً أو صاحب المفتاح
+// مجهول ⇒ الحجب كما هو والطباعة يدوية.
+function reusedNumberDecision(e, printLog, cycle) {
+  const key = String(e.ledgerDoc.docKey).trim().toLowerCase();
+  const id = (x) => String(x).trim().toLowerCase();
+  const holders = Object.values(printLog.entries).filter((x) => x !== e && x.ledgerDoc && LEDGER_HOLDER_STATES.has(x.state)
+    && String(x.ledgerDoc.docKey).trim().toLowerCase() === key && id(x.docId) !== id(e.docId));
+  const previous = holders.map((x) => ({ docId: x.docId, number: x.number }));
+  if (!holders.length) return { decision: "blocked", reason: "doc_key_conflict_unknown_holder", previous };
+  if (!cycle || !cycle.full) return { decision: "wait", reason: "doc_key_reuse_awaiting_full_pass", previous };
+  const fps = cycle.fingerprints || {};
+  const alive = holders.filter((x) => Object.prototype.hasOwnProperty.call(fps, String(x.docId).trim()));
+  if (alive.length) return { decision: "blocked", reason: "doc_key_conflict_previous_exists", previous };
+  // المحتوى نفسه بمعرّف جديد (حذف وإعادة إدراج للبيعة نفسها) ليس بيعة جديدة ⇒ لا ورق ثانٍ.
+  const fp = e.ledgerDoc.fingerprint;
+  if (fp && holders.some((x) => x.ledgerDoc.fingerprint === fp)) return { decision: "blocked", reason: "doc_key_reuse_same_content", previous };
+  return { decision: "distinct", reason: "previous_deleted", docKey: `${key}~${id(e.docId)}`.slice(0, 200), previous };
+}
+
+// المطالبة بالدفتر، ومع doc_key_conflict يُحسم «رقم أُعيد استعماله» بـreusedNumberDecision (مطالبة ثانية بمفتاح مميَّز أو رفض).
+async function claimAllowingReusedNumber({ gate, key, e, printLog, cycle, report, at }) {
+  const claim = await gate.claim(e.ledgerDoc);
+  if (claim.emit || claim.reason !== "doc_key_conflict") return claim;
+  const reuse = reusedNumberDecision(e, printLog, cycle);
+  e.numberReuse = { decision: reuse.decision, reason: reuse.reason, previous: reuse.previous, at };
+  report.numberReuse.push({ key, number: e.number, decision: reuse.decision, reason: reuse.reason, previous: reuse.previous });
+  if (reuse.decision !== "distinct") return { emit: false, reason: reuse.reason, token: null };
+  e.ledgerDoc = { ...e.ledgerDoc, docKey: reuse.docKey };
+  return gate.claim(e.ledgerDoc);
+}
+
+const reuseSummary = (list) => (list && list.length ? list.map((x) => ({ number: x.number, decision: x.decision, reason: x.reason })) : undefined);
+
 const sinceMs = (a, b) => { const x = Date.parse(a), y = Date.parse(b); return Number.isFinite(x) && Number.isFinite(y) ? y - x : null; };
 
 // deps:
@@ -123,7 +165,7 @@ async function runCycle(deps) {
     dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
     now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null,
   } = deps;
-  const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], stale: [], retried: 0, skipped: {} };
+  const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], stale: [], numberReuse: [], retried: 0, skipped: {} };
 
   try { assertPrintMapping(mapping); } catch (err) {
     if (err.code !== "PRINT_UNMAPPED") throw err;
@@ -158,9 +200,12 @@ async function runCycle(deps) {
   }
   if (recovered) persistLog();
 
+  // حالة الإداري كما قرأتها هذه الدورة (تُضبط بعد advance): لحسم «رقم أُعيد استعماله» وحده.
+  let cycleDocs = null;
+
   async function effect(key, e) {
     const tClaim = Date.now();
-    const claim = await gate.claim(e.ledgerDoc);
+    const claim = await claimAllowingReusedNumber({ gate, key, e, printLog, cycle: cycleDocs, report, at: now().toISOString() });
     const claimMs = Date.now() - tClaim;
     if (!claim.emit || claim.reason === "ledger_unreachable") {
       const reason = claim.reason || "ledger_refused";
@@ -225,6 +270,7 @@ async function runCycle(deps) {
   report.timings.snapshotSource = snapshot.source || "spawn";
   try {
     const adv = advance(sync, snapshot.raw, { now: now().toISOString() });
+    cycleDocs = { full: Boolean(adv.full), fingerprints: adv.state.fingerprints };
     if (adv.baseline) {
       saveState(syncFile, adv.state);
       printLog.lastFullPassAt = now().toISOString();
@@ -610,7 +656,7 @@ async function main(argv) {
 
 function summary(r) {
   if (r.status === "plan") return r.plan;
-  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, stale: (r.stale || []).length, missing: r.missing,
+  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, stale: (r.stale || []).length, numberReuse: reuseSummary(r.numberReuse), missing: r.missing,
     snapshotMs: r.timings ? r.timings.snapshotMs : undefined, snapshotSource: r.timings ? r.timings.snapshotSource : undefined,
     timings: (r.printed || []).length ? r.printed.map((p) => ({ number: p.number, ...p.timings })) : undefined };
 }
@@ -622,4 +668,5 @@ if (require.main === module) {
   }, (e) => { console.error(e.message); process.exit(e.code === "LOCK_HELD" ? 4 : 2); });
 }
 
-module.exports = { FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+module.exports = {
+  reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
