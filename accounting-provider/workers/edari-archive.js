@@ -6,7 +6,7 @@
 // + notifyStage + reportStage + Drive + دالة Edge)، ويستبدل مرحلة «الرصد» وحدها بمصدر الإداري:
 //
 //   لقطة الإداري (edari-snapshot.ps1) ← edari-sync-state (ADDED/CHANGED مقابل خط الأساس) ← الفاتورة الموحّدة
-//   ← فاتورة بيع جملة أو مفرق (المفرق مشمول بخطة المالك 2026-12-12 16:50Z؛ retail:false يعيد استثناءه) ← emissionDecision (لا منقول من الأمين،
+//   ← فاتورة بيع جملة وحدها (قرار المالك الدائم 2026-12-12 17:31Z: فواتير المفرق لا تُرسل أبداً، لا PDF ولا نصاً) ← emissionDecision (لا منقول من الأمين،
 //   لا قبل التحويل) ← ثبات stableSeconds ← PDF بالقالب الرسمي A4 ← طابور الأمين نفسه
 //   ← قبل الرفع: مطالبة دفتر المُصدِرات «archive» ← رفع ← تأكيد (finish)
 //   ← قبل الإرسال: مطالبة «telegram» (حين يتبع مجال telegram الإداري) ← إرسال ← تأكيد.
@@ -68,9 +68,6 @@ const CATCH_UP_SCHEMA = "ozk.edari-archive-catchup.v1";
 const HOST_SUFFIX = "-EDARI";
 
 const DOC_TYPE = "wholesale_invoice"; // المجلد نفسه على Drive والنوع نفسه في جدول الأرشيف
-// فواتير المفرق (خطة المالك 2026-12-12 16:50Z): نوع ومجلد مستقلان (الهجرة 42). القالب نفسه بعملة الفاتورة (الليرة).
-const RETAIL_DOC_TYPE = "retail_invoice";
-const INVOICE_DOC_TYPES = Object.freeze({ wholesale: DOC_TYPE, retail: RETAIL_DOC_TYPE });
 const HASH_SCHEMA = "edari-canonical-v2-a4"; // v2: قالب A4 الرسمي (usdDetail + flowPages)
 const VOUCHER_HASH_SCHEMA = "edari-voucher-v1";
 const PROGRAM_DATA = process.env.ProgramData || process.env.PROGRAMDATA || path.join(os.homedir(), ".ozk");
@@ -89,7 +86,8 @@ const EDARI_DEFAULTS = Object.freeze({
   noBalancePartiesPath: "",
   lockPort: 47618,
   maxPendingDays: 7,
-  retail: true, // false ⇒ الجملة وحدها كما في عامل الأمين
+  // كل نسخة معدّلة برسالة مستقلة مع ملفها (قرار المالك 2026-12-12): لا «تحديث جماعي» نصي بلا PDF كعامل الأمين.
+  burstNotifyThreshold: 1000000,
 });
 
 // UUID ثابت بنمط الإصدار 5 من sha256 (كمعرّف سند القبض المشتق): جدول الأرشيف ودالة Edge يطلبان source_guid
@@ -117,6 +115,7 @@ function validateEdariConfig(cfg) {
 // لقطة أساس أمين هنا: نطاق الإنتاج = خط أساس edari-sync-state + cutoverAt + emissionDecision.
 function edariConfig(user = {}) {
   const cfg = { ...DEFAULTS, ...EDARI_DEFAULTS, ...user, receipts: { ...DEFAULTS.receipts, enabled: false } };
+  cfg.burstNotifyThreshold = EDARI_DEFAULTS.burstNotifyThreshold; // قاعدة المالك الدائمة: لا يُخفَّض من الإعداد
   cfg.pilotInvoiceGuids = [];
   cfg.baselineGuids = [];
   cfg.newInvoicesFrom = "";
@@ -166,18 +165,17 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return Object.keys(v.fingerprints).length;
   }
 
-  // فاتورة بيع قابلة للأرشفة: الجملة دائماً، والمفرق ما لم يُعطَّل بـretail:false.
+  // فاتورة بيع جملة وحدها. المفرق لا يُرشَّح أبداً (قرار المالك الدائم 2026-12-12 17:31Z)، بلا مفتاح يعيده.
   function archivableSale(c) {
-    return c.kind === "sale" && (c.channel === "wholesale" || (c.channel === "retail" && cfg.retail !== false));
+    return c.kind === "sale" && c.channel === "wholesale";
   }
-  function invoiceDocType(c) { return INVOICE_DOC_TYPES[c.channel] || DOC_TYPE; }
-  // آخر نسخة أرشفها العامل لهذا المستند أياً كان نوعه (قناة الفاتورة غير معروفة قبل قراءتها).
-  function latestInvoice(id) {
-    for (const t of Object.values(INVOICE_DOC_TYPES)) {
-      const v = store.latestVersion(t, derivedGuid("invoice", id));
-      if (v) return v;
-    }
-    return null;
+  function invoiceDocType() { return DOC_TYPE; }
+  function latestInvoice(id) { return store.latestVersion(DOC_TYPE, derivedGuid("invoice", id)); }
+  // دفتر مستند مرفوض من مصدر الطباعة («Kind:Book») مربوط بالمفرق ⇒ لا يظهر في القائمة (المفرق لا يُرسل أبداً).
+  // دفتر غير مربوط يظهر بسببه (BOOK_UNMAPPED) كي لا تختفي فاتورة جملة محتملة.
+  function retailBook(code) {
+    const b = mapping && mapping.books ? mapping.books[String(code)] : null;
+    return Boolean(b && b.channel === "retail");
   }
 
   // الجديد يُحدَّد بوقت الإنشاء وحده (قرار المالك 2026-12-12 17:17Z)، والتاريخ المحاسبي الأصلي يبقى كما هو في الـPDF:
@@ -252,6 +250,13 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     }
   }
 
+  // وقت تعديل النسخة لرسالة «فاتورة معدّلة»/«سند معدّل»: آخر تعديل في الإداري، أو لحظة الرصد إن غاب.
+  function editedAtFor(version, updatedAt) {
+    if (version <= 1) return null;
+    const t = Date.parse(updatedAt || "");
+    return new Date(Number.isFinite(t) ? t : now()).toISOString();
+  }
+
   function newJob(fields) {
     return {
       provider: "edari", status: STATUS.RENDERED, createdAt: new Date(now()).toISOString(),
@@ -280,7 +285,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       amount: Math.round(template.invoiceSummary(p.model).net * 1000) / 1000, currencyIso: p.model.currencyIso,
       version, versionHash, hashSchema: HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
       previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
-      contentChecked: checked.checked, ...(catchUp ? { catchUp: true } : {}),
+      contentChecked: checked.checked, editedAt: editedAtFor(version, c.updatedAt), ...(catchUp ? { catchUp: true } : {}),
     }));
     emit(version > 1 ? "invoice_edited" : "invoice_detected", { jobId, docType, number: c.number, version, checked: checked.checked, catchUp });
     return "created";
@@ -309,7 +314,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       amount: Math.round(Number(v.amount) * 1000) / 1000, currencyIso: v.currencyIso,
       version, versionHash, hashSchema: VOUCHER_HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
       previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
-      contentChecked: checked.checked, ...(catchUp ? { catchUp: true } : {}),
+      contentChecked: checked.checked, editedAt: editedAtFor(version, p.updatedAt), ...(catchUp ? { catchUp: true } : {}),
     }));
     emit(version > 1 ? "voucher_edited" : "voucher_detected", { jobId, number: num, kind: v.kind, version, checked: checked.checked, catchUp });
     return "created";
@@ -547,13 +552,13 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     if (!built) return { status: "unmapped" };
     const itemName = itemNames(refRaw);
     const invoicesOut = [];
-    const retail = { count: 0 };
+    const retail = { count: 0 }; // المفرق لا يُرسل أبداً: يُعدّ فقط
     for (const item of built.printable) {
       const c = item.canonical;
       // بوقت الإنشاء (قرار المالك): ما أُنشئ قبل «من» خارج القائمة أياً كان تاريخه المحاسبي.
       const created = Date.parse(c.createdAt || "");
       if (Number.isFinite(created) ? created < Date.parse(fromAt) : c.date < damascusDate(fromAt)) continue;
-      if (c.kind === "sale" && c.channel === "retail" && cfg.retail === false) { retail.count++; continue; }
+      if (c.kind === "sale" && c.channel === "retail") { retail.count++; continue; }
       if (!archivableSale(c)) continue;
       let decision = decide(c, fromAt);
       let model = null;
@@ -573,6 +578,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     // فاتورة لم يقبلها مصدر الطباعة (مثل RETAIL_SYP_RATE_MISSING) تظهر في القائمة بقرار refused وسببه، لا تختفي.
     const heads = new Map((snap.invoice_heads_raw || []).map((h) => [String(h.Seq).trim().toLowerCase(), h]));
     for (const r of built.refused) {
+      if (retailBook(r.book)) continue;
       const h = heads.get(String(r.docId).trim().toLowerCase());
       const date = h ? String(h.Date || "").slice(0, 10) : "";
       if (date && date < damascusDate(fromAt)) continue;
@@ -763,4 +769,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((r) => { console.log(JSON.stringify(r)); process.exit(0); }, (e) => { console.error(e && e.message); process.exit(1); });
 }
 
-module.exports = { DOC_TYPE, RETAIL_DOC_TYPE, INVOICE_DOC_TYPES, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, derivedGuid, edariConfig, effectiveMode, createEdariArchive, main };
+module.exports = { DOC_TYPE, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, derivedGuid, edariConfig, effectiveMode, createEdariArchive, main };

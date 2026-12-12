@@ -119,7 +119,7 @@ type Claim = { status: "claimed" | "sent" | "in_progress" | "unknown"; token?: s
 // الوصف في تنبيه «غير محسوم» للمالك (Migration 26): نوع المستند ورقمه وتاريخه ونسخته، بلا زبون ولا مبلغ.
 function claimLabel(v: { doc_type: string; doc_number: string; doc_date: string; version: number | string }): string {
   const kind = v.doc_type === "wholesale_invoice" ? "فاتورة جملة" : v.doc_type === "receipt" ? "سند قبض"
-    : v.doc_type === "payment_voucher" ? "سند دفع" : v.doc_type === "retail_invoice" ? "فاتورة مفرق" : "مستند";
+    : v.doc_type === "payment_voucher" ? "سند دفع" : "مستند";
   return `${kind} رقم ${v.doc_number} — ${v.doc_date} — V${v.version}`;
 }
 
@@ -323,7 +323,7 @@ async function recordNotification(item: unknown): Promise<boolean> {
 function fileNameFor(v: { doc_type: string; doc_number: string; doc_date: string }, given: string): string {
   const cleaned = given.replace(/[\\/:*?"<>|\u0000-\u001f‎‏⁦-⁩]/g, " ").trim();
   if (cleaned.toLowerCase().endsWith(".pdf") && cleaned.length <= 180) return cleaned;
-  const prefix = v.doc_type === "receipt" ? "receipt" : v.doc_type === "payment_voucher" ? "payment" : v.doc_type === "retail_invoice" ? "retail" : "invoice";
+  const prefix = v.doc_type === "receipt" ? "receipt" : v.doc_type === "payment_voucher" ? "payment" : "invoice";
   return `${prefix}-${v.doc_number}-${v.doc_date}.pdf`;
 }
 
