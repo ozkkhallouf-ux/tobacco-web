@@ -650,7 +650,7 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
       }
       if (reply) {
         const verdict = classifyRemoteReceipt(reply);
-        if (verdict.ok) return { printer: "remote", host: reply.Host || null, requestId, confirmation: reply.Confirmation, timing: { ...(reply.Timing || {}), sshRoundTripMs: Date.now() - t0, viaStream: true } };
+        if (verdict.ok) return { printer: "remote", host: reply.Host || null, requestId, confirmation: reply.Confirmation, timing: { ...reply.Timing, sshRoundTripMs: Date.now() - t0, viaStream: true } };
         const err = new Error(`remote receipt ${verdict.reason}: ${String(reply.Message || "").slice(0, 200)}`);
         err.inDoubt = verdict.inDoubt;
         err.reason = verdict.reason;
