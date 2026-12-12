@@ -116,6 +116,20 @@ function reusedNumberDecision(e, printLog, cycle) {
   return { decision: "distinct", reason: "previous_deleted", docKey: `${key}~${id(e.docId)}`.slice(0, 200), previous };
 }
 
+// المطالبة بالدفتر، ومع doc_key_conflict يُحسم «رقم أُعيد استعماله» بـreusedNumberDecision (مطالبة ثانية بمفتاح مميَّز أو رفض).
+async function claimAllowingReusedNumber({ gate, key, e, printLog, cycle, report, at }) {
+  const claim = await gate.claim(e.ledgerDoc);
+  if (claim.emit || claim.reason !== "doc_key_conflict") return claim;
+  const reuse = reusedNumberDecision(e, printLog, cycle);
+  e.numberReuse = { decision: reuse.decision, reason: reuse.reason, previous: reuse.previous, at };
+  report.numberReuse.push({ key, number: e.number, decision: reuse.decision, reason: reuse.reason, previous: reuse.previous });
+  if (reuse.decision !== "distinct") return { emit: false, reason: reuse.reason, token: null };
+  e.ledgerDoc = { ...e.ledgerDoc, docKey: reuse.docKey };
+  return gate.claim(e.ledgerDoc);
+}
+
+const reuseSummary = (list) => (list && list.length ? list.map((x) => ({ number: x.number, decision: x.decision, reason: x.reason })) : undefined);
+
 const sinceMs = (a, b) => { const x = Date.parse(a), y = Date.parse(b); return Number.isFinite(x) && Number.isFinite(y) ? y - x : null; };
 
 // deps:
@@ -187,18 +201,7 @@ async function runCycle(deps) {
 
   async function effect(key, e) {
     const tClaim = Date.now();
-    let claim = await gate.claim(e.ledgerDoc);
-    if (!claim.emit && claim.reason === "doc_key_conflict") {
-      const reuse = reusedNumberDecision(e, printLog, cycleDocs);
-      e.numberReuse = { decision: reuse.decision, reason: reuse.reason, previous: reuse.previous, at: now().toISOString() };
-      report.numberReuse.push({ key, number: e.number, decision: reuse.decision, reason: reuse.reason, previous: reuse.previous });
-      if (reuse.decision === "distinct") {
-        e.ledgerDoc = { ...e.ledgerDoc, docKey: reuse.docKey };
-        claim = await gate.claim(e.ledgerDoc);
-      } else {
-        claim = { emit: false, reason: reuse.reason, token: null };
-      }
-    }
+    const claim = await claimAllowingReusedNumber({ gate, key, e, printLog, cycle: cycleDocs, report, at: now().toISOString() });
     const claimMs = Date.now() - tClaim;
     if (!claim.emit || claim.reason === "ledger_unreachable") {
       const reason = claim.reason || "ledger_refused";
@@ -263,7 +266,7 @@ async function runCycle(deps) {
   report.timings.snapshotSource = snapshot.source || "spawn";
   try {
     const adv = advance(sync, snapshot.raw, { now: now().toISOString() });
-    cycleDocs = { full: Boolean(adv.full), fingerprints: adv.state.fingerprints || {} };
+    cycleDocs = { full: Boolean(adv.full), fingerprints: adv.state.fingerprints };
     if (adv.baseline) {
       saveState(syncFile, adv.state);
       printLog.lastFullPassAt = now().toISOString();
@@ -649,7 +652,7 @@ async function main(argv) {
 
 function summary(r) {
   if (r.status === "plan") return r.plan;
-  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, stale: (r.stale || []).length, numberReuse: (r.numberReuse || []).length ? r.numberReuse.map((x) => ({ number: x.number, decision: x.decision, reason: x.reason })) : undefined, missing: r.missing,
+  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, stale: (r.stale || []).length, numberReuse: reuseSummary(r.numberReuse), missing: r.missing,
     snapshotMs: r.timings ? r.timings.snapshotMs : undefined, snapshotSource: r.timings ? r.timings.snapshotSource : undefined,
     timings: (r.printed || []).length ? r.printed.map((p) => ({ number: p.number, ...p.timings })) : undefined };
 }
