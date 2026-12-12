@@ -34,10 +34,14 @@ const salesOnlyBlock = profitToday.slice(profitToday.indexOf('profitState === "s
 assert.doesNotMatch(salesOnlyBlock, /net_profit|sales_cost|gross_profit|product_margin/, "لا ربح ولا كلفة قبل الاعتماد");
 assert.match(bot, /const pState = profitDisplayState\(p, p\.report_date\);/, "حالة النظام تطبّق القاعدة");
 
-const tool = assistant.slice(assistant.indexOf('id: "profit"'), assistant.indexOf("function noProfitReport") > 0 ? assistant.length : assistant.length);
+// أداة الأرباح وحدها: من تعريفها حتى تعريف الأداة التالية (DeepScan IDENTICAL_BRANCHES على الصيغة السابقة).
+const toolStart = assistant.indexOf('id: "profit"');
+const toolEnd = assistant.indexOf('id: "', toolStart + 1);
+assert.ok(toolStart > 0 && toolEnd > toolStart, "أداة الأرباح موجودة ولها حدّ");
+const tool = assistant.slice(toolStart, toolEnd);
 assert.match(tool, /const usable = days\.filter\(\(d\) => stateOf\(d\) !== "frozen"\)/, "أيام الأمين المجمّد خارج المجاميع");
 const salesOnlyTool = tool.slice(tool.indexOf("if (salesOnly) {"), tool.indexOf("days.splice("));
-assert.ok(salesOnlyTool.length > 0);
+assert.ok(tool.includes("if (salesOnly) {") && tool.includes("days.splice(") && salesOnlyTool.length > 0, "فرع المبيعات وحدها داخل أداة الأرباح");
 assert.doesNotMatch(salesOnlyTool, /net_profit|sales_cost|gross_profit/, "المساعد: لا ربح ولا كلفة قبل الاعتماد");
 assert.match(assistant, /if \(pState === "frozen"\) return `\*\*ربح/, "ملخص المساعد يطبّق القاعدة");
 
