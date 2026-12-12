@@ -258,6 +258,13 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-ManualA4InstallOrUpdate.ps1
 
+      # أداة A4 (قرار المالك 2026-12-12): مستمع الإداري على OZK2026 عند إقلاع Windows بحساب LOCAL SERVICE.
+      # صلاحيات مجلد الأداة والأسرار وملفات البيانات، والنسخ والاسترجاع الحرفي، ومهمة حقيقية مؤقتة تعمل
+      # بـLOCAL SERVICE بلا مدير ولا كلمة سر — في مجلد مؤقت ومهمة مؤقتة تُحذفان في النهاية.
+      - name: Manual A4 Edari listener at boot (LOCAL SERVICE) - PowerShell 5.1 test
+        shell: powershell
+        run: .\tools\tests\Test-EdariRemoteBoot.ps1
+
       # الدفعة د0: صلاحيات سجل المشغّل. حساب محلي مؤقت غير مدير يكتب السجل الشهري
       # عبر المشغّل الحقيقي، ويُرفض حذفه وإعادة تسميته وتغيير صلاحياته والكتابة على
       # ملفات البوابة. كل شيء في مجلد مؤقت، والحساب يُحذف في النهاية.
