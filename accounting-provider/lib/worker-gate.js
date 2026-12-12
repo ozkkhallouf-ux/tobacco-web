@@ -21,13 +21,13 @@ function loadEdariAccess() {
   }
 }
 
-function createWorkerGate({ providerId, domain, modesPath = DEFAULT_PATH, ledgerMode = "off", rpc = null, log = console.log, edariAccess = loadEdariAccess(), load = loadModes }) {
+function createWorkerGate({ providerId, domain, modesPath = DEFAULT_PATH, ledgerMode = "off", ledgerMergedClaim = false, rpc = null, log = console.log, edariAccess = loadEdariAccess(), load = loadModes }) {
   let effectiveLedgerMode = ledgerMode;
   if (ledgerMode !== "off" && typeof rpc !== "function") {
     log(`[accounting-provider] ${domain}: ledger mode ${ledgerMode} requested without an RPC client; running with ledger off`);
     effectiveLedgerMode = "off";
   }
-  const ledger = createEmitterLedger({ mode: effectiveLedgerMode, rpc, log: (e) => log(`[accounting-provider] ${JSON.stringify(e)}`) });
+  const ledger = createEmitterLedger({ mode: effectiveLedgerMode, rpc, mergedClaim: ledgerMergedClaim, log: (e) => log(`[accounting-provider] ${JSON.stringify(e)}`) });
   let lastRole = null;
   let lastWarning = null;
 

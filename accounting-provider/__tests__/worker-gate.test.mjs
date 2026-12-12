@@ -67,6 +67,54 @@ test("ledger: claim then begin_effect before the effect; a refused begin blocks 
   assert.deepEqual([obs.emit, obs.reason, obs.token], [true, "observe:claim_stale", null]);
 });
 
+test("ledger m4: merged claim_begin is one RPC with the same decisions as claim then begin_effect", async () => {
+  const doc = { provider: "edari", docType: "invoice", docId: "m" };
+  const calls = [];
+  const mk = (res) => async (name, args) => { calls.push([name, args.p_token]); return res; };
+  const L = (mode, res) => createEmitterLedger({ mode, mergedClaim: true, rpc: mk(res) });
+  const ok = await L("enforce", { emit: true, reason: "claimed", claim: { emit: true, reason: "claimed" }, begin: { go: true, reason: "effect_started" } }).claim("print_auto", doc);
+  assert.deepEqual([ok.emit, ok.reason, Boolean(ok.token)], [true, "claimed", true]);
+  assert.deepEqual(calls.map((c) => c[0]), ["accounting_emitter_claim_begin"], "one request only");
+  const refusedClaim = await L("enforce", { emit: false, reason: "in_progress", claim: { emit: false, reason: "in_progress" }, begin: null }).claim("print_auto", doc);
+  assert.deepEqual([refusedClaim.emit, refusedClaim.reason, refusedClaim.token], [false, "in_progress", null]);
+  const refusedBegin = await L("enforce", { emit: false, reason: "emitter_off", claim: { emit: true, reason: "claimed" }, begin: { go: false, reason: "emitter_off" } }).claim("print_auto", doc);
+  assert.deepEqual([refusedBegin.emit, refusedBegin.reason, refusedBegin.token], [false, "emitter_off", null]);
+  const obs = await L("observe", { emit: false, reason: "claim_stale", claim: { emit: true, reason: "claimed" }, begin: { go: false, reason: "claim_stale" } }).claim("print_auto", doc);
+  assert.deepEqual([obs.emit, obs.reason, obs.token], [true, "observe:claim_stale", null]);
+  // ردّ ناقص/غريب لا يمنح emit أبداً
+  const odd = await L("enforce", { emit: true, claim: { emit: true, reason: "claimed" } }).claim("print_auto", doc);
+  assert.equal(odd.emit, false);
+  const none = await L("enforce", null).claim("print_auto", doc);
+  assert.equal(none.emit, false);
+});
+
+test("ledger m4: function missing or path not allowed falls back to the two calls once; other errors keep today's ledger_unreachable", async () => {
+  const doc = { provider: "edari", docType: "invoice", docId: "f" };
+  const calls = [];
+  const rpc = (merr) => async (name) => {
+    calls.push(name);
+    if (name === "accounting_emitter_claim_begin") throw new Error(merr);
+    return name === "accounting_emitter_claim" ? { emit: true, reason: "claimed" } : { go: true, reason: "effect_started" };
+  };
+  for (const merr of ["accounting_emitter_claim_begin: HTTP 404 {}", "accounting_emitter_claim_begin: HTTP 404 PGRST202", "x: HTTP 401 accounting_worker_not_allowed"]) {
+    calls.length = 0;
+    const l = createEmitterLedger({ mode: "enforce", mergedClaim: true, rpc: rpc(merr) });
+    const a = await l.claim("print_auto", doc);
+    assert.equal(a.emit, true, merr);
+    assert.deepEqual(calls, ["accounting_emitter_claim_begin", "accounting_emitter_claim", "accounting_emitter_begin_effect"], merr);
+    calls.length = 0;
+    await l.claim("print_auto", { ...doc, docId: "f2" });
+    assert.deepEqual(calls, ["accounting_emitter_claim", "accounting_emitter_begin_effect"], "does not retry the missing function");
+  }
+  const net = createEmitterLedger({ mode: "enforce", mergedClaim: true, rpc: rpc("fetch failed") });
+  const r = await net.claim("print_auto", doc);
+  assert.deepEqual([r.emit, r.reason], [true, "ledger_unreachable"], "unchanged behaviour on a network error (the worker then defers)");
+  const off = createEmitterLedger({ mode: "enforce", rpc: rpc("never used") });
+  calls.length = 0;
+  await off.claim("print_auto", doc);
+  assert.equal(calls[0], "accounting_emitter_claim", "merged is opt-in");
+});
+
 test("worker gate: ledger requested without RPC falls back to off instead of crashing", async () => {
   const logs = [];
   const g = createWorkerGate({ providerId: "ameen", domain: "print_auto", ledgerMode: "enforce", log: (m) => logs.push(m), load: () => ({ state: "missing", modes: null }) });

@@ -217,7 +217,7 @@ function staleSave(c, at, { windowStart = null, maxMinutes = DEFAULT_MAX_SAVE_AG
 
 async function runCycle(deps) {
   const {
-    startup = null, rpcLog = [], mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", rpc = null,
+    startup = null, rpcLog = [], mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", ledgerMergedClaim = false, rpc = null,
     dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
     now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null,
   } = deps;
@@ -233,7 +233,7 @@ async function runCycle(deps) {
   const cutoverAt = modesLoaded.modes.domains.invoices.cutoverAt || modesLoaded.modes.domains.print_auto.cutoverAt || null;
   if (!cutoverAt) return { ...report, status: "idle_no_cutover" };
 
-  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, rpc, log, edariAccess, load: () => modesLoaded });
+  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, ledgerMergedClaim, rpc, log, edariAccess, load: () => modesLoaded });
   const flagPresent = fs.existsSync(path.join(stateDir, FLAG_NAME));
   if (!printRequested) report.dryRunReasons.push("no_print_switch");
   if (!flagPresent) report.dryRunReasons.push("flag_absent");
@@ -838,7 +838,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
     }
     const report = await runCycle({
       startup: { processStartedAtMs: requestAtMs || PROCESS_STARTED_MS, mainAtMs, signInMs, resident: Boolean(requestAtMs) }, rpcLog,
-      mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, rpc, dispatch,
+      mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, ledgerMergedClaim: cfg.ledgerMergedClaim === true, rpc, dispatch,
       takeSnapshot: createSnapshotTaker({
         alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
         preTakenDir: arg("snapshot-dir"), log: (m) => console.error(m),
