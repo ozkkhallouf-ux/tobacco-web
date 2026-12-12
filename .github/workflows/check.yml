@@ -238,6 +238,20 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-RunRepoTask.ps1
 
+      # وسيط الصيانة المقيّد (2026-12-10): كتالوج مغلق بلا منفذ أوامر عام، بصمات SHA256
+      # للأفعال، رفض أي فعل/وسيط خارج الكتالوج، منع تكرار المعرّف، الإيقاف، المهلة،
+      # وسلسلة بصمات سجل التدقيق — في مجلد مؤقت بلا مهمة مجدولة ولا ارتفاع.
+      - name: Maintenance broker - PowerShell 5.1 behavioural test
+        shell: powershell
+        run: .\tools\tests\Test-MaintenanceBroker.ps1
+
+      # الوسيط بصلاحيات حقيقية: تثبيت في مجلد مؤقت ثم حساب محلي مؤقت غير مدير (بديل LOQ
+      # غير المرتفع) ينشئ طلباً فقط، ويُرفض في قراءة الطلبات وحذفها وتعديل الوسيط والكتالوج
+      # والبصمات والسجل والنتائج وأي ACL. الحساب والمجلد يُحذفان في النهاية.
+      - name: Maintenance broker - real ACL test as a non-admin account
+        shell: powershell
+        run: .\tools\tests\Test-MaintenanceBrokerAcl.ps1
+
       # أداة A4 اليدوية (المرحلة A): تثبيت/تحديث من المستودع إلى ProgramData بنسخة احتياطية
       # وتحقق SHA256 واسترجاع، وحفظ config.json وملفات البيانات — في مجلد مؤقت على 5.1 تحديداً.
       - name: Manual A4 install/update - PowerShell 5.1 behavioural test

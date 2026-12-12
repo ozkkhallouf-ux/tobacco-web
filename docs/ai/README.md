@@ -41,6 +41,7 @@
 - [الإشعارات والنشر](topics/notifications-deployment.md)
 - [تنسيق تنبيهات تيليغرام](topics/telegram-alert-format.md)
 - [بوابة نشر Windows](topics/windows-deploy-gate.md)
+- [التنفيذ المستقل ووسيط الصيانة](topics/autonomous-execution.md)
 - [تعاون Slack وGitHub والوكلاء](topics/collaboration-workflow.md)
 
 ## قاعدة التحديث

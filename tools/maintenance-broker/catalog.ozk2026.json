@@ -1,0 +1,68 @@
+{
+  "_comment": "Closed catalogue for OZK2026. Reference copy: the installed C:\\ProgramData\\OZK-TOBACCO\\Maintenance\\catalog.json (Administrators/SYSTEM write only) is authoritative and is changed only by the owner via install.ps1. Excluded on purpose: tasks that write accounting data (Approved Prices Pull -Apply, Item Snapshot Refresh -Apply), backup tasks, Documents Archive, Daily Git Pull, retired/DryRun tasks, Edari migration tasks, dongle/licence services (AmnHLKeyService*), EdariNXServer/NexusDB, reboot. Enable/Disable of tasks is not offered: that stays an owner decision.",
+  "schema": 1,
+  "expectedHost": "OZK2026",
+  "actions": {
+    "deploy-gate": {
+      "enabled": false,
+      "note": "phase 2: the gate runs git in a requester-writable checkout; as SYSTEM, repo config (core.fsmonitor, hooks, filters) would run requester code. Enable only after privileged git uses protected config",
+      "script": "deploy-gate.ps1",
+      "timeoutSeconds": 3600,
+      "params": {
+        "Mode": { "required": true, "enum": ["DryRun", "Deploy", "AckRestart", "Rollback", "Recover"] },
+        "To": { "pattern": "[0-9a-f]{40}" },
+        "Component": { "enum": ["TOBACCO Ameen Read Worker", "TOBACCO Ameen Invoice Agent", "OZK-AmeenAutoPrint", "TOBACCO Local Web Server"] }
+      }
+    },
+    "task-control": {
+      "script": "task-control.ps1",
+      "timeoutSeconds": 180,
+      "params": {
+        "TaskName": { "required": true, "enum": [
+          "TOBACCO Ameen Read Worker",
+          "TOBACCO Ameen Invoice Agent",
+          "TOBACCO Ameen Invoice Agent Monitor",
+          "TOBACCO Ameen Sync",
+          "TOBACCO Local Web Server",
+          "TOBACCO Customer Movements Push",
+          "TOBACCO Item Details Push",
+          "TOBACCO Item Numbers Pull",
+          "TOBACCO Item Costs Push",
+          "TOBACCO Item Sales Push",
+          "TOBACCO Khalil Audit Sync",
+          "TOBACCO Sync Watchdog",
+          "OZK Daily Summary",
+          "OZK Cost Anomaly Watch"
+        ] },
+        "Operation": { "required": true, "enum": ["Restart", "Start", "Stop"] }
+      }
+    },
+    "install-component": {
+      "enabled": false,
+      "note": "phase 2: disabled until DeployGate writes a protected SHA256 manifest of the deployed tree (the repo tree is writable by LOQ and OZKSync)",
+      "script": "install-component.ps1",
+      "timeoutSeconds": 900,
+      "params": {
+        "Component": { "required": true, "enum": ["ManualA4Print"] },
+        "Mode": { "required": true, "enum": ["DryRun", "Apply", "ApplyStopServer", "Rollback"] },
+        "BackupId": { "pattern": "app-[0-9]{8}-[0-9]{6}", "maxLength": 40 }
+      }
+    },
+    "collect-diagnostics": {
+      "script": "collect-diagnostics.ps1",
+      "timeoutSeconds": 120,
+      "params": {
+        "Scope": { "enum": ["tasks", "gate", "all"] }
+      }
+    },
+    "service-control": {
+      "script": "service-control.ps1",
+      "enabled": false,
+      "timeoutSeconds": 180,
+      "params": {
+        "Name": { "required": true, "enum": ["Spooler"] },
+        "Operation": { "required": true, "enum": ["Restart", "Start", "Stop"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "note": "SHA256 of each installed source file with CRLF normalised to LF. install.ps1 -Apply verifies the installed copies against it; the owner passes -ManifestSha256 from a trusted channel (GitHub), never from this checkout.",
+  "files": {
+    "broker.ps1": "ef7cbf9eb00b794fa7407be9cc9538abdce6924f8b91482800719074fca6f997",
+    "submit-request.ps1": "08ed2a8555d62fadc764da3fdab116d727473c499c72efbd542c0a168b2a9450",
+    "probe-requester-access.ps1": "00f48735df64c4a408bcf90a22dc3f1ddadb04c1437a592149f7cf27fe011ab8",
+    "catalog.ozk2026.json": "6b862d67113eb56dc2ed2d707e6b5317380b75c2dadd15663897d2f0afa66e33",
+    "actions/collect-diagnostics.ps1": "2d4ffcaa0c444cba46460dda5f2eb3bb1920eb85cd175a1a203f44f426ea0bde",
+    "actions/deploy-gate.ps1": "d02e3da767d12e24a5bbf87fad0bbc4bae3f2b0879fa78f830edf74a413556bc",
+    "actions/install-component.ps1": "8c028e5691e5836c93265a8124201dfc83d56d1e9bf06d69f04ed512c02d9a34",
+    "actions/service-control.ps1": "d1a01824a81be923187bed0926c6110fbbfa9750316b87fb52f392468b1817a8",
+    "actions/task-control.ps1": "68a98a3fdb5238fc915642d655fe16092be99e613679318a863f399c7b9283c3"
+  }
+}

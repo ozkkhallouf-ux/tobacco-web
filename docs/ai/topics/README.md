@@ -19,6 +19,7 @@
 | الإشعارات والنشر | [notifications-deployment.md](notifications-deployment.md) |
 | تنسيق تنبيهات تيليغرام (المنسِّق الموحّد، جرد المصادر) | [telegram-alert-format.md](telegram-alert-format.md) |
 | بوابة نشر Windows (OZK2026) | [windows-deploy-gate.md](windows-deploy-gate.md) |
+| التنفيذ المستقل ووسيط الصيانة المقيّد (Windows) | [autonomous-execution.md](autonomous-execution.md) |
 | أداء CI على GitHub Actions (قياس، shards، كاش Playwright) | [ci-performance.md](ci-performance.md) |
 | OZK Auto-Repair — مسودة PR لأعطال CI (معطّل افتراضياً) | [auto-repair.md](auto-repair.md) |
 | تعاون Slack وGitHub والوكلاء | [collaboration-workflow.md](collaboration-workflow.md) |

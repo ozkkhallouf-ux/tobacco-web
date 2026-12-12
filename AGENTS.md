@@ -4,8 +4,8 @@
 
 - Cursor ينفّذ على فرع ويفتح PR عند التكليف؛ لا يدمج ولا ينشر ولا يتجاوز حماية `main`.
 - Codex يراجع عبر بوابة GitHub على HEAD الحالي؛ ليس منفّذ الدمج.
-- Claude للتشخيص والرأي الثاني؛ لا دمج.
-- عمر وحده يدمج على GitHub بعد خضرة CI وCodex Review Gate.
+- Claude للتشخيص والتنفيذ؛ لا دمج إلا ضمن مهمة اعتمدها عمر وبشروط `docs/ai/topics/autonomous-execution.md` (كل الفحوص المطلوبة ناجحة على HEAD، بلا bypass).
+- عمر يدمج على GitHub بعد خضرة CI وCodex Review Gate، أو يفوّض Claude بذلك ضمن مهمة معتمدة.
 
 ## OZK Autonomous Development Protocol
 
