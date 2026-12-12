@@ -65,7 +65,11 @@ try {
     $rules = @($sec.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
     Assert-True ($rules.Count -eq 3) 'exactly three rules (Administrators, SYSTEM, Users)'
     foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') { Assert-True (@($rules | Where-Object { $_.IdentityReference.Value -eq $sid -and $_.FileSystemRights -eq $fsr::FullControl }).Count -eq 1) "$sid full control" }
-    Assert-True (@($rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-5-32-545' -and $_.FileSystemRights -eq $fsr::ReadAndExecute }).Count -eq 1) 'Users read & execute only'
+    # Windows adds Synchronize to an allow rule (ReadAndExecute, Synchronize): compare by bits, not by equality.
+    $usersRules = @($rules | Where-Object { $_.IdentityReference.Value -eq 'S-1-5-32-545' })
+    $rx = [int]$fsr::ReadAndExecute
+    $writeBits = [int]($fsr::Write -bor $fsr::Delete -bor $fsr::DeleteSubdirectoriesAndFiles -bor $fsr::ChangePermissions -bor $fsr::TakeOwnership)
+    Assert-True ($usersRules.Count -eq 1 -and (([int]$usersRules[0].FileSystemRights) -band $rx) -eq $rx -and (([int]$usersRules[0].FileSystemRights) -band $writeBits) -eq 0) 'Users read & execute only (no write, delete, permission or ownership bit)'
     $before = @{ root = (Get-Dacl $root); app = (Get-Dacl (Join-Path $root 'app')); code = (Get-Dacl $code); secret = (Get-Dacl $secret); data = (Get-Dacl $data) }
     $backup = Save-BootBackup (Join-Path $base 'backups') @($root, (Join-Path $root 'app'), $code, $secret, $data, (Join-Path $base 'missing.json')) ''
     Assert-True (Test-Path (Join-Path $backup 'backup.json')) 'backup written before any change'
