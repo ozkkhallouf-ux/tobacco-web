@@ -11,7 +11,7 @@
 // (متوفرة على ubuntu-latest وعلى Linux المحلي). على Windows بلا bash يُتخطى بإعلان صريح.
 // ============================================================================
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -218,7 +218,7 @@ try {
 
   // 5) PR بنفس الـsha لكن إلى فرع غير main ⇒ لا يُحتسب.
   setState({ prs: [{ number: 77, base: 'dev', head: { sha: SHA_A }, issueComments: [receipt(SHA_A)] }] });
-  r = runGate({ event: 'workflow_run', generation: '1004.1', signalHeadSha: SHA_A });
+  runGate({ event: 'workflow_run', generation: '1004.1', signalHeadSha: SHA_A });
   assert.equal(getState().checkRuns.length, 0, 'PR إلى غير main لا يُقيَّم');
 
   // 6) head_sha إشارة غير صالح (حقن/طول خاطئ) ⇒ فشل صريح قبل أي استدعاء API.
