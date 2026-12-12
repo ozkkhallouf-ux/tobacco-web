@@ -16,11 +16,16 @@
 export const DOC_TYPES = Object.freeze({
   wholesale_invoice: {
     label: "فاتورة جملة", numberLabel: "فاتورة رقم", icon: "🧾",
-    isNew: "جديدة", isEdited: "معدّلة", newVersion: "فاتورة جديدة", amountLabel: "المبلغ",
+    isNew: "جديدة", isEdited: "معدّلة", newVersion: "فاتورة جديدة", amountLabel: "المبلغ", editedPhrase: "فاتورة معدّلة",
   },
   receipt: {
     label: "سند قبض", numberLabel: "سند قبض رقم", icon: "💵",
-    isNew: "جديد", isEdited: "معدّل", newVersion: "سند قبض جديد", amountLabel: "المبلغ المستلم",
+    isNew: "جديد", isEdited: "معدّل", newVersion: "سند قبض جديد", amountLabel: "المبلغ المستلم", editedPhrase: "سند معدّل",
+  },
+  // سند الدفع من الإداري (2026-12-12، الهجرة 42 تقبل النوع في الجدول).
+  payment_voucher: {
+    label: "سند دفع", numberLabel: "سند دفع رقم", icon: "💸",
+    isNew: "جديد", isEdited: "معدّل", newVersion: "سند دفع جديد", amountLabel: "المبلغ المدفوع", editedPhrase: "سند معدّل",
   },
 });
 
@@ -33,6 +38,8 @@ const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DRIVE_VIEW_RE = /^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]{10,200}\/view(\?usp=drivesdk)?$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
+// وقت التعديل (اختياري): لحظة ISO بمنطقة زمنية. يُعرض بتوقيت دمشق (UTC+3 ثابت).
+const INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
 const FORBIDDEN_FIELDS = ["chat_id", "chatId", "to", "recipient", "phone"];
 
 function fmt() {
@@ -83,6 +90,7 @@ const NOTIFY_RULES = [
   ["drive_link", (v) => isDriveViewLink(v.drive_link)],
   ["drive_file_id", (v) => /^[A-Za-z0-9_-]{10,200}$/.test(v.drive_file_id) && v.drive_link.includes(`/d/${v.drive_file_id}/`)],
   ["customer_guid", (v) => !v.customer_guid || GUID_RE.test(v.customer_guid)],
+  ["edited_at", (v) => v.edited_at === null || (INSTANT_RE.test(v.edited_at) && Number.isFinite(Date.parse(v.edited_at)))],
 ];
 
 // يتحقق من حقول طلب الإشعار ويعيد كائناً نظيفاً، أو { error } برمز ثابت.
@@ -103,6 +111,7 @@ export function validateNotifyFields(input) {
     version_hash: text(f.version_hash),
     drive_link: text(f.drive_link),
     drive_file_id: text(f.drive_file_id),
+    edited_at: text(f.edited_at) || null,
   };
   const failed = NOTIFY_RULES.find(([, ok]) => !ok(value));
   return failed ? { error: failed[0] } : { value };
@@ -111,6 +120,11 @@ export function validateNotifyFields(input) {
 // وصف المستند في تيليغرام: كل الحقول المطلوبة في نص عادي ≤ CAPTION_MAX.
 // إن تجاوز (لا يحدث بأسماء مقصوصة عند 120 محرفاً، لكنه مضمون) يُرسل وصف مختصر
 // مع المستند ثم رسالة ثانية مرتبطة بالتفاصيل كاملة.
+function damascusMinute(iso) {
+  const d = new Date(Date.parse(iso) + 3 * 3600 * 1000).toISOString();
+  return `${d.slice(0, 10)} ${d.slice(11, 16)}`;
+}
+
 export function buildNotifyCaption(v) {
   const t = fmt();
   const type = DOC_TYPES[v.doc_type];
@@ -127,9 +141,15 @@ export function buildNotifyCaption(v) {
   // العنوان بتنسيق اسم الملف على Drive: «اسم الزبون - فاتورة رقم 1151 - 31-10-2026».
   const [y, m, d] = v.doc_date.split("-"); // DATE_RE مُتحقَّق في validateNotifyFields
   const title = `${t.name(v.customer_name, "زبون غير محدد", 80)} - ${type.numberLabel} ${t.name(v.doc_number)} - ${t.LRI}${d}-${m}-${y}${t.PDI}${edited ? ` - ${versionLabel}` : ""}`;
+  // التعديل (قرار المالك 2026-12-12، مستندات الإداري): حين يصل وقت التعديل ⇒ «فاتورة معدّلة»/«سند معدّل»
+  // مع رقم المستند ووقت التعديل بتوقيت دمشق. بلا edited_at (أرشيف الأمين) يبقى السطر كما كان حرفياً.
+  const editedAt = edited && v.edited_at ? damascusMinute(v.edited_at) : "";
+  const status = editedAt
+    ? `${type.editedPhrase} رقم ${t.name(v.doc_number)} — تاريخ التعديل ${t.LRI}${editedAt}${t.PDI} — أرشفة ناجحة`
+    : `${type.label} ${edited ? type.isEdited : type.isNew} — أرشفة ناجحة`;
   const lines = [
     t.line(`${edited ? "✏️" : type.icon} ${title}`),
-    t.line(`${type.label} ${edited ? type.isEdited : type.isNew} — أرشفة ناجحة`),
+    t.line(status),
     t.field("الزبون", t.name(v.customer_name, "زبون غير محدد")),
     t.field("رقم المستند", t.name(v.doc_number)),
     t.field("الإصدار", versionText),

@@ -8,6 +8,8 @@ const ROOT_FOLDER_NAME = "OZK Tobacco Archive";
 const DOC_TYPES = Object.freeze({
   wholesale_invoice: { folder: "فواتير مبيعات الجملة", label: "فاتورة جملة", numberLabel: "فاتورة رقم" },
   receipt: { folder: "سندات القبض", label: "سند قبض", numberLabel: "سند قبض رقم" },
+  // سندات الدفع من الإداري (2026-12-12): مجلد ونوع مستقلان كي لا يُسمّى سند دفع «سند قبض».
+  payment_voucher: { folder: "سندات الدفع", label: "سند دفع", numberLabel: "سند دفع رقم" },
 });
 
 // محارف ممنوعة في أسماء الملفات على Windows/Drive، ومحارف التحكم والاتجاه.
