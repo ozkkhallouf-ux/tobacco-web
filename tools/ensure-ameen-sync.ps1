@@ -35,6 +35,17 @@ $criticalTasks = @(
   @{ Name = "TOBACCO Khalil Audit Sync";       MaxAgeMinutes = 10 }
 )
 
+# مهام عطّلها المالك عمداً: ما دامت Disabled لا تُعدّ عطلاً ولا يُحاوَل تشغيلها (التشغيل يفشل أصلاً
+# بـ«The task is disabled» فيصير الحارس إنذاراً كاذباً كل ساعة ورمز 0x1 دائماً). إن أُعيد تفعيلها تعود
+# مراقبتها كالمعتاد. لا يفعّل الحارس ولا يعطّل أي مهمة.
+#   TOBACCO Approved Prices Pull: كاتب الأسعار على الأمين؛ أوقفه المالك 2026-12-10 01:22Z عند اعتماد
+#   الإداري وتجميد الأمين للقراءة فقط (حالة المهمة تُنشر من فحص 3ج أدناه).
+$ownerDisabledTasks = @("TOBACCO Approved Prices Pull")
+
+function Test-OwnerDisabledTask([string]$Name, [string]$State, [string[]]$OwnerDisabled) {
+  return ($OwnerDisabled -contains $Name) -and ($State -eq "Disabled")
+}
+
 # رموز Task Scheduler التي نحتاج تمييزها — لا نعتبرها كلها نجاحاً:
 #   0x00000000 نجاح فعلي
 #   0x00041301 قيد التشغيل الآن — سليم فقط إن كان انطلق حديثاً، وعالق إن طال
@@ -94,6 +105,13 @@ if (-not $isMainComputer) {
 
 foreach ($entry in $(if ($isMainComputer) { $criticalTasks } else { @() })) {
   $name = $entry.Name
+  if ($ownerDisabledTasks -contains $name) {
+    $ownerTask = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if ($ownerTask -and (Test-OwnerDisabledTask $name ([string]$ownerTask.State) $ownerDisabledTasks)) {
+      Write-Log "INFO: $name disabled by the owner (intentional) - not checked, not started"
+      continue
+    }
+  }
   $info = Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue
   if (-not $info) {
     $problems.Add("المهمة «$name» غير مسجّلة")
