@@ -61,7 +61,9 @@ function createArchiver({ cfg, store, ameen, renderer, template, receiptTemplate
     ? createReceiptArchiver({ cfg, store, ameen, renderer, template: receiptTemplate, paper, emit: (e, d) => emit(e, d), now })
     : null;
   const receiptsLive = () => Boolean(receipts) && !receiptsPilotExpired(cfg, now());
-  const jobInScope = (j) => (j.docType === RECEIPT_DOC_TYPE
+  // مهام عامل أرشيف الإداري (edari-archive.js) في صندوقه المستقل: نطاقها حُسم عند الرصد (خط
+  // الأساس، وقت التحويل، دفتر المُصدِرات، أو قائمة لحاق معتمدة)، ولا تمر بحصر الأمين ولا بمفتاح سندات الأمين.
+  const jobInScope = (j) => (j.provider === "edari" ? true : j.docType === RECEIPT_DOC_TYPE
     ? receiptsLive() && receipts.inScope(j.receiptGuid)
     : inScope(j.sourceGuid));
   let folderCache = {};

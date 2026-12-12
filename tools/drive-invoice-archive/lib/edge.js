@@ -63,6 +63,8 @@ function createEdge({ url, secret, fetchImpl = globalThis.fetch, host = "", time
       file_name: fileName,
       host,
     };
+    // وقت تعديل النسخة (عامل الإداري): يُرسل فقط حين يوجد، فطلبات عامل الأمين كما هي حرفياً.
+    if (job.editedAt) fields.edited_at = job.editedAt;
     for (const [k, v] of Object.entries(fields)) form.append(k, v);
     form.append("file", new Blob([pdf], { type: "application/pdf" }), fileName);
     const data = await post("notify", { body: form });
