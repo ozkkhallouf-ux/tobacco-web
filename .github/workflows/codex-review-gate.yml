@@ -249,9 +249,38 @@ name: Codex Review Gate
 #   الـworkflow إلا بنسخة main (pull_request_target/issue_comment/workflow_dispatch على main)،
 #   والملف الوحيد الذي يستقبل pull_request_review* لا يطلب أي صلاحية (Codex P1 على #321).
 #   النموذج والسيناريوهات في codex-review-gate-logic.mjs (routeGateEvent/simulateGateOnHead).
+#
+# ⚠️ إصلاح جوهري ثالث عشر بتاريخ 2026-12-12 (pull_request_target محجوب افتراضياً في المستودع العام):
+#   منذ 2026-12-02 ~22:45Z انتهى كل تشغيل pull_request_target لهذا الـworkflow وللمُرسِل
+#   بـstartup_failure (صفر jobs، بلا سجل). السبب: السياسة الافتراضية التي فرضتها GitHub على
+#   المستودعات العامة بلا Actions event policy — تحجب حدث pull_request_target كلياً
+#   (docs: actions/reference/security/securely-using-pull_request_target#default-policy).
+#   لم يتغيّر كود ولا ruleset؛ issue_comment وworkflow_run وschedule استمرت تعمل، فبقيت
+#   البوابة تُقيَّم عند وصول إيصال Codex وتفشل مغلقة (لا check-run على sha جديد = blocked).
+#
+#   الحل بلا أي تغيير في إعدادات GitHub ولا توسيع صلاحيات — نفس نمط ملف إشارة المراجعة:
+#     - opened/synchronize ⇒ codex-review-gate-pr-signal.yml (pull_request، permissions: {}).
+#     - reopened/ready_for_review ⇒ codex-review-gate-ready-signal.yml (pull_request،
+#       permissions: {}) — بديل المُرسِل الذي كان يحمل actions: write.
+#     - اكتمال أيّ إشارة ⇒ هذا الـworkflow بـworkflow_run، وworkflow_run يُنفَّذ دوماً بنسخة
+#       الفرع الافتراضي (main) على sha الفرع الافتراضي — كود الـPR لا يصل لهذا المنطق إطلاقاً.
+#     - رقم الـPR لا يُؤخذ من بيانات تشغيل الإشارة: يُشتق من GitHub API بمطابقة head.sha لكل PR
+#       مفتوح إلى main مع workflow_run.head_sha (sha صالح 40 خانة hex فقط). لا تطابق (HEAD تقدّم
+#       أو أُغلق الـPR) ⇒ خروج بلا كتابة؛ إشارة الـsha الأحدث تتولى.
+#     - بقية المنطق لم يتغيّر حرفاً: إعادة قراءة head.sha الحيّ، معيار المراجعة على الـHEAD
+#       وحده، check-run كانوني واحد (PATCH في مكانه)، isStaleHead/isStaleWrite، in_progress لا
+#       failure عند غياب المراجعة.
+#   suites: هذا الـworkflow لا يعمل على head_sha للـPR في أي مسار بعد الآن (workflow_run
+#   وissue_comment وworkflow_dispatch كلها على sha الفرع الافتراضي). إشارة PR تعمل مرة لكل sha
+#   (opened/synchronize)، وإشارة إعادة التقييم workflow مستقل — فلا تتكرر suite الـworkflow نفسه
+#   على الـsha فوق الـcheck-run الكانوني (#319). المصالح (workflow_run على اكتمال هذا الـworkflow)
+#   يبقى المرحلة الثالثة في السلسلة، وهو حد GitHub الأقصى لتسلسل workflow_run.
+#   النموذج والسيناريوهات في codex-review-gate-logic.mjs (routeGateEvent/simulateGateOnHead/
+#   resolveSignalPullRequest) وcheck-codex-review-gate-logic.mjs.
 on:
-  pull_request_target:
-    types: [opened, synchronize]
+  workflow_run:
+    workflows: ["Codex Review Gate — إشارة PR", "Codex Review Gate — إشارة إعادة تقييم"]
+    types: [completed]
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -315,7 +344,7 @@ jobs:
     if: >
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'issue_comment' && github.event.issue.pull_request != null ||
-      github.event.pull_request.base.ref == 'main'
+      github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -330,7 +359,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_PR_NUMBER: ${{ github.event.inputs.pr_number }}
           EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
-          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          # sha رأس الـPR الذي شغّل الإشارة (يحدده GitHub لا كود الـPR). يُتحقق أنه 40 hex
+          # ثم يُطابَق عبر API؛ لا يُقرأ أي حقل آخر من تشغيل الإشارة.
+          SIGNAL_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           RUN_GENERATION: ${{ github.run_id }}.${{ github.run_attempt }}
         run: |
           set -euo pipefail
@@ -338,8 +369,21 @@ jobs:
             PR_NUMBER="$INPUT_PR_NUMBER"
           elif [ "$EVENT_NAME" = "issue_comment" ]; then
             PR_NUMBER="$EVENT_ISSUE_NUMBER"
+          elif [ "$EVENT_NAME" = "workflow_run" ]; then
+            # إصلاح جوهري ثالث عشر: الـPR يُشتق من API بمطابقة head.sha، لا من بيانات الإشارة.
+            if ! printf '%s' "$SIGNAL_HEAD_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "head_sha إشارة غير صالح: $SIGNAL_HEAD_SHA" >&2
+              exit 1
+            fi
+            PR_NUMBER=$(gh api "repos/$REPO/pulls?state=open&base=main&per_page=100" --paginate \
+              | jq -s -r --arg sha "$SIGNAL_HEAD_SHA" '(add // []) | [.[] | select(.head.sha == $sha and .base.ref == "main") | .number] | sort | first // empty')
+            if [ -z "$PR_NUMBER" ]; then
+              echo "لا PR مفتوح إلى main رأسه $SIGNAL_HEAD_SHA (HEAD تقدّم أو أُغلق) — لا كتابة؛ إشارة الـsha الأحدث تتولى."
+              exit 0
+            fi
           else
-            PR_NUMBER="$EVENT_PR_NUMBER"
+            echo "حدث غير متوقع: $EVENT_NAME" >&2
+            exit 1
           fi
           if [ -z "$PR_NUMBER" ]; then
             echo "لا يوجد رقم PR في الحدث — تجاوز." >&2
