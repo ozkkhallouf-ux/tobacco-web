@@ -62,7 +62,7 @@ try {
   Assert 'profile autoprint, plan kept verbatim' ($m.profile -eq 'autoprint' -and $m.plan -eq '{"read":true}' -and $m.fullPass -eq $false)
   Assert 'finishedAt written' ([bool]$m.finishedAt)
   $names = @($m.queries.PSObject.Properties.Name)
-  $missing = @(@('lines_watermark', 'autoprint_changed_bills', 'invoice_heads_changed', 'invoice_lines_changed', 'items_raw', 'accounts_raw', 'ledger_raw') | Where-Object { $names -notcontains $_ })
+  $missing = @(@('lines_watermark', 'autoprint_changed_bills', 'invoice_heads_changed', 'invoice_lines_changed', 'items_raw', 'accounts_raw', 'ledger_raw', 'currency_rates') | Where-Object { $names -notcontains $_ })
   Assert 'worker file names kept' ($missing.Count -eq 0)
   foreach ($n in $names) { Assert "file $n exists" (Test-Path -LiteralPath (Join-Path $dir ($n + '.json'))) }
   $changed = @(Find-Call 'DISTINCT BillSeq')
@@ -78,6 +78,7 @@ try {
   Assert 'ledger: account parameter is an integer' ($ledger[0].Params[0] -is [int])
   Assert 'no full tables read' (@(Find-Call '^SELECT \* FROM (File12n|File13n|File11n)$').Count -eq 0)
   Assert 'manifest counts' ($m.changedBills -eq 2 -and $m.ledgerAccounts -eq 1)
+  Assert 'currency_rates: one read of File17n, no parameters' (@(Find-Call '^SELECT Seq, Curr, "Date", Equal FROM File17n$').Count -eq 1 -and @(Find-Call 'File17n')[0].Params.Count -eq 0)
 
   # 2) Only no-balance parties: the journal is not read at all.
   $script:calls.Clear(); $script:fakeBills = @(5); $script:fakeParties = @{ a = 219 }
@@ -89,6 +90,7 @@ try {
   $script:calls.Clear(); $script:fakeBills = @(); $script:fakeParties = @{}
   $dir3 = Save-EdariAutoPrintSnapshot -Connection $conn -OutRoot $tmp -Since $since
   Assert 'idle: only watermark + changed bills' ($script:calls.Count -eq 2)
+  Assert 'idle: no rates read' (@(Find-Call 'File17n').Count -eq 0)
   Assert 'idle: empty heads file' ([IO.File]::ReadAllText((Join-Path $dir3 'invoice_heads_changed.json')).Trim() -eq '[]')
 
   # 4) Full pass: all heads + fingerprints, no heads_changed.
