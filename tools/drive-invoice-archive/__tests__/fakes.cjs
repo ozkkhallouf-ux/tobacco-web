@@ -148,7 +148,7 @@ function createFakeRenderer() {
       fs.writeFileSync(outPath, Buffer.from(`%PDF-1.4\n% ${digest}\n1 0 obj<</Type /Page>>endobj\n%%EOF\n`));
       // نص ظاهر تقريبي كـinnerText: بلا الأنماط والوسوم.
       const text = html.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ")
-        .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim();
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
       return { fontOk: /@font-face\{font-family:"Cairo"/.test(html), pages: 1, bytes: 0, text };
     },
     async close() {},
