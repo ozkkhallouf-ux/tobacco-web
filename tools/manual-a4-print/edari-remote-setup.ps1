@@ -10,13 +10,24 @@
 #   Check only:       .\edari-remote-setup.ps1 -Role Check
 #   Rollback:         .\edari-remote-setup.ps1 -Role Rollback   (restores the last config backup; Server: removes rule + task)
 #   Task runner:      -Role Run (used by the scheduled task on OZK2026 only)
+#
+#   Boot mode (owner decision 2026-12-12), OZK2026 (admin), after -Role Server:
+#     .\edari-remote-setup.ps1 -Role ServerBoot      listener at Windows startup as NT AUTHORITY\LOCAL SERVICE (no
+#                                                   password, not admin, no LOQ logon); tool folder read-only for
+#                                                   non-administrators; secrets readable by LOCAL SERVICE only;
+#                                                   LOCAL SERVICE read on modes.json + no-balance-parties.json.
+#                                                   Every ACL touched + the old task are saved first; any failure
+#                                                   restores them automatically.
+#     .\edari-remote-setup.ps1 -Role BootRollback [-BootBackup <dir>]   puts back the saved ACLs and the old task
+#                                                   (default: the newest boot-backups\boot-* folder).
 [CmdletBinding()]
 param(
-    [ValidateSet('Server', 'Client', 'Check', 'Rollback', 'Run')]
+    [ValidateSet('Server', 'Client', 'Check', 'Rollback', 'Run', 'ServerBoot', 'BootRollback')]
     [Parameter(Mandatory)][string]$Role,
     [string[]]$AllowFrom = @('192.168.1.0/24', '100.127.19.47'),
     [int]$Port = 47617,
-    [string]$Url = 'https://192.168.1.200:47617'
+    [string]$Url = 'https://192.168.1.200:47617',
+    [string]$BootBackup = ''
 )
 $ErrorActionPreference = 'Stop'
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -28,6 +39,8 @@ $PfxFile = Join-Path $DataRoot 'edari-remote.pfx'
 $PfxPassFile = Join-Path $DataRoot 'edari-remote.pfxpass'
 $TaskName = 'OZK Edari Remote A4'
 $RuleName = 'OZK Edari Remote A4'
+$BootBackupRoot = Join-Path $DataRoot 'boot-backups'
+. (Join-Path $AppDir 'edari-remote-boot-lib.ps1')
 
 function Test-Admin {
     $p = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -126,6 +139,40 @@ function Stop-ToolServer {
     }
 }
 
+function Get-ListenerTaskArgument { return ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"" + (Join-Path $AppDir 'edari-remote-setup.ps1') + "`" -Role Run") }
+function Test-BootModeTask {
+    $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $t) { return $false }
+    try { $sid = (New-Object Security.Principal.NTAccount($t.Principal.UserId)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sid = '' }
+    return ($sid -eq 'S-1-5-19')
+}
+# Files the listener reads besides the app: the provider modes and the no-balance cash accounts (server.js DEFAULTS,
+# overridable in config.json).
+function Get-ListenerDataFiles($cfg) {
+    $modes = 'C:\ProgramData\OZK-TOBACCO\AccountingProvider\modes.json'
+    $noBal = 'C:\ProgramData\OZK-TOBACCO\EdariAutoPrint\no-balance-parties.json'
+    if ($cfg.PSObject.Properties['modesFile'] -and $cfg.modesFile) { $modes = [string]$cfg.modesFile }
+    if ($cfg.PSObject.Properties['noBalancePartiesFile'] -and $cfg.noBalancePartiesFile) { $noBal = [string]$cfg.noBalancePartiesFile }
+    return @($modes, $noBal)
+}
+function Wait-Listening([int]$p, [int]$seconds) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    do { if (Test-Listening $p) { return $true }; Start-Sleep -Seconds 1 } while ((Get-Date) -lt $deadline)
+    return $false
+}
+function Invoke-BootRollback([string]$dir) {
+    $m = Read-BootBackup $dir
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    Stop-ListenerProcesses
+    foreach ($p in @(Restore-BootAcls $m)) { Write-Host "ACL_RESTORED: $p" }
+    $name = Restore-BootTask $dir $m
+    if ($name) {
+        Write-Host "TASK_RESTORED: $name (as before boot mode)"
+        # An at-logon task of LOQ starts only in LOQ's session: a start error here is expected when LOQ is not logged on.
+        try { Start-ScheduledTask -TaskName $name; Write-Host 'TASK_STARTED' } catch { Write-Host 'TASK_NOT_STARTED: starts at the next LOQ logon' }
+    }
+}
+
 switch ($Role) {
     'Run' {
         $log = Join-Path $env:LOCALAPPDATA 'OZK\ManualA4Print'
@@ -137,6 +184,8 @@ switch ($Role) {
     'Server' {
         if (-not (Test-Admin)) { throw 'run as Administrator' }
         if ($env:COMPUTERNAME -ne 'OZK2026') { throw "Server role is for OZK2026 only (this is $env:COMPUTERNAME)" }
+        # Boot mode installed: -Role Server would silently put the listener back on LOQ's logon and the secrets on LOQ.
+        if (Test-BootModeTask) { throw 'boot mode is installed (LOCAL SERVICE); use -Role ServerBoot, or -Role BootRollback first' }
         $user = "$env:USERDOMAIN\$env:USERNAME"
         if (Test-Path $TokenFile) {
             $token = (Get-Content -Raw $TokenFile).Trim()
@@ -155,7 +204,7 @@ switch ($Role) {
         Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
         New-NetFirewallRule -DisplayName $RuleName -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $AllowFrom -Action Allow -Profile Any | Out-Null
         Write-Host "FIREWALL: inbound TCP $Port from $($AllowFrom -join ', ')"
-        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"" + $MyInvocation.MyCommand.Path + "`" -Role Run") -WorkingDirectory $AppDir
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument (Get-ListenerTaskArgument) -WorkingDirectory $AppDir
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
         $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
@@ -195,6 +244,85 @@ switch ($Role) {
         Stop-ToolServer
         Write-Host "CLIENT: config.json -> edariRemote $Url (token readable by $reader)"
     }
+    'ServerBoot' {
+        if (-not (Test-Admin)) { throw 'run as Administrator' }
+        if ($env:COMPUTERNAME -ne 'OZK2026') { throw "ServerBoot is for OZK2026 only (this is $env:COMPUTERNAME)" }
+        # Preconditions first: nothing is changed unless all of them hold.
+        $appRoot = [IO.Path]::GetFullPath((Join-Path $AppDir '..\..'))
+        $installedApp = [IO.Path]::GetFullPath((Join-Path $DataRoot 'app'))
+        if ($appRoot -ne $installedApp) { throw "ServerBoot runs only from the installed copy ($installedApp), not from $appRoot" }
+        $cfg = Read-Config
+        if (-not $cfg.edariRemoteServe) { throw 'edariRemoteServe missing in config.json: run -Role Server first' }
+        foreach ($f in @($TokenFile, $PfxFile, $PfxPassFile, $CertFile)) { if (-not (Test-Path -LiteralPath $f)) { throw "missing $f (run -Role Server first)" } }
+        if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) { throw "task '$TaskName' missing (run -Role Server first)" }
+        $dataFiles = Get-ListenerDataFiles $cfg
+        foreach ($f in $dataFiles) { if (-not (Test-Path -LiteralPath $f)) { throw "missing ${f}: the listener would refuse every request (no Ameen fallback)" } }
+        $sumatraSettings = Join-Path $AppDir 'bin\SumatraPDF-settings.txt'
+        $lsSid = 'S-1-5-19'
+        $listenPort = [int]$cfg.edariRemoteServe.port
+        if (-not $listenPort) { $listenPort = 47617 }
+
+        $backup = Save-BootBackup $BootBackupRoot (@($DataRoot, $appRoot, $TokenFile, $PfxFile, $PfxPassFile, $CertFile, $sumatraSettings) + $dataFiles) $TaskName
+        Write-Host "BOOT_BACKUP: $backup"
+        try {
+            Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+            Stop-ListenerProcesses
+            # 1. Tool folder read-only for non-administrators (inherited by app\ and every code file).
+            Set-ToolRootReadOnly $DataRoot
+            # The tool user's SumatraPDF keeps its own settings file writable (only that file).
+            if (Test-Path -LiteralPath $sumatraSettings) {
+                $owner = (Get-Acl -LiteralPath $sumatraSettings).GetOwner([Security.Principal.SecurityIdentifier]).Value
+                if (@('S-1-5-32-544', 'S-1-5-18') -notcontains $owner) {
+                    $item = Get-Item -LiteralPath $sumatraSettings -Force
+                    $a = $item.GetAccessControl('Access')
+                    $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier($owner)), 'Modify', 'Allow')))
+                    $item.SetAccessControl($a)
+                    Write-Host "SUMATRA_SETTINGS: Modify kept for its owner $owner (this file only)"
+                }
+            }
+            # 2. Secrets: LOCAL SERVICE read only (LOQ's read removed; the tool UI on OZK2026 never reads them).
+            foreach ($f in @($TokenFile, $PfxFile, $PfxPassFile)) { Set-SecretFileReader $f $lsSid }
+            Write-Host 'SECRETS: Administrators + SYSTEM full, LOCAL SERVICE read, nobody else'
+            # 3. The two data files: one added rule, LOCAL SERVICE read. Nothing else on them changes.
+            foreach ($f in $dataFiles) { $added = Add-FileReadRule $f $lsSid; Write-Host ("DATA_READ: $f -> " + $(if ($added) { 'LOCAL SERVICE read added' } else { 'already readable' })) }
+            # 4. The task: Windows startup, LOCAL SERVICE, Limited, restart every minute on failure.
+            $parts = New-ListenerBootTaskParts 'powershell.exe' (Get-ListenerTaskArgument) $AppDir
+            Register-ScheduledTask -TaskName $TaskName -Action $parts.Action -Trigger $parts.Trigger -Principal $parts.Principal -Settings $parts.Settings -Force | Out-Null
+            Start-ScheduledTask -TaskName $TaskName
+            if (-not (Wait-Listening $listenPort 30)) { throw "listener not listening on TCP $listenPort after 30 s (log: C:\Windows\ServiceProfiles\LocalService\AppData\Local\OZK\ManualA4Print\edari-remote.log)" }
+            $owners = @(Get-ListenerProcessOwners)
+            if ($owners.Count -ne 1 -or $owners[0].sid -ne $lsSid) { throw ('listener process owner is not LOCAL SERVICE: ' + (($owners | ForEach-Object { "$($_.pid)=$($_.sid)" }) -join ', ')) }
+            # 5. Checks of the result.
+            foreach ($p in @($DataRoot, $appRoot, (Join-Path $AppDir 'server.js'), (Join-Path $AppDir 'edari-remote-setup.ps1'))) {
+                $w = @(Get-NonAdminWriteRules $p)
+                if ($w.Count) { throw "non-administrator write still granted on ${p}: $($w -join '; ')" }
+            }
+            foreach ($f in @($TokenFile, $PfxFile, $PfxPassFile) + $dataFiles) { if (-not (Test-AclGrantsRead $f $lsSid)) { throw "LOCAL SERVICE cannot read $f" } }
+        } catch {
+            Write-Host "FAILED: $($_.Exception.Message)"
+            Write-Host 'ROLLBACK: restoring the saved ACLs and the old task'
+            Invoke-BootRollback $backup
+            throw
+        }
+        Write-Host "TASK: '$TaskName' at Windows startup as LOCAL SERVICE (Limited, no password, restart every 1 min on failure)"
+        Write-Host "LISTENER: OK on TCP $listenPort (TLS), process owner LOCAL SERVICE"
+        Write-Host 'TOOL_FOLDER: read-only for non-administrators'
+        Write-Host "UNDO: .\edari-remote-setup.ps1 -Role BootRollback -BootBackup `"$backup`""
+        Write-Host 'NEXT: search an invoice from OZKUSER now; the reboot test needs the owner''s separate OK.'
+    }
+    'BootRollback' {
+        if (-not (Test-Admin)) { throw 'run as Administrator' }
+        if ($env:COMPUTERNAME -ne 'OZK2026') { throw "BootRollback is for OZK2026 only (this is $env:COMPUTERNAME)" }
+        $dir = $BootBackup
+        if (-not $dir) {
+            $last = Get-ChildItem -LiteralPath $BootBackupRoot -Directory -Filter 'boot-*' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+            if (-not $last) { throw "no boot backup under $BootBackupRoot" }
+            $dir = $last.FullName
+        }
+        Write-Host "BOOT_BACKUP: $dir"
+        Invoke-BootRollback $dir
+        Write-Host 'BOOT_ROLLBACK: done (ACLs and task as before boot mode)'
+    }
     'Check' {
         $cfg = Read-Config
         Write-Host "HOST: $env:COMPUTERNAME  APP: $AppDir"
@@ -205,6 +333,11 @@ switch ($Role) {
         if ($cfg.edariRemoteServe) {
             $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
             Write-Host ("SERVER_TASK: " + $(if ($t) { $t.State } else { 'missing' }))
+            if ($t) {
+                $trig = (@($t.Triggers) | ForEach-Object { $_.CimClass.CimClassName -replace '^MSFT_Task', '' -replace 'Trigger$', '' }) -join ','
+                Write-Host ("SERVER_MODE: " + $(if (Test-BootModeTask) { 'boot (LOCAL SERVICE)' } else { 'logon (' + $t.Principal.UserId + ')' }) + " triggers=$trig")
+                foreach ($o in @(Get-ListenerProcessOwners)) { Write-Host "SERVER_PROCESS: pid $($o.pid) owner $($o.sid)" }
+            }
             Write-Host ("SERVER_LISTEN: " + $(if (Test-Listening ([int]$cfg.edariRemoteServe.port)) { 'yes (TLS)' } else { 'no' }))
         }
         if (-not $cfg.edariRemote -and -not $cfg.edariRemoteServe) { Write-Host 'NOT_CONFIGURED' }

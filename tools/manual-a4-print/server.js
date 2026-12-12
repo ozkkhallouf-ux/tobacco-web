@@ -1078,8 +1078,10 @@ function createRemoteFlow(cfg) {
   return remote.createRemoteEdariFlow({ url: r.url, token: remote.readTokenFile(r.tokenFile), certPem: fs.readFileSync(r.certFile, "utf8"), timeoutMs: Number(r.timeoutMs) || 130_000 });
 }
 
+const EDARI_REMOTE_OPEN_RETRY = Object.freeze({ attempts: 4, delayMs: 5_000 });
+
 // OZK2026 وحده: مستمع القراءة عن بُعد لأداة جهاز المحاسب. عملية مستقلة بلا واجهة ولا طباعة ولا أمين،
-// تعمل حتى إيقافها (مهمة عند الدخول). كل ما تفعله لقطة by_number نفسها التي تقرؤها الأداة هنا.
+// تعمل حتى إيقافها (مهمة LOCAL SERVICE عند إقلاع Windows، edari-remote-setup.ps1 -Role ServerBoot). كل ما تفعله لقطة by_number نفسها التي تقرؤها الأداة هنا.
 async function serveEdariRemote() {
   const cfg = loadConfig();
   const s = cfg.edariRemoteServe;
@@ -1087,16 +1089,19 @@ async function serveEdariRemote() {
   if (!edariLib) throw new Error(`وحدة الإداري غير متاحة: ${edariLibError && edariLibError.message}`);
   const remote = require("./lib/edari-remote");
   const resolveSource = sourceResolver({ ...cfg, edariRemote: null });
+  // المستمع يبدأ عند إقلاع OZK2026 (مهمة LOCAL SERVICE) وقد يسبق خادم الإداري: فشل فتح الاتصال يُعاد
+  // 4 مرات بفاصل 5 ث (≈80 ث كحد أقصى، دون مهلة جهاز المحاسب 130 ث). لا اتصال دائم: كل طلب لقطة جديدة.
+  const retry = EDARI_REMOTE_OPEN_RETRY;
   const lookup = edariLib.createSnapshotLookup({
     script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort,
-    outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+    outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs, retry,
   });
   const log = createPrintLog(path.join(cfg.dataDir, "edari-remote-log.jsonl"));
   const handle = remote.createRemoteServeHandler({
     lookup, resolveSource,
     voucherLookup: edariLib.createSnapshotLookup({
       script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort, profile: "voucher_by_number",
-      outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+      outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs, retry,
     }), token: remote.readTokenFile(s.tokenFile), allowFrom: s.allowFrom,
     noBalance: () => (cfg.noBalancePartiesFile ? edariLib.readNoBalanceParties(cfg.noBalancePartiesFile) : null),
     log: (e) => log.append(e),
@@ -1180,7 +1185,7 @@ module.exports = {
   createApp, classifyPrinter, printerProbeScript, parseProbeLine, wsdVerdict, createHttpHandler, SESSION_COOKIE, parseSqlConnStr, countPdfPages, loadConfig, DEFAULTS,
   SEARCH_SQL, LINES_SQL, BALANCE_SQL, createRenderer, sourceResolver, AMEEN_SOURCE,
   // عامل الطباعة الآلية للإداري يعيد استعمال نفس الطابعة (فحص الجاهزية + SumatraPDF) بلا نسخة ثانية من كودها.
-  createPrinter, REMOTE_SOURCE,
+  createPrinter, REMOTE_SOURCE, EDARI_REMOTE_OPEN_RETRY,
 };
 
 if (require.main === module) {
