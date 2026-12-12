@@ -59,18 +59,23 @@ function modes({ printAuto = "edari" } = {}) {
 }
 
 // دفتر مُصدِرات في الذاكرة بنفس قواعد الهجرة: claim ← begin_effect ← finish، وأوضاع Supabase منفصلة عن الملف المحلي.
+// المفتاح المحاسبي (emitter, doc_type, doc_key) فريد كما في الهجرة: مستند آخر من المزوّد نفسه بالمفتاح نفسه ⇒ doc_key_conflict.
 function memLedger({ supabasePrintAuto = "edari" } = {}) {
   const rows = new Map();
   const calls = [];
+  const claims = [];
   const rpc = async (name, a) => {
     calls.push(name);
     const k = `${a.p_emitter}|${a.p_provider}|${a.p_doc_type}|${a.p_doc_id}`;
     if (name === "accounting_emitter_claim") {
+      claims.push({ docId: a.p_doc_id, docKey: a.p_doc_key });
       if (supabasePrintAuto !== a.p_provider) return { emit: false, reason: "suppress_inactive_provider" };
       if (a.p_migrated !== false) return { emit: false, reason: "suppress_migrated" };
       const r = rows.get(k);
       if (r) return { emit: false, reason: r.confirmed ? "already_emitted" : r.started ? "in_doubt" : "in_progress" };
-      rows.set(k, { token: a.p_token, started: false, confirmed: false });
+      const keyOwner = [...rows.values()].find((x) => x.emitter === a.p_emitter && x.docType === a.p_doc_type && x.docKey === a.p_doc_key);
+      if (keyOwner) return { emit: false, reason: keyOwner.provider === a.p_provider ? "doc_key_conflict" : "already_emitted_other_provider" };
+      rows.set(k, { token: a.p_token, started: false, confirmed: false, emitter: a.p_emitter, provider: a.p_provider, docType: a.p_doc_type, docId: a.p_doc_id, docKey: a.p_doc_key });
       return { emit: true, reason: "claimed" };
     }
     if (name === "accounting_emitter_begin_effect") { const r = rows.get(k); r.started = true; return { go: true, reason: "effect_started" }; }
@@ -82,7 +87,7 @@ function memLedger({ supabasePrintAuto = "edari" } = {}) {
     }
     throw new Error(`unexpected rpc ${name}`);
   };
-  return { rpc, rows, calls };
+  return { rpc, rows, calls, claims };
 }
 
 // fixtures are saved at 07:00Z, the print window opened at 06:30Z and the clock reads 07:10Z; the stale-save guard
@@ -917,4 +922,107 @@ test("watcher log: shared append, retried, kept in memory on failure and flushed
   assert.match(ps, /function Close-WorkerLog[\s\S]{0,600}\.pending-/);
   assert.match(ps, /\$baseArgs \+= @\('--window-start', \$windowStart\)/);
   assert.match(ps, /Close-WorkerLog\r?\n\s+\$mutex\.ReleaseMutex\(\)/);
+});
+
+// ---- رقم فاتورة أعاد الإداري استعماله (قرار المالك 2026-12-12: 13824 أخذت رقم 7238 بعد حذف فاتورة الاختبار 13823) ----
+// A = Seq 2 رقم 102 (تُطبع ثم تُحذف)، B = Seq 3 بالرقم نفسه والتاريخ نفسه وهوية مختلفة.
+const B3 = head({ Seq: 3, Num: 102 });
+const reusedSale = () => sale(3, { Num: 102 });
+const logEntries = (h) => JSON.parse(fs.readFileSync(path.join(h.stateDir, "print-log.json"), "utf8")).entries;
+
+async function printedThenReused() {
+  const h = harness({ snaps: [baselineRaw()] });
+  await h.cycle();
+  h.push(incRaw([sale(2)]));
+  assert.deepEqual((await h.cycle()).printed.map((p) => p.key), ["edari:2"]);
+  const oldEntry = JSON.stringify(logEntries(h)["edari:2"]);
+  const oldRow = JSON.stringify([...h.ledger.rows.values()].find((r) => r.docId === "2"));
+  return { h, oldEntry, oldRow };
+}
+
+test("number reuse: the old invoice deleted + a new one with the same number and another identity ⇒ waits for a full pass, then prints once under a distinct key", async () => {
+  const { h, oldEntry, oldRow } = await printedThenReused();
+  // دورة تزايدية: الحذف لا يُرى إلا بمرور كامل ⇒ انتظار، لا ورق، لا محاولة مستهلكة.
+  h.push(incRaw([reusedSale()], "2026-12-05T10:06:00+03:00"));
+  const r1 = await h.cycle();
+  assert.deepEqual(r1.printed, []);
+  assert.deepEqual(r1.numberReuse.map((x) => [x.key, x.decision, x.reason]), [["edari:3", "wait", "doc_key_reuse_awaiting_full_pass"]]);
+  assert.deepEqual(r1.deferred.map((x) => [x.key, x.reason]), [["edari:3", "doc_key_reuse_awaiting_full_pass"]]);
+  assert.equal(h.printed.length, 1);
+  // المرور الكامل التالي يُثبت أن A لم تعد موجودة ⇒ B تُطبع مرة واحدة بمفتاح مميَّز بمعرّفها.
+  h.push(fullRaw([H1, B3]));
+  const r2 = await h.cycle();
+  assert.equal(h.snapshotCalls.at(-1).fullPass, true, "a waiting reuse forces a full pass");
+  assert.deepEqual(r2.deleted, [{ docId: "2", action: "logged_only" }]);
+  assert.deepEqual(r2.numberReuse.map((x) => [x.key, x.decision, x.reason, x.previous.map((p) => p.docId)]), [["edari:3", "distinct", "previous_deleted", ["2"]]]);
+  assert.deepEqual(r2.printed.map((p) => [p.key, p.number]), [["edari:3", "102"]]);
+  assert.deepEqual(h.printed, [["a4", "wholesale-102-2.html"], ["a4", "wholesale-102-3.html"]]);
+  const rowB = [...h.ledger.rows.values()].find((r) => r.docId === "3");
+  assert.equal(rowB.confirmed, true);
+  assert.match(rowB.docKey, /~3$/);
+  // السجل التاريخي وسطر الدفتر القديم بلا أي تغيير.
+  assert.equal(JSON.stringify(logEntries(h)["edari:2"]), oldEntry);
+  assert.equal(JSON.stringify([...h.ledger.rows.values()].find((r) => r.docId === "2")), oldRow);
+  // لا تكرار للفاتورة نفسها: دورات لاحقة (تزايدية وكاملة) لا تطبعها ثانية.
+  h.push(incRaw([reusedSale()], "2026-12-05T10:08:00+03:00"), fullRaw([H1, B3]));
+  await h.cycle();
+  await h.cycle();
+  assert.equal(h.printed.length, 2);
+});
+
+test("number reuse: the previous invoice with that number still exists ⇒ stays blocked (manual print), nothing printed", async () => {
+  const { h, oldEntry } = await printedThenReused();
+  h.push(incRaw([reusedSale()], "2026-12-05T10:06:00+03:00"));
+  await h.cycle();
+  h.push(fullRaw([H1, H2, B3]));
+  const r = await h.cycle();
+  assert.deepEqual(r.printed, []);
+  assert.deepEqual(r.numberReuse.map((x) => [x.decision, x.reason]), [["blocked", "doc_key_conflict_previous_exists"]]);
+  assert.equal(r.skipped.doc_key_conflict_previous_exists, 1);
+  assert.equal(h.printed.length, 1);
+  assert.equal(logEntries(h)["edari:3"].state, "skipped");
+  assert.equal(JSON.stringify(logEntries(h)["edari:2"]), oldEntry);
+  assert.equal([...h.ledger.rows.values()].filter((x) => x.docId === "3").length, 0, "no ledger row for the blocked invoice");
+  // ولا محاولة لاحقة ولو حُذفت القديمة بعدها: القرار يدوي.
+  h.push(fullRaw([H1, B3]));
+  await h.cycle();
+  assert.equal(h.printed.length, 1);
+});
+
+test("number reuse: a key held by a document this worker never printed (unknown holder) stays blocked", async () => {
+  const ledger = memLedger();
+  const h = harness({ snaps: [baselineRaw()], ledger });
+  await h.cycle();
+  // مستند آخر (99) يحمل المفتاح في الدفتر ولا سطر له في سجل الطباعة المحلي.
+  await ledger.rpc("accounting_emitter_claim", { p_emitter: "print_auto", p_provider: "edari", p_doc_type: "invoice", p_doc_id: "99", p_doc_key: "sale:wholesale:102:2026-12-05", p_migrated: false, p_token: "t-99-xxxx" });
+  ledger.calls.length = 0;
+  h.push(incRaw([reusedSale()]));
+  const r = await h.cycle();
+  assert.deepEqual(r.printed, []);
+  assert.deepEqual(r.numberReuse.map((x) => [x.decision, x.reason]), [["blocked", "doc_key_conflict_unknown_holder"]]);
+  assert.equal(h.printed.length, 0);
+});
+
+test("number reuse: a stale save never prints even when the reuse is proven (manual reprint only)", async () => {
+  const { h } = await printedThenReused();
+  h.push(incRaw([reusedSale()], "2026-12-05T10:06:00+03:00"));
+  await h.cycle();
+  h.deps.maxSaveAgeMinutes = 5; // الحفظ 07:00Z والساعة 07:10Z ⇒ أقدم من 5 دقائق
+  h.push(fullRaw([H1, B3]));
+  const r = await h.cycle();
+  assert.deepEqual(r.printed, []);
+  assert.deepEqual(r.stale.map((x) => [x.number, x.reason, x.action]), [["102", "stale_saved_too_long_ago", "manual_reprint_only"]]);
+  assert.equal(h.printed.length, 1);
+});
+
+test("number reuse: the reused invoice edited after printing is never auto-printed again (manual reprint only)", async () => {
+  const { h } = await printedThenReused();
+  h.push(incRaw([reusedSale()], "2026-12-05T10:06:00+03:00"), fullRaw([H1, B3]));
+  await h.cycle();
+  await h.cycle();
+  assert.equal(h.printed.length, 2);
+  h.push(fullRaw([H1, head({ Seq: 3, Num: 102, Total: 99 })]));
+  const r = await h.cycle();
+  assert.deepEqual(r.changed, [{ docId: "3", action: "manual_reprint_only" }]);
+  assert.equal(h.printed.length, 2);
 });
