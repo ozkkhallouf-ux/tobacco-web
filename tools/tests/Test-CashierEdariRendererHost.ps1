@@ -10,10 +10,15 @@ $toolDir = Join-Path $repoRoot "tools\cashier-reprint"
 
 $script:pass = 0
 $script:fail = 0
+$script:last = $null
 function Assert($Name, [bool]$Condition) {
     if ($Condition) { $script:pass++; Write-Host "PASS $Name" }
-    else { $script:fail++; Write-Host "FAIL $Name" -ForegroundColor Red }
+    else {
+        $script:fail++; Write-Host "FAIL $Name" -ForegroundColor Red
+        if ($null -ne $script:last) { Write-Host ("  last run: " + ($script:last | ConvertTo-Json -Compress)) }
+    }
 }
+function Run($Edari, [string]$Receipt) { $script:last = Invoke-CashierEdariHostedPrint $cfg $Edari $Receipt; return $script:last }
 
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("cashier-renderer-host-test-" + [guid]::NewGuid().ToString("N"))
 [void](New-Item -ItemType Directory -Path $tempRoot -Force)
@@ -74,53 +79,53 @@ try {
     $hostPid = $h.Process.Id
 
     # إيصالان متتاليان في العملية نفسها، بلا تحميل ثانٍ للرسّام.
-    $r1 = Invoke-CashierEdariHostedPrint $cfg $edari (New-Receipt 7301)
-    $r2 = Invoke-CashierEdariHostedPrint $cfg $edari (New-Receipt 7302)
+    $r1 = Run $edari (New-Receipt 7301)
+    $r2 = Run $edari (New-Receipt 7302)
     $printed = @(Get-Printed)
     Assert "first receipt printed warm with its job id" ($r1.ExitCode -eq 0 -and $r1.Output -eq "JobId : 41" -and $r1.RendererHost -eq "warm" -and -not $r1.TimedOut)
     Assert "second receipt reuses the same process (no reload)" ($r2.Output -eq "JobId : 42" -and $script:CashierEdariHost.Process.Id -eq $hostPid -and $printed.Count -eq 2 -and $printed[1] -match ("pid=" + $hostPid + " loads=1$"))
     Assert "outcome classification is unchanged (printed + job)" ((Get-CashierBridgeOutcome $r2.ExitCode $r2.Output $r2.TimedOut).Outcome -eq "printed")
 
     # خطأ طابعة قبل الطابور: لم يُطبع، والعملية تبقى صالحة.
-    $pm = Invoke-CashierEdariHostedPrint $cfg $edari (New-Receipt 7303 "printer_missing")
+    $pm = Run $edari (New-Receipt 7303 "printer_missing")
     Assert "pre-spool printer error ⇒ not_printed, host kept" ((Get-CashierBridgeOutcome $pm.ExitCode $pm.Output $pm.TimedOut).Outcome -eq "not_printed" -and $script:CashierEdariHost.Process.Id -eq $hostPid)
-    $odd = Invoke-CashierEdariHostedPrint $cfg $edari (New-Receipt 7304 "odd")
+    $odd = Run $edari (New-Receipt 7304 "odd")
     Assert "unknown error keeps its Arabic text and stays uncertain" ($odd.Output -eq "شيء غير متوقع" -and (Get-CashierBridgeOutcome $odd.ExitCode $odd.Output $odd.TimedOut).Outcome -eq "uncertain")
 
     # الرسّام تغيّر على القرص والبصمة المعتمدة صارت الجديدة: العملية القديمة لا تُستعمل، تُبنى واحدة جديدة.
     $sha2 = Write-FakeRenderer $renderer 50
     $edari2 = [pscustomobject]@{ rendererPath = $renderer; expectedRendererSha256 = $sha2; logoPath = $logo; printTimeoutSeconds = 30; rendererHost = "persistent" }
-    $r3 = Invoke-CashierEdariHostedPrint $cfg $edari2 (New-Receipt 7305)
+    $r3 = Run $edari2 (New-Receipt 7305)
     Assert "new approved hash ⇒ fresh host, never the old loaded code" ($r3.Output -eq "JobId : 51" -and $r3.RendererHost -eq "started" -and $script:CashierEdariHost.Process.Id -ne $hostPid -and $script:CashierEdariHost.Sha -eq $sha2)
 
     # الملف على القرص لا يطابق البصمة المعتمدة: لا طباعة، ولا عملية تبقى.
     $before = (Get-Printed).Count
-    $bad = Invoke-CashierEdariHostedPrint $cfg $edari (New-Receipt 7306)
+    $bad = Run $edari (New-Receipt 7306)
     Assert "loaded bytes differ from the approved hash ⇒ not_printed, nothing printed, no host left" ((Get-CashierBridgeOutcome $bad.ExitCode $bad.Output $bad.TimedOut).Outcome -eq "not_printed" -and $bad.RendererHost -eq "not_pinned" -and (Get-Printed).Count -eq $before -and $null -eq $script:CashierEdariHost)
 
     # تعليق: المهلة تقتل العملية والنتيجة غير مؤكدة (كالمسار القديم)، والإيصال التالي يبني عملية جديدة.
     $edariShort = [pscustomobject]@{ rendererPath = $renderer; expectedRendererSha256 = $sha2; logoPath = $logo; printTimeoutSeconds = 3; rendererHost = "persistent" }
     [void](Start-CashierEdariRendererHost $edariShort)
     $hungPid = $script:CashierEdariHost.Process.Id
-    $hang = Invoke-CashierEdariHostedPrint $cfg $edariShort (New-Receipt 7307 "hang")
+    $hang = Run $edariShort (New-Receipt 7307 "hang")
     $hungGone = $null -eq (Get-Process -Id $hungPid -ErrorAction SilentlyContinue)
     Assert "hang ⇒ timeout (uncertain) and the stuck host is killed" ($hang.TimedOut -and (Get-CashierBridgeOutcome $hang.ExitCode $hang.Output $hang.TimedOut).Outcome -eq "uncertain" -and $hungGone -and $null -eq $script:CashierEdariHost)
-    $after = Invoke-CashierEdariHostedPrint $cfg $edari2 (New-Receipt 7308)
+    $after = Run $edari2 (New-Receipt 7308)
     Assert "next receipt after a hang starts a new host and prints" ($after.ExitCode -eq 0 -and $after.RendererHost -eq "started")
 
     # موت العملية أثناء الطلب ⇒ غير مؤكد؛ موتها قبل الطلب ⇒ عملية جديدة بلا أي غموض.
-    $died = Invoke-CashierEdariHostedPrint $cfg $edari2 (New-Receipt 7309 "die")
+    $died = Run $edari2 (New-Receipt 7309 "die")
     Assert "host dies mid-request ⇒ uncertain, host dropped" ($died.TimedOut -and $null -eq $script:CashierEdariHost)
     [void](Start-CashierEdariRendererHost $edari2)
     $script:CashierEdariHost.Process.Kill(); [void]$script:CashierEdariHost.Process.WaitForExit(5000)
-    $revived = Invoke-CashierEdariHostedPrint $cfg $edari2 (New-Receipt 7310)
+    $revived = Run $edari2 (New-Receipt 7310)
     Assert "host dead before the request ⇒ rebuilt, printed once" ($revived.ExitCode -eq 0 -and $revived.RendererHost -eq "started")
 
     # فشل الإقلاع (رسّام لا يُحمَّل) ⇒ not_printed.
     $broken = Join-Path $tempRoot "Broken.psm1"
     [IO.File]::WriteAllText($broken, "throw 'cannot load'", $utf8Bom)
     $edariBroken = [pscustomobject]@{ rendererPath = $broken; expectedRendererSha256 = (Get-CashierFileSha256 $broken); logoPath = $logo; printTimeoutSeconds = 30; rendererHost = "persistent" }
-    $nb = Invoke-CashierEdariHostedPrint $cfg $edariBroken (New-Receipt 7311)
+    $nb = Run $edariBroken (New-Receipt 7311)
     Assert "renderer that cannot load ⇒ not_printed (start failed)" ($nb.RendererHost -eq "start_failed" -and (Get-CashierBridgeOutcome $nb.ExitCode $nb.Output $nb.TimedOut).Outcome -eq "not_printed")
 
     # الإعداد: الافتراضي persistent، وprocess للرجوع، وغيرهما خطأ.
@@ -136,9 +141,10 @@ try {
     # العامل يستعمل المقيم، وstop ينهي العملية.
     $agentSrc = [IO.File]::ReadAllText((Join-Path $toolDir "cashier-reprint.ps1"))
     Assert "agent warms the host, runs tickets through it, and stops it on exit" ($agentSrc.Contains("Initialize-CashierEdariRendererHost") -and $agentSrc.Contains("Invoke-CashierEdariAgentRunner") -and $agentSrc.Contains("Stop-CashierEdariRendererHost"))
-    $lastPid = $script:CashierEdariHost.Process.Id
+    $h = Start-CashierEdariRendererHost $edari2
+    $lastPid = $h.Process.Id
     Stop-CashierEdariRendererHost
-    Assert "stop kills the host" ($null -eq (Get-Process -Id $lastPid -ErrorAction SilentlyContinue))
+    Assert "stop kills the host" ($null -eq $script:CashierEdariHost -and $null -eq (Get-Process -Id $lastPid -ErrorAction SilentlyContinue))
 } finally {
     Stop-CashierEdariRendererHost
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

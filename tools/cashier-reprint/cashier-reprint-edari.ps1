@@ -241,9 +241,11 @@ try {
     `$text = (New-Object Text.UTF8Encoding(`$false)).GetString(`$bytes).TrimStart([char]0xFEFF)
     `$null = New-Module -Name OzkReceiptRenderer -ScriptBlock ([scriptblock]::Create(`$text))
 } catch { Out-Line ('FAILED ' + ([string]`$_.Exception.Message -replace '\s+', ' ')); exit 1 }
+# stdin الخام لا [Console]::In: مضيف powershell.exe يحجز stdin المحوَّل لنفسه فلا يصل السطر (مثل Read-CashierServeReceipt).
+`$stdin = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding(`$false)))
 Out-Line ('READY ' + `$sha)
 while (`$true) {
-    `$line = [Console]::In.ReadLine()
+    `$line = `$stdin.ReadLine()
     if (`$null -eq `$line) { break }
     try {
         `$req = `$line | ConvertFrom-Json
