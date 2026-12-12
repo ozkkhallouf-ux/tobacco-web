@@ -35,6 +35,8 @@ test("by_number: الملف الشخصي في edari-snapshot.ps1 يقرأ الر
   assert.match(snapshotPs, /by_number\s+= @\('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw', 'currency_rates'\)/);
   // currency_rates بلا معامل (File17n): سعر الليرة الذي يضبطه المستخدم لفاتورة A4 بالليرة.
   assert.equal((fs.readFileSync(new URL("../../tools/edari-read/queries/currency_rates.sql", import.meta.url), "utf8").match(/\?/g) || []).length, 0);
+  // File17n سجلّ مؤرَّخ: بلا عمود Date يبدو كل صف «أساسياً» فيُرفض سعر الليرة بعد أول تغيير (2026-12-12).
+  assert.match(fs.readFileSync(new URL("../../tools/edari-read/queries/currency_rates.sql", import.meta.url), "utf8"), /^SELECT Seq, Curr, "Date", Equal FROM File17n\s*$/);
   // ledger_raw بلا معامل (SELECT * FROM File12n): لا يرتبط به -Number، ويثبت رصيد «الفاتورة الأصلية» عند الفاتورة.
   assert.equal((fs.readFileSync(new URL("../../tools/edari-read/queries/ledger_raw.sql", import.meta.url), "utf8").match(/\?/g) || []).length, 0);
   // voucher_by_number (سندات أداة A4): قيد واحد بالرقم + الدفتر + الحسابات، و? مربوط بـ-Number مثل by_number.
