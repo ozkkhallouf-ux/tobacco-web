@@ -3669,19 +3669,26 @@
   // (accounting_provider_status) تشهد أن الإداري قُرئ بعده ولم يتغيّر شيء، فيصير وقتها هو وقت صلاحية التقرير.
   // شروط صارمة، وإلا يُرجع التقرير كما هو: تقرير من الإداري، حالة الإداري نفسه، الاتصال ok، الوقت أحدث من
   // التقرير وليس في المستقبل. حالة error لا تُقدّم شيئاً (آخر نجاح سابق لا يُثبت أن آخر تغيير نُشر).
+  // وقت آخر مزامنة ناجحة إن كانت الحالة تشهد لهذا التقرير، وإلا null.
+  function confirmedSyncIso(summary, invoicesReport, syncStatus, now) {
+    const provider = String(summary.provider || "").toLowerCase();
+    if (provider !== "edari" || String(syncStatus.provider || "").toLowerCase() !== provider) return null;
+    if (String(syncStatus.connection || "") !== "ok") return null;
+    const lastIso = isoOrNull(syncStatus.lastSyncAt ?? syncStatus.last_sync_at);
+    if (!lastIso) return null;
+    const lastMs = Date.parse(lastIso);
+    const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+    if (Number.isFinite(nowMs) && lastMs > nowMs + 60000) return null;
+    const reportIso = isoOrNull(summary.syncedAt) || isoOrNull(invoicesReport.created_at ?? invoicesReport.createdAt);
+    return reportIso && lastMs <= Date.parse(reportIso) ? null : lastIso;
+  }
+
   function applyInvoicesSyncStatus(invoicesReport, syncStatus, now = new Date()) {
     if (!invoicesReport || !syncStatus || typeof syncStatus !== "object") return invoicesReport;
     const summary = invoicesReport.summary || {};
-    const provider = String(summary.provider || "").toLowerCase();
-    if (provider !== "edari" || String(syncStatus.provider || "").toLowerCase() !== provider) return invoicesReport;
-    if (String(syncStatus.connection || "") !== "ok") return invoicesReport;
-    const lastIso = isoOrNull(syncStatus.lastSyncAt ?? syncStatus.last_sync_at);
-    const reportIso = isoOrNull(summary.syncedAt) || isoOrNull(invoicesReport.created_at ?? invoicesReport.createdAt);
+    const lastIso = confirmedSyncIso(summary, invoicesReport, syncStatus, now);
     if (!lastIso) return invoicesReport;
-    const lastMs = Date.parse(lastIso);
-    const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
-    if (Number.isFinite(nowMs) && lastMs > nowMs + 60000) return invoicesReport;
-    if (reportIso && lastMs <= Date.parse(reportIso)) return invoicesReport;
+    const reportIso = isoOrNull(summary.syncedAt) || isoOrNull(invoicesReport.created_at ?? invoicesReport.createdAt);
     return { ...invoicesReport, summary: { ...summary, syncedAt: lastIso, reportSyncedAt: reportIso, syncConfirmedBy: "provider_status" } };
   }
 

@@ -147,6 +147,42 @@ function writePublishedState(file, state, writeFile = fs.writeFileSync, rename =
   rename(tmp, file);
 }
 
+// منع التكرار: حمولة بصمتها = بصمة آخر نشر ناجح لا تُرسل («unchanged»). البصمة تُحفظ بعد نجاح النشر فقط.
+async function publishChanged({ planned, apply, stateFile, readFile, writeState, rpcClient, nowIso, report }) {
+  const published = readPublishedState(stateFile, readFile);
+  for (const r of planned) {
+    r.hash = payloadHash(r.kind, r.args.p_payload);
+    const last = published.kinds[r.kind];
+    if (stateFile && last && last.hash === r.hash) {
+      r.action = "unchanged";
+      r.lastPublishedId = last.id || null;
+    }
+  }
+  const toSend = planned.filter((r) => r.action === "planned");
+  if (!apply || !toSend.length) return;
+  const rpc = await rpcClient();
+  let stateChanged = false;
+  for (const r of toSend) {
+    try {
+      const res = await rpc("accounting_edari_publish_report", r.args);
+      r.action = "published";
+      r.id = res && res.id ? String(res.id) : null;
+      published.kinds[r.kind] = { hash: r.hash, id: r.id, publishedAt: nowIso };
+      stateChanged = true;
+    } catch (err) {
+      r.action = "failed";
+      r.reason = short(err);
+    }
+  }
+  if (!stateFile || !stateChanged) return;
+  try {
+    writeState(stateFile, published);
+  } catch (err) {
+    // التقرير نُشر؛ فقدان البصمة يعني نشراً مكرراً واحداً في الدورة التالية لا أكثر.
+    report.stateError = short(err);
+  }
+}
+
 // دورة واحدة. rpc تُطلب كسولاً (getRpc) فلا تسجيل دخول ولا شبكة ما لم يوجد ما يُرسل مع --apply.
 async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now = Date.now(), maxAgeMinutes = 30, readFile = fs.readFileSync, exists = fs.existsSync, stateFile = null, writeState = writePublishedState } = {}) {
   const nowIso = new Date(now).toISOString();
@@ -200,41 +236,7 @@ async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now 
     }
   }
 
-  // منع التكرار: حمولة بصمتها = بصمة آخر نشر ناجح لا تُرسل.
-  const published = readPublishedState(stateFile, readFile);
-  for (const r of planned) {
-    r.hash = payloadHash(r.kind, r.args.p_payload);
-    const last = published.kinds[r.kind];
-    if (stateFile && last && last.hash === r.hash) {
-      r.action = "unchanged";
-      r.lastPublishedId = last.id || null;
-    }
-  }
-  const toSend = planned.filter((r) => r.action === "planned");
-  if (apply && toSend.length) {
-    const rpc = await rpcClient();
-    let stateChanged = false;
-    for (const r of toSend) {
-      try {
-        const res = await rpc("accounting_edari_publish_report", r.args);
-        r.action = "published";
-        r.id = res && res.id ? String(res.id) : null;
-        published.kinds[r.kind] = { hash: r.hash, id: r.id, publishedAt: nowIso };
-        stateChanged = true;
-      } catch (err) {
-        r.action = "failed";
-        r.reason = short(err);
-      }
-    }
-    if (stateFile && stateChanged) {
-      try {
-        writeState(stateFile, published);
-      } catch (err) {
-        // التقرير نُشر؛ فقدان البصمة يعني نشراً مكرراً واحداً في الدورة التالية لا أكثر.
-        report.stateError = short(err);
-      }
-    }
-  }
+  await publishChanged({ planned, apply, stateFile, readFile, writeState, rpcClient, nowIso, report });
   // حجم الحمولة يكفي في التقرير؛ لا تُحفظ البيانات نفسها مرة ثانية.
   for (const r of report.results) delete r.args;
 
