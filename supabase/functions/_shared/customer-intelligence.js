@@ -3664,6 +3664,27 @@
     return drafts;
   }
 
+  // مؤشر «آخر مزامنة ناجحة» لمجال الفواتير (قرار المالك 2026-12-12، الهجرة 41): ناشر الإداري يعمل كل دقيقة
+  // ولا ينشر تقريراً جديداً إلا عند تغيّر فعلي، فيبقى summary.syncedAt على وقت آخر تغيير. حالة المجال
+  // (accounting_provider_status) تشهد أن الإداري قُرئ بعده ولم يتغيّر شيء، فيصير وقتها هو وقت صلاحية التقرير.
+  // شروط صارمة، وإلا يُرجع التقرير كما هو: تقرير من الإداري، حالة الإداري نفسه، الاتصال ok، الوقت أحدث من
+  // التقرير وليس في المستقبل. حالة error لا تُقدّم شيئاً (آخر نجاح سابق لا يُثبت أن آخر تغيير نُشر).
+  function applyInvoicesSyncStatus(invoicesReport, syncStatus, now = new Date()) {
+    if (!invoicesReport || !syncStatus || typeof syncStatus !== "object") return invoicesReport;
+    const summary = invoicesReport.summary || {};
+    const provider = String(summary.provider || "").toLowerCase();
+    if (provider !== "edari" || String(syncStatus.provider || "").toLowerCase() !== provider) return invoicesReport;
+    if (String(syncStatus.connection || "") !== "ok") return invoicesReport;
+    const lastIso = isoOrNull(syncStatus.lastSyncAt ?? syncStatus.last_sync_at);
+    const reportIso = isoOrNull(summary.syncedAt) || isoOrNull(invoicesReport.created_at ?? invoicesReport.createdAt);
+    if (!lastIso) return invoicesReport;
+    const lastMs = Date.parse(lastIso);
+    const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+    if (Number.isFinite(nowMs) && lastMs > nowMs + 60000) return invoicesReport;
+    if (reportIso && lastMs <= Date.parse(reportIso)) return invoicesReport;
+    return { ...invoicesReport, summary: { ...summary, syncedAt: lastIso, reportSyncedAt: reportIso, syncConfirmedBy: "provider_status" } };
+  }
+
   const api = Object.freeze({
     schemaVersion: SCHEMA_VERSION,
     CONFIG,
@@ -3673,7 +3694,8 @@
     buildCreditSnapshots,
     buildInactivityAlert,
     normalizeName,
-    commercialRound
+    commercialRound,
+    applyInvoicesSyncStatus
   });
 
   if (typeof window !== "undefined") window.ozkCustomerIntelligence = api;

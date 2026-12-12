@@ -28,12 +28,22 @@
 //   2. لا يُرسل إلا ما قال المنتِج إنه ok=true، ولقطة أقدم من --max-age-minutes (30) لا تُنشر.
 //   3. بلا --apply: تشغيل جاف، لا أي نداء شبكة. --apply يمرّره المشغّل فقط بوجود publish-enabled.flag.
 //   4. بعد كل دورة مطبّقة: accounting_provider_report_status لكل مجال نشط (ok أو error بسبب مختصر).
+//   5. لا نشر بلا تغيير (قرار المالك 2026-12-12، مزامنة كل دقيقة): بصمة SHA-256 لكل حمولة بلا حقول الوقت
+//      (summary.syncedAt وأخواتها) تُقارن ببصمة آخر نشر ناجح في --state-file. مطابقة ⇒ «unchanged»: لا صف
+//      جديد في inventory_reports، وتُحدَّث «آخر مزامنة ناجحة» وحدها في accounting_provider_status (مؤشر مستقل
+//      يقرؤه الموقع ودالتا Edge). report_date داخل البصمة، فتغيّر اليوم ينشر حتماً. البصمة تُحفظ بعد نجاح
+//      النشر فقط، فنشر فاشل يُعاد في الدورة التالية.
+//   6. --report-failure "<سبب>" مع --apply: يسجّل error لكل مجال نشط بلا أي نشر. يستدعيه المشغّل حين تفشل
+//      الدورة قبل هذه المرحلة (لقطة الإداري، المنتِج، المراجع)، فتعدّ الهجرة 41 الأعطال المتتالية وتنبّه.
 //
 //   node accounting-provider/workers/edari-report-publisher.js --in <مجلد المنتِج> [--report <out.json>] [--apply]
+//   node accounting-provider/workers/edari-report-publisher.js --in <مجلد> --state-file <published-state.json> --apply
+//   node accounting-provider/workers/edari-report-publisher.js --report-failure "<سبب>" --apply
 //   node accounting-provider/workers/edari-report-publisher.js --check-modes   (يطبع المجالات النشطة فقط)
 //   البيئة (مع --apply فقط): SUPABASE_URL، TOBACCO_SUPABASE_PUBLIC_KEY، ACCOUNTING_WORKER_EMAIL، ACCOUNTING_WORKER_PASSWORD
 //   (من ملف أسرار العامل على الجهاز؛ لا تُطبع ولا تُكتب في التقرير).
 
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { loadModes, DEFAULT_PATH } = require("../lib/local-modes");
@@ -101,8 +111,44 @@ function activeKinds(modesLoaded) {
 const readJson = (file, readFile) => JSON.parse(String(readFile(file, "utf8")).replace(/^﻿/, ""));
 const short = (e) => String((e && e.message) || e).replace(/\s+/g, " ").slice(0, 300);
 
+// حقول الوقت التي تتغيّر في كل دورة ولا تعني تغيّر البيانات. لا تدخل البصمة.
+const VOLATILE_SUMMARY_KEYS = Object.freeze(["syncedAt", "synced_at", "generatedAt", "generated_at"]);
+// JSON بترتيب مفاتيح ثابت، كي لا يغيّر ترتيبُ البناء البصمةَ.
+function canonical(v) {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`;
+  return JSON.stringify(v === undefined ? null : v);
+}
+function payloadHash(kind, payload) {
+  const strip = (o) => {
+    if (!isObj(o)) return o;
+    const c = { ...o };
+    for (const k of VOLATILE_SUMMARY_KEYS) delete c[k];
+    return c;
+  };
+  const p = { ...payload };
+  if (isObj(p.summary)) p.summary = strip(p.summary);
+  if (isObj(p.payload)) p.payload = strip(p.payload);
+  return crypto.createHash("sha256").update(`${kind}\n${canonical(p)}`).digest("hex");
+}
+// حالة آخر نشر ناجح لكل نوع: { schema, kinds: { <kind>: { hash, id, publishedAt } } }. ملف غائب ⇒ لا شيء منشور.
+// ملف تالف ⇒ يُعامل كغائب (نشر جديد واحد يصلحه)، لا كتوقف: البصمة تمنع التكرار فقط ولا تحرس شيئاً.
+function readPublishedState(file, readFile = fs.readFileSync) {
+  if (!file) return { schema: "ozk.edari-report-published.v1", kinds: {} };
+  try {
+    const j = JSON.parse(String(readFile(file, "utf8")).replace(/^\uFEFF/, ""));
+    if (j && j.schema === "ozk.edari-report-published.v1" && isObj(j.kinds)) return j;
+  } catch { /* غائب أو تالف */ }
+  return { schema: "ozk.edari-report-published.v1", kinds: {} };
+}
+function writePublishedState(file, state, writeFile = fs.writeFileSync, rename = fs.renameSync) {
+  const tmp = `${file}.tmp`;
+  writeFile(tmp, JSON.stringify(state, null, 1));
+  rename(tmp, file);
+}
+
 // دورة واحدة. rpc تُطلب كسولاً (getRpc) فلا تسجيل دخول ولا شبكة ما لم يوجد ما يُرسل مع --apply.
-async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now = Date.now(), maxAgeMinutes = 30, readFile = fs.readFileSync, exists = fs.existsSync } = {}) {
+async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now = Date.now(), maxAgeMinutes = 30, readFile = fs.readFileSync, exists = fs.existsSync, stateFile = null, writeState = writePublishedState } = {}) {
   const nowIso = new Date(now).toISOString();
   let rpcOnce = null;
   const rpcClient = () => (rpcOnce ||= Promise.resolve().then(() => getRpc()));
@@ -154,16 +200,38 @@ async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now 
     }
   }
 
-  if (apply && planned.length) {
+  // منع التكرار: حمولة بصمتها = بصمة آخر نشر ناجح لا تُرسل.
+  const published = readPublishedState(stateFile, readFile);
+  for (const r of planned) {
+    r.hash = payloadHash(r.kind, r.args.p_payload);
+    const last = published.kinds[r.kind];
+    if (stateFile && last && last.hash === r.hash) {
+      r.action = "unchanged";
+      r.lastPublishedId = last.id || null;
+    }
+  }
+  const toSend = planned.filter((r) => r.action === "planned");
+  if (apply && toSend.length) {
     const rpc = await rpcClient();
-    for (const r of planned) {
+    let stateChanged = false;
+    for (const r of toSend) {
       try {
         const res = await rpc("accounting_edari_publish_report", r.args);
         r.action = "published";
         r.id = res && res.id ? String(res.id) : null;
+        published.kinds[r.kind] = { hash: r.hash, id: r.id, publishedAt: nowIso };
+        stateChanged = true;
       } catch (err) {
         r.action = "failed";
         r.reason = short(err);
+      }
+    }
+    if (stateFile && stateChanged) {
+      try {
+        writeState(stateFile, published);
+      } catch (err) {
+        // التقرير نُشر؛ فقدان البصمة يعني نشراً مكرراً واحداً في الدورة التالية لا أكثر.
+        report.stateError = short(err);
       }
     }
   }
@@ -175,7 +243,8 @@ async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now 
     const rpc = await rpcClient();
     for (const domain of [...new Set(PAYLOADS.filter((p) => active.has(p.kind)).map((p) => p.domain))]) {
       const mine = report.results.filter((r) => r.domain === domain);
-      const bad = mine.filter((r) => r.action !== "published");
+      // «unchanged» نجاح: البيانات المنشورة ما زالت مطابقة للإداري الآن، فيتقدّم مؤشر آخر مزامنة ناجحة.
+      const bad = mine.filter((r) => r.action !== "published" && r.action !== "unchanged");
       const args = {
         p_domain: domain, p_provider: PROVIDER, p_connection: bad.length ? "error" : "ok",
         p_last_sync_at: bad.length ? null : nowIso, p_last_source_txn_at: null,
@@ -191,9 +260,31 @@ async function runCycle({ inDir, modesLoaded, apply = false, getRpc = null, now 
   }
 
   const count = (a) => report.results.filter((r) => r.action === a).length;
-  report.status = count("failed") ? "failed" : count("refused") ? "partial" : apply ? "published" : "dry_run";
-  report.counts = { published: count("published"), planned: count("planned"), refused: count("refused"), failed: count("failed"), idle: count("idle") };
+  report.status = count("failed") ? "failed" : count("refused") ? "partial"
+    : !apply ? "dry_run" : count("published") ? "published" : "unchanged";
+  report.counts = { published: count("published"), unchanged: count("unchanged"), planned: count("planned"), refused: count("refused"), failed: count("failed"), idle: count("idle") };
   return report;
+}
+
+// عطل قبل مرحلة النشر (لقطة، منتِج، مراجع): error لكل مجال نشط، بلا نشر وبلا مساس بـ last_sync_at.
+async function reportFailure({ modesLoaded, reason, getRpc }) {
+  const active = new Set(activeKinds(modesLoaded));
+  const domains = [...new Set(PAYLOADS.filter((p) => active.has(p.kind)).map((p) => p.domain))];
+  const out = { status: domains.length ? "failure_reported" : "idle_not_active", domains: [] };
+  if (!domains.length) return out;
+  const rpc = await getRpc();
+  const msg = `cycle: ${String(reason || "unknown").replace(/\s+/g, " ").slice(0, 300)}`;
+  for (const domain of domains) {
+    try {
+      await rpc("accounting_provider_report_status", {
+        p_domain: domain, p_provider: PROVIDER, p_connection: "error", p_last_sync_at: null, p_last_source_txn_at: null, p_last_error: msg,
+      });
+      out.domains.push({ domain, connection: "error" });
+    } catch (err) {
+      out.domains.push({ domain, error: short(err) });
+    }
+  }
+  return out;
 }
 
 async function supabaseRpcFromEnv(env = process.env, fetchImpl = fetch) {
@@ -215,14 +306,18 @@ async function main(argv, env = process.env) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const modesLoaded = loadModes(arg("modes", DEFAULT_PATH), loadEdariAccess());
   if (argv.includes("--check-modes")) return { modesState: modesLoaded.state, active: activeKinds(modesLoaded) };
-  const inDir = arg("in");
-  if (!inDir) throw new Error("--in required");
   let rpcPromise = null;
   const getRpc = () => (rpcPromise ||= supabaseRpcFromEnv(env));
-  const report = await runCycle({ inDir, modesLoaded, apply: argv.includes("--apply"), getRpc, maxAgeMinutes: Number(arg("max-age-minutes", 30)) });
+  if (argv.includes("--report-failure")) {
+    if (!argv.includes("--apply")) return { status: "dry_run", note: "failure not reported without --apply" };
+    return reportFailure({ modesLoaded, reason: arg("report-failure"), getRpc });
+  }
+  const inDir = arg("in");
+  if (!inDir) throw new Error("--in required");
+  const report = await runCycle({ inDir, modesLoaded, apply: argv.includes("--apply"), getRpc, maxAgeMinutes: Number(arg("max-age-minutes", 30)), stateFile: arg("state-file") });
   const out = arg("report");
   if (out) fs.writeFileSync(out, JSON.stringify(report, null, 1));
-  return { status: report.status, counts: report.counts || null, results: report.results.map((r) => `${r.kind}:${r.action}`) };
+  return { status: report.status, counts: report.counts || null, results: report.results.map((r) => `${r.kind}:${r.action}`), ...(report.stateError ? { stateError: report.stateError } : {}) };
 }
 
 if (require.main === module) {
@@ -231,4 +326,4 @@ if (require.main === module) {
     (e) => { console.error(String(e && e.message).slice(0, 300)); process.exit(2); },
   );
 }
-module.exports = { PAYLOADS, buildArgs, activeKinds, runCycle, supabaseRpcFromEnv, main };
+module.exports = { PAYLOADS, buildArgs, activeKinds, runCycle, reportFailure, payloadHash, readPublishedState, writePublishedState, supabaseRpcFromEnv, main };

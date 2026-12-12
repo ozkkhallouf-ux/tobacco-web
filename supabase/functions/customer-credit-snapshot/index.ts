@@ -14,6 +14,7 @@ import "../_shared/customer-intelligence.js";
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 
 type Engine = {
+  applyInvoicesSyncStatus?: (report: unknown, status: unknown, now?: Date) => unknown;
   build: (input: Record<string, unknown>) => Record<string, unknown>;
   buildCreditSnapshots: (result: unknown) => { eligible: boolean; reason: string | null; snapshotDate: string | null; rows: Record<string, unknown>[] };
   CONFIG: { creditHistory: { lookbackDays: number } };
@@ -66,6 +67,22 @@ export default {
       if (error) throw new Error(`report_${source}_failed`);
       return (data && data[0]) || null;
     };
+    // مؤشر آخر مزامنة ناجحة لمجال الفواتير (الهجرة 41): الناشر لا يعيد نشر تقرير لم يتغيّر، فحالة المجال تشهد أن
+    // التقرير ما زال مطابقاً للإداري حتى وقتها. تعذّر قراءتها لا يوقف الدالة: يبقى وقت التقرير نفسه.
+    const invoicesSyncStatus = async () => {
+      try {
+        const { data, error } = await admin
+          .from("accounting_provider_status")
+          .select("provider, connection, last_sync_at")
+          .eq("domain", "invoices")
+          .eq("provider", "edari")
+          .maybeSingle();
+        if (error || !data) return null;
+        return { provider: data.provider, connection: data.connection, lastSyncAt: data.last_sync_at };
+      } catch {
+        return null;
+      }
+    };
 
     // التاريخ: نافذة أوسع قليلاً من lookbackDays، والمحرك يقصّها بدقة على يوم المرجع.
     const sinceDay = new Date(Date.now() - (engine.CONFIG.creditHistory.lookbackDays + 2) * 86400000).toISOString().slice(0, 10);
@@ -88,7 +105,8 @@ export default {
     let batch: ReturnType<Engine["buildCreditSnapshots"]>;
     try {
       const [invoicesReport, balancesReport, movementsReport, creditHistory] = await Promise.all([
-        latestReport("ameen_customer_invoices"),
+        latestReport("ameen_customer_invoices").then(async (report) =>
+          engine.applyInvoicesSyncStatus ? engine.applyInvoicesSyncStatus(report, await invoicesSyncStatus(), new Date()) : report),
         latestReport("ameen_customer_balances"),
         latestReport("ameen_customer_movements"),
         readHistory()
