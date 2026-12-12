@@ -33,6 +33,12 @@
 // وincomplete=true، فتظهر حتى لو لم تبقَ له فاتورة سليمة. المرفوض قبل بداية النافذة لا يخصّ التقرير.
 // خطأ يطال الكل (خريطة هويات غير صالحة، قسم print غير مثبت) ما زال يوقف التقرير كله.
 //
+// **حساب ليس زبوناً (قرار المالك 2026-12-12):** صندوق مبيعات تُسجَّل عليه فواتير نقدية ليس زبوناً، فلا
+// يظهر في قائمة الزبائن ولا تُنسب فواتيره لأحد. القائمة صريحة في mapping.customerInvoices.nonCustomerParties
+// (رقم Seq الطرف في الإداري + السبب + القرار)، لا تصنيف آلي بالاسم ولا بشجرة الحسابات. فواتير هذه الأطراف
+// تُعدّ في summary.excludedNonCustomer ولا تدخل items، ومستندها المرفوض لا يخصّ التقرير (لا يجعله «غير مكتمل»).
+// قائمة تالفة توقف التقرير كله (BAD_MAPPING) بدل أن يتسرّب صندوق إلى قائمة الزبائن.
+//
 // guid الفاتورة "edari:<Seq>" (مفتاح المستند الموحّد). الفاتورة المنقولة من الأمين تحمل ameenRef (رقمها القديم)
 // لأن الإداري أعاد ترقيم كل المنقول.
 
@@ -45,6 +51,24 @@ const r3 = (x) => Math.round(Number(x) * 1000) / 1000;
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
 const r6 = (x) => Math.round(Number(x) * 1e6) / 1e6;
+
+function nonCustomerParties(mapping) {
+  const ci = mapping && mapping.customerInvoices;
+  const list = ci && ci.nonCustomerParties;
+  if (list == null) return new Set();
+  const bad = (msg) => Object.assign(new Error(`customerInvoices.nonCustomerParties: ${msg}`), { code: "BAD_MAPPING" });
+  if (!Array.isArray(list)) throw bad("must be an array");
+  const out = new Set();
+  for (const p of list) {
+    const seq = s(p && p.seq);
+    if (!/^\d+$/.test(seq)) throw bad("each entry needs a numeric Edari seq");
+    if (!s(p.reason) || !s(p.decision)) throw bad(`seq ${seq} needs reason and decision`);
+    if (out.has(seq)) throw bad(`seq ${seq} listed twice`);
+    out.add(seq);
+  }
+  return out;
+}
+
 const PARTY_NS = "edari-party:";
 
 // معرّف الأمين للطرف إن كان له ربط معتمد واحد، وإلا null (UNMAPPED أو ربط مدموج). أي خطأ آخر يُرمى.
@@ -73,6 +97,7 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s(fromDate))) throw new Error("fromDate must be YYYY-MM-DD");
   if (!mapResult || !mapResult.ok) return { ok: false, items: [], summary: null, problems: [{ kind: "MAP_INVALID" }] };
   const m = { ...mapping, print: { ...(mapping && mapping.print), retailSypRate: false } };
+  const nonCustomer = nonCustomerParties(m);
   const { printable, refused } = buildCanonicalInvoices(snap, ref, m);
   const itemsBySeq = new Map((ref.items_raw || []).map((r) => [s(r.Seq).toLowerCase(), r]));
   const headMeta = new Map(normalizedInvoices(snap).heads.map((h) => [s(h.doc_id), h]));
@@ -87,6 +112,7 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
     if (/^\d{4}-\d{2}-\d{2}$/.test(date) && date < fromDate) return;
     const account = accountsByKey.get(s(partyId != null ? partyId : meta.party_id));
     const partySeq = account ? s(account.Seq) : "";
+    if (partySeq && nonCustomer.has(partySeq)) return;
     let customerGuid = "";
     if (partySeq) {
       try { customerGuid = ameenPartyGuid(mapResult, partySeq) || `${PARTY_NS}${partySeq.toLowerCase()}`; } catch { customerGuid = `${PARTY_NS}${partySeq.toLowerCase()}`; }
@@ -104,10 +130,12 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
 
   const bills = [];
   let excludedNonUsd = 0;
+  let excludedNonCustomer = 0;
   let unmappedItemLines = 0;
   const unmappedParties = new Map();
   for (const { canonical: inv, partyAccount } of printable) {
     if (inv.date < fromDate) continue;
+    if (nonCustomer.has(s(partyAccount.seq))) { excludedNonCustomer++; continue; }
     if (String(inv.currency).toUpperCase() !== "USD") { excludedNonUsd++; continue; }
     let customerGuid, lines;
     try {
@@ -192,7 +220,7 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
     // نافذة الموقع بالأيام كما في تقرير الأمين (summary.periodDays): من بداية النافذة إلى يوم التقرير.
     periodDays: Math.max(1, Math.round((Date.parse(`${s(now.toISOString()).slice(0, 10)}T00:00:00Z`) - Date.parse(`${fromDate}T00:00:00Z`)) / 86400000)),
     customers: items.length, bills: bills.length,
-    excludedNonUsd, unmappedParties: [...unmappedParties.values()], unmappedItemLines,
+    excludedNonUsd, excludedNonCustomer, unmappedParties: [...unmappedParties.values()], unmappedItemLines,
     balancesProven: bills.filter((b) => b.bill.balanceProof === "edari_ledger").length,
     complete: refusedDocuments.length === 0,
     refusedCount: refusedDocuments.length,
