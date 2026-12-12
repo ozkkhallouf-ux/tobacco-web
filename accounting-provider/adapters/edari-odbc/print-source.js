@@ -10,9 +10,34 @@
 
 const { toCanonical } = require("../../lib/canonical-invoice");
 const { invoices } = require("./normalize");
+const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
+const fs = require("fs");
+const { ledgerByAccount, invoiceBalanceProof } = require("./ledger-running");
 
 // retailSypRate: { pattern, min, max } أو false صراحةً — لا قيمة ضمنية لعملة إيصال المفرق.
 const REQUIRED = Object.freeze(["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]);
+
+// رموز رفض ثابتة يعدّها العامل الآلي في تقرير الدورة؛ نص السبب (reason) يبقى كما هو للتوافق.
+function refusal(code, message) {
+  const e = new Error(message);
+  e.refusalCode = code;
+  return e;
+}
+
+// مصدر احتياطي لسعر الليرة في فواتير المفرق، مطفأ ما لم يُضبط صراحةً (لا سياسة هنا، إمكانية فقط):
+//   { source: "file", path } ⇒ ملف بمخطط ozk.road-invoice-rate.v1 (نفس ملف set-road-invoice-rate.ps1)،
+//   والسعر يجب أن يقع ضمن حدود retailSypRate نفسها. ملف غائب أو تالف ⇒ لا احتياطي (رفض كما اليوم).
+// البيان يبقى المصدر الأول دائماً؛ الاحتياطي يُقرأ فقط حين يخلو بيان فاتورة جديدة (غير منقولة) من سعر صالح.
+const ROAD_RATE_SCHEMA = "ozk.road-invoice-rate.v1";
+function resolveRetailSypRateFallback(cfg, bounds, readFile = fs.readFileSync) {
+  if (!cfg) return { rate: null, why: "not_configured" };
+  if (cfg.source !== "file" || typeof cfg.path !== "string" || !cfg.path) return { rate: null, why: "bad_config" };
+  let doc;
+  try { doc = JSON.parse(String(readFile(cfg.path, "utf8")).replace(/^\uFEFF/, "")); } catch { return { rate: null, why: "unreadable" }; }
+  const rate = doc && doc.schema === ROAD_RATE_SCHEMA ? Number(doc.sypPerUsd) : NaN;
+  if (!(rate >= bounds.min && rate <= bounds.max)) return { rate: null, why: "invalid" };
+  return { rate, why: null, source: "fallback", path: cfg.path, setAt: (doc && doc.setAt) || null };
+}
 
 function unmapped(missing) {
   const e = new Error(`edari print: unmapped ${missing.join(", ")} (confirm on OZK2026 before printing)`);
@@ -49,9 +74,25 @@ function cardPhone(value) {
   return text;
 }
 
-// يرجع { printable: [{ canonical, partyAccount }], refused: [{ docId, number, book, reason }] }
-function buildCanonicalInvoices(snap, ref, mapping) {
+// الإداري أعاد ترقيم المنقول من الأمين، فالرقم لا يكشفه؛ الوسم في أول البيان وحده يكشفه.
+// ذكرٌ لـ«أمين» بلا وسم صالح لا يُدّعى منقولاً، بل يُعلَّم للمراجعة.
+function ameenMigration(remarks) {
+  const tag = parseAmeenMigrationTag(remarks);
+  return {
+    fields: { migratedFromAmeen: tag !== null, ameenRef: tag && tag.ref },
+    review: mentionsAmeenUntagged(remarks) ? "AMEEN_MENTION_UNTAGGED" : undefined,
+  };
+}
+
+// يرجع { printable: [{ canonical, partyAccount, sypRate? }], refused: [{ docId, number, book, reason, code? }],
+//         suppressed: [{ docId, number, book, reason, code, ameenRef }] }
+// suppressed: فاتورة منقولة من الأمين لا يمكن بناؤها للطباعة (مفرق بلا سعر ليرة في البيان) — لا تُطبع أصلاً
+// (suppress_migrated)، فتُعدّ «مكتومة» لا «مرفوضة» (على OZK2026: 321 فاتورة مفرق منقولة ظهرت مرفوضة).
+// opts.retailSypRateFallback: انظر resolveRetailSypRateFallback (مطفأ افتراضياً).
+function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   const p = assertPrintMapping(mapping);
+  let fallback = null; // يُقرأ مرة واحدة وعند الحاجة فقط، فملف تالف لا يمسّ فواتير الجملة.
+  const retailFallback = () => (fallback = fallback || resolveRetailSypRateFallback(opts.retailSypRateFallback, p.retailSypRate, opts.readFile));
   const itemsBySeq = new Map((ref.items_raw || []).map((r) => [str(r.Seq), r]));
   const accounts = new Map((ref.accounts_raw || []).map((r) => [str(r[p.partyKey]), r]));
   const rawHeads = new Map(((snap.invoice_heads_raw || snap.invoice_heads_changed) || []).map((h) => [str(h.Seq), h]));
@@ -61,27 +102,56 @@ function buildCanonicalInvoices(snap, ref, mapping) {
     if (!linesByDoc.has(l.doc_id)) linesByDoc.set(l.doc_id, []);
     linesByDoc.get(l.doc_id).push(l);
   }
-  const printable = [], refused = [];
+  // الرصيد عند الفاتورة يُثبت من دفتر الإداري إن حملته اللقطة المرجعية (ledger_raw)؛ بلا دفتر لا إثبات
+  // (partyAccount.atInvoice غائب)، ويقرر المستهلك: العامل الآلي والأرشفة يطبعان «غير متاح» بدل رصيد «الآن».
+  const ledger = Array.isArray(ref.ledger_raw) ? ledgerByAccount(ref.ledger_raw, { includesUnposted: mapping.ledgerIncludesUnposted === true }) : null;
+  const printable = [], refused = [], suppressed = [];
   for (const h of heads) {
     const book = (mapping.books || {})[h.book_code];
-    if (!book) { refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: "BOOK_UNMAPPED" }); continue; }
+    if (!book) { refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: "BOOK_UNMAPPED", code: "BOOK_UNMAPPED" }); continue; }
     if (book.kind !== "sale" && book.kind !== "sale_return") continue;
     try {
       const rh = rawHeads.get(h.doc_id) || {};
+      const migration = ameenMigration(rh.remarks);
       let currency = p.currencyByCurr[str(rh.curr)];
       if (!currency) throw new Error(`currency code ${str(rh.curr)} unmapped`);
-      let rate = num(rh.Equa) || 1;
-      let conv = (x) => (p.amountsIn === "base" ? r6(x / rate) : x);
+      // Equa في الإداري = دولار لكل وحدة من عملة الفاتورة (الفاتورة 7206 بالليرة: Equa = 1/15,500، 2026-12-10).
+      // السعر الموحّد (canonical.rate) = وحدات عملة الفاتورة لكل دولار، كما في سعر بيان المفرق وفي balanceFor،
+      // فهو مقلوب Equa. المبالغ بعملة الأساس (amountsIn base) تُحوَّل إلى عملة الفاتورة بالضرب به.
+      const equa = num(rh.Equa);
+      if (!(equa > 0)) throw new Error(`exchange rate Equa ${str(rh.Equa)} invalid`);
+      let rate = String(currency).toUpperCase() === "USD" ? 1 : 1 / equa;
+      if (String(currency).toUpperCase() === "USD" && Math.abs(equa - 1) > 1e-9) throw new Error(`USD invoice with Equa ${equa}`);
+      let conv = (x) => (p.amountsIn === "base" ? r6(x * rate) : x);
+      let sypRate;
       // فواتير المفرق في الإداري محفوظة بالدولار (curr=0, Equa=1)، وسعر الليرة الفعلي مكتوب في البيان
       // وحده («ل.س. سعر 16000»، 6,716 فاتورة، phase N). الإيصال يُطبع بالليرة كما اليوم، فتُحوَّل
       // المبالغ بالسعر المكتوب. بيان مفرق بلا سعر صالح ⇒ رفض الطباعة بدل طباعة دولار للزبون.
-      if (p.retailSypRate && book.channel === "retail") {
+      // القاعدة تخص فاتورة المفرق المحفوظة بالدولار وحدها. فاتورة مفرق مُدخلة بعملة الليرة في الإداري
+      // (currencyByCurr يربط رمزها بـSYP، والسعر Equa في رأسها) تُطبع بعملتها ومبالغها حسب amountsIn، بلا بيان.
+      if (p.retailSypRate && book.channel === "retail" && String(currency).toUpperCase() === "USD") {
         const m = new RegExp(p.retailSypRate.pattern).exec(str(rh.remarks));
-        const syp = m ? Number(String(m[1]).replace(/,/g, "")) : NaN;
-        if (!(syp >= p.retailSypRate.min && syp <= p.retailSypRate.max)) throw new Error(`retail invoice without a valid SYP rate in remarks`);
+        let syp = m ? Number(String(m[1]).replace(/,/g, "")) : NaN;
+        sypRate = { value: syp, source: "remarks" };
+        if (!(syp >= p.retailSypRate.min && syp <= p.retailSypRate.max)) {
+          // الوسم قبل رفض السعر: المنقول من الأمين لا يُطبع أصلاً، فلا معنى لرفضه بسبب سعر ناقص.
+          if (migration.fields.migratedFromAmeen) {
+            suppressed.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: "suppress_migrated", code: "RETAIL_SYP_RATE_MISSING", ameenRef: migration.fields.ameenRef });
+            continue;
+          }
+          const fb = retailFallback();
+          if (fb.rate === null) throw refusal("RETAIL_SYP_RATE_MISSING", `retail invoice without a valid SYP rate in remarks${opts.retailSypRateFallback ? ` (fallback ${fb.why})` : ""}`);
+          syp = fb.rate;
+          sypRate = { value: syp, source: "fallback", path: fb.path, setAt: fb.setAt };
+        }
         currency = "SYP";
         rate = syp;
         conv = (x) => r6(x * syp);
+      }
+      // حقل تحقق متقاطع للمدفوع (TotPayed): اختلافه عن حقل المدفوع ⇒ رفض بدل طباعة مدفوع/متبقٍّ غير مؤكد.
+      if (p.paidField !== "none" && p.paidCrossCheck && rh[p.paidCrossCheck] != null
+          && Math.abs(num(rh[p.paidField]) - num(rh[p.paidCrossCheck])) > 0.005) {
+        throw refusal("PAID_MISMATCH", `${p.paidField} ${num(rh[p.paidField])} differs from ${p.paidCrossCheck} ${num(rh[p.paidCrossCheck])}`);
       }
       const party = accounts.get(str(rh.Two));
       if (!party) throw new Error(`party account ${str(rh.Two)} not found`);
@@ -97,7 +167,7 @@ function buildCanonicalInvoices(snap, ref, mapping) {
         if (!unitName) throw new Error(`item ${l.item_id}: unit name missing`);
         // البونص (OBonus) لا مكان له في ورقة الفاتورة الحالية؛ إسقاطه يُخفي كمية مسلّمة، وإضافته
         // للكمية تكسر «الكمية × السعر = الإجمالي». فالفاتورة ذات البونص تُرفض حتى قرار المالك.
-        if (l.bonus) throw new Error(`line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
+        if (l.bonus) throw refusal("BONUS_UNSUPPORTED", `line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
         const qtyEntry = p.qtyIn === "base" ? l.qty / factor : l.qty;
         const priceEntry = p.qtyIn === "base" ? l.price * factor : l.price;
         // قرار المالك (2026-12-02): وحدة الإدخال الأصلية إن عُرفت؛ والإداري يحفظ كل أسطر البيع بالوحدة الأولى
@@ -117,16 +187,23 @@ function buildCanonicalInvoices(snap, ref, mapping) {
         extra: p.extraField === "none" ? 0 : conv(num(rh[p.extraField])),
         paid: p.paidField === "none" ? 0 : conv(num(rh[p.paidField])),
         posted: h.posted, createdAt: h.created_at, updatedAt: h.updated_at, lines: canonLines,
+        ...migration.fields,
       });
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);
-      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance } });
+      let atInvoice = null;
+      if (ledger) {
+        const effect = (canonical.total - canonical.discount + canonical.extra - canonical.paid) * (canonical.kind === "sale_return" ? -1 : 1);
+        const effectUsd = String(canonical.currency).toUpperCase() === "USD" ? effect : canonical.rate > 0 ? effect / canonical.rate : NaN;
+        atInvoice = invoiceBalanceProof(ledger.get(str(party.Seq)), { docId: h.doc_id, effectUsd, officialBase: balance });
+      }
+      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance, ...(atInvoice ? { atInvoice } : {}) }, review: migration.review, ...(sypRate ? { sypRate } : {}) });
     } catch (err) {
-      refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message });
+      refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message, ...(err.refusalCode ? { code: err.refusalCode } : {}) });
     }
   }
-  return { printable, refused };
+  return { printable, refused, suppressed };
 }
 
-module.exports = { cardPhone, REQUIRED, assertPrintMapping, buildCanonicalInvoices };
+module.exports = { cardPhone, REQUIRED, ROAD_RATE_SCHEMA, assertPrintMapping, resolveRetailSypRateFallback, buildCanonicalInvoices };

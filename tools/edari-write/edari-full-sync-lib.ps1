@@ -4,11 +4,14 @@
 #
 # Dot-source after setting $script:FsCs (ODBC connection string) and $script:FsStatsUrl.
 
+# The driver is chosen in one place (edari-connection.ps1; ODBC by default).
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'edari-read\edari-connection.ps1')
+
 $script:Inv = [Globalization.CultureInfo]::InvariantCulture
 
 function FS-ConnString([string]$Alias, [string]$Server = '127.0.0.1', [int]$Port = 16000) {
   if ($Alias -notmatch '^[0-9A-Za-z_-]{1,40}$') { throw "bad alias '$Alias'" }
-  "Driver={Devart ODBC Driver for NexusDB};Server=$Server;Port=$Port;Database=$Alias"
+  New-EdariConnString -ServerHost $Server -Port $Port -Alias $Alias
 }
 
 function FS-Same([double]$a, [double]$b) { [math]::Abs($a - $b) -lt 0.00005 }
@@ -28,8 +31,7 @@ function Invoke-ChildScript([string]$Path, [hashtable]$Params) {
 }
 
 function FS-Open {
-  $c = New-Object System.Data.Odbc.OdbcConnection $script:FsCs
-  $c.ConnectionTimeout = 15; $c.Open(); $c
+  New-EdariDbConnection -ConnectionString $script:FsCs -TimeoutSeconds 15
 }
 
 # Every File13n row, every column (strings CAST to NVARCHAR, blobs base64), keyed by Num.
@@ -39,7 +41,7 @@ function FS-DumpFile13n {
   try {
     $cols = $c.GetSchema('Columns', @($null, $null, 'File13n')) | Sort-Object { [int]$_.ORDINAL_POSITION } | ForEach-Object { [pscustomobject]@{ n = $_.COLUMN_NAME; t = $_.TYPE_NAME } }
     $sel = ($cols | ForEach-Object { if ($_.t -match 'CHAR|STRING|TEXT|MEMO') { "CAST(`"$($_.n)`" AS NVARCHAR(1024)) AS `"$($_.n)`"" } else { "`"$($_.n)`"" } }) -join ', '
-    $cmd = $c.CreateCommand(); $cmd.CommandTimeout = 120; $cmd.CommandText = "SELECT $sel FROM File13n ORDER BY Seq"
+    $cmd = $c.CreateCommand(); Set-EdariCommandTimeout -Command $cmd -Seconds 120; $cmd.CommandText = "SELECT $sel FROM File13n ORDER BY Seq"
     $r = $cmd.ExecuteReader(); $rows = [ordered]@{}
     while ($r.Read()) {
       $o = [ordered]@{}
@@ -86,7 +88,7 @@ function FS-TableCounts {
   try {
     $tables = $c.GetSchema('Tables') | Where-Object { $_.TABLE_TYPE -eq 'TABLE' } | ForEach-Object TABLE_NAME | Sort-Object
     foreach ($t in $tables) {
-      try { $cmd = $c.CreateCommand(); $cmd.CommandTimeout = 120; $cmd.CommandText = "SELECT COUNT(*) FROM `"$t`""; $res[$t] = [int64]$cmd.ExecuteScalar() }
+      try { $cmd = $c.CreateCommand(); Set-EdariCommandTimeout -Command $cmd -Seconds 120; $cmd.CommandText = "SELECT COUNT(*) FROM `"$t`""; $res[$t] = [int64]$cmd.ExecuteScalar() }
       catch { $res[$t] = 'ERR ' + $_.Exception.Message }
     }
   } finally { $c.Close() }

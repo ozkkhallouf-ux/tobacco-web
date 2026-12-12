@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { loadGateConfig, makeGitContext, verifyRelease, RELEASE_KIND } from "./windows-release-verify.mjs";
+import { loadGateConfig, makeGitContext, verifyRelease, deploymentSucceeded, RELEASE_KIND } from "./windows-release-verify.mjs";
 import { applyRelease, planPush } from "./windows-release-apply.mjs";
 
 let passed = 0;
@@ -217,5 +217,17 @@ try {
 } finally {
   rmSync(base, { recursive: true, force: true });
 }
+
+// 7) inactive تلقائي من GitHub فوق success ليس إلغاءً (الجهاز يلحق إصدارين دفعة واحدة، 2026-12-09).
+assert.equal(deploymentSucceeded([{ state: "success" }]), true);
+assert.equal(deploymentSucceeded([{ state: "inactive" }, { state: "success" }, { state: "in_progress" }]), true);
+assert.equal(deploymentSucceeded([{ state: "inactive" }]), false);
+assert.equal(deploymentSucceeded([{ state: "failure" }, { state: "success" }]), false);
+assert.equal(deploymentSucceeded([{ state: "inactive" }, { state: "error" }, { state: "success" }]), false);
+assert.equal(deploymentSucceeded([]), false);
+const gateSrc = (await import("node:fs")).readFileSync(new URL("../tools/deploy-gate/deploy-gate.ps1", import.meta.url), "utf8");
+assert.match(gateSrc, /function Test-DeploymentSucceeded/);
+assert.doesNotMatch(gateSrc, /statuses\[0\]\.state -eq 'success'/);
+ok("7) إصدار صار inactive تلقائياً بعد نجاح أحدث يبقى معتمداً؛ failure/error فوق success ⇒ غير معتمد (البوابة والإصدار)");
 
 console.log(`check-windows-release-resume: اجتاز ${passed} عقود.`);

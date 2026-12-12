@@ -67,10 +67,13 @@ export default {
 
     // آخر تقرير لكل مصدر — الاستعلامات نفسها في src/supabase-client.js.
     const latestReport = async (source: string) => {
-      const { data, error } = await admin
+      let query = admin
         .from("inventory_reports")
         .select("id, report_date, source, summary, items, created_at")
-        .eq("source", source)
+        .eq("source", source);
+      // مجال الفواتير مصدره الإداري (الهجرة 39): تقرير الإداري وحده، بلا رجوع إلى تقرير الأمين المجمّد.
+      if (source === "ameen_customer_invoices") query = query.eq("summary->>provider", "edari");
+      const { data, error } = await query
         .order("created_at", { ascending: false })
         .limit(1);
       if (error) throw new Error(`report_${source}_failed`);

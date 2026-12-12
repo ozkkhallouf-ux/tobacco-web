@@ -1,0 +1,201 @@
+// ناشر تقارير الإداري (الهجرة 37): بيانات مصطنعة فقط، بلا شبكة. الأوضاع من ملف وهمي، وrpc مزيّفة.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const modesLib = require("../lib/domain-modes.js");
+const { loadModes } = require("../lib/local-modes.js");
+const { runCycle, buildArgs, activeKinds, PAYLOADS, main } = require("../workers/edari-report-publisher.js");
+
+const NOW = Date.parse("2026-12-05T10:00:00Z");
+const DATE = "2026-12-05";
+const FAKE_READ = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: false, method: null, evidence: null } };
+const edariEntry = { primary: "edari", shadow: null, cutoverAt: "2026-12-05T00:00:00Z", approvedBy: "o", approvedAt: "2026-12-04T00:00:00Z" };
+function modesFor(edariDomains = []) {
+  const m = modesLib.defaultModes();
+  for (const d of edariDomains) m.domains[d] = { ...edariEntry };
+  return { state: "ok", modes: modesLib.validateModes(m, FAKE_READ) };
+}
+const ALL = ["stock", "receivables", "invoices", "print_auto", "print_manual", "reprint", "archive", "supabase_sync", "reports_profit"];
+
+function producerDir({ finishedAt = "2026-12-05T09:55:00Z", ok = {}, drop = [] } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-pub-"));
+  const brief = (k) => ({ ok: ok[k] !== false, count: 1, problems: ok[k] === false ? 2 : 0, firstProblems: [] });
+  const files = {
+    "summary.json": { schema: "ozk.edari-report-producer.v1", date: DATE, snapshot: { startedAt: finishedAt, finishedAt, profile: "full" },
+      stock: brief("stock"), balances: brief("balances"), customerInvoices: brief("customerInvoices"), customerMovements: brief("customerMovements"), dailyMovement: brief("dailyMovement"), dailyProfit: brief("dailyProfit"), sent: false },
+    "stock-report.json": { summary: { reportDate: DATE, source: "ameen_sql_agent", totalStockItems: 1 }, items: [{ key: "ماستر", name: "ماستر", stockQty: 120 }] },
+    "balance-report.json": { summary: { reportDate: DATE, source: "ameen_customer_balances" }, items: [{ key: "زبون", name: "زبون", balance: 500 }] },
+    "customer-invoices.json": { ok: true, items: [{ customer: "زبون", invoices: [] }], summary: { payloadVersion: 2, provider: "edari", fromDate: DATE, customers: 1, bills: 0 }, problems: [] },
+    "customer-movements.json": { ok: true, problems: [], summary: { periodDays: 92, fromDate: "2026-09-04", customers: 1, maxPerCustomer: 300, billLinks: null, lineKinds: null },
+      items: [{ name: "زبون", customerGuid: "g1", openingBalance: 0, closingBalance: 500, truncated: false, movements: [{ date: DATE, debit: 500, credit: 0, billGuid: "edari:7", balance: 500 }] }] },
+    "daily-movement.json": { ok: true, problems: [], payload: { date: DATE, provider: "edari", payments: [], cashboxes: [{ name: "صندوق" }] } },
+    "daily-profit.json": { ok: true, problems: [], payload: { report_date: DATE, currency: "USD", source: "edari", sales_gross: 100, net_profit: 12, missing_cost_lines: 0, undated_sale_bills: 0 } },
+  };
+  for (const [name, body] of Object.entries(files)) if (!drop.includes(name)) fs.writeFileSync(path.join(dir, name), JSON.stringify(body));
+  return dir;
+}
+
+function fakeRpc({ fail = {} } = {}) {
+  const calls = [];
+  let created = 0;
+  const getRpc = async () => {
+    created++;
+    return async (name, args) => {
+      calls.push({ name, args });
+      if (name === "accounting_edari_publish_report" && fail[args.p_kind]) throw new Error(fail[args.p_kind]);
+      return name === "accounting_edari_publish_report" ? { published: true, id: `id-${calls.length}` } : null;
+    };
+  };
+  return { getRpc, calls, created: () => created };
+}
+
+test("mapping: every payload kind maps to the domain documented in migration 37 (customer_invoices: migration 39)", () => {
+  assert.deepEqual(Object.fromEntries(PAYLOADS.map((p) => [p.kind, p.domain])), {
+    stock: "stock", balances: "receivables", customer_invoices: "invoices", customer_movements: "receivables", daily_movement: "supabase_sync", daily_profit: "reports_profit",
+  });
+  for (const p of PAYLOADS) assert.equal(modesLib.BUSINESS_DOMAINS[p.domain].kind, "read", `${p.domain} is a read domain`);
+  const sql = fs.readFileSync(new URL("../../supabase/proposed/37-edari-report-publish.sql", import.meta.url), "utf8");
+  const sql39 = fs.readFileSync(new URL("../../supabase/proposed/39-customer-invoices-domain.sql", import.meta.url), "utf8");
+  for (const p of PAYLOADS) {
+    if (p.kind === "customer_invoices") {
+      assert.match(sql, /when 'customer_invoices' then 'receivables'/, "37 as applied");
+      assert.match(sql39, /c_to\s+constant text := 'when ''customer_invoices'' then ''invoices''';/, "39 moves it to invoices");
+      continue;
+    }
+    assert.match(sql, new RegExp(`when '${p.kind}' then '${p.domain}'`), `SQL maps ${p.kind} to ${p.domain}`);
+  }
+});
+
+test("today (every domain on ameen): idle, no rpc, no sign-in", async () => {
+  const f = fakeRpc();
+  const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor([]), apply: true, getRpc: f.getRpc, now: NOW });
+  assert.equal(r.status, "idle_not_active");
+  assert.ok(r.results.every((x) => x.action === "idle"));
+  assert.equal(f.created(), 0);
+  assert.deepEqual(activeKinds(modesFor([])), []);
+});
+
+test("modes file missing or invalid: idle (fail closed), no rpc", async () => {
+  const f = fakeRpc();
+  const missing = loadModes(path.join(os.tmpdir(), "no-such-dir", "modes.json"), FAKE_READ);
+  assert.equal(missing.state, "missing");
+  let r = await runCycle({ inDir: producerDir(), modesLoaded: missing, apply: true, getRpc: f.getRpc, now: NOW });
+  assert.equal(r.status, "idle_modes_missing");
+  // ملف يذكر الإداري بلا قراءة متحقق منها (edari.constants.json اليوم) = invalid.
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "modes-")), "modes.json");
+  const m = modesLib.defaultModes(); m.domains.stock = { ...edariEntry };
+  fs.writeFileSync(file, JSON.stringify(m));
+  const invalid = loadModes(file, { read: { verified: false }, write: { verified: false } });
+  assert.equal(invalid.state, "invalid");
+  r = await runCycle({ inDir: producerDir(), modesLoaded: invalid, apply: true, getRpc: f.getRpc, now: NOW });
+  assert.equal(r.status, "idle_modes_invalid");
+  assert.equal(f.created(), 0);
+});
+
+test("stock on edari, dry run: planned, nothing sent, other domains idle", async () => {
+  const f = fakeRpc();
+  const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(["stock"]), apply: false, getRpc: f.getRpc, now: NOW });
+  assert.equal(r.status, "dry_run");
+  assert.deepEqual(r.results.map((x) => `${x.kind}:${x.action}`), ["stock:planned", "balances:idle", "customer_invoices:idle", "customer_movements:idle", "daily_movement:idle", "daily_profit:idle"]);
+  assert.equal(f.created(), 0, "dry run never signs in");
+  assert.ok(r.results[0].bytes > 0);
+  assert.equal(r.results[0].args, undefined, "payload not copied into the report");
+});
+
+test("all domains on edari, apply: one rpc per payload, then one status per domain", async () => {
+  const f = fakeRpc();
+  const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(ALL), apply: true, getRpc: f.getRpc, now: NOW });
+  assert.equal(r.status, "published", JSON.stringify(r.results));
+  const pubs = f.calls.filter((c) => c.name === "accounting_edari_publish_report");
+  assert.deepEqual(pubs.map((c) => `${c.args.p_kind}>${c.args.p_domain}`), ["stock>stock", "balances>receivables", "customer_invoices>invoices", "customer_movements>receivables", "daily_movement>supabase_sync", "daily_profit>reports_profit"]);
+  assert.deepEqual(pubs.map((c) => c.args.p_payload.report_date), Array(6).fill(DATE));
+  const profit = pubs[5].args.p_payload.summary;
+  assert.equal(profit.complete, true);
+  assert.equal(profit.sync_mode, "today");
+  assert.equal(profit.synced_at, new Date(NOW).toISOString());
+  const status = f.calls.filter((c) => c.name === "accounting_provider_report_status");
+  assert.deepEqual(status.map((c) => `${c.args.p_domain}:${c.args.p_provider}:${c.args.p_connection}`), ["stock:edari:ok", "receivables:edari:ok", "invoices:edari:ok", "supabase_sync:edari:ok", "reports_profit:edari:ok"]);
+  assert.equal(f.created(), 1, "one sign-in per cycle");
+});
+
+test("producer refusal, missing report or invalid payload: not sent, domain reported as error", async () => {
+  const f = fakeRpc();
+  const dir = producerDir({ ok: { balances: false }, drop: ["stock-report.json"] });
+  fs.writeFileSync(path.join(dir, "daily-movement.json"), JSON.stringify({ ok: true, payload: { date: "2026-12-04", payments: [], cashboxes: [] } }));
+  const r = await runCycle({ inDir: dir, modesLoaded: modesFor(ALL), apply: true, getRpc: f.getRpc, now: NOW });
+  assert.equal(r.status, "partial");
+  const by = Object.fromEntries(r.results.map((x) => [x.kind, x]));
+  assert.equal(by.stock.action, "refused");
+  assert.match(by.stock.reason, /missing stock-report\.json/);
+  assert.match(by.balances.reason, /producer_refused \(2 problems\)/);
+  assert.match(by.daily_movement.reason, /invalid_payload/);
+  assert.equal(by.customer_invoices.action, "published");
+  assert.equal(by.customer_movements.action, "published");
+  assert.equal(by.daily_profit.action, "published");
+  const status = Object.fromEntries(f.calls.filter((c) => c.name === "accounting_provider_report_status").map((c) => [c.args.p_domain, c.args]));
+  assert.equal(status.stock.p_connection, "error");
+  assert.equal(status.receivables.p_connection, "error", "balances refused ⇒ receivables not healthy even though invoices went out");
+  assert.match(status.receivables.p_last_error, /balances: producer_refused/);
+  assert.equal(status.supabase_sync.p_connection, "error");
+  assert.equal(status.reports_profit.p_connection, "ok");
+  assert.equal(status.reports_profit.p_last_sync_at, new Date(NOW).toISOString());
+});
+
+test("stale or foreign snapshot: nothing published", async () => {
+  const f = fakeRpc();
+  let r = await runCycle({ inDir: producerDir({ finishedAt: "2026-12-05T08:00:00Z" }), modesLoaded: modesFor(["stock"]), apply: true, getRpc: f.getRpc, now: NOW });
+  assert.equal(r.results[0].action, "refused");
+  assert.match(r.results[0].reason, /snapshot_stale/);
+  const dir = producerDir();
+  fs.writeFileSync(path.join(dir, "summary.json"), JSON.stringify({ schema: "other" }));
+  r = await runCycle({ inDir: dir, modesLoaded: modesFor(["stock"]), apply: true, getRpc: f.getRpc, now: NOW });
+  assert.match(r.results[0].reason, /not a producer summary/);
+  assert.equal(f.calls.filter((c) => c.name === "accounting_edari_publish_report").length, 0);
+});
+
+test("rpc failure (e.g. server says domain_not_edari): failed, cycle continues, status error", async () => {
+  const f = fakeRpc({ fail: { stock: "accounting_edari_publish_report: HTTP 403 domain_not_edari" } });
+  const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(["stock", "reports_profit"]), apply: true, getRpc: f.getRpc, now: NOW });
+  assert.equal(r.status, "failed");
+  assert.equal(r.results.find((x) => x.kind === "daily_profit").action, "published");
+  const st = f.calls.filter((c) => c.name === "accounting_provider_report_status");
+  assert.deepEqual(st.map((c) => `${c.args.p_domain}:${c.args.p_connection}`), ["stock:error", "reports_profit:ok"]);
+});
+
+test("buildArgs mirrors the server's minimal checks", () => {
+  const opts = { date: DATE, nowIso: "2026-12-05T10:00:00.000Z" };
+  assert.throws(() => buildArgs("stock", { summary: { source: "ameen_customer_balances", reportDate: DATE }, items: [{ key: "k" }] }, opts), /summary\.source/);
+  assert.throws(() => buildArgs("balances", { summary: { source: "ameen_customer_balances", reportDate: DATE }, items: [] }, opts), /items with key/);
+  assert.throws(() => buildArgs("customer_invoices", { summary: { payloadVersion: 1 }, items: [] }, opts), /payloadVersion/);
+  assert.throws(() => buildArgs("customer_movements", { summary: { fromDate: DATE }, items: [] }, opts), /periodDays, fromDate/);
+  assert.throws(() => buildArgs("customer_movements", { summary: { periodDays: 92, fromDate: DATE } }, opts), /items must be an array/);
+  assert.equal(buildArgs("customer_movements", { summary: { periodDays: 92, fromDate: DATE }, items: [] }, opts).p_domain, "receivables");
+  assert.throws(() => buildArgs("daily_profit", { payload: { report_date: DATE, sales_gross: 1 } }, opts), /net_profit/);
+  const p = buildArgs("daily_profit", { payload: { report_date: DATE, sales_gross: 1, net_profit: 0, missing_cost_lines: 3 } }, opts);
+  assert.equal(p.p_payload.summary.complete, false);
+  assert.deepEqual(p.p_payload.items, []);
+});
+
+test("main --check-modes reads only the local file", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "modes-"));
+  const r = await main(["--check-modes", "--modes", path.join(dir, "absent.json")], {});
+  assert.deepEqual(r, { modesState: "missing", active: [] });
+});
+
+test("Ameen pushers are gated on the same domain the publisher uses for that payload", () => {
+  const read = (rel) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
+  const gated = (rel, domain) => new RegExp(`Test-OzkAmeenDomainActive -Domain "${domain}"`).test(read(rel));
+  const byKind = Object.fromEntries(PAYLOADS.map((p) => [p.kind, p.domain]));
+  assert.ok(gated("tools/ameen-sync-agent.ps1", byKind.stock));
+  assert.ok(gated("tools/ameen-sync-agent.ps1", byKind.balances));
+  assert.ok(gated("tools/push-customer-invoices.ps1", byKind.customer_invoices));
+  assert.ok(gated("tools/push-customer-movements.ps1", byKind.customer_movements));
+  assert.ok(gated("tools/push-daily-movement.ps1", byKind.daily_movement));
+  assert.ok(gated("tools/push-daily-profit.ps1", byKind.daily_profit));
+  assert.ok(gated("tools/recompute-daily-profit.ps1", byKind.daily_profit));
+});

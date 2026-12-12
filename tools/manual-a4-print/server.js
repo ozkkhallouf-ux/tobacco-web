@@ -13,6 +13,10 @@
 //   node server.js                 تشغيل الخادم (يفتحه launch.ps1)
 //   node server.js --health        فحص الجاهزية وطباعة النتيجة JSON ثم خروج
 //   node server.js --selftest N    بحث + معاينة PDF للفاتورة N بلا طباعة ثم خروج
+//
+// مصدر الفواتير (المرحلة A من تبديل المزوّد): ملف أوضاع المزوّد المحلي، مجال print_manual
+// (lib/edari-source.js). بلا ملف ⇒ الأمين تماماً كما كان. على الإداري ⇒ لقطة موجّهة برقم الفاتورة
+// (قراءة فقط) بالقالب نفسه و«فاتورة الطريق» نفسها، ولا تُطبع أبداً فاتورة منقولة من الأمين أو سابقة للتحويل.
 // ============================================================================
 
 const fs = require("fs");
@@ -28,10 +32,29 @@ const { paperFor, pdfOptions, sumatraSettings, applyPaperCss } = require("./lib/
 const { createPrintLog } = require("./lib/print-log");
 const { createPrintGuard } = require("./lib/print-guard");
 const { roadRateFromText, buildSypInvoice } = require("./lib/syp-view");
+const { a4PrinterRefusal } = require("./lib/printer-route");
+const { readCashierStatus } = require("./lib/cashier-status");
+
+// وحدة مصدر الإداري تُحمَّل داخل try: تعذّر تحميلها لا يوقف مسار الأمين (انظر sourceResolver).
+let edariLib = null;
+let edariLibError = null;
+let voucherLib = null;
+try {
+  edariLib = require("./lib/edari-source");
+  // سندات القبض والدفع (الإداري وحده): التصنيف والرصيد والقالب.
+  voucherLib = { ...require("./lib/voucher-source"), ...require("./lib/voucher-html") };
+} catch (err) {
+  edariLibError = err;
+}
 
 // نوع الطباعة (طلب عمر 2026-12-03): الأداة «فاتورة طريق» بالليرة السورية وحدها، كي لا يرى الموظف الذي
 // يوصل الفاتورة أي سعر بالدولار. لا خيار آخر.
-const PRINT_MODES = Object.freeze({ syp: "بالليرة السورية" });
+// syp: «فاتورة طريق» بالليرة (قرار 2026-12-03). original: الفاتورة الأصلية بعملتها مع الرصيد، من الإداري وحده
+// (قرار المالك 2026-12-10: اختيار المستخدم بين الدولار والليرة دون تغيير القيم المحاسبية).
+// تسميات الواجهة (طلب المالك 2026-12-10، تنظيم الواجهة): syp = «فاتورة الطريق» بالليرة — الورقة نفسها المعتمدة على
+// الفاتورة 7179 بلا أي تغيير؛ original = «فاتورة بالدولار» التفصيلية: أسعار الأصناف وإجمالياتها من الإداري، والرصيد
+// السابق والمدفوع والمتبقي والرصيد الجديد (buildInvoiceHtml بـusdDetail). المفتاحان كما كانا كي يبقى السجل متصلاً.
+const PRINT_MODES = Object.freeze({ original: "فاتورة بالدولار", syp: "فاتورة الطريق (بالليرة)" });
 
 // دفتر هواتف الزبائن من بطاقات الإداري (عامل المزوّد edari-phone-book.js): ملف محلي
 // { schema, phones: { <cu000.GUID>: "09…" } }. غيابه أو تلفه ⇒ لا سطر هاتف، والطباعة تستمر.
@@ -80,7 +103,49 @@ const DEFAULTS = {
   autoPrintStatePath: "",
   autoPrintTaskName: "",
   idleExitMinutes: 120,
+  // ملف أوضاع المزوّد (local-modes). غيابه ⇒ الأمين كما اليوم.
+  modesFile: path.join(process.env.ProgramData || "C:\\ProgramData", "OZK-TOBACCO", "AccountingProvider", "modes.json"),
+  edariAlias: "edari2026",
+  edariPort: 16000,
+  edariSnapshotScript: path.join(APP_DIR, "..", "edari-read", "edari-snapshot.ps1"),
+  edariLookupTimeoutMs: 120_000,
+  // حسابات نقدية بلا سطر رصيد في فاتورة الدولار والسندات (ozk.no-balance-parties.v1، أرقام Seq في الإداري)، الملف نفسه
+  // لعامل الطباعة التلقائية. ملف غائب أو تالف ⇒ رفض فاتورة الدولار والسند (لا رصيد لحساب نقدي بالخطأ). null ⇒ لا استثناء.
+  noBalancePartiesFile: path.join(process.env.ProgramData || os.homedir(), "OZK-TOBACCO", "EdariAutoPrint", "no-balance-parties.json"),
+  // السنة المحاسبية للسندات: سند بتاريخ خارجها يُرفض. null ⇒ من آخر أربعة أرقام في اسم قاعدة الإداري (edari2026 ⇒ 2026).
+  edariFiscalYear: null,
+  // مجلد الطباعة التلقائية لفواتير المفرق 80mm (قراءة فقط لعرض حالتها في قسم الكاشير). "" ⇒ القسم بلا حالة.
+  cashierAutoPrintDir: path.join(process.env.ProgramData || os.homedir(), "OZK-TOBACCO", "EdariAutoPrint"),
+  // جهاز بلا خادم الإداري (جهاز المحاسب): القراءة عبر أداة OZK2026 (lib/edari-remote.js، قرار المالك 2026-12-10).
+  // { url: "https://<OZK2026>:47617", tokenFile, certFile (شهادة OZK2026 المثبّتة), timeoutMs? }. null ⇒ لا قراءة عن بُعد.
+  edariRemote: null,
+  // على OZK2026 وحده: مستمع القراءة عن بُعد (`node server.js --serve-edari-remote`).
+  // { bind, port, tokenFile, pfxFile, pfxPassFile, allowFrom: [عناوين أو شبكات IPv4] } — TLS وحده.
+  edariRemoteServe: null,
 };
+
+const AMEEN_SOURCE = Object.freeze({ source: "ameen", state: "missing", warning: null });
+const REMOTE_SOURCE = Object.freeze({ source: "edari", state: "remote", remote: true, cutoverAt: null, warning: null });
+
+// أي مصدر للطباعة الآن؟ يُقرأ الملف عند كل بحث/معاينة كي يتبع التبديل بلا إعادة تشغيل.
+// الأمين مجمّد منذ 2026-12-10: يُقرأ فقط إن قال ملف الأوضاع ذلك صراحةً وبلا تحذير. ملف غائب أو تالف أو
+// إثبات وصول غير متحقق ⇒ off برسالة واضحة، لا رجوع تلقائي للأمين (قرار المالك 2026-12-10).
+// قراءة عن بُعد مضبوطة (edariRemote) ⇒ الإداري عبر OZK2026، وملف أوضاع OZK2026 هو المرجع.
+function sourceResolver(cfg) {
+  return () => {
+    if (cfg.edariRemote) return edariLib ? REMOTE_SOURCE : { source: "off", state: "unreadable", reason: "edari_lib", warning: `edari-source: ${edariLibError && edariLibError.message}` };
+    if (!edariLib) return { source: "off", state: "unreadable", reason: "edari_lib", warning: `edari-source: ${edariLibError && edariLibError.message}` };
+    const s = edariLib.resolvePrintSource(cfg.modesFile);
+    if (s.source === "ameen" && (s.state !== "ok" || s.warning)) return { source: "off", state: s.state, reason: "no_ameen_fallback", warning: s.warning || null };
+    return s;
+  };
+}
+
+// بديل مصدر الأمين حين لا يوجد اتصال SQL (الطباعة على الإداري): أي استعمال يُرفض برسالة واضحة.
+function unavailableAmeen() {
+  const fail = async () => { throw httpError(503, "لا يوجد اتصال SQL بالأمين على هذا الجهاز"); };
+  return { describe: () => ({ server: "", instance: "", database: "", user: "" }), ping: fail, search: fail, lines: fail, pricedLines: fail, balance: fail, close: async () => {} };
+}
 
 function loadConfig() {
   const file = process.env.OZK_MANUAL_PRINT_CONFIG || path.join(APP_DIR, "config.json");
@@ -398,6 +463,13 @@ function autoPrintTaskState(cfg) {
 // ─── التطبيق ────────────────────────────────────────────────────────────────
 function createApp(deps) {
   const { cfg, ameen, renderer, printer, log, guard } = deps;
+  // بلا resolveSource (الاختبارات القائمة) ⇒ الأمين دائماً، كما كانت الأداة.
+  const resolveSource = deps.resolveSource || (() => AMEEN_SOURCE);
+  const edari = deps.edari || null;
+  function currentSource() {
+    const s = resolveSource();
+    return s && s.source ? s : AMEEN_SOURCE;
+  }
   const { buildInvoiceHtml } = deps.template || require(path.join(AUTOPRINT_DIR, "invoice-html.js"));
   const previewDir = path.join(cfg.dataDir, "previews");
   fs.mkdirSync(previewDir, { recursive: true });
@@ -417,17 +489,46 @@ function createApp(deps) {
       logFile: log.filePath,
     };
     h.printer = printer.probe();
-    try {
-      const p = await ameen.ping();
-      h.sql = { ok: true, ...ameen.describe(), db: p.db, login: p.login };
-    } catch (err) {
-      console.error(`SQL health: ${err && err.stack || err}`);
-      h.sql = { ok: false, ...ameen.describe(), error: sqlErrorLabel(err) };
+    // توجيه الطابعات: اسم الطابعة المضبوط يجب أن يكون Canon لمستندات A4، لا طابعة حرارية ولا افتراضية.
+    const route = a4PrinterRefusal(cfg.printerName);
+    if (route) h.printer = { ...h.printer, state: "wrong_printer", reason: route };
+    h.vouchers = Boolean(voucherLib && edari && edari.voucherLookup);
+    // إعادة طباعة فاتورة مفرق من الأداة غير مفعّلة بعد: تنتظر الأمر الرسمي من مسار طباعة المفرق التلقائية.
+    h.cashierReprint = { available: false, reason: "إعادة طباعة فاتورة مفرق من هنا قيد التجهيز — تُفعَّل بعد اعتماد أمرها الرسمي." };
+    const src = currentSource();
+    if (src.source !== "ameen") {
+      h.printSource = src.source;
+      if (src.source === "edari" && src.remote) {
+        h.edari = await remoteHealth();
+      } else if (src.source === "edari") {
+        h.edari = { alias: cfg.edariAlias, snapshotScript: fs.existsSync(cfg.edariSnapshotScript), mappingReady: Boolean(edari && edari.mappingReady()), cutoverAt: src.cutoverAt || null };
+      }
+      if (src.source === "off" && src.reason) h.printSourceReason = src.reason;
+    } else {
+      if (src.warning) h.printSourceWarning = src.warning;
+      try {
+        const p = await ameen.ping();
+        h.sql = { ok: true, ...ameen.describe(), db: p.db, login: p.login };
+      } catch (err) {
+        console.error(`SQL health: ${err && err.stack || err}`);
+        h.sql = { ok: false, ...ameen.describe(), error: sqlErrorLabel(err) };
+      }
     }
     h.autoPrintTask = autoPrintTaskState(cfg);
     const sample = buildInvoiceHtml({ number: 0, date: "", customer: "", total: 0, discount: 0, firstPay: 0, items: [] });
     h.officialFontEmbedded = /@font-face\{font-family:"Cairo"/.test(sample);
     return h;
+  }
+
+  // الإداري عبر OZK2026: هل يرد الآن، وهل الطباعة اليدوية على الإداري في ملف أوضاعه؟
+  async function remoteHealth() {
+    const base = { remote: true, mappingReady: Boolean(edari && edari.mappingReady()) };
+    try {
+      const p = await edari.ping();
+      return { ...base, reachable: true, ready: p.source === "edari", cutoverAt: p.cutoverAt };
+    } catch (err) {
+      return { ...base, reachable: false, ready: false, error: (err && err.code) || "REMOTE_UNAVAILABLE" };
+    }
   }
 
   // ما يصل الواجهة من رأس الفاتورة: لا مبالغ ولا عملة ولا سعر صرف (طلب عمر 2026-12-03: لا يصل الموظف
@@ -437,7 +538,36 @@ function createApp(deps) {
     return { guid, number, date, typeName, isPosted, customer, lineCount, printable, blockReason };
   }
 
+  // ─── مصدر الإداري ───
+  function edariFlow(src) {
+    if (src.source === "off") throw httpError(409, "الطباعة اليدوية A4 متوقفة في ملف أوضاع المزوّد على هذا الجهاز.");
+    if (!edari) throw httpError(503, "مصدر الإداري غير متاح في هذه النسخة من الأداة.");
+    return edari;
+  }
+
+  async function edariLookup(number, src) {
+    const flow = edariFlow(src);
+    try {
+      return await flow.search(number, { cutoverAt: src.cutoverAt || null });
+    } catch (err) {
+      if (err && typeof err[HTTP_PUBLIC] === "string") throw err;
+      if (err && /^REMOTE_/.test(String(err.code || ""))) throw httpError(err.code === "REMOTE_OFF" ? 409 : 503, err.message);
+      console.error(`Edari lookup: ${err && err.stack || err}`);
+      throw httpError(503, "تعذّرت القراءة من الإداري — تأكد أن خادم الإداري يعمل ثم أعد المحاولة.");
+    }
+  }
+
+  async function searchEdari(number, src) {
+    const headers = await edariLookup(number, src);
+    for (const h of headers) if (h.refusedReason) console.error(`Edari ${h.guid}: ${h.refusedReason}`);
+    const matches = headers.map(publicHeader);
+    log.append({ event: "search", number, matches: matches.length, source: src.source });
+    return matches;
+  }
+
   async function search(number) {
+    const src = currentSource();
+    if (src.source !== "ameen") return searchEdari(number, src);
     const rows = await ameen.search(number);
     const matches = rows.map((r) => publicHeader(model.headerFromRow(r, cfg)));
     log.append({ event: "search", number, matches: matches.length });
@@ -445,28 +575,178 @@ function createApp(deps) {
   }
 
   // بالليرة السورية وحدها (lib/syp-view.js)، مع هاتف الزبون من دفتر الإداري إن وُجد.
-  async function invoiceFor(header, guid) {
-    const lines = await ameen.pricedLines(guid);
-    try {
-      let rateText = "";
+  // لا ملف ⇒ السعر الافتراضي 12,000؛ ملف موجود لا يُقرأ أو تالف ⇒ رفض (SYP_REFUSED).
+  function roadRate() {
+    let rateText = null;
+    if (fs.existsSync(cfg.roadRateFile)) {
       try { rateText = fs.readFileSync(cfg.roadRateFile, "utf8"); } catch { rateText = ""; }
-      const customerPhone = customerPhoneFrom(cfg.phoneBookFile, header.customerGuid);
-      const inv = buildSypInvoice(header, lines, roadRateFromText(rateText), { customerPhone });
-      return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false, roadInvoice: true }) };
+    }
+    return roadRateFromText(rateText);
+  }
+
+  // «فاتورة طريق» للمصدرين بالقالب والخيارات نفسها: build(سعر الطريق) يُرجع كائن القالب بالليرة،
+  // ورفض SYP_REFUSED ⇒ 409 برسالته العربية (بلا مبالغ).
+  // roadMark: مسار الأمين وحده (سعر عرض مستقل ⇒ «فاتورة طريق / مستند غير محاسبي»). مسار الإداري بسعر الإداري
+  // الرسمي ⇒ «فاتورة» عادية بالليرة بلا شريط (طلب عمر 2026-12-10 11:16Z).
+  function roadInvoice(build, { roadMark = true } = {}) {
+    try {
+      const inv = build(roadRate);
+      return { inv, html: buildInvoiceHtml(inv, { linePrices: true, accountRows: false, roadInvoice: roadMark, flowPages: true }) };
     } catch (err) {
       if (err && err.code === "SYP_REFUSED") throw httpError(409, err.message);
       throw err;
     }
   }
 
+  async function invoiceFor(header, guid) {
+    const lines = await ameen.pricedLines(guid);
+    return roadInvoice((rate) => buildSypInvoice(header, lines, rate(), { customerPhone: customerPhoneFrom(cfg.phoneBookFile, header.customerGuid) }));
+  }
+
+  // فاتورة الإداري: هاتف الزبون من بطاقته في الإداري نفسها (File11n.Address، مصدر دفتر الهواتف ذاته)،
+  // بلا رصيد ولا مدفوع.
+  function edariInvoiceFor(header, modeName) {
+    if (modeName !== "original") return roadInvoice(() => edari.roadInvoice(header), { roadMark: false });
+    try {
+      const inv = edari.originalInvoice(header, { noBalance: noBalanceParties() });
+      // القالب الرسمي نفسه بتفصيل الدولار: أعمدة سعر الوحدة والإجمالي، ومبالغ بمنزلتين، وصفوف الرصيد السابق والجديد.
+      return { inv, html: buildInvoiceHtml(inv, { usdDetail: true, flowPages: true }) };
+    } catch (err) {
+      if (err && err.code === "PRINT_REFUSED") throw httpError(409, err.message);
+      throw err;
+    }
+  }
+
+  // يُقرأ عند كل معاينة كي يتبع تعديل الملف بلا إعادة تشغيل. ملف مُعدّ لا يُقرأ ⇒ رفض (لا رصيد لحساب نقدي بالخطأ).
+  function noBalanceParties(what = "الفاتورة الأصلية") {
+    // جهاز المحاسب: القائمة من OZK2026 مع آخر قراءة (ملفه هو المرجع)؛ غيابها ⇒ رفض كغياب الملف.
+    if (edari && edari.remote) {
+      const nb = edari.noBalance();
+      if (!nb) throw httpError(409, `قائمة الحسابات النقدية (بلا رصيد) غير متاحة من OZK2026 — لا يُطبع ${what}.`);
+      return nb;
+    }
+    if (!cfg.noBalancePartiesFile) return null;
+    try {
+      return edariLib.readNoBalanceParties(cfg.noBalancePartiesFile);
+    } catch {
+      throw httpError(409, `ملف الحسابات النقدية (بلا رصيد) غير مقروء — لا يُطبع ${what}.`);
+    }
+  }
+
+  async function edariHeaderByGuid(guid, src) {
+    const number = knownNumbers.get(guid);
+    if (number === undefined) return null;
+    const headers = await edariLookup(number, src);
+    return headers.find((h) => h.guid === guid) || null;
+  }
+
+  // ─── سندات القبض والدفع (الإداري وحده، طباعة يدوية فقط) ───
+  function fiscalYear() {
+    if (cfg.edariFiscalYear) return String(cfg.edariFiscalYear);
+    const m = String(cfg.edariAlias || "").match(/(\d{4})$/);
+    return m ? m[1] : null;
+  }
+
+  function voucherFlow() {
+    const src = currentSource();
+    if (src.source === "ameen") throw httpError(409, "سندات القبض والدفع تُطبع من الإداري وحده؛ الأمين مجمّد.");
+    const flow = edariFlow(src);
+    if (!voucherLib || !flow.voucherLookup) throw httpError(503, "طباعة السندات غير متاحة في هذه النسخة من الأداة.");
+    return { flow, src };
+  }
+
+  async function voucherItems(type, number) {
+    const { flow, src } = voucherFlow();
+    let snap;
+    try {
+      snap = await flow.voucherLookup(number);
+    } catch (err) {
+      if (err && /^REMOTE_/.test(String(err.code || ""))) throw httpError(err.code === "REMOTE_OFF" ? 409 : 503, err.message);
+      console.error(`Edari voucher lookup: ${err && err.stack || err}`);
+      throw httpError(503, "تعذّرت القراءة من الإداري — تأكد أن خادم الإداري يعمل على هذا الجهاز.");
+    }
+    const cutoverAt = flow.remote ? flow.cutoverAt() : src.cutoverAt || null;
+    const items = voucherLib.classifyVouchers(snap, { number, cutoverAt, fiscalYear: fiscalYear() });
+    return { snap, items, src };
+  }
+
+  function voucherHeader(type, number, item) {
+    const wrongType = item.printable && item.kind !== type;
+    const v = item.voucher;
+    return {
+      guid: `edari-voucher:${type}:${number}`,
+      number,
+      date: item.date,
+      typeName: voucherLib.VOUCHER_TYPES[item.kind] ? `${voucherLib.VOUCHER_TYPES[item.kind]} (الإداري)` : "قيد (الإداري)",
+      isPosted: item.isPosted,
+      customer: v ? v.party.name : "",
+      lineCount: item.lineCount,
+      printable: item.printable && !wrongType,
+      blockReason: wrongType ? voucherLib.MSG.wrongType(item.kind, type) : item.blockReason,
+    };
+  }
+
+  async function voucherSearch(type, number) {
+    if (!["receipt", "payment"].includes(type)) throw httpError(400, "نوع سند غير معروف");
+    const { items, src } = await voucherItems(type, number);
+    const matches = items.map((it) => voucherHeader(type, number, it));
+    log.append({ event: "search", kind: `voucher_${type}`, number, matches: matches.length, source: src.source });
+    return matches;
+  }
+
+  async function voucherPreview(guid, paper) {
+    const m = voucherLib.VOUCHER_ID_RE.exec(guid);
+    if (!m) throw httpError(400, "معرّف سند غير صالح");
+    const [, type, numText] = m;
+    const number = Number(numText);
+    if (knownNumbers.get(guid) !== number) throw httpError(404, "السند غير موجود — ابحث عنه أولاً");
+    // يُعاد التصنيف من قراءة جديدة: سند عُدّل بعد البحث يُطبع بآخر قيمه، ونوع تغيّر يُرفض.
+    const { snap, items, src } = await voucherItems(type, number);
+    if (items.length !== 1) throw httpError(404, "السند غير موجود");
+    const header = voucherHeader(type, number, items[0]);
+    if (!header.printable) throw httpError(409, header.blockReason);
+    const balance = voucherLib.voucherBalance(snap, items[0], { noBalance: noBalanceParties("السند"), includesUnposted: true });
+    const html = voucherLib.buildVoucherHtml(items[0].voucher, balance);
+    const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
+    const token = guard.issue(guid, { paper: paper.label, number, mode: "voucher" });
+    const pdfPath = path.join(previewDir, `${token}.pdf`);
+    const result = await renderer.render(html, paper, pdfPath);
+    const fontOk = fontEmbedded && result.fontOk;
+    guard.lookup(token).pdfPath = pdfPath;
+    guard.lookup(token).fontOk = fontOk;
+    log.append({ event: "preview", guid, number, type: header.typeName, paper: paper.label, mode: "voucher", pages: result.pages, fontOk, balance: balance.hidden ? "hidden" : balance.found ? "proven" : (balance.reason || "unavailable"), source: src.source });
+    return {
+      token, pdfUrl: `/preview/${token}.pdf`, pages: result.pages, fontOk, paper: paper.label, mode: "voucher",
+      invoice: { ...publicHeader(header), items: 0, customerPhone: false },
+      balance: balance.hidden ? "hidden" : balance.found ? "proven" : "unavailable",
+      previousPrints: log.successfulPrints(guid).slice(-5),
+      autoPrint: { configured: false },
+    };
+  }
+
+  function cashierStatus() {
+    return readCashierStatus(cfg.cashierAutoPrintDir || "");
+  }
+
   async function preview(guid, paperName, modeName = "syp") {
     const paper = paperFor(paperName, cfg);
+    if (voucherLib && voucherLib.VOUCHER_ID_RE.test(String(guid))) {
+      if (paper.label !== "A4") throw httpError(400, "السندات على ورق A4 وحده");
+      return voucherPreview(guid, paper);
+    }
     const mode = PRINT_MODES[modeName];
     if (!mode) throw httpError(400, "نوع طباعة غير معروف");
-    const header = await headerByGuid(guid);
+    const src = currentSource();
+    const fromEdari = src.source !== "ameen";
+    if (fromEdari) edariFlow(src);
+    // معرّف من مصدر آخر (بحث قبل التبديل) ⇒ «غير موجودة»، لا قراءة من مصدر خاطئ.
+    const header = fromEdari
+      ? (edari.isDocId(guid) ? await edariHeaderByGuid(guid, src) : null)
+      : (model.isGuid(guid) ? await headerByGuid(guid) : null);
     if (!header) throw httpError(404, "الفاتورة غير موجودة");
     if (!header.printable) throw httpError(409, header.blockReason);
-    const { inv, html } = await invoiceFor(header, guid);
+    if (modeName === "original" && !fromEdari) throw httpError(409, "الفاتورة الأصلية بعملتها متاحة من الإداري وحده؛ الأمين مجمّد.");
+    const { inv, html } = fromEdari ? edariInvoiceFor(header, modeName) : await invoiceFor(header, guid);
     const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
     const token = guard.issue(guid, { paper: paper.label, number: header.number, mode: modeName });
     const pdfPath = path.join(previewDir, `${token}.pdf`);
@@ -474,7 +754,7 @@ function createApp(deps) {
     const fontOk = fontEmbedded && result.fontOk;
     guard.lookup(token).pdfPath = pdfPath;
     guard.lookup(token).fontOk = fontOk;
-    log.append({ event: "preview", guid, number: header.number, type: header.typeName, paper: paper.label, mode: modeName, pages: result.pages, fontOk });
+    log.append({ event: "preview", guid, number: header.number, type: header.typeName, paper: paper.label, mode: modeName, pages: result.pages, fontOk, ...(fromEdari ? { source: src.source } : {}) });
     return {
       token,
       pdfUrl: `/preview/${token}.pdf`,
@@ -510,6 +790,8 @@ function createApp(deps) {
     if (cfg.requireOfficialFont && !t.fontOk) {
       return { ok: false, code: "FONT", message: "خط Cairo لم يُضمَّن في المعاينة — أُلغيت الطباعة." };
     }
+    const route = a4PrinterRefusal(cfg.printerName);
+    if (route) return { ok: false, code: "PRINTER_ROUTE", message: route, printer: "wrong_printer" };
     const pr = printer.probe();
     const tolerated = cfg.dryRun && pr.state === "unknown";
     if (pr.state !== "ready" && !tolerated) {
@@ -559,7 +841,14 @@ function createApp(deps) {
     }
   }
 
-  return { health, search, preview, print, knownNumbers, previewDir };
+  // معرّف الفاتورة المقبول في الطلب: GUID الأمين، أو edari:<Seq> حين يكون المصدر الإداري.
+  function isDocId(id) {
+    if (model.isGuid(id)) return true;
+    if (!edari || currentSource().source !== "edari") return false;
+    return edari.isDocId(id) || Boolean(voucherLib && voucherLib.VOUCHER_ID_RE.test(String(id)));
+  }
+
+  return { health, search, voucherSearch, preview, print, knownNumbers, previewDir, isDocId, cashierStatus };
 }
 
 // تصنيف خطأ SQL لعرضه بلا نصّ الاستثناء نفسه.
@@ -655,10 +944,21 @@ function createHttpHandler(app, cfg, sessionKey) {
       for (const m of matches) app.knownNumbers.set(m.guid, number);
       return [200, { number, matches }];
     },
+    "GET /api/voucher/search": async (req, url) => {
+      const type = String(url.searchParams.get("type") || "");
+      const raw = String(url.searchParams.get("number") || "").trim();
+      if (!/^\d{1,9}$/.test(raw)) throw httpError(400, "أدخل رقم سند صحيحاً (أرقام فقط)");
+      const number = Number(raw);
+      if (number < 1) throw httpError(400, "أدخل رقم سند صحيحاً");
+      const matches = await app.voucherSearch(type, number);
+      for (const m of matches) app.knownNumbers.set(m.guid, number);
+      return [200, { number, type, matches }];
+    },
+    "GET /api/cashier/status": async () => [200, app.cashierStatus ? app.cashierStatus() : { configured: false }],
     "POST /api/preview": async (req) => {
       const body = await readJson(req);
       const guid = model.normGuid(body.guid);
-      if (!model.isGuid(guid)) throw httpError(400, "معرّف فاتورة غير صالح");
+      if (!(app.isDocId ? app.isDocId(guid) : model.isGuid(guid))) throw httpError(400, "معرّف فاتورة غير صالح");
       return [200, await app.preview(guid, body.paper || "A4", body.mode || "syp")];
     },
     "POST /api/print": async (req) => {
@@ -745,17 +1045,70 @@ function connectionString() {
 
 function buildRealApp(cfg) {
   const cs = connectionString();
-  if (!cs) throw new Error("لا يوجد اتصال SQL: OZK_MANUAL_PRINT_SQL أو AMEEN_SQL_CONNECTION_STRING");
+  const resolveSource = sourceResolver(cfg);
+  // مصدر الأمين (ملف الأوضاع غائب): بلا اتصال SQL لا تعمل الأداة، كما كانت.
+  if (!cs && resolveSource().source === "ameen") throw new Error("لا يوجد اتصال SQL: OZK_MANUAL_PRINT_SQL أو AMEEN_SQL_CONNECTION_STRING");
   const log = createPrintLog(path.join(cfg.dataDir, "print-log.jsonl"));
   const deps = {
     cfg,
-    ameen: createAmeenSource(cs),
+    ameen: cs ? createAmeenSource(cs) : unavailableAmeen(),
     renderer: createRenderer(cfg),
     printer: createPrinter(cfg),
     log,
+    resolveSource,
+    edari: !edariLib ? null : cfg.edariRemote ? createRemoteFlow(cfg) : edariLib.createEdariFlow({
+      lookup: edariLib.createSnapshotLookup({
+        script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort,
+        outRoot: path.join(cfg.dataDir, "edari-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+      }),
+      voucherLookup: edariLib.createSnapshotLookup({
+        script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort, profile: "voucher_by_number",
+        outRoot: path.join(cfg.dataDir, "edari-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+      }),
+    }),
   };
   deps.guard = createPrintGuard({ log });
   return { app: createApp(deps), deps };
+}
+
+function createRemoteFlow(cfg) {
+  const remote = require("./lib/edari-remote");
+  const r = cfg.edariRemote || {};
+  if (!r.certFile) throw new Error("edariRemote.certFile مطلوب (شهادة OZK2026 المثبّتة)");
+  return remote.createRemoteEdariFlow({ url: r.url, token: remote.readTokenFile(r.tokenFile), certPem: fs.readFileSync(r.certFile, "utf8"), timeoutMs: Number(r.timeoutMs) || 130_000 });
+}
+
+// OZK2026 وحده: مستمع القراءة عن بُعد لأداة جهاز المحاسب. عملية مستقلة بلا واجهة ولا طباعة ولا أمين،
+// تعمل حتى إيقافها (مهمة عند الدخول). كل ما تفعله لقطة by_number نفسها التي تقرؤها الأداة هنا.
+async function serveEdariRemote() {
+  const cfg = loadConfig();
+  const s = cfg.edariRemoteServe;
+  if (!s || !s.bind || !s.tokenFile || !s.pfxFile || !s.pfxPassFile) throw new Error("edariRemoteServe {bind, port, tokenFile, pfxFile, pfxPassFile, allowFrom} مطلوب في config.json");
+  if (!edariLib) throw new Error(`وحدة الإداري غير متاحة: ${edariLibError && edariLibError.message}`);
+  const remote = require("./lib/edari-remote");
+  const resolveSource = sourceResolver({ ...cfg, edariRemote: null });
+  const lookup = edariLib.createSnapshotLookup({
+    script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort,
+    outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+  });
+  const log = createPrintLog(path.join(cfg.dataDir, "edari-remote-log.jsonl"));
+  const handle = remote.createRemoteServeHandler({
+    lookup, resolveSource,
+    voucherLookup: edariLib.createSnapshotLookup({
+      script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort, profile: "voucher_by_number",
+      outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs,
+    }), token: remote.readTokenFile(s.tokenFile), allowFrom: s.allowFrom,
+    noBalance: () => (cfg.noBalancePartiesFile ? edariLib.readNoBalanceParties(cfg.noBalancePartiesFile) : null),
+    log: (e) => log.append(e),
+  });
+  const port = Number(s.port) || 47617;
+  // TLS وحده (لا http): شهادة OZK2026 الذاتية التي يثبّتها جهاز المحاسب.
+  const server = require("https").createServer({
+    pfx: fs.readFileSync(s.pfxFile), passphrase: fs.readFileSync(s.pfxPassFile, "utf8").trim(), minVersion: "TLSv1.2",
+  }, (req, res) => { handle(req, res); });
+  server.requestTimeout = 150_000;
+  server.on("error", (err) => { console.error(String(err)); process.exit(err.code === "EADDRINUSE" ? 3 : 1); });
+  server.listen(port, String(s.bind), () => console.log(`OZK edari remote ${VERSION} على ${s.bind}:${port}`));
 }
 
 async function selftest(app, cfg, number, paper) {
@@ -825,12 +1178,21 @@ async function main() {
 
 module.exports = {
   createApp, classifyPrinter, printerProbeScript, parseProbeLine, wsdVerdict, createHttpHandler, SESSION_COOKIE, parseSqlConnStr, countPdfPages, loadConfig, DEFAULTS,
-  SEARCH_SQL, LINES_SQL, BALANCE_SQL, createRenderer,
+  SEARCH_SQL, LINES_SQL, BALANCE_SQL, createRenderer, sourceResolver, AMEEN_SOURCE,
+  // عامل الطباعة الآلية للإداري يعيد استعمال نفس الطابعة (فحص الجاهزية + SumatraPDF) بلا نسخة ثانية من كودها.
+  createPrinter, REMOTE_SOURCE,
 };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
-  if (argv.includes("--health") || argv.includes("--selftest")) {
+  if (argv.includes("--edari-remote-ping")) {
+    // للإعداد على جهاز المحاسب: هل يقبل OZK2026 هذا الجهاز بالرمز والشهادة المثبّتة؟ (لا قراءة فواتير)
+    Promise.resolve().then(() => createRemoteFlow(loadConfig()).ping())
+      .then((p) => { console.log(JSON.stringify({ ok: true, ...p })); process.exit(p.source === "edari" ? 0 : 2); },
+        (err) => { console.error(JSON.stringify({ ok: false, code: err.code || "ERROR", message: String(err.message || err) })); process.exit(1); });
+  } else if (argv.includes("--serve-edari-remote")) {
+    serveEdariRemote().catch((err) => { console.error(String(err.message || err)); process.exit(1); });
+  } else if (argv.includes("--health") || argv.includes("--selftest")) {
     cli(argv).then((c) => process.exit(c), (err) => { console.error(String(err.message || err)); process.exit(1); });
   } else {
     main().catch((err) => { console.error(String(err.message || err)); process.exit(1); });

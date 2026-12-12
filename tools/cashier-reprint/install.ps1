@@ -38,7 +38,7 @@ if ($Remove) {
 }
 
 New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
-foreach ($file in @('cashier-reprint-lib.ps1', 'cashier-reprint.ps1', 'cashier-reprint-ui.ps1', 'set-sql-secret.ps1', 'config.example.json', 'config.remote.example.json', 'config.service.example.json', 'README.md')) {
+foreach ($file in @('cashier-reprint-lib.ps1', 'cashier-reprint-edari.ps1', 'cashier-reprint.ps1', 'cashier-reprint-ui.ps1', 'set-sql-secret.ps1', 'config.example.json', 'config.remote.example.json', 'config.service.example.json', 'README.md')) {
     Copy-Item -Force -LiteralPath (Join-Path $SourceDir $file) -Destination (Join-Path $AppDir $file)
 }
 $configPath = Join-Path $Root 'config.json'
@@ -51,7 +51,8 @@ if (-not (Test-Path -LiteralPath $configPath)) {
     "CONFIG_KEPT: $configPath"
 }
 # المستخدم يكتب السجل وملفات الطلبات والأقفال فقط؛ الإعداد والبرنامج للمدراء.
-foreach ($sub in @('logs', 'requests', 'locks')) {
+# edari\receipts: نماذج إيصالات الإداري الجاهزة التي يكتبها العامل (حساب المستخدم) قبل الطباعة.
+foreach ($sub in @('logs', 'requests', 'locks', 'edari\receipts')) {
     $dir = Join-Path $Root $sub
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $acl = Get-Acl -LiteralPath $dir

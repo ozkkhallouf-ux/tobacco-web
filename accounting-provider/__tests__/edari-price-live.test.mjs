@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const modesLib = require("../lib/domain-modes.js");
-const { runCycle, prepareRows } = require("../workers/edari-price-live.js");
+const { runCycle, prepareRows, shadowEvidenceCycle } = require("../workers/edari-price-live.js");
 const { cartonTolerance, screenEntry } = require("../adapters/edari-odbc/price-target.js");
 const { createSupabaseWriteLease } = require("../lib/supabase-write-lease.js");
 
@@ -13,6 +13,7 @@ const FAKE_RW = { read: { verified: true, method: "test-only", evidence: "fixtur
 const modesFor = (primary) => {
   const m = modesLib.defaultModes();
   if (primary === "edari") m.domains.prices_write = { primary: "edari", shadow: null, cutoverAt: "2026-12-05T00:00:00Z", approvedBy: "o", approvedAt: "2026-12-01T00:00:00Z" };
+  if (primary === "ameen+edari-shadow") m.domains.prices_write = { primary: "ameen", shadow: "edari" };
   return { state: "ok", modes: modesLib.validateModes(m, FAKE_RW) };
 };
 const card = (Num, f, p1, p2 = 0) => ({ Seq: 1, Num, UFactor2: f, DefUnit: 0, SellCurr: "0", SellPr1: p1, SellPr2: p2, SellPr3: 0, SellPr4: 0, SellPr5: 0 });
@@ -167,4 +168,115 @@ test("Node → powershell.exe -File boundary: -LiveLevels is a literal string, t
   assert.match(ps, /\$liveLevelInts -notcontains|@\(\$liveLevelInts\) -notcontains \[int\]\$lvl/);
   const js = fs.readFileSync(new URL("../workers/edari-price-live.js", import.meta.url), "utf8");
   assert.match(js, /"-LiveLevels", levels\.join\(","\)/);
+});
+
+test("live worker: shipped mapping excludes 13006 (owner standing rule) and the default cycle never writes it", async () => {
+  const mapping = require("../config/edari-odbc.mapping.json");
+  for (const code of ["240023", "19008", "1006", "13006"]) assert.ok(mapping.priceExclusions.items.includes(code), code);
+  const io = fakeIo([card("13006", 50, 5.7, 0), card("0005", 50, 5.76)]);
+  const { rpc } = fakeRpc({ feed: [feedRow("13006", 6.56, 328, 50, 330), feedRow("0005", 6.2, 310, 50, 365)] });
+  const r = await runCycle({ rpc, io, modesLoaded: modesFor("edari"), apply: true, token: "tok-00000013" });
+  assert.equal(io.db.get("13006").SellPr1, 5.7, "13006 untouched");
+  assert.equal(io.db.get("13006").SellPr2, 0, "13006 untouched");
+  assert.ok(r.screened.some((s) => s.reason === "EXCLUDED_BY_OWNER"), JSON.stringify(r.screened));
+});
+
+test("shadow evidence: Edari shadow on prices_write ⇒ read-only diff recorded, no lease/batch/write; screened items outside the total", async () => {
+  const io = fakeIo(CARDS);
+  const recorded = [];
+  const { rpc: base, log } = fakeRpc({ primary: "ameen", feed: FEED });
+  const rpc = async (name, a) => { if (name === "accounting_shadow_record_run") { recorded.push(a); return 77; } return base(name, a); };
+  const r = await shadowEvidenceCycle({ rpc, io, modesLoaded: modesFor("ameen+edari-shadow"), exclusions: ["19008"] });
+  assert.equal(io.calls.writes.length, 0, "never writes");
+  assert.ok(!log.includes("accounting_provider_acquire_write_lease") && !log.includes("accounting_write_batch_begin"));
+  assert.equal(r.status, "shadow_diffs");
+  assert.ok(r.total > 0 && r.byKind.would_write === r.total, JSON.stringify(r.byKind));
+  assert.equal(r.byKind.screened_excluded_by_owner, 1);
+  assert.equal(r.byKind.screened_factor_mismatch, 1);
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].p_domain, "prices_write");
+  assert.equal(recorded[0].p_total, r.total);
+  assert.equal(r.runId, 77);
+});
+
+test("shadow evidence: once Edari matches the site the recorded total is 0; idle unless Edari is the shadow", async () => {
+  const io = fakeIo(CARDS);
+  const { rpc: writeRpc } = fakeRpc({ feed: FEED });
+  await runCycle({ rpc: writeRpc, io, modesLoaded: modesFor("edari"), apply: true, token: "tok-00000021", exclusions: ["19008"] });
+  const recorded = [];
+  const { rpc: base } = fakeRpc({ primary: "ameen", feed: FEED });
+  const rpc = async (name, a) => { if (name === "accounting_shadow_record_run") { recorded.push(a); return 78; } return base(name, a); };
+  const clean = await shadowEvidenceCycle({ rpc, io, modesLoaded: modesFor("ameen+edari-shadow"), exclusions: ["19008"] });
+  assert.equal(clean.status, "shadow_clean", JSON.stringify(clean));
+  assert.equal(recorded[0].p_total, 0);
+  const idle = await shadowEvidenceCycle({ rpc, io, modesLoaded: modesFor("edari") });
+  assert.equal(idle.status, "idle_not_shadow");
+  const idle2 = await shadowEvidenceCycle({ rpc, io, modesLoaded: modesFor("ameen") });
+  assert.equal(idle2.status, "idle_not_shadow");
+  assert.equal(recorded.length, 1);
+});
+
+// اختبار حي 2026-12-10: عملية powershell.exe طبعت نتيجتها ثم لم تُغلق فعلّقت الدورة 11 دقيقة وانتهى القفل.
+test("live io: every powershell.exe call has a timeout + kill and passes -ExitProcess", async () => {
+  const { createLivePsIo, PS_WRITE_TIMEOUT_MS } = require("../workers/edari-price-live.js");
+  const calls = [];
+  const run = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { status: 0, stdout: "[]", stderr: "" }; };
+  const io = createLivePsIo("edari2026", { apply: true, maxBatch: 5, levels: ["1", "2"], run });
+  await io.readCards(["0001"]);
+  await io.writeCards([]);
+  assert.equal(calls.length, 2);
+  for (const c of calls) {
+    assert.ok(c.args.includes("-ExitProcess"));
+    assert.ok(c.opts.timeout > 0);
+    assert.equal(c.opts.killSignal, "SIGKILL");
+  }
+  // الكتابة تنتهي قبل عمر القفل (300 ث) كي تُغلق الدفعة والقفل قائم.
+  assert.ok(PS_WRITE_TIMEOUT_MS < 300 * 1000);
+});
+
+test("live io: a read that hangs after printing a complete JSON array is accepted; partial or empty output fails", async () => {
+  const { createLivePsIo } = require("../workers/edari-price-live.js");
+  const timeout = (stdout) => () => ({ status: null, signal: "SIGKILL", stdout, stderr: "", error: Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" }) });
+  const ok = createLivePsIo("edari2026", { apply: false, maxBatch: 5, levels: ["1"], run: timeout('[{"Num":"0001","SellPr1":3.4}]\r\n') });
+  assert.deepEqual(await ok.readCards(["0001"]), [{ Num: "0001", SellPr1: 3.4 }]);
+  for (const out of ['[{"Num":"0001","SellPr1":3', "", "{}"]) {
+    const bad = createLivePsIo("edari2026", { apply: false, maxBatch: 5, levels: ["1"], run: timeout(out) });
+    await assert.rejects(bad.readCards(["0001"]), /timed out/);
+  }
+  // خطأ تشغيل غير المهلة (مثلاً ENOENT) يبقى فشلاً صريحاً.
+  const enoent = createLivePsIo("edari2026", { apply: false, maxBatch: 5, levels: ["1"], run: () => ({ error: Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }) }) });
+  await assert.rejects(enoent.readCards(["0001"]), /ENOENT/);
+});
+
+test("live io: a write that times out without a report is in_doubt (never counted as written or as not applied)", async () => {
+  const { createLivePsIo } = require("../workers/edari-price-live.js");
+  const { createEdariPriceTarget } = require("../adapters/edari-odbc/price-target.js");
+  const fs = await import("node:fs");
+  const run = (cmd, args) => {
+    if (args.includes("-ReadNumsFile")) return { status: 0, stdout: JSON.stringify([card("0001", 50, 3.4, 3.45)]), stderr: "" };
+    return { status: null, stdout: "", stderr: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+  };
+  const io = createLivePsIo("edari2026", { apply: true, maxBatch: 5, levels: ["1"], run });
+  assert.equal((await io.writeCards([])).status, "no_report_timeout");
+  const target = createEdariPriceTarget({ io, mapping: { priceLevels: { wholesale: 1, retail: null } } });
+  await assert.rejects(target.writePrices([{ itemId: "0001", level: "wholesale", unit1: 3.41, unit2: 170.5 }]), (e) => e.code === "WRITE_FAILED" && e.notApplied === false);
+  // تقرير مكتوب ثم تعليق عند الخروج: التقرير هو الحكم.
+  const run2 = (cmd, args) => {
+    const rep = args[args.indexOf("-ReportPath") + 1];
+    fs.writeFileSync(rep, "﻿" + JSON.stringify({ status: "committed", allVerified: true, lines: [] }));
+    return { status: null, stdout: "", stderr: "", error: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) };
+  };
+  const io2 = createLivePsIo("edari2026", { apply: true, maxBatch: 5, levels: ["1"], run: run2 });
+  assert.equal((await io2.writeCards([])).status, "committed");
+});
+
+test("writer script: -ExitProcess flushes and ends the process; in-process callers keep the old behaviour", async () => {
+  const fs = await import("node:fs");
+  const ps = fs.readFileSync(new URL("../../tools/edari-write/edari-price-write.ps1", import.meta.url), "utf8");
+  assert.match(ps, /\[switch\]\$ExitProcess/);
+  assert.equal((ps.match(/if \(\$ExitProcess\) \{ \[Console\]::Out\.WriteLine\(\$\w+\); \[Console\]::Out\.Flush\(\); \[Environment\]::Exit\(/g) || []).length, 2);
+  // runbooks (& $Writer) لا تمرّره: [Environment]::Exit كان سينهي عمليتها.
+  for (const f of ["edari-price-full-sync.ps1", "edari-price-full-rollback.ps1", "edari-full-sync-lib.ps1"]) {
+    assert.doesNotMatch(fs.readFileSync(new URL(`../../tools/edari-write/${f}`, import.meta.url), "utf8"), /ExitProcess/);
+  }
 });

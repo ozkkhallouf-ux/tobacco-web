@@ -52,7 +52,9 @@ for (const op of ["read", "write"]) {
   }
   // متحقق: وسيلة الخادم الحي وحدها، بدليل وموافقة مالك مؤرّخة (لا قيم نائبة).
   assert.equal(a.verified, true, `access.${op}.verified`);
-  assert.ok(/^devart-odbc-nexusdb:server=127\.0\.0\.1:16000;alias=edari2026(;|$)/.test(a.method || ""), `access.${op}.method: الخادم الحي فقط، لا embedded`);
+  // القراءة: الموصل الرسمي (ADO.NET، Native=True) أو Devart ODBC، كلاهما على الخادم الحي 16000 وحده. الكتابة: Devart المثبتة.
+  const methodRe = op === "read" ? /^(nexusdb-ado-native|devart-odbc-nexusdb):server=127\.0\.0\.1:16000;alias=edari2026(;|$)/ : /^devart-odbc-nexusdb:server=127\.0\.0\.1:16000;alias=edari2026(;|$)/;
+  assert.ok(methodRe.test(a.method || ""), `access.${op}.method: الخادم الحي فقط، لا embedded`);
   assert.ok(a.evidence && a.evidence.summary && a.evidence.files, `access.${op}: دليل ناقص`);
   if (op === "write") assert.deepEqual(a.domains, ["prices_write"], "access.write.domains: الكتابة المتحققة محصورة بمجال الأسعار وحده");
   assert.ok(a.evidence.approvedBy && !/REQUIRED/.test(a.evidence.approvedBy), `access.${op}: موافقة المالك مفقودة`);
@@ -100,15 +102,63 @@ for (const r of prodRoots) {
 // التحميل لا يوقف عامل الأمين. أي مستهلك جديد يُضاف هنا صراحة وبمراجعة.
 const ALLOWED_CONSUMERS = ["tools/ameen-autoprint/watcher.js", "tools/drive-invoice-archive/worker.js"].map((p) => p.split("/").join(path.sep));
 // مشغّلات Windows: لا تستورد شيئاً، بل تشغّل عامل إداري واحداً بعملية node مستقلة (لا تأثير على عمال الأمين).
-const ALLOWED_LAUNCHERS = { "tools/edari-write/run-edari-price-worker.ps1": "accounting-provider/workers/edari-price-live.js" };
-for (const [rel, target] of Object.entries(ALLOWED_LAUNCHERS)) {
+// ناشر التقارير (المرحلة A): المنتِج (ملفات فقط) ثم الناشر، كلٌّ بعملية node مستقلة.
+const ALLOWED_LAUNCHERS = {
+  "tools/edari-write/run-edari-price-worker.ps1": ["accounting-provider/workers/edari-price-live.js"],
+  "tools/edari-read/run-edari-report-publisher.ps1": ["accounting-provider/workers/edari-report-producer.js", "accounting-provider/workers/edari-report-publisher.js"],
+  "tools/edari-read/run-edari-autoprint.ps1": ["accounting-provider/workers/edari-autoprint.js"],
+  "tools/edari-read/run-edari-shadow.ps1": ["accounting-provider/workers/edari-shadow-run.js"],
+  // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.
+  "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js"],
+  // مختبر المشغّلات (المرحلة A، مسودة): نسخة معزولة فقط، ملفات فقط، بلا Supabase ولا تيليغرام ولا طباعة.
+  "tools/edari-lab/Invoke-EdariLab.ps1": ["accounting-provider/workers/edari-lab-business.js"],
+};
+for (const [rel, targets] of Object.entries(ALLOWED_LAUNCHERS)) {
   const text = read(rel);
   const refs = [...text.matchAll(/accounting-provider[\\/][^'"\s)]*/g)].map((m) => m[0].replace(/\\/g, "/"));
-  assert.deepEqual([...new Set(refs)], [target], `${rel}: يشير إلى غير العامل المصرّح`);
+  assert.deepEqual([...new Set(refs)].sort(), [...targets].sort(), `${rel}: يشير إلى غير العامل المصرّح`);
   assert.doesNotMatch(text, /require\(|import /, `${rel}: مشغّل لا يستورد`);
 }
 const launcherPaths = Object.keys(ALLOWED_LAUNCHERS).map((p) => p.split("/").join(path.sep));
-assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
+// المرحلة A: مصدر الإداري لأداة A4 اليدوية. مستهلك واحد بقائمة استيراد مغلقة (قراءة ونموذج فقط، لا كتابة ولا
+// دفتر ولا شبكة)، والخادم يحمّله داخل try فتعذّره لا يوقف مسار الأمين.
+const MANUAL_EDARI = "tools/manual-a4-print/lib/edari-source.js";
+const MANUAL_EDARI_IMPORTS = [
+  "../../../accounting-provider/lib/local-modes",
+  "../../../accounting-provider/lib/worker-gate",
+  "../../../accounting-provider/adapters/edari-odbc/print-source",
+  "../../../accounting-provider/adapters/edari-odbc/normalize",
+  "../../../accounting-provider/lib/canonical-invoice",
+  "../../../accounting-provider/lib/print-model",
+  "../../../accounting-provider/lib/ameen-migration-tag",
+  "../../../accounting-provider/config/edari-odbc.mapping.json",
+];
+{
+  const text = read(MANUAL_EDARI);
+  const uses = [...text.matchAll(/require\(["']([^"']*accounting-provider[^"']*)["']\)/g)].map((m) => m[1]);
+  assert.deepEqual(uses, MANUAL_EDARI_IMPORTS, `${MANUAL_EDARI}: استيراد غير مصرّح من accounting-provider`);
+  const srv = read("tools/manual-a4-print/server.js");
+  assert.match(srv, /try \{\s*edariLib = require\("\.\/lib\/edari-source"\);/, "server.js: وحدة الإداري تُحمَّل داخل try");
+  assert.doesNotMatch(srv, /accounting-provider[\\/]/, "server.js لا يستورد accounting-provider مباشرة");
+}
+// سندات القبض والدفع لأداة A4: تصنيف قيد ودفتر حساب للقراءة فقط (لا كتابة ولا شبكة) بقائمة استيراد مغلقة.
+const MANUAL_VOUCHERS = "tools/manual-a4-print/lib/voucher-source.js";
+const MANUAL_VOUCHER_IMPORTS = [
+  "../../../accounting-provider/adapters/edari-odbc/normalize",
+  "../../../accounting-provider/adapters/edari-odbc/ledger-running",
+  "../../../accounting-provider/lib/ameen-migration-tag",
+  "../../../accounting-provider/config/edari-odbc.mapping.json",
+];
+{
+  const text = read(MANUAL_VOUCHERS);
+  const uses = [...text.matchAll(/require\(["']([^"']*accounting-provider[^"']*)["']\)/g)].map((m) => m[1]);
+  assert.deepEqual(uses, MANUAL_VOUCHER_IMPORTS, `${MANUAL_VOUCHERS}: استيراد غير مصرّح من accounting-provider`);
+  assert.doesNotMatch(text, /require\(["'](?:child_process|net|http|https|fs)["']\)/, `${MANUAL_VOUCHERS}: لا عمليات ولا شبكة ولا ملفات`);
+  const srv = read("tools/manual-a4-print/server.js");
+  assert.match(srv, /try \{[\s\S]{0,400}require\("\.\/lib\/voucher-source"\)/, "server.js: وحدة السندات تُحمَّل داخل try");
+}
+const manualPaths = [MANUAL_EDARI, MANUAL_VOUCHERS].map((p) => p.split("/").join(path.sep));
+assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f) && !manualPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
 for (const rel of ALLOWED_CONSUMERS) {
   const text = read(rel.split(path.sep).join("/"));
   const uses = [...text.matchAll(/require\(["']([^"']*accounting-provider[^"']*)["']\)/g)].map((m) => m[1]);
@@ -133,4 +183,4 @@ if (run.status !== 0) {
 }
 assert.equal(run.status, 0, "اختبارات accounting-provider فشلت");
 const passed = /# pass (\d+)/.exec(run.stdout || "");
-console.log(`✓ accounting-provider: ${Object.keys(ameen.constants).length} ثابتاً مطابقاً للكود، ثوابت الإداري فارغة، مستهلكان مصرّح بهما فقط، ${passed ? passed[1] : "?"} اختباراً ناجحاً`);
+console.log(`✓ accounting-provider: ${Object.keys(ameen.constants).length} ثابتاً مطابقاً للكود، ثوابت الإداري فارغة، مستهلكان مصرّح بهما ومصدر الإداري لأداة A4 فقط، ${passed ? passed[1] : "?"} اختباراً ناجحاً`);

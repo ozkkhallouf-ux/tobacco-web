@@ -112,8 +112,8 @@ const line = (o) => ({ Seq: 1, BillSeq: 1, Kind: 4, Book: 1, Mat: 10, Mst: 1, Qu
 const SNAP = { invoice_heads_changed: [head()], invoice_lines_changed: [line()] };
 const itemName = (id) => (REF.items_raw.find((r) => String(r.Seq) === id) || {}).Name1;
 
-test("print source: refuses to build anything while a print field is unproven (committed mapping)", () => {
-  assert.throws(() => buildCanonicalInvoices(SNAP, REF, mappingFile), (e) => e.code === "PRINT_UNMAPPED" && e.missing.includes("paidField"));
+test("print source: refuses to build anything while a print field is unproven", () => {
+  assert.throws(() => buildCanonicalInvoices(SNAP, REF, { ...mappingFile, print: { ...mappingFile.print, paidField: null } }), (e) => e.code === "PRINT_UNMAPPED" && e.missing.includes("paidField"));
   assert.throws(() => assertPrintMapping({ print: { ...PRINT, qtyIn: "carton" } }), (e) => e.code === "PRINT_UNMAPPED");
 });
 
@@ -209,6 +209,22 @@ test("print: historical, pre-cutover, zone-less and duplicate invoices are never
   assert.equal(emissionDecision(sentinel, ctx), "suppress_unknown_created_at");
 });
 
+test("print source: invoices migrated from Ameen (renumbered by Edari) are tagged from the remarks and never emit", () => {
+  const SYP = { ...PMAP, print: { ...PRINT, retailSypRate: { pattern: "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)", min: 5000, max: 50000 } } };
+  const snap = (remarks) => ({ invoice_heads_changed: [head({ Book: 0, Total: 15.6, remarks })], invoice_lines_changed: [line({ Book: 0, Quant: 2, Price: 7.8, OUnt: 0 })] });
+  const migrated = buildCanonicalInvoices(snap("أمين مبيعات مركز 518 | ل.س. سعر 16000 | أمين2 5"), REF, SYP).printable[0];
+  assert.equal(migrated.canonical.migratedFromAmeen, true);
+  assert.equal(migrated.canonical.ameenRef, "ameen:main:مبيعات مركز:518");
+  assert.equal(migrated.canonical.total, 249600, "the SYP rate later in the same remarks still applies");
+  assert.equal(emissionDecision(migrated.canonical, { activeProvider: "edari", cutoverAt: "2026-12-01T00:00:00Z" }), "suppress_migrated");
+  const fresh = buildCanonicalInvoices(snap("ل.س. سعر 16000"), REF, SYP).printable[0];
+  assert.equal(fresh.canonical.migratedFromAmeen, false);
+  assert.equal(fresh.review, undefined, "no review key in the JSON output");
+  const odd = buildCanonicalInvoices(snap("تصحيح أمين 12 ل.س. سعر 16000"), REF, SYP).printable[0];
+  assert.equal(odd.canonical.migratedFromAmeen, false, "a mention outside the tag shape is never claimed");
+  assert.equal(odd.review, "AMEEN_MENTION_UNTAGGED");
+});
+
 test("print source: retail invoices print in SYP at the rate written in the remarks; no valid rate = refused", () => {
   const SYP = { ...PMAP, print: { ...PRINT, retailSypRate: { pattern: "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)", min: 5000, max: 50000 } } };
   const retail = { invoice_heads_changed: [head({ Book: 0, Total: 15.6, remarks: "ل.س. سعر 16000" })], invoice_lines_changed: [line({ Book: 0, Quant: 2, Price: 7.8, OUnt: 0 })] };
@@ -299,7 +315,7 @@ test("live probe guard: one item, level 1, two modes only, rollback-probe never 
   assert.match(src, /level = 1; expectedOld = \$null/);
   assert.match(src, /if \(\$live -and \$LiveTestMode -eq 'rollback-probe'\) \{ \$tx\.Rollback\(\)/);
   assert.match(src, /sandbox\/plan\/AllowZero options are not allowed with a live probe/);
-  assert.equal((src.match(/Port=16000/g) || []).length, 3, "only the live-probe, live-plan and live-read branches may name the live port");
+  assert.equal((src.match(/-Port 16000 /g) || []).length, 3, "only the live-probe, live-plan and live-read branches may name the live port");
   assert.match(src, /edari live read: read-only mode refuses sandbox\/plan\/AllowZero\/Apply options/);
   assert.match(src, /edari live plan: expectedOld required on every line/);
   assert.match(src, /level \$lv not allowed \(1 wholesale, 2 half-wholesale = site retail; 3-5 never written\)/);

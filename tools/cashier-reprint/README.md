@@ -225,3 +225,62 @@ powershell -File app\cashier-reprint.ps1 -Mode Health          # فحص بلا �
   - رسّام يدعم المسار، وإلا `blocked`.
 - كل فحوص الورق والدقة والهوامش والقص تقع قبل إنشاء المهمة.
 - التفاصيل والاختبارات والتراجع: `docs/ai/topics/cashier-reprint-driver-path.md`.
+
+## إعادة الطباعة من الإداري (المرحلة A للتحويل، مسودة — غير مفعّلة)
+
+الملف `cashier-reprint-edari.ps1` يُحمَّل بجانب المكتبة، ويقرّر المصدر قبل أي حسم أو طباعة:
+
+- **لا ملف أوضاع** (`%ProgramData%\OZK-TOBACCO\AccountingProvider\modes.json`) ⇒ مسار الأمين حرفياً كما هو: لا node ولا قراءة إداري.
+- ملف أوضاع يقول إن المجال `reprint` على الإداري ⇒ لقطة إداري موجّهة للقراءة فقط (استعلامات قائمة، نافذة `lookbackDays`)
+  ← عامل `edari-reprint.js` يحسم الرقم (كاشير فقط، مبيعات مركز)، **يرفض المنقول من الأمين وما أُنشئ قبل لحظة التحويل
+  برسالة عربية صريحة**، ويطلب `accounting_reprint_authorize` حين يُضبط `ledgerMode`، ثم يكتب ملف إيصال JSON
+  ← الرسّام الحي نفسه (`OzkReceiptRenderer.psm1`، مثبّت ببصمته) بعد نافذة التأكيد القائمة نفسها.
+- `off` أو تعذّر قراءة الأوضاع (ملف موجود لكن node فشل) ⇒ `blocked` بلا طباعة.
+
+حجز معرّف الطلب، قفل الفاتورة (`edari-<DocId>`)، تصنيف النتيجة، مراقبة الطابور، والسجل (`provider: "edari"`) كلها من الأداة نفسها.
+
+قسم اختياري في `config.json`:
+
+```json
+"edari": {
+  "ledgerMode": "enforce",
+  "rendererPath": "C:\\ProgramData\\OZK-TOBACCO\\PrintBridge\\live-renderer\\OzkReceiptRenderer.psm1",
+  "expectedRendererSha256": "<بصمة الرسّام المعتمد>",
+  "logoPath": "C:\\ProgramData\\OZK-TOBACCO\\PrintBridge\\ozk-receipt-logo.png",
+  "mappingPath": "",
+  "lookbackDays": 3
+}
+```
+
+قيود معروفة قبل التفعيل: الإداري يُقرأ عبر loopback فقط، فالمسار يعمل حيث يجتمع الإداري والطابعة على جهاز واحد
+(الوضع `remote` يعيد `connection_failed` بأمان؛ للطباعة عند المحاسب انظر «الإيصال الجاهز» أدناه)؛ و`Send-OzkReceiptToPrinter` يستعمل CIM الذي قد يُرفض لحساب الخدمة؛
+وحقول الطباعة في `edari-odbc.mapping.json` غير مثبتة بعد فيرفض العامل بـ`unmapped` بدل التخمين.
+الاختبار: `tools\tests\Test-CashierReprintEdari.ps1` واختبار node `edari-reprint.test.mjs`.
+
+## الإيصال الجاهز من OZK2026 إلى XPRINTER المحاسب (`SendReceipt`، قرار المالك 2026-12-10)
+
+الإداري وخادمه على OZK2026، وطابعة الكاشير على OZKUSER. لذلك لا يقرأ جهاز الطابعة الإداري إطلاقاً:
+
+1. عامل الطباعة التلقائية (`accounting-provider/workers/edari-autoprint.js`، `receipt.dispatch = "remote"`) يرسم نموذج
+   الإيصال على OZK2026 بعد كل البوابات (الأوضاع، الدفتر enforce، الترحيل، منع التكرار، إخفاء رصيد الحسابات النقدية).
+2. `cashier-reprint.ps1 -Mode SendReceipt -ReceiptPath <json> -RequestId <guid>` (الوضع `remote`) يرسل الأمر الضيق
+   `receipt <guid> <host> <sha256> <bytes>` عبر ssh المقيّد بحساب `ozk-reprint-svc`، والنموذج نفسه على stdin.
+3. `Serve` على OZKUSER يقرأ الطول المعلن بالضبط ويطابق البصمة، ثم يكتب تذكرة `edari_receipt` حصرية (حدها 256KB).
+4. العامل المحلي (جلسة المحاسب) يطبعها بالرسّام المعتمد المثبّت ببصمته (القسم `edari`: `rendererPath`
+   و`expectedRendererSha256` و`logoPath`)، مرة واحدة لكل معرّف (حجز `requests\` + قفل `edari-receipt-<رقم>`)، ثم يراقب الطابور.
+5. الرد يعود بالتأكيد. **«مطبوعة» فقط عند `spooler_completed`**. رفض مؤكد قبل الطابور (`agent_unavailable`، `expired`،
+   `failed`...) ⇒ إعادة لاحقة بمعرّف جديد. أي شيء آخر (`queued`، `printer_error`، `uncertain`، انقطاع الرد) ⇒ `in_doubt`
+   على OZK2026 وفي الدفتر، بلا إعادة تلقائية أبداً حتى يحسمها المالك.
+
+معرّف الطلب مشتق من مفتاح الفاتورة ورقم المحاولة، فإعادة الإرسال التقنية نفسها تُرفض هناك `duplicate_request`.
+عامل قديم بلا هذا الدعم يرفض التذكرة `receipt_not_supported` بلا طباعة. الاختبار: `Test-CashierReprintAgent.ps1`.
+
+### الرسّام المقيم (`edari.rendererHost`، طلب المالك 2026-12-12)
+
+كان كل إيصال يشغّل `powershell.exe` جديداً يستورد الرسّام ويترجم كود الطابعة من الصفر (نحو 5 ثوانٍ من 14.6 في نافذة 7238).
+الافتراضي الآن `"persistent"`: العامل يبني عند إقلاعه عملية فرعية واحدة تحمّل الرسّام من بايتات قرأتها مرة واحدة،
+وتعلن بصمتها (`READY <sha256>`)، ثم تستقبل الإيصالات سطراً سطراً. كل رد يحمل البصمة، والعامل يرفض أي بصمة غير
+`expectedRendererSha256`. مهلة `printTimeoutSeconds` أو موت العملية بعد وصول الطلب ⇒ تُقتل وتُصنَّف النتيجة «غير مؤكد»
+كما في المسار القديم؛ فشل قبل وصول الطلب (إقلاع، بصمة، أنبوب مغلق) ⇒ «لم يُطبع» يقيناً. الإيصال التالي يبني عملية
+جديدة تلقائياً. السجل يحمل `rendererHost` (`warm` أو `started`). الرجوع بلا كود: `"rendererHost": "process"` ثم إعادة
+تشغيل مهمة العامل. الاختبار: `Test-CashierEdariRendererHost.ps1`.

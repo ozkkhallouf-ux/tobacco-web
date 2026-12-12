@@ -54,6 +54,9 @@ function isoDate(v, what) {
   throw new EdariAdapterError("BAD_ROW", `${what}: unrecognized date ${t}`);
 }
 
+// تاريخ فارغ أو قيمة الإداري الحارسة 1899-12-30 (= لا تاريخ). نفس قاعدة getDailyProfit.
+const isUndated = (v) => v == null || str(v) === "" || /^1899-12-30/.test(str(v));
+
 function checkColumns(name, rows) {
   if (!Array.isArray(rows)) throw new EdariAdapterError("BAD_RESULT", `${name}: rows must be an array`);
   const need = QUERY_COLUMNS[name];
@@ -204,13 +207,22 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     }
     const c = cursor == null ? null : str(cursor);
     const fresh = heads.filter((h) => c === null || str(h.cursor) > c).sort((a, b) => (str(a.cursor) < str(b.cursor) ? -1 : 1));
-    const items = fresh.map((h) => toRawInvoice(h, byDoc.get(str(h.doc_id)) || []));
-    return { items, nextCursor: fresh.length ? str(fresh[fresh.length - 1].cursor) : c };
+    // رأس بلا تاريخ (Seq 40/41 على الإنتاج 2026-12-07: ODBC يعيد null أو 1899-12-30) لا يُسقط ولا يوقف القراءة كلها:
+    // يُعاد في undated (مرفوض: بلا تاريخ) فلا يُطبع ولا يُؤرشف ولا يُرسل، ويبقى ظاهراً لمن يراجع. باقي القيم تبقى صارمة.
+    const items = [];
+    const undated = [];
+    for (const h of fresh) {
+      if (isUndated(h.date)) undated.push({ docId: str(h.doc_id), number: str(h.number), bookCode: str(h.book_code), total: optNum(h.total, `invoice ${str(h.doc_id)} total`), reason: "undated" });
+      else items.push(toRawInvoice(h, byDoc.get(str(h.doc_id)) || []));
+    }
+    return { items, undated, nextCursor: fresh.length ? str(fresh[fresh.length - 1].cursor) : c };
   }
 
   async function getInvoice(docId) {
     const page = await getInvoicesChangedSince(null);
-    const hit = page.items.find((x) => x.docId.toLowerCase() === str(docId).toLowerCase());
+    const want = str(docId).toLowerCase();
+    if (page.undated.some((x) => x.docId.toLowerCase() === want)) throw new EdariAdapterError("UNDATED", `invoice ${docId} has no date in Edari`);
+    const hit = page.items.find((x) => x.docId.toLowerCase() === want);
     if (!hit) throw new EdariAdapterError("NOT_FOUND", `invoice ${docId} not in snapshot`);
     return hit;
   }
@@ -361,7 +373,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
     for (const h of await q("invoices_changed")) {
       const kind = bookOf(h.book_code).kind;
       if (kind !== "sale" && kind !== "sale_return") continue;
-      if (h.date == null || str(h.date) === "" || /^1899-12-30/.test(str(h.date))) { undated++; continue; }
+      if (isUndated(h.date)) { undated++; continue; }
       if (isoDate(h.date, `invoice ${str(h.doc_id)} date`) === day) heads.push(h);
     }
     const byDoc = new Map();

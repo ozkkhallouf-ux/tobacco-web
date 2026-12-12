@@ -8,6 +8,7 @@ $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $toolDir = Join-Path (Join-Path $repoRoot "tools") "cashier-reprint"
 . (Join-Path $toolDir "cashier-reprint-lib.ps1")
+. (Join-Path $toolDir "cashier-reprint-edari.ps1")
 if ([string]::IsNullOrWhiteSpace($env:COMPUTERNAME)) { $env:COMPUTERNAME = "TESTHOST" }
 
 $script:pass = 0
@@ -44,6 +45,10 @@ function New-AgentRoot {
     return $r
 }
 function Get-TicketPath([string]$Root, [string]$Id) { Join-Path (Get-CashierAgentPaths $Root).Inbox (([guid]$Id).ToString("N") + ".json") }
+function Read-CashierAgentTicketFromText([string]$Json, [string]$Id) {
+    $body = [pscustomobject]@{ kind = "edari_receipt"; requestId = $Id; requestedFrom = "OZK2026"; createdAt = "x"; receipt = $Json } | ConvertTo-Json -Compress
+    return (ConvertFrom-CashierAgentTicketText $body (([guid]$Id).ToString("N") + ".json"))
+}
 function Get-ResultCount([string]$Root) { @(Get-ChildItem -LiteralPath (Get-CashierAgentPaths $Root).Results -File -Filter "*.json").Count }
 
 $script:prints = New-Object System.Collections.Generic.List[object]
@@ -276,6 +281,85 @@ try {
     Assert "التقطها العامل ولم تصل النتيجة ⇒ in_progress (لا افتراض)" ($r.Status -eq "in_progress")
     Assert "حالة طلب في processing ⇒ in_progress" ((Get-CashierRequestStatus $root $idP).Status -eq "in_progress")
     Assert "حالة معرّف عشوائي ⇒ not_received" ((Get-CashierRequestStatus $root ([guid]::NewGuid().ToString())).Status -eq "not_received")
+
+    # ── تذكرة «إيصال إداري جاهز» (الطباعة التلقائية من OZK2026 إلى XPRINTER المحاسب) ───────────
+    $receiptJson = '{"InvoiceNumber":7225,"CurrencyIso":"SYP","Lines":[{"Name":"x","Quantity":1,"UnitPrice":46500,"Total":46500}],"NetTotal":46500}'
+    $rroot = New-AgentRoot
+    $rid = [guid]::NewGuid().ToString()
+    $rcreated = New-CashierAgentReceiptTicket $rroot $rid "OZK2026" $receiptJson
+    Assert "تذكرة إيصال جاهز تُكتب" ($rcreated -is [datetime])
+    Assert "تذكرة إيصال ثانية بالمعرّف نفسه ⇒ null" ($null -eq (New-CashierAgentReceiptTicket $rroot $rid "OZK2026" $receiptJson))
+    $rt = Read-CashierAgentTicket (Get-TicketPath $rroot $rid)
+    Assert "تذكرة الإيصال تُقرأ بنوعها ورقمها ونصّها كما هو" ($rt.Kind -eq "edari_receipt" -and $rt.InvoiceNumber -eq 7225 -and $rt.ReceiptJson -eq $receiptJson -and $rt.RequestedFrom -eq "OZK2026")
+    foreach ($badModel in @('{"InvoiceNumber":7225,"Lines":[],"NetTotal":1}', '{"InvoiceNumber":0,"Lines":[{"a":1}],"NetTotal":1}', '{"InvoiceNumber":7225,"Lines":[{"a":1}]}', '{"InvoiceNumber":7225,"Lines":[{"a":1}],"NetTotal":"abc"}')) {
+        Assert "نموذج إيصال ناقص لا يُكتب: $badModel" (Throws { New-CashierAgentReceiptTicket $rroot ([guid]::NewGuid().ToString()) "OZK2026" $badModel })
+    }
+    $badKind = Get-TicketPath $rroot ([guid]::NewGuid().ToString())
+    [IO.File]::WriteAllText($badKind, ('{"kind":"other","requestId":"' + [IO.Path]::GetFileNameWithoutExtension($badKind) + '","requestedFrom":"OZK2026","createdAt":"x","receipt":"{}"}'))
+    Assert "نوع تذكرة مجهول مرفوض" (Throws { Read-CashierAgentTicket $badKind })
+    Remove-Item -LiteralPath $badKind
+
+    # عامل بلا مُنفِّذ إيصال (نسخة قديمة) يرفضه بلا طباعة.
+    $script:prints.Clear()
+    $noReceipt = @(Invoke-CashierAgentPass -Config $cfg -Root $rroot -Print $printStub -GetOwner $ownerSvc)
+    Assert "إيصال بلا مُنفِّذ ⇒ rejected بلا طباعة" ($noReceipt.Count -eq 1 -and $noReceipt[0].Status -eq "rejected" -and $noReceipt[0].Reason -eq "receipt_not_supported" -and $script:prints.Count -eq 0)
+
+    # المسار الكامل بالرسّام والطابور الوهميين: حجز المعرّف، السجل، وطباعة واحدة فقط.
+    $rroot = New-AgentRoot
+    $script:receiptRuns = 0
+    $script:receiptRoot = $rroot; $script:receiptConfig = $cfg
+    $printReceipt = {
+        param($ticket)
+        Invoke-CashierEdariReceiptTicket -Config $script:receiptConfig -Root $script:receiptRoot -Ticket $ticket `
+            -RendererCheck { param($e) "rhash" } `
+            -Runner { param($c, $e, $p) $script:receiptRuns++; [pscustomobject]@{ ExitCode = 0; Output = "JobId : 31"; TimedOut = $false } } `
+            -JobWatcher { param($c, $j) "spooler_completed" }
+    }
+    $rid = [guid]::NewGuid().ToString()
+    [void](New-CashierAgentReceiptTicket $rroot $rid "OZK2026" $receiptJson)
+    $done = @(Invoke-CashierAgentPass -Config $cfg -Root $rroot -Print $printStub -GetOwner $ownerSvc -PrintReceipt $printReceipt)
+    $rres = Read-CashierAgentResult $rroot $rid
+    Assert "العامل يطبع الإيصال الجاهز مرة واحدة ويؤكّد الطابور" ($done.Count -eq 1 -and $done[0].Status -eq "sent" -and $script:receiptRuns -eq 1 -and $rres.Confirmation -eq "spooler_completed")
+    $logged = @(Read-CashierReprintLog $rroot | Where-Object { $_.requestId -eq $rid -and $_.event -eq "reprint_sent" })
+    Assert "السجل يحمل النوع والطابعة ورقم المهمة" ($logged.Count -eq 1 -and $logged[0].kind -eq "edari_receipt" -and [int]$logged[0].jobId -eq 31 -and $logged[0].invoiceNumber -eq 7225)
+    $dupTicket = Read-CashierAgentTicketFromText $receiptJson $rid
+    $dup = & $printReceipt $dupTicket
+    Assert "المعرّف نفسه مرة ثانية ⇒ duplicate_request بلا طباعة" ($dup.Status -eq "duplicate_request" -and $script:receiptRuns -eq 1)
+    $script:receiptRoot = New-AgentRoot
+    $stuck = Invoke-CashierEdariReceiptTicket -Config $cfg -Root $script:receiptRoot -Ticket (Read-CashierAgentTicketFromText $receiptJson ([guid]::NewGuid().ToString())) `
+        -RendererCheck { param($e) "rhash" } -Runner { param($c, $e, $p) [pscustomobject]@{ ExitCode = 0; Output = "JobId : 32"; TimedOut = $false } } -JobWatcher { param($c, $j) "queued" }
+    Assert "مهمة عالقة في الطابور ⇒ sent بتأكيد queued (يحسمها OZK2026 in_doubt)" ($stuck.Status -eq "sent" -and $stuck.Confirmation -eq "queued")
+    $blocked = Invoke-CashierEdariReceiptTicket -Config $cfg -Root (New-AgentRoot) -Ticket (Read-CashierAgentTicketFromText $receiptJson ([guid]::NewGuid().ToString())) `
+        -RendererCheck { param($e) throw "renderer changed" } -Runner { param($c, $e, $p) throw "must not run" } -JobWatcher { param($c, $j) "x" }
+    Assert "رسّام غير مثبت ⇒ blocked بلا طباعة" ($blocked.Status -eq "blocked")
+    # مجلد الإيصالات غير قابل للكتابة (OZKUSER 2026-12-10): يُحسم failed بلا طباعة، لا «غير مؤكد».
+    $wroot = New-AgentRoot
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $wroot "edari"))
+    [IO.File]::WriteAllText((Join-Path $wroot "edari\receipts"), "not a folder")
+    $script:receiptRuns = 0
+    $unwritable = Invoke-CashierEdariReceiptTicket -Config $cfg -Root $wroot -Ticket (Read-CashierAgentTicketFromText $receiptJson ([guid]::NewGuid().ToString())) `
+        -RendererCheck { param($e) "rhash" } -Runner { param($c, $e, $p) $script:receiptRuns++; throw "must not run" } -JobWatcher { param($c, $j) "x" }
+    $wlog = @(Read-CashierReprintLog $wroot | Where-Object { $_.event -eq "reprint_failed" })
+    Assert "مجلد إيصالات غير قابل للكتابة ⇒ failed بلا طباعة وبسبب مسجّل" ($unwritable.Status -eq "failed" -and $script:receiptRuns -eq 0 -and $wlog.Count -eq 1 -and $wlog[0].reason -eq "receipt_write_failed")
+
+    # الأمر البعيد receipt: الطول والبصمة إلزاميان، والصيغة ضيقة.
+    $sha = "a" * 64
+    $cmd = ConvertFrom-CashierRemoteCommand "receipt $rid OZK2026 $sha 120"
+    Assert "أمر receipt يُفهم" ($cmd.Verb -eq "receipt" -and $cmd.Length -eq 120 -and $cmd.Sha256 -eq $sha -and $cmd.From -eq "OZK2026")
+    foreach ($badCmd in @("receipt $rid OZK2026 $sha 0", "receipt $rid OZK2026 $sha 999999", "receipt $rid OZK2026 ABC 10", "receipt $rid OZK;2026 $sha 10")) {
+        Assert "أمر receipt مشوّه مرفوض: $badCmd" (Throws { ConvertFrom-CashierRemoteCommand $badCmd })
+    }
+    $remoteCfg = [pscustomobject]@{ remoteExpectedHostName = "OZKUSER" }
+    $croot = New-AgentRoot
+    $script:sent = $null
+    $out = Invoke-CashierRemotePrint -Config $remoteCfg -Root $croot -Number 0 -Date "" -RequestId $rid -ReceiptJson $receiptJson -Transport {
+        param($c, $command, $bytes)
+        $script:sent = [pscustomobject]@{ Command = $command; Bytes = $bytes }
+        [pscustomobject]@{ ExitCode = 0; Output = '{"Status":"sent","Message":"m","Confirmation":"spooler_completed","Host":"OZKUSER"}'; TimedOut = $false }
+    }
+    $expectedSha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash((New-Object Text.UTF8Encoding($false)).GetBytes($receiptJson))).Replace("-", "").ToLowerInvariant()
+    Assert "SendReceipt يرسل الإيصال على stdin بطوله وبصمته" ($script:sent.Command -eq "receipt $rid $($env:COMPUTERNAME) $expectedSha $($script:sent.Bytes.Length)" -and (New-Object Text.UTF8Encoding($false)).GetString($script:sent.Bytes) -eq $receiptJson)
+    Assert "الرد يحمل التأكيد إلى العامل على OZK2026" ($out.Status -eq "sent" -and $out.Confirmation -eq "spooler_completed")
 
     # ── النسخة الواحدة من العامل (Mode Agent عبر سطر الأوامر) ───────────────
     $cliRoot = New-AgentRoot

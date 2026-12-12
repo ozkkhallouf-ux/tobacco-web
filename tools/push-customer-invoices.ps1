@@ -73,8 +73,13 @@ if (-not $Discover -and $MinimumIntervalMinutes -gt 0 -and (Test-Path -LiteralPa
     }
 }
 
+# بوابة مجالات المحاسبة: تقرير فواتير الزبائن يتبع مجال الفواتير (invoices) منذ الهجرة 39 (قرار المالك 2026-12-10:
+# فواتير الزبائن بالدولار من الإداري قبل تحويل الذمم). كل فاتورة من الإداري تحمل رصيدَيها من دفتره، فلا يحتاج الموقع
+# مطابقتها مع دفتر الأمين. إن صار مزوّد الفواتير غير الأمين يخمل الرفع (exit 0). وضع -Discover لا يرفع فلا يُفحص.
+. "$PSScriptRoot\lib\accounting-domain-gate.ps1"
+if (-not $Discover -and -not (Test-OzkAmeenDomainActive -Domain "invoices" -LogPath $LogFile)) { exit 0 }
+
 $connStr = Get-Setting "AMEEN_SQL_CONNECTION_STRING"
-if (-not $connStr) { $connStr = Get-Setting "AMEEN_SQL_WRITE_CONNECTION_STRING" }
 $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"
 if (-not $supabaseUrl) { $supabaseUrl = "https://dyxbirfpxeocqffnfdeb.supabase.co" }
 $supabaseUrl = $supabaseUrl.TrimEnd("/")

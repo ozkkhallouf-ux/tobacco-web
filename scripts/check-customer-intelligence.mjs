@@ -3822,4 +3822,33 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
   assert.match(fn, /sameToken\(req\.headers\.get\("x-ozk-inactivity-alert-token"\)/, "test 118: الرمز شرط في التنبيه");
 }
 
-console.log(`ذكاء الزبائن: 126 عقداً محسوماً — ${result.customers.length} سجل زبون، ${result.summary.vipCount} VIP، ${result.summary.decliningCount} متراجع، ${result.summary.inactiveCount} متوقف.`);
+// 127) Codex P1 على #499: فاتورة إداري مرفوضة معزولة ⇒ قائمة الزبون ناقصة، فلا «غياب» ولا اتجاه منها.
+{
+  assert.equal(keyRow(2).keyCustomer?.absent, true, "test 127: الأساس — الزبون 2 غائب 5 أيام بقائمة كاملة");
+  const partial = keyReports();
+  partial.invoicesReport.summary = { ...partial.invoicesReport.summary, provider: "edari", complete: false, refusedCount: 1,
+    refusedDocuments: [{ docId: "9001", number: "7301", code: "REFUSED", reason: "x", customerGuid: kGuid(2) }] };
+  partial.invoicesReport.items.find((g) => g.customerGuid === kGuid(2)).incomplete = true;
+  partial.invoicesReport.items.find((g) => g.customerGuid === kGuid(2)).refusedBills = 1;
+  const r = engine.build({ ...partial, creditLimits: [], now: NOW });
+  const row2 = r.customers.find((row) => row.customerGuid === kGuid(2));
+  assert.equal(row2.keyCustomer, null, "test 127: مجموعة incomplete ⇒ لا «زبون مهم غائب»");
+  assert.ok(row2.explanation.some((x) => /مقتطع أو ناقص/.test(x)), "test 127: السبب مصرّح به");
+  assert.equal(r.customers.find((row) => row.customerGuid === kGuid(1)).keyCustomer?.absent, true, "test 127: بقية الزبائن كما هي");
+  assert.equal(inactivityPlan(r).absent.some((a) => a.customerGuid === kGuid(2)), false, "test 127: لا تنبيه غياب للزبون الناقص");
+
+  // مرفوض بلا صاحب معروف ⇒ لا يُعرف من نقصت قائمته ⇒ تعليق الاستنتاجات للجميع.
+  const orphan = keyReports();
+  orphan.invoicesReport.summary = { ...orphan.invoicesReport.summary, provider: "edari", complete: false, refusedCount: 1,
+    refusedDocuments: [{ docId: "9002", number: "7302", code: "BOOK_UNMAPPED", reason: "x", customerGuid: null }] };
+  const o = engine.build({ ...orphan, creditLimits: [], now: NOW });
+  assert.equal(o.customers.filter((row) => row.keyCustomer).length, 0, "test 127: مرفوض يتيم ⇒ لا زبون مهم لأحد");
+  assert.equal(inactivityPlan(o).absent.length, 0, "test 127: مرفوض يتيم ⇒ لا تنبيه غياب");
+
+  // complete=true (أو غائب، تقرير أمين) ⇒ بلا أي تغيير.
+  const clean = keyReports();
+  clean.invoicesReport.summary = { ...clean.invoicesReport.summary, provider: "edari", complete: true, refusedCount: 0, refusedDocuments: [] };
+  assert.equal(engine.build({ ...clean, creditLimits: [], now: NOW }).customers.find((row) => row.customerGuid === kGuid(2)).keyCustomer?.absent, true, "test 127: تقرير مكتمل كما كان");
+}
+
+console.log(`ذكاء الزبائن: 127 عقداً محسوماً — ${result.customers.length} سجل زبون، ${result.summary.vipCount} VIP، ${result.summary.decliningCount} متراجع، ${result.summary.inactiveCount} متوقف.`);

@@ -151,3 +151,12 @@ node worker.js --retry failed | <jobId>
 
 `node scripts/check-drive-invoice-archive.mjs` من جذر المستودع: حراسات ثابتة + 28 اختبار عامل (أمين وDrive وEdge وهمية،
 وPDF حقيقي بالخط الرسمي) + 3 اختبارات لدالة Edge الحقيقية (Node ≥ 22) + الهجرة 22 على PostgreSQL محلي.
+
+## مصدر الإداري (المرحلة A للتحويل، مسودة — غير مجدولة)
+
+`accounting-provider/workers/edari-archive.js` يعيد استعمال مكتبة هذا العامل (الصندوق والمؤرشف وDrive وEdge والتسمية)
+بمصدر الإداري: الفواتير المضافة من `edari-sync-state` تُؤرشف (جملة فقط، الكاشير مستبعد كما هنا)، والمعدَّلة نسخة جديدة
+`vN` كما في بصمة الأمين. قبل الرفع/الإرسال `emissionDecision` ثم مطالبة بدفتر المُصدِرين، و`finish` بعده.
+يتبع المجال `archive` في ملف الأوضاع، وتيليغرام يتبع المجال `telegram`. التشغيل الحقيقي يتطلب الوضع في الإعداد **و**
+وجود `C:\ProgramData\OZK-TOBACCO\EdariArchive\archive-enabled.flag`؛ وإلا dry-run. يلزم `--baseline` صريح قبل التحويل.
+الاختبار: `accounting-provider/__tests__/edari-archive.test.mjs`.

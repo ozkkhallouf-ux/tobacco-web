@@ -1,5 +1,5 @@
 {
-  "_comment": "Meaning of Edari codes for the ODBC read adapter. Keys of books are '<File15n.Kind>:<File15n.Book>'. Each value is backed by a read on OZK2026 (phase L, 2026-12-02, C:\\OZK-MIG\\edari-connect-study). priceLevels: wholesale confirmed from the owner's item card; an unmapped level is refused instead of guessed. print: every field stays null until proven on OZK2026 against a printed Edari invoice; buildCanonicalInvoices refuses to print while any is null.",
+  "_comment": "Meaning of Edari codes for the ODBC read adapter. Keys of books are '<File15n.Kind>:<File15n.Book>'. Each value is backed by a read on OZK2026 (phase L, 2026-12-02, C:\\OZK-MIG\\edari-connect-study). priceLevels: wholesale confirmed from the owner's item card; an unmapped level is refused instead of guessed. print: proven by reads on OZK2026 (see print.evidence); buildCanonicalInvoices refuses to print while any field is null.",
   "books": {
     "0:0": {
       "kind": "other",
@@ -90,8 +90,8 @@
   "evidence": "phase L reports on OZK2026, 2026-12-02",
   "priceLevelsEvidence": "Item card screenshot from the owner, 2026-12-02 (item 0005): sale prices are five boxes in this order - الجملة, نصف الجملة, المفرق, المستهلك, خاص - so الجملة = SellPr1, priced per unit 1 (كروز), sale currency دولار, carton = unit 2 with factor 50. SellPr1 is the only level filled in any item (247/447, phase L-E). Owner decision 2026-12-02 12:56Z: the site's retail price is written to «سعر نصف الجملة» = SellPr2 (level 2), NOT «سعر المفرق» (SellPr3); levels 3-5 are never written. Proven by value 2026-12-02 13:05Z: the owner saved 7.1 in «سعر نصف الجملة» of item 23002 in the Edari UI and only SellPr2 changed (0 → 7.1), all other columns unchanged.",
   "priceExclusions": {
-    "items": ["240023", "19008", "1006"],
-    "note": "Owner 2026-12-02 13:17Z/13:40Z: never written (both levels) until the owner fixes their site prices; remove an item here only on his word."
+    "items": ["240023", "19008", "1006", "13006"],
+    "note": "Owner 2026-12-02 13:17Z/13:40Z: never written (both levels) until the owner fixes their site prices; remove an item here only on his word. 13006: owner standing exclusion (never touched in Edari; confirmed again 2026-12-10)."
   },
   "priceUnit": "unit1",
   "priceCurrency": null,
@@ -101,16 +101,17 @@
     "evidence": "item 0005 «ماستر سليم أزرق»: Edari card number 0005 = site item_code 0005 (item_number 131 is the Ameen number). To be checked on all items before any write."
   },
   "print": {
-    "unitByOUnt": null,
-    "qtyIn": null,
-    "partyKey": null,
-    "currencyByCurr": null,
-    "amountsIn": null,
-    "paidField": null,
-    "extraField": null,
-    "retailSypRate": null,
+    "unitByOUnt": { "0": "unit1", "1": "unit1", "2": "unit2" },
+    "qtyIn": "base",
+    "partyKey": "Seq",
+    "currencyByCurr": { "0": "USD", "2": "SYP" },
+    "amountsIn": "invoice",
+    "paidField": "Payment",
+    "paidCrossCheck": "TotPayed",
+    "extraField": "none",
+    "retailSypRate": { "pattern": "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)", "min": 5000, "max": 50000 },
     "displayCarton": true,
-    "evidence": null
+    "evidence": "OZK2026 candidate C:\\OZK-MIG\\edari-connect-study\\phaseP\\paper\\mapping-phaseP.json (sha256 1212acc5…, phase N snapshot 20261202T050513Z, read-only) + live read 2026-12-10 08:27Z. (a) OUnt: 65,575 sale lines OUnt=0 ⇒ unit1 (Price on the per-كروز SellPr1 scale); OUnt=2 once (Kind 5 bill 27, item 1111 F=50, Quant 50 = 1 carton) ⇒ unit2; OUnt=1 once (Kind 3) ⇒ unit1 (weak, 1 line). (b) Quant in base unit1: sum(Quant×Price)=Total on 9,922/9,922 sale heads. (c) File15n.Two = File11n.Seq on 9,922/9,922. (d) curr=0 = دولار (Equa=1 on all 9,922 migrated sale heads); curr=2 = ليرة: retail 7206 (Seq 13777, 4:0, 2026-12-10) curr=2, Equa=6.4516e-05 = 1/15,500 (Equa = USD per unit of invoice currency), line prices in SYP = SellPr1×15,500, sum(Quant×Price)=Total=833,590 ⇒ amounts in invoice currency. (e) paid: 7206 Payment = TotPayed = 833,000 = total − discount 590; Payment taken as the amount paid on the invoice itself; TotPayed is a cross-check (any difference refuses printing). Snapshot 20261210T082737Z (10,122 sale heads): Payment = 0 on all heads to 2026-12-08; from 12-09, 22 sale heads with Payment > 0 (7176…7206), all Payment = TotPayed = Total − DisCnt, PayMethod 1, DCash = box account; credit invoices Payment 0, PayMethod 0. Migrated heads have 0 in both. Extra fields 0/null on all heads ⇒ none. Retail USD heads: SYP rate only in remarks «ل.س. سعر N» (6,716 heads, 11,500–16,000). Owner 2026-12-10 08:16Z: retail SYP entered in currency 2 with the rate in the invoice; 08:20Z: approved committing the print templates/mapping without design change."
   },
   "printDecisions": "Owner 2026-12-02 05:43Z: keep the original entry unit when known, else whole cartons as cartons (per-item factor) and the rest in unit 1; invoice totals displayed with 2 decimals without changing the accounting value; wholesale price only (retail box untouched)."
 }

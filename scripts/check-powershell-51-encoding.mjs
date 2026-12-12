@@ -71,6 +71,15 @@ const EXECUTED_UNDER_PS51 = [
   "tools/drive-invoice-archive/run-scheduled.ps1",
   "tools/drive-invoice-archive/__tests__/Test-RunScheduled.ps1",
   "tools/drive-invoice-archive/__tests__/Test-TaskTemplate.ps1",
+  // بوابة مجالات المحاسبة لسكربتات رفع الأمين وناشر تقارير الإداري (2026-12-05، المرحلة A)
+  "tools/lib/accounting-domain-gate.ps1",
+  "tools/tests/Test-AccountingDomainGate.ps1",
+  "tools/push-daily-profit.ps1",
+  "tools/push-customer-invoices.ps1",
+  "tools/push-daily-movement.ps1",
+  "tools/recompute-daily-profit.ps1",
+  "tools/edari-read/run-edari-report-publisher.ps1",
+  "tools/register-edari-report-publisher-task.ps1",
 ];
 
 const ARABIC = /[؀-ۿ]/;

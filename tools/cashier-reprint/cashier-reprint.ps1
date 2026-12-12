@@ -9,6 +9,8 @@
 #   -Mode Serve                                                        على جهاز الطابعة فقط: يُشغَّل كأمر
 #        مفروض لمفتاح ssh المقيَّد، ويقرأ الطلب من SSH_ORIGINAL_COMMAND بصيغة ضيقة.
 #        مع printDispatch=agent لا يطبع: يكتب تذكرة للعامل المحلي وينتظر نتيجتها.
+#   -Mode SendReceipt -ReceiptPath <json> -RequestId <guid>            على جهاز بلا طابعة (mode=remote): يرسل نموذج
+#        إيصال إداري مرسوماً جاهزاً (الطباعة التلقائية على OZK2026) إلى عامل جهاز الطابعة ليطبعه مرة واحدة.
 #   -Mode Agent [-Once]                                                على جهاز الطابعة فقط: العامل المحلي
 #        (مهمة مجدولة بهوية الكاشير التفاعلية) يلتقط تذاكر Serve ويطبع كل واحدة مرة واحدة.
 #
@@ -16,18 +18,20 @@
 # الطلب عبر ssh إلى OZKUSER). لا يلمس جسر الطباعة التلقائية ولا state.json ولا مهمته.
 [CmdletBinding()]
 param(
-    [ValidateSet("Resolve", "Print", "Status", "Health", "Serve", "Agent", "History")]
+    [ValidateSet("Resolve", "Print", "Status", "Health", "Serve", "Agent", "History", "SendReceipt")]
     [string]$Mode = "Health",
     [int]$InvoiceNumber = 0,
     [string]$InvoiceDate = "",
     [string]$RequestId = "",
     [string]$Root = "",
     [string]$PrintId = "",
+    [string]$ReceiptPath = "",
     [switch]$Once
 )
 
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "cashier-reprint-lib.ps1")
+. (Join-Path $PSScriptRoot "cashier-reprint-edari.ps1")
 
 function Out-Result($Object, [int]$Code = 0) {
     $Object | Add-Member -NotePropertyName Host -NotePropertyValue $env:COMPUTERNAME -Force
@@ -36,6 +40,9 @@ function Out-Result($Object, [int]$Code = 0) {
 }
 
 function Get-LocalResolveResult($Config, [string]$CashierRoot, [scriptblock]$Lookup, [int]$Number, [string]$Date) {
+    # مزوّد المحاسبة: بلا ملف أوضاع يبقى مسار الأمين أدناه كما هو حرفياً. ملف يقول «الإداري» ⇒ مسار الإداري وحده.
+    $route = Get-CashierReprintRoute $CashierRoot
+    if ($route.Provider -ne "ameen") { return (Get-CashierEdariResolveResult -Config $Config -Route $route -Root $CashierRoot -Number $Number -Date $Date) }
     try { $rows = @(& $Lookup $Number) }
     catch {
         return [pscustomobject]@{ Status = "connection_failed"; Message = "تعذّر الاتصال بقاعدة الأمين أو قراءتها من $($env:COMPUTERNAME). لم يُطبع شيء. تحقق من الشبكة ثم أعد المحاولة." }
@@ -59,6 +66,11 @@ function Get-LocalResolveResult($Config, [string]$CashierRoot, [scriptblock]$Loo
 }
 
 function Invoke-LocalPrint($Config, [string]$CashierRoot, [scriptblock]$Lookup, [int]$Number, [string]$Date, [string]$Id, [string]$From) {
+    $route = Get-CashierReprintRoute $CashierRoot
+    if ($route.Provider -ne "ameen") {
+        $edariResult = Invoke-CashierEdariReprint -Config $Config -Route $route -Root $CashierRoot -Number $Number -Date $Date -RequestId $Id -RequestedFrom $From
+        return [pscustomobject]@{ Status = $edariResult.Status; Message = $edariResult.Message; Confirmation = [string]$edariResult.Details.confirmation }
+    }
     # tool-secret: اتصال القراءة للجسر من sql.secret نفسه، لحساب خدمة بلا متغيّر AMEEN_SQL_CONNECTION_STRING.
     $secretFile = Join-Path $CashierRoot "sql.secret"
     $bridgeSql = { param($c) "" }
@@ -66,6 +78,24 @@ function Invoke-LocalPrint($Config, [string]$CashierRoot, [scriptblock]$Lookup, 
     $result = Invoke-CashierReprint -Config $Config -Root $CashierRoot -Number $Number -Date $Date -RequestId $Id -RequestedFrom $From `
         -Lookup $Lookup -BridgeSql $bridgeSql -Runner { param($c, $n, $d, $s, $g) Invoke-CashierBridgeProcess $c $n $d $s $g }
     return [pscustomobject]@{ Status = $result.Status; Message = $result.Message; Confirmation = [string]$result.Details.confirmation }
+}
+
+# stdin لأمر receipt: الطول المعلن بالضبط وبصمته، وإلا رفض بلا تذكرة. لا يُقرأ أكثر من الطول + 1.
+function Read-CashierServeReceipt($Request) {
+    $stream = [Console]::OpenStandardInput()
+    $buffer = New-Object byte[] ($Request.Length + 1)
+    $read = 0
+    while ($read -lt $buffer.Length) {
+        $n = $stream.Read($buffer, $read, $buffer.Length - $read)
+        if ($n -le 0) { break }
+        $read += $n
+    }
+    if ($read -ne $Request.Length) { throw "طول الإيصال المستلم لا يطابق المعلن." }
+    $bytes = New-Object byte[] $read
+    [Array]::Copy($buffer, $bytes, $read)
+    $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace("-", "").ToLowerInvariant()
+    if ($sha -ne $Request.Sha256) { throw "بصمة الإيصال المستلم لا تطابق المعلنة." }
+    return (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes)
 }
 
 function Get-StatusResult([string]$CashierRoot, [string]$Id) {
@@ -126,6 +156,13 @@ try {
                 Out-Result $r $(if ($r.Status -eq "sent") { 0 } else { 1 })
             }
             "status" { Out-Result (Get-StatusResult $Root $request.RequestId) 0 }
+            "receipt" {
+                if ($config.printDispatch -ne "agent") { Out-Result ([pscustomobject]@{ Status = "not_supported"; Message = "الإيصال الجاهز يُطبع عبر عامل الطباعة فقط (printDispatch=agent)." }) 1 }
+                try { $json = Read-CashierServeReceipt $request }
+                catch { Out-Result ([pscustomobject]@{ Status = "rejected"; Message = [string]$_.Exception.Message }) 1 }
+                $r = Submit-CashierAgentPrint -Config $config -Root $Root -Number 0 -Date "" -RequestId $request.RequestId -RequestedFrom $request.From -ReceiptJson $json
+                Out-Result $r $(if ($r.Status -eq "sent") { 0 } else { 1 })
+            }
         }
     }
 
@@ -139,15 +176,22 @@ try {
             Write-CashierAgentHeartbeat $Root
             $recovered = @(Restore-CashierAgentState $Root)
             $print = { param($n, $d, $id, $from) Invoke-LocalPrint $config $Root $lookup $n $d $id $from }
+            # الرسّام المقيم: يُسخَّن هنا مرة، ويُعاد بناؤه تلقائياً عند أي شك (cashier-reprint-edari.ps1).
+            [void](Initialize-CashierEdariRendererHost $Root)
+            $printReceipt = { param($ticket) Invoke-CashierEdariReceiptTicket -Config $config -Root $Root -Ticket $ticket -Runner { param($c, $e, $p) Invoke-CashierEdariAgentRunner $c $e $p } }
             $handled = 0
+            $beat = [Diagnostics.Stopwatch]::StartNew()
+            Write-CashierAgentHeartbeat $Root
             while ($true) {
-                Write-CashierAgentHeartbeat $Root
-                $handled += @(Invoke-CashierAgentPass -Config $config -Root $Root -Print $print).Count
+                if ($beat.ElapsedMilliseconds -ge 1000) { Write-CashierAgentHeartbeat $Root; $beat.Restart() }
+                $handled += @(Invoke-CashierAgentPass -Config $config -Root $Root -Print $print -PrintReceipt $printReceipt).Count
                 if ($Once) { break }
-                Start-Sleep -Milliseconds 1000
+                # 200 ms (كان 1000): التقاط التذكرة أسرع (قراءة قائمة inbox فقط)؛ النبضة تبقى مرة في الثانية تقريباً.
+                Start-Sleep -Milliseconds 200
             }
             Out-Result ([pscustomobject]@{ Status = "ok"; Handled = $handled; Recovered = $recovered.Count; Inbox = $paths.Inbox }) 0
         } finally {
+            Stop-CashierEdariRendererHost
             $agentLock.Dispose()
         }
     }
@@ -233,6 +277,15 @@ try {
             Out-Result ([pscustomobject]@{ Status = "remote_unreachable"; Message = "تعذّر الاتصال بجهاز الطابعة $($config.remoteExpectedHostName). لم يُرسل أي طلب طباعة." }) 1
         }
         Out-Result $reply $(if ($reply.Status -eq "ok") { 0 } else { 1 })
+    }
+
+    if ($Mode -eq "SendReceipt") {
+        if ($config.mode -ne "remote") { Out-Result ([pscustomobject]@{ Status = "not_supported"; Message = "SendReceipt يعمل على الجهاز الذي يرسل إلى جهاز الطابعة (mode=remote)." }) 1 }
+        if ([string]::IsNullOrWhiteSpace($RequestId)) { throw "SendReceipt يتطلب -RequestId." }
+        if (-not (Test-Path -LiteralPath $ReceiptPath -PathType Leaf)) { throw "ملف الإيصال غير موجود: $ReceiptPath" }
+        $json = [IO.File]::ReadAllText($ReceiptPath, (New-Object Text.UTF8Encoding($false, $true))).TrimStart([char]0xFEFF)
+        $r = Invoke-CashierRemotePrint -Config $config -Root $Root -Number 0 -Date "" -RequestId $RequestId -ReceiptJson $json
+        Out-Result $r $(if ($r.Status -eq "sent") { 0 } else { 1 })
     }
 
     # Print

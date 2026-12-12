@@ -22,11 +22,23 @@ function loadState(file) {
 }
 
 // كتابة ذرّية: ملف مؤقت ثم rename، فلا تبقى حالة نصف مكتوبة بعد انقطاع.
+// على Windows يرفض rename الاستبدال مؤقتاً (EPERM/EACCES/EBUSY) إن كان قارئ ما يفتح الملف بلا مشاركة حذف
+// (مثل أداة متابعة). إعادة محاولة قصيرة بدل سقوط الدورة بعد الورق؛ بعد ذلك يُرمى الخطأ كما كان (لا كتابة جزئية أبداً).
+const RENAME_RETRY = new Set(["EPERM", "EACCES", "EBUSY"]);
+function renameWithRetry(from, to, { tries = 20, waitMs = 50, renameSync = fs.renameSync } = {}) {
+  for (let i = 1; ; i++) {
+    try { renameSync(from, to); return i; } catch (err) {
+      if (!RENAME_RETRY.has(err.code) || i >= tries) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+    }
+  }
+}
+
 function saveState(file, state) {
   const tmp = `${file}.tmp-${process.pid}`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(tmp, JSON.stringify(state));
-  fs.renameSync(tmp, file);
+  renameWithRetry(tmp, file);
 }
 
 // raw = لقطة خام. نوعان:
@@ -58,4 +70,4 @@ function advance(state, raw, { now = new Date().toISOString() } = {}) {
   return { baseline: false, full, ...diff, historical: 0, state: { version: 1, baselinedAt: state.baselinedAt, cursor: mark, fingerprints: Object.fromEntries(merged) } };
 }
 
-module.exports = { EMPTY, loadState, saveState, advance };
+module.exports = { EMPTY, loadState, saveState, renameWithRetry, advance };

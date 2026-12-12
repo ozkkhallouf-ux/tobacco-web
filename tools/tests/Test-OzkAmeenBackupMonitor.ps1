@@ -34,7 +34,7 @@ New-Item -ItemType Directory -Force -Path $base | Out-Null
 # ---------- البدائل الوهمية ----------
 $script:Task = [pscustomobject]@{ State = 'Ready'; LastRunTime = $null; LastTaskResult = 0 }
 $script:TaskInfoReader = { param([string]$Name) return $script:Task }
-$script:Serial = '34AD-2E92'
+$script:Serial = '1234-5678'
 $script:VolumeSerialReader = { param([string]$Root) return $script:Serial }
 $script:Free = [int64](200GB)
 $script:FreeSpaceReader = { param([string]$Path) return $script:Free }
@@ -132,8 +132,8 @@ try {
     Assert-True ($r.level -eq 'WARNING' -and ((@($r.health.warnings) -join ' ') -match 'غير موصول')) 'الفلاشة مفصولة الآن ⇒ WARNING'
     $script:Serial = 'AAAA-BBBB'
     $r = Invoke-OzkBackupMonitor -StateDir $f.State -NotifyScript $okNotify -Now $check2330
-    Assert-True ($r.level -eq 'FAILURE' -and ((@($r.health.failures) -join ' ') -match '34AD-2E92')) 'رقم فلاشة خاطئ ⇒ FAILURE'
-    $script:Serial = '34AD-2E92'; $script:Marker = $false
+    Assert-True ($r.level -eq 'FAILURE' -and ((@($r.health.failures) -join ' ') -match '1234-5678')) 'رقم فلاشة خاطئ ⇒ FAILURE'
+    $script:Serial = '1234-5678'; $script:Marker = $false
     $r = Invoke-OzkBackupMonitor -StateDir $f.State -NotifyScript $okNotify -Now $check2330
     Assert-True ($r.level -eq 'FAILURE' -and ((@($r.health.failures) -join ' ') -match 'العلامة')) 'علامة مفقودة ⇒ FAILURE'
     $script:Marker = $true
@@ -362,7 +362,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $f.State 'monitor-state.json') -Destination (Join-Path $f2.State 'monitor-state.json')
     $r = Invoke-OzkBackupMonitor -StateDir $f2.State -NotifyScript $okNotify -Now $check2330.AddHours(14)
     Assert-True ($r.level -eq 'FAILURE' -and $r.alertReason -eq 'reasons-changed') 'FAILURE بأسباب مختلفة ⇒ تنبيه'
-    $script:Serial = '34AD-2E92'
+    $script:Serial = '1234-5678'
     $r = Invoke-OzkBackupMonitor -StateDir $f2.State -NotifyScript $okNotify -Now $check2330.AddHours(15)
     Assert-True ($r.level -eq 'SUCCESS' -and $r.alertReason -eq 'level-changed') 'العودة إلى SUCCESS ⇒ تنبيه «عادت سليمة»'
     # PENDING لا يغيّر المستوى المحفوظ

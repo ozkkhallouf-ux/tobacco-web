@@ -72,6 +72,8 @@ function toCanonical(provider, raw) {
     createdAt: s(raw.createdAt) || null,
     updatedAt: s(raw.updatedAt) || null,
     migratedFromAmeen: raw.migratedFromAmeen === true,
+    // مرجع مستند الأمين الأصلي من وسم البيان (lib/ameen-migration-tag.js)؛ خارج البصمة.
+    ameenRef: s(raw.ameenRef) || null,
     lines: canonLines,
   };
 }

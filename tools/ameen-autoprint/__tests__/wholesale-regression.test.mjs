@@ -44,10 +44,12 @@ function extractFunctionSource(src, signature) {
   const braceOpen = src.indexOf("{", startIdx);
   // إنهاء الدالة عند أول "}" بمفرده في بداية السطر (عمود 0) بعد بداية الدالة —
   // مطابق لتنسيق watcher.js حيث الدوال على مستوى الوحدة غير مُسندة داخل كتلة.
-  const endMarker = "\n}\n";
-  const endIdx = src.indexOf(endMarker, braceOpen);
-  assert.ok(endIdx !== -1, `تعذّر تحديد نهاية الدالة لـ: ${signature}`);
-  return src.slice(startIdx, endIdx + 2); // شامل "\n}"
+  // يتسامح مع CRLF (نسخة Windows بـcore.autocrlf=true): "}" وحده في عمود 0 يليه \n أو \r\n.
+  const end = /\r?\n\}\r?\n/g;
+  end.lastIndex = braceOpen;
+  const m = end.exec(src);
+  assert.ok(m, `تعذّر تحديد نهاية الدالة لـ: ${signature}`);
+  return src.slice(startIdx, m.index + m[0].indexOf("}") + 1); // شامل "}"
 }
 
 const getCustomerBalanceSrc = extractFunctionSource(

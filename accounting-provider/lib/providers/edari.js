@@ -49,7 +49,8 @@ function createEdariProvider(opts = {}) {
     guard("read.invoices", "getInvoicesChangedSince");
     const page = await adapter.getInvoicesChangedSince(cursor);
     const items = (page && Array.isArray(page.items) ? page.items : []).map((r) => toAmeenKeys(toCanonical("edari", r)));
-    return { items, nextCursor: page ? page.nextCursor ?? null : null };
+    // undated: رؤوس بلا تاريخ، مرفوضة من الطباعة والأرشفة والإرسال، تُمرَّر كما هي ليراها المراجع.
+    return { items, undated: page && Array.isArray(page.undated) ? page.undated : [], nextCursor: page ? page.nextCursor ?? null : null };
   };
 
   // لا يغيّر docId/provider (هوية المستند في الإداري)؛ يترجم الطرف والمستودع والأصناف.

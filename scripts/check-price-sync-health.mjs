@@ -302,6 +302,12 @@ test("المنسِّق ينشر نبضاً في كل مسار خروج دون ت
   const applyAt = code.indexOf("apply-approved-prices-to-ameen");
   const releaseAt = code.indexOf("-Action release");
   assert.ok(releaseAt > applyAt && releaseAt < code.indexOf("if ($applyExitCode -ne 0)"), "تحرير القفل بعد التطبيق مباشرة وقبل أي خروج");
+  assert.match(code, /\$applyDeadline = if \(\$leaseState -eq 'granted'\) \{ 120 \} else \{ 0 \}/, "مهلة كتابة بالقفل أقل من مهلة القفل");
+  assert.match(code, /apply-approved-prices-to-ameen\.ps1" [^\n]*-DeadlineSeconds \$applyDeadline/, "المهلة تُمرَّر إلى التطبيق");
+  const apply = readFileSync("tools/apply-approved-prices-to-ameen.ps1", "utf8").replace(/#.*$/gm, "");
+  assert.match(apply, /\[int\]\$DeadlineSeconds = 0/);
+  assert.match(apply, /foreach \(\$name in \$distinctNames\) \{\s*Assert-ApplyDeadline/, "فحص المهلة قبل كل استعلام مطابقة");
+  assert.match(apply, /foreach \(\$price in \$prices\) \{\s*Assert-ApplyDeadline/, "فحص المهلة قبل كل كتابة");
   assert.match(code, /publish-price-sync-status\.ps1" -Status \$status/, "ameen_price_sync_status القديم باقٍ");
   assert.match(code, /EventType "sync_failure" -DedupeKey "winfail:apply-to-ameen"/, "تنبيه فشل التطبيق باقٍ");
   assert.equal(ps.charCodeAt(0), 0xfeff, "سكربت PowerShell 5.1 يحتاج BOM");

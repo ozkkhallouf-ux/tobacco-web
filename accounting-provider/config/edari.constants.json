@@ -2,21 +2,72 @@
   "_comment": "Edari (Edari 4.11.429 / NexusDB V4) counterparts of ameen.constants.json. Every value is null on purpose: no Edari identifier, table or field has been verified (2026-11-29). A value may be filled only with evidence (developer answer or a read on an isolated copy) recorded in evidence, and only after owner approval. The Edari provider refuses to run while any required value is null.",
   "provider": "edari",
   "verified": false,
-  "_access_comment": "Official Edari access methods. read/write stay unverified until the Edari developer documents an official method (ODBC/API/import) and it is tested on an isolated copy with owner approval. While unverified, no domain can be primary=edari or shadow=edari (domain-modes.js).",
+  "_access_comment": "Official Edari access methods, verified with owner approval 2026-12-07 (unified cutover approval B3): read = official NexusDB ADO.NET provider (Native=True) on the live server 127.0.0.1:16000 with Devart ODBC as proven fallback; write = Devart ODBC on the live server, limited to prices_write (SellPr1/SellPr2). Never embedded mode on production. Verified access only allows a domain to be set to edari; each domain switch still needs its own shadow evidence and owner approval (migrations 32/38).",
   "access": {
-    "read": { "verified": false, "method": null, "evidence": null },
-    "write": { "verified": false, "method": null, "evidence": null }
+    "read": {
+      "verified": true,
+      "method": "nexusdb-ado-native:server=127.0.0.1:16000;alias=edari2026",
+      "evidence": {
+        "summary": "Official NexusDB ADO.NET provider 4.0.0.334 with Native=True against the live server on port 16000 (no embedded mode, no server restart, no transport DLL): SELECT-only live test 2026-12-07 read 12,011 invoice heads / 86,774 lines, same counts as Devart ODBC 1.11 (fallback, proven 2026-12-02: File13n 447 items, 385/385 balances = Ameen). CommandTimeout semantics fixed (Set-EdariCommandTimeout).",
+        "files": "/mnt/project-files/edari-migration/final-approval-request-2026-12-07.md; /mnt/project-files/edari-migration/access-register/EVIDENCE-2026-12-02.md",
+        "approvedBy": "Omar Ziad Khallouf (owner), unified cutover approval item B3",
+        "approvedAt": "2026-12-07T17:49:33Z"
+      }
+    },
+    "write": {
+      "verified": true,
+      "method": "devart-odbc-nexusdb:server=127.0.0.1:16000;alias=edari2026;scope=File13n.SellPr1,SellPr2",
+      "domains": [
+        "prices_write"
+      ],
+      "evidence": {
+        "summary": "Owner-approved live writes: 33001 probe 8.5->8.51->8.5; 23002 SellPr2 proven by the owner's own save; full update 2026-12-02 611/611 matched, zero unplanned column changes, invoice/entry counts unchanged; verified backup pre-full-price-20261202T132523Z. Sandbox write/rollback/restore PASS 2026-12-06.",
+        "files": "/mnt/project-files/edari-migration/access-register/EVIDENCE-2026-12-02.md",
+        "approvedBy": "Omar Ziad Khallouf (owner), unified cutover approval item B3",
+        "approvedAt": "2026-12-07T17:49:33Z"
+      }
+    }
   },
   "constants": {
-    "bill_type.sales": { "value": null, "evidence": null },
-    "bill_type.sales_syp": { "value": null, "evidence": null },
-    "bill_type.sales_center": { "value": null, "evidence": null },
-    "bill_type.purchase": { "value": null, "evidence": null },
-    "store.amanat": { "value": null, "evidence": null },
-    "account.cash_root": { "value": null, "evidence": null },
-    "account.cash_difference": { "value": null, "evidence": null },
-    "account.customer_root": { "value": null, "evidence": null },
-    "entry_type.opening": { "value": null, "evidence": null },
-    "user.khalil": { "value": null, "evidence": null }
+    "bill_type.sales": {
+      "value": null,
+      "evidence": null
+    },
+    "bill_type.sales_syp": {
+      "value": null,
+      "evidence": null
+    },
+    "bill_type.sales_center": {
+      "value": null,
+      "evidence": null
+    },
+    "bill_type.purchase": {
+      "value": null,
+      "evidence": null
+    },
+    "store.amanat": {
+      "value": null,
+      "evidence": null
+    },
+    "account.cash_root": {
+      "value": null,
+      "evidence": null
+    },
+    "account.cash_difference": {
+      "value": null,
+      "evidence": null
+    },
+    "account.customer_root": {
+      "value": null,
+      "evidence": null
+    },
+    "entry_type.opening": {
+      "value": null,
+      "evidence": null
+    },
+    "user.khalil": {
+      "value": null,
+      "evidence": null
+    }
   }
 }

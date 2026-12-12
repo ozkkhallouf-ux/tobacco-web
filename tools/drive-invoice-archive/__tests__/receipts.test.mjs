@@ -348,3 +348,50 @@ test("PDF حقيقي لسند قبض: A4 وخط Cairo مضمَّن وصفحة و
     await browser.close();
   }
 });
+
+// حادثة 2026-12-05: المطابقة الدورية (since = 1900) تجاوزت مهلة SQL في كل دورة، فتوقف الرصد
+// التزايدي كله ولم يصل السند 992 ولا القيد 8249. فشل المطابقة لا يحجب الرصد التزايدي الآن.
+test("فشل المطابقة الدورية لا يوقف رصد السندات الجديدة، ويؤجّل المطابقة reconcileMinutes", async () => {
+  const env = await setup();
+  const orig = env.ameen.api.changedReceipts;
+  let failReconcile = true;
+  let reconcileCalls = 0;
+  env.ameen.api.changedReceipts = async (a) => {
+    if (String(a.since).startsWith("1900-") && !a.onlyGuid) {
+      reconcileCalls++;
+      if (failReconcile) { const err = new Error("Timeout: Request failed to complete in 30000ms"); err.code = "ETIMEOUT"; throw err; }
+    }
+    return orig(a);
+  };
+  env.restart();
+  env.ameen.addReceipt({ guid: R1, number: "1501" });
+  env.advance(600);
+  await env.cycle();
+  assert.deepEqual(receiptJobs(env).map((j) => j.number), ["1501"]);
+
+  // المطابقة مستحقة الآن وتفشل، والسند الجديد يُرصد في الدورة نفسها.
+  env.advance(31 * 60);
+  env.ameen.addReceipt({ guid: R2, number: "1502" });
+  env.advance(600);
+  await env.cycle();
+  assert.equal(reconcileCalls, 1);
+  assert.deepEqual(receiptJobs(env).map((j) => j.number).sort(), ["1501", "1502"]);
+  assert.ok(env.logs.some((e) => e.event === "receipts_reconcile_failed" && e.code === "ETIMEOUT"));
+  assert.ok(!env.logs.some((e) => e.event === "receipts_detect_failed"));
+
+  // خلال التأجيل: لا محاولة مطابقة، والرصد التزايدي مستمر.
+  env.ameen.addReceipt({ guid: R3, number: "1503" });
+  env.advance(600);
+  await env.cycle();
+  assert.equal(reconcileCalls, 1);
+  assert.deepEqual(receiptJobs(env).map((j) => j.number).sort(), ["1501", "1502", "1503"]);
+
+  // بعد انقضاء التأجيل تُعاد المطابقة، ونجاحها يسجّل lastReconcileAt.
+  failReconcile = false;
+  env.advance(31 * 60);
+  const before = env.store.state.receipts.lastReconcileAt || 0;
+  await env.cycle();
+  assert.equal(reconcileCalls, 2);
+  assert.ok(env.store.state.receipts.lastReconcileAt > before);
+  assert.equal(receiptJobs(env).length, 3);
+});

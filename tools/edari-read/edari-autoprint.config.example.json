@@ -1,0 +1,22 @@
+{
+  "_comment": "Example only. Copy to C:\\ProgramData\\OZK-TOBACCO\\EdariAutoPrint\\config.json on OZK2026 after the owner's approval. targets: channel -> a4 | receipt | none. ledgerMode must be 'enforce' before any paper prints (the Supabase emitter ledger checks the Supabase modes and duplicates). retailSypRateFallback must stay null: the owner decided (2026-12-07) that the retail SYP rate comes only from the invoice itself (SYP currency with its rate in the head, or the remarks); the worker refuses to start when it is set.",
+  "alias": "edari2026",
+  "ledgerMode": "off",
+  "targets": { "wholesale": "a4", "retail": "receipt" },
+  "fullPassMinutes": 10,
+  "a4": {
+    "printerName": "Canon G3410 WiFi",
+    "sumatraPath": "C:\\Users\\LOQ\\Documents\\OZK-TOBACCO\\tobacco-web\\tools\\ameen-autoprint\\bin\\SumatraPDF.exe",
+    "browserPath": ""
+  },
+  "receipt": {
+    "_comment": "Owner 2026-12-10 13:33Z: the receipt prints on the XPRINTER attached to the accountant's PC (OZKUSER), not OZK2026. dispatch=remote sends the rendered receipt through the cashier-reprint ssh channel (cashier-reprint.ps1 -Mode SendReceipt, root cashierRoot, mode=remote there) to the print agent on OZKUSER. Printed only when the agent confirms the job left the Windows queue (spooler_completed); anything sent but unconfirmed is in_doubt and never reprinted automatically. dispatch=local keeps the old direct print on this PC.",
+    "dispatch": "remote",
+    "cashierRoot": "C:\\ProgramData\\OZK\\CashierReprint",
+    "timeoutSeconds": 240,
+    "printerName": "XPRINTER XP-T80Q 80MM"
+  },
+  "_noBalancePartiesFile": "Required for real printing (the worker refuses --print without it): JSON {schema, parties:[Edari account Seq]} listing every cash account whose receipts must show no balance line (owner decision).",
+  "noBalancePartiesFile": "C:\\ProgramData\\OZK-TOBACCO\\EdariAutoPrint\\no-balance-parties.json",
+  "retailSypRateFallback": null
+}

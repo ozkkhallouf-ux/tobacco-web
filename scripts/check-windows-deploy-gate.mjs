@@ -80,7 +80,8 @@ for (const mutation of ["$cmd.CommandText = 'UPDATE bt000 SET Flag = 1'", "inser
   assert.ok(writeIndicators(agentBefore + "\n" + mutation, scan).length > 0, `قارئ صار كاتباً يُكشف: ${mutation}`);
 }
 assert.deepEqual(writeIndicators("SELECT Name FROM cu000 WHERE Balance > 0 -- updated set of rows", scan), []);
-const known = ["tools/apply-approved-prices-to-ameen.ps1", "tools/setup-ameen-retail-pricelist.ps1", "tools/push-customer-movements.ps1"];
+const known = ["tools/apply-approved-prices-to-ameen.ps1", "tools/setup-ameen-retail-pricelist.ps1", "tools/push-khalil-audit-log.ps1"];
+assert.deepEqual(writeIndicators(read("tools/push-customer-movements.ps1"), scan), [], "مسار قراءة محض لم يعد يحمل اتصال الكتابة (تدوير 2026-12-07)");
 for (const f of known) assert.ok(writeIndicators(read(f), scan).length > 0, `كاتب/حامل اتصال كتابة معروف يُكشف: ${f}`);
 const gateSrc = read("tools/deploy-gate/deploy-gate.ps1");
 assert.match(gateSrc, /\$Config\.writeScan\.patterns/, "البوابة تقرأ نفس الأنماط من الإعداد");

@@ -45,8 +45,12 @@ if (Test-Path -LiteralPath $EnvFile) {
     }
 }
 
+# Accounting domain gate: when supabase_sync is no longer on Ameen (accounting_provider_modes),
+# the upload idles with one log line and exit 0. -NoUpload never uploads, so it is not gated.
+. (Join-Path $PSScriptRoot "lib\accounting-domain-gate.ps1")
+if (-not $NoUpload -and -not (Test-OzkAmeenDomainActive -Domain "supabase_sync")) { exit 0 }
+
 $connStr = $env:AMEEN_SQL_CONNECTION_STRING
-if (-not $connStr) { $connStr = $env:AMEEN_SQL_WRITE_CONNECTION_STRING }
 if (-not $connStr) { throw "No AMEEN SQL connection string found." }
 
 # Stable account identifiers in AmnDb002. GUIDs are used deliberately so a

@@ -9,7 +9,9 @@
 const { ProviderError } = require("./contract");
 const { BUSINESS_DOMAINS, validateModes } = require("./domain-modes");
 
-const MIN_CLEAN_SHADOW_DAYS = 7;
+// الهجرة 38 (قرار المالك 2026-12-07): لا أيام انتظار ثابتة؛ يوم واحد بنتائج، صفر فرق في كامل الفترة، ونتيجة
+// نظيفة خلال آخر ساعة (shadowReport.freshCleanRun). قبل تطبيق 38 تبقى القاعدة على 7 أيام، والحكم لها دائماً.
+const MIN_CLEAN_SHADOW_DAYS = 1;
 const EMITTERS_FOLLOWING_INVOICES = Object.freeze(["print_auto", "print_manual", "reprint", "archive"]);
 
 // request = { domain, toPrimary, toShadow, requestedBy, requestedAt, approvedBy, approvedAt, cutoverAt }
@@ -59,6 +61,7 @@ function evaluateSwitch(modes, request, evidence) {
     else {
       if ((r.cleanDays || 0) < MIN_CLEAN_SHADOW_DAYS) reasons.push("shadow_not_clean_enough");
       if ((r.unexplainedDiffs || 0) > 0) reasons.push("unexplained_diffs");
+      if (r.freshCleanRun === false) reasons.push("shadow_not_fresh");
     }
     if (def.kind === "write" && evidence.pendingWrites > 0) reasons.push("pending_writes_on_old_target");
   }

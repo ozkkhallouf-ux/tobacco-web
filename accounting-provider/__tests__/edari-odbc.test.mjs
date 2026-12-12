@@ -57,7 +57,7 @@ const FIX = {
 const MAP = { books: { 3: { kind: "sale", channel: "wholesale" } }, priceLevels: { wholesale: 1, retail: null } };
 const run = (fx = FIX) => async (name) => structuredClone(fx[name]);
 
-test("committed mapping: every book has evidence; wholesale = SellPr1 from the item card; print fields unproven", () => {
+test("committed mapping: every book has evidence; wholesale = SellPr1 from the item card; print fields proven with evidence", () => {
   for (const [k, b] of Object.entries(mappingFile.books)) {
     assert.match(k, /^\d:\d$/);
     assert.ok(b.evidence, `${k}: evidence`);
@@ -69,7 +69,11 @@ test("committed mapping: every book has evidence; wholesale = SellPr1 from the i
   assert.match(mappingFile.priceLevelsEvidence, /نصف الجملة» = SellPr2/);
   assert.match(mappingFile.priceLevelsEvidence, /0005/);
   assert.equal(mappingFile.itemIdentity.edariId, "File13n.Num");
-  for (const k of ["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]) assert.equal(mappingFile.print[k], null, k);
+  for (const k of ["unitByOUnt", "qtyIn", "partyKey", "currencyByCurr", "amountsIn", "paidField", "extraField", "retailSypRate"]) assert.notEqual(mappingFile.print[k], null, k);
+  // 2026-12-10: الليرة = عملة 2 (الفاتورة 7206)، والمدفوع من Payment، والدليل مكتوب.
+  assert.deepEqual(mappingFile.print.currencyByCurr, { 0: "USD", 2: "SYP" });
+  assert.equal(mappingFile.print.paidField, "Payment");
+  assert.match(mappingFile.print.evidence, /7206/);
   assert.deepEqual(Object.keys(mappingFile.stores), ["1", "2", "3", "4"]);
 });
 
@@ -97,7 +101,31 @@ test("invoices: cursor order, lines attached, canonical-valid", async () => {
   const p2 = await a.getInvoicesChangedSince("0001");
   assert.deepEqual(p2.items.map((x) => x.number), ["75"]);
   const p3 = await a.getInvoicesChangedSince("0002");
-  assert.deepEqual(p3, { items: [], nextCursor: "0002" });
+  assert.deepEqual(p3, { items: [], undated: [], nextCursor: "0002" });
+});
+
+test("invoices: a head without a date is reported as undated, never dropped, never stops the read", async () => {
+  const heads = [
+    ...FIX.invoices_changed,
+    { ...FIX.invoices_changed[0], doc_id: "B40", number: "40", date: null, total: 5, cursor: "0003" },
+    { ...FIX.invoices_changed[0], doc_id: "B41", number: "41", date: "1899-12-30T00:00:00", total: 6, cursor: "0004" },
+    { ...FIX.invoices_changed[0], doc_id: "B42", number: "42", date: "", total: 7, cursor: "0005" },
+  ];
+  const a = createEdariOdbcAdapter({ runQuery: run({ ...FIX, invoices_changed: heads }), mapping: MAP });
+  const p = await a.getInvoicesChangedSince(null);
+  assert.deepEqual(p.items.map((x) => x.number), ["74", "75"]);
+  assert.deepEqual(p.undated, [
+    { docId: "B40", number: "40", bookCode: "3", total: 5, reason: "undated" },
+    { docId: "B41", number: "41", bookCode: "3", total: 6, reason: "undated" },
+    { docId: "B42", number: "42", bookCode: "3", total: 7, reason: "undated" },
+  ]);
+  assert.equal(p.items.length + p.undated.length, heads.length, "every head accounted for");
+  assert.equal(p.nextCursor, "0005");
+  await assert.rejects(a.getInvoice("B41"), (e) => e.code === "UNDATED");
+  assert.equal((await a.getInvoice("B1")).number, "74");
+  // a malformed (not empty) date still refuses instead of guessing
+  const bad = createEdariOdbcAdapter({ runQuery: run({ ...FIX, invoices_changed: [{ ...FIX.invoices_changed[0], date: "2026/31/12" }] }), mapping: MAP });
+  await assert.rejects(bad.getInvoicesChangedSince(null), (e) => e.code === "BAD_ROW");
 });
 
 test("adapter refuses instead of guessing", async () => {
