@@ -7,6 +7,18 @@ begin
     execute $q$select cron.unschedule(jobid) from cron.job where jobname = 'edari-price-sync-watch'$q$;
   end if;
 end $$;
+do $$
+declare
+  c_lines constant text := E'      ''/rpc/edari_price_sync_pending'',\n'
+    || E'      ''/rpc/edari_price_sync_report'',\n'
+    || E'      ''/rpc/edari_price_sync_heartbeat'',\n';
+  v_src text;
+begin
+  select p.prosrc into v_src from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure;
+  if v_src is not null and position(c_lines in v_src) > 0 then
+    execute format('create or replace function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '''' as %L', replace(v_src, c_lines, ''));
+  end if;
+end $$;
 drop trigger if exists trg_enqueue_edari_price_sync on public.approved_price_items;
 drop function if exists public.tg_enqueue_edari_price_sync();
 drop function if exists public.edari_price_sync_pending(integer);

@@ -101,6 +101,25 @@ function runDbTests() {
         end if;
         return 'worker';
       end $$;
+      create function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '' as $g$
+declare
+  v_claims jsonb;
+  v_path text;
+begin
+  v_claims := nullif(current_setting('request.jwt.claims', true), '')::jsonb;
+  if lower(coalesce(v_claims -> 'app_metadata' ->> 'role', '')) is distinct from 'accounting_worker' then
+    return;
+  end if;
+  v_path := coalesce(current_setting('request.path', true), '');
+  if upper(coalesce(current_setting('request.method', true), '')) = 'POST' and v_path = any (array[
+      '/rpc/accounting_write_batch_finish',
+      '/rpc/accounting_edari_price_feed',
+      '/rpc/accounting_edari_publish_report']) then
+    return;
+  end if;
+  raise exception 'accounting_worker_not_allowed' using errcode = '42501';
+end; $g$;
+      grant execute on function public.accounting_worker_request_guard() to authenticated;
       create table public.accounting_provider_modes (domain text primary key, primary_provider text not null);
       insert into public.accounting_provider_modes values ('prices_write', 'edari');
       create schema private;
@@ -200,6 +219,14 @@ function runDbTests() {
       sql("update public.accounting_provider_modes set primary_provider = 'edari' where domain = 'prices_write';");
       assert.match(sqlError(`${STAFF}select private.edari_price_sync_watch();`) || "", /permission denied/);
     });
+    test("حارس طلبات العامل (Codex P1): مسارات العامل الثلاثة مسموحة بعد التطبيق، وغيرها مرفوض كما كان", () => {
+      const call = (p) => sqlError(`${WORKER}select set_config('request.method', 'POST', false), set_config('request.path', '${p}', false);\nselect public.accounting_worker_request_guard();`);
+      for (const p of ["/rpc/edari_price_sync_pending", "/rpc/edari_price_sync_report", "/rpc/edari_price_sync_heartbeat", "/rpc/accounting_edari_price_feed", "/rpc/accounting_edari_publish_report"]) {
+        assert.equal(call(p), null, p);
+      }
+      assert.match(call("/rpc/edari_price_sync_status") || "", /accounting_worker_not_allowed/);
+      assert.match(call("/rest/v1/approved_price_items") || "", /accounting_worker_not_allowed/);
+    });
     test("التراجع: يزيل الطابور والدوال والمشغّل والإصدار، والأسعار كما هي، والتحديث بعده لا يفشل", () => {
       const prices = sql("select string_agg(item_code || '=' || sale_price, ',' order by item_code) from public.approved_price_items;");
       sql(rollback50);
@@ -207,6 +234,7 @@ function runDbTests() {
       assert.equal(sql("select count(*) from pg_trigger where tgname = 'trg_enqueue_edari_price_sync';"), "0");
       assert.equal(sql("select to_regclass('public.edari_price_sync_queue') is null;"), "t");
       assert.equal(sql("select count(*) from supabase_migrations.schema_migrations where version = '20261213190000';"), "0");
+      assert.equal(sql("select position('edari_price_sync' in prosrc) from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure;"), "0", "guard paths removed");
       assert.equal(sql("select string_agg(item_code || '=' || sale_price, ',' order by item_code) from public.approved_price_items;"), prices);
       sql(`${STAFF}update public.approved_price_items set sale_price = 6.8 where item_code = '0005';`);
       sql(apply50);

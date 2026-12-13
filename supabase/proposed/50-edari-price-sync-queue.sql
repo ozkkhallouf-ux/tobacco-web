@@ -32,6 +32,15 @@ begin
      or to_regprocedure('public.is_staff()') is null then
     raise exception 'migration 50 guard: missing dependency (worker guard / telegram dispatch / is_staff)';
   end if;
+  -- Codex P1 (#541): مسارات العامل يجب أن تمر من حارس طلبات عامل المحاسبة (هجرة 33).
+  if to_regprocedure('public.accounting_worker_request_guard()') is null then
+    raise exception 'migration 50 guard: accounting_worker_request_guard missing';
+  end if;
+  if (select (length(p.prosrc) - length(replace(p.prosrc, E'      ''/rpc/accounting_edari_price_feed'',\n', ''))) / length(E'      ''/rpc/accounting_edari_price_feed'',\n')
+        from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure) <> 1
+     or (select position('/rpc/edari_price_sync_' in p.prosrc) from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure) > 0 then
+    raise exception 'migration 50 guard: expected exactly one price_feed path and no edari_price_sync path in the live worker guard';
+  end if;
 end $$;
 
 create table public.edari_price_sync_queue (
@@ -298,6 +307,25 @@ do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
     execute 'revoke all on function public.edari_price_sync_pending(integer), public.edari_price_sync_report(jsonb), public.edari_price_sync_heartbeat(jsonb), public.edari_price_sync_status() from service_role';
+  end if;
+end $$;
+
+-- الحارس: الجسم الحي نفسه بإضافة مسارات العامل الثلاثة بعد مسار price_feed.
+do $$
+declare
+  c_line constant text := E'      ''/rpc/accounting_edari_price_feed'',\n';
+  v_src text;
+begin
+  select p.prosrc into v_src from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure;
+  v_src := replace(v_src, c_line, c_line
+    || E'      ''/rpc/edari_price_sync_pending'',\n'
+    || E'      ''/rpc/edari_price_sync_report'',\n'
+    || E'      ''/rpc/edari_price_sync_heartbeat'',\n');
+  execute format('create or replace function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '''' as %L', v_src);
+  select p.prosrc into v_src from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure;
+  if position('/rpc/edari_price_sync_pending' in v_src) = 0 or position('/rpc/edari_price_sync_report' in v_src) = 0
+     or position('/rpc/edari_price_sync_heartbeat' in v_src) = 0 then
+    raise exception 'check: the worker guard does not carry the price sync paths';
   end if;
 end $$;
 
