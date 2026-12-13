@@ -5,6 +5,8 @@
 // العدد والمجموع بالدولار والنوع المقترح، ثم مجموع كل نوع، وعدد الحسابات التي فيها غير محسوم مادي (≥ 50$).
 //
 //   node accounting-provider/workers/edari-line-kinds-evidence.js --snapshot <مجلد لقطة> --out <ملف JSON> [--days 92]
+//        [--opening-vouchers 10960,10999]   (تجربة قائمة قيود افتتاح مرشّحة بلا تعديل الإعداد)
+// unresolvedDocs: أكبر المستندات غير المحسومة (رقم المستند، تاريخه، عدد الأسطر والحسابات، المجموع) لمراجعة المالك.
 
 const fs = require("fs");
 const { loadSnapshot } = require("./edari-shadow-sync");
@@ -18,7 +20,8 @@ const r2 = (x) => Math.round(x * 100) / 100;
 const MATERIAL_USD = 50;
 const UNRESOLVED = new Set(["unknown", "other"]);
 
-async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD_DAYS, now = Date.now() } = {}) {
+async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD_DAYS, now = Date.now(), openingVouchers = null } = {}) {
+  if (openingVouchers) mapping = { ...mapping, lineKinds: { ...(mapping.lineKinds || {}), openingVouchers } };
   const { manifest, runQuery } = loadSnapshot(snapshotDir, { now });
   const adapter = createEdariOdbcAdapter({ runQuery, mapping });
   const accounts = await runQuery("accounts");
@@ -34,6 +37,7 @@ async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD
   const patterns = new Map();
   const kinds = {};
   const unresolvedByAccount = new Map();
+  const unresolvedDocs = new Map();
   let lines = 0, billKindMismatch = 0, billNoHead = 0, voucherUnitLines = 0;
   for (const e of ledger) {
     const party = partyKind.get(s(e.accountId));
@@ -57,7 +61,12 @@ async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD
     p.count++; p.usd += amount; patterns.set(key, p);
     const k = kinds[kind] || (kinds[kind] = { count: 0, usd: 0 });
     k.count++; k.usd += amount;
-    if (UNRESOLVED.has(kind)) unresolvedByAccount.set(s(e.accountId), (unresolvedByAccount.get(s(e.accountId)) || 0) + amount);
+    if (UNRESOLVED.has(kind)) {
+      unresolvedByAccount.set(s(e.accountId), (unresolvedByAccount.get(s(e.accountId)) || 0) + amount);
+      const dk = classify.docKey(e);
+      const d = unresolvedDocs.get(dk) || { doc: dk, date: e.date, billKind, lines: 0, accounts: new Set(), usd: 0 };
+      d.lines++; d.accounts.add(s(e.accountId)); d.usd += amount; unresolvedDocs.set(dk, d);
+    }
   }
   const fields = ["partyKind", "billKind", "book", "side", "contraClass", "contraCode", "lineKind"];
   return {
@@ -69,6 +78,9 @@ async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD
     checks: { billKindMismatch, billNoHead, voucherUnitLines },
     kinds: Object.fromEntries(Object.entries(kinds).sort().map(([k, v]) => [k, { count: v.count, usd: r2(v.usd) }])),
     accountsWithMaterialUnresolved: [...unresolvedByAccount.values()].filter((v) => v >= MATERIAL_USD).length,
+    openingVouchers: [...(((mapping.lineKinds || {}).openingVouchers) || [])].map(s),
+    unresolvedDocs: [...unresolvedDocs.values()].sort((a, b) => b.usd - a.usd).slice(0, 60)
+      .map((d) => ({ doc: d.doc, date: d.date, billKind: d.billKind, lines: d.lines, accounts: d.accounts.size, usd: r2(d.usd) })),
     patterns: [...patterns.entries()]
       .map(([k, v]) => ({ ...Object.fromEntries(k.split("|").map((x, i) => [fields[i], x])), count: v.count, usd: r2(v.usd) }))
       .sort((a, b) => b.count - a.count),
@@ -79,15 +91,17 @@ async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD
 async function main(argv) {
   const a = {};
   for (let i = 0; i < argv.length; i++) {
-    if (!/^--(snapshot|out|days)$/.test(argv[i])) throw new Error(`bad argument ${argv[i]}`);
+    if (!/^--(snapshot|out|days|opening-vouchers)$/.test(argv[i])) throw new Error(`bad argument ${argv[i]}`);
     a[argv[i].slice(2)] = argv[++i];
   }
   if (!a.snapshot || !a.out) throw new Error("--snapshot and --out required");
   const days = a.days == null ? PERIOD_DAYS : Number(a.days);
   if (!Number.isInteger(days) || days < 1 || days > 400) throw new Error("--days must be 1..400");
-  const res = await lineKindsEvidence({ snapshotDir: a.snapshot, days });
+  const openingVouchers = a["opening-vouchers"] == null ? null : a["opening-vouchers"].split(",").map(s).filter(Boolean);
+  if (openingVouchers && (!openingVouchers.length || openingVouchers.some((v) => !/^\d+$/.test(v)))) throw new Error("--opening-vouchers must be comma separated voucher numbers");
+  const res = await lineKindsEvidence({ snapshotDir: a.snapshot, days, openingVouchers });
   fs.writeFileSync(a.out, JSON.stringify(res, null, 2));
-  process.stdout.write(`${JSON.stringify({ lines: res.lines, checks: res.checks, kinds: res.kinds, accountsWithMaterialUnresolved: res.accountsWithMaterialUnresolved, out: a.out })}\n`);
+  process.stdout.write(`${JSON.stringify({ lines: res.lines, checks: res.checks, kinds: res.kinds, accountsWithMaterialUnresolved: res.accountsWithMaterialUnresolved, openingVouchers: res.openingVouchers, topUnresolvedDocs: res.unresolvedDocs.slice(0, 25), out: a.out })}\n`);
 }
 
 if (require.main === module) {

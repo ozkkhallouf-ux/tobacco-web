@@ -35,6 +35,9 @@ function lineKindConfig(mapping = {}) {
     invoiceDiscountCodes: (lk.invoiceDiscountCodes || ja.invoiceDiscountExpenseCodes || []).map(s),
     // الإضافة/التدوير: تسوية.
     extraCodes: (lk.extraCodes || ja.extraAccountCodes || []).map(s),
+    // قيود الافتتاح/الترحيل بأرقامها، قائمة صريحة يعتمدها المالك (كنوع القيد «افتتاح» في الأمين). لا استنتاج
+    // من التاريخ أو الملاحظة: سند خارج القائمة يبقى على قواعده.
+    openingVouchers: new Set((lk.openingVouchers || []).map(s).filter(Boolean)),
     books: mapping.books || {},
   };
 }
@@ -113,6 +116,7 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   }
 
   function classify(e) {
+    if (isVoucher(e) && cfg.openingVouchers.has(s(e.voucherNo))) return "opening";
     const contra = contraClass(e);
     const debit = !!e.debit;
     if (!isVoucher(e)) {
@@ -154,6 +158,7 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   classify.contraClass = contraClass;
   classify.bookOf = (e) => (!isVoucher(e) && s(e.billSeq) ? bookOf.get(s(e.billSeq)) || null : null);
   classify.isVoucher = isVoucher;
+  classify.docKey = docKey;
   return classify;
 }
 

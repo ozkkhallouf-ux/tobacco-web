@@ -125,6 +125,7 @@
   "lineKinds": {
     "verified": false,
     "evidence": null,
+    "openingVouchers": [],
     "_comment": "Customer ledger line kinds (lineKinds v1) for the smart credit limit, classified in lib/edari-line-kinds.js. Stays unverified until a read-only device run of workers/edari-line-kinds-evidence.js on a fresh publisher snapshot is reviewed and the owner approves; then verified=true with that evidence. Unverified = no line kinds, the smart limit stays off (fail closed)."
   }
 }
