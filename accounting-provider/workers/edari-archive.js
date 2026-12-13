@@ -814,6 +814,11 @@ async function main(argv) {
         deps.edge = require(path.join(DA, "edge")).createEdge({ url: cfg.edgeUrl, secret, host });
       }
       if (cfg.ledgerMode !== "off") deps.rpc = await require("./worker-rpc").supabaseRpcFromEnv();
+    } else if (cfg.ledgerMode !== "off") {
+      // تجربة جافة (بلا الملف المفعِّل) مع إعداد enforce: لا تسجيل دخول ولا اتصال. عميل الدفتر يرفض البدء بلا rpc
+      // (حادثة B1 2026-12-13: «rpc required unless mode is off» أوقف خط الأساس). بديل يرفض كل استدعاء ⇒ مغلق عند
+      // الفشل: لو ظهر الملف المفعِّل أثناء هذه العملية لا يُرفع ولا يُرسل شيء بلا دفتر.
+      deps.rpc = async (name) => { throw new Error(`dry run: no ledger connection (${name})`); };
     }
     const ea = createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, mapping, noBalance, ...deps });
     try {

@@ -771,3 +771,23 @@ test("official A4 template (usdDetail): unit price and line total columns are in
   assert.deepEqual(EA.INVOICE_HTML_OPTIONS, { usdDetail: true, flowPages: true });
   assert.equal(EA.HOST_SUFFIX, "-EDARI");
 });
+
+test("B1 2026-12-13: CLI baseline without the flag works with config ledgerMode=enforce (no sign-in, ledger fails closed)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const pd = fs.mkdtempSync(path.join(os.tmpdir(), "edari-cli-"));
+  const dir = path.join(pd, "OZK-TOBACCO", "EdariArchive");
+  fs.mkdirSync(dir, { recursive: true });
+  const noBal = path.join(pd, "no-balance.json");
+  fs.writeFileSync(noBal, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: [] }));
+  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ mode: "live", ledgerMode: "enforce", stableSeconds: 90, expectedAccountEmail: "ozkkhallouf@gmail.com", edgeUrl: "https://example.invalid/notify", noBalancePartiesPath: noBal, lockPort: 47990 + Math.floor(Math.random() * 9) }));
+  const snapDir = path.join(pd, "snap");
+  fs.mkdirSync(snapDir);
+  const raw = full([HIST]);
+  for (const [k, v] of Object.entries(raw)) fs.writeFileSync(path.join(snapDir, `${k}.json`), JSON.stringify(v));
+  fs.writeFileSync(path.join(snapDir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", finishedAt: new Date().toISOString(), queries: Object.fromEntries(Object.keys(raw).map((k) => [k, {}])) }));
+  const env = { ...process.env, ProgramData: pd, PROGRAMDATA: pd, OZK_EDARI_ARCHIVE_CONFIG: "" };
+  delete env.ACCOUNTING_WORKER_PASSWORD;
+  const out = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--baseline", "--snap", snapDir], { env, encoding: "utf8" });
+  assert.equal(JSON.parse(out.trim().split("\n").pop()).status, "baseline");
+  assert.ok(fs.existsSync(path.join(dir, "data", "edari-sync-state.json")));
+});
