@@ -10114,7 +10114,8 @@ function dailyMovementTotals(p) {
   const summaryTotal = Number(p?.paymentSummary?.totalUsd);
   const customerPayments = Number.isFinite(summaryTotal) && p?.paymentSummary ? summaryTotal : paymentsSum;
   const boxTotal = paymentsSum + Number(cash.total || 0);
-  return { sales, units, otherUnits, pays, cash, customerPayments, boxTotal };
+  const baseUnits = Array.isArray(p?.salesBaseUnits) ? p.salesBaseUnits : [];
+  return { sales, units, otherUnits, pays, cash, customerPayments, boxTotal, baseUnits };
 }
 
 function dailyMovementFmt(n) {
@@ -10216,23 +10217,82 @@ function dailyMovementDetailsSection() {
           const v = t.sales.filter((r) => r.billType === ty && r.unit === u).reduce((a, r) => a + Number(r.units || 0), 0);
           return `<td>${v ? escapeHtml(dailyMovementFmt(v)) : "—"}</td>`;
         }).join("");
-        return `<tr><td>${escapeHtml(ty)}</td>${cells}</tr>`;
+        const label = t.sales.find((r) => r.billType === ty && r.label)?.label || DAILY_BILL_TYPE_LABELS[ty] || ty;
+        const base = baseUnitsText(t.baseUnits.filter((r) => r.billType === ty));
+        return `<tr><td>${escapeHtml(label)}${base ? `<div class="muted ds-eq">${escapeHtml(base)}</div>` : ""}</td>${cells}</tr>`;
       }).join("")
     : `<tr><td colspan="4" class="muted">لا مبيعات في هذا اليوم</td></tr>`;
 
-  const payRows = t.pays.map((x) => `<tr><td>${escapeHtml(x.customer || "")}</td><td class="dm-cred">$${escapeHtml(dailyMovementFmt(x.paid))}</td></tr>`).join("");
+  // الدفعات بعملتها الأصلية وصندوقها إن حملها التقرير (الإداري)، وبمعادلها بالدولار؛ التقارير الأقدم مجمّعة بالزبون.
+  const detailed = Array.isArray(p.payments) && p.payments.some((x) => x && x.currency);
+  const payRows = detailed
+    ? p.payments.map((x) => {
+        const orig = x.currency && x.currency !== "USD" ? `<div class="muted ds-eq">${escapeHtml(dailySummaryMoney(x.amountOriginal, x.currency))}</div>` : "";
+        return `<tr><td>${escapeHtml(x.customer || "")}${x.box ? ` <span class="muted">(صندوق ${escapeHtml(x.box)})</span>` : ""}</td><td class="dm-cred" dir="ltr">${escapeHtml(dailySummaryUsd(x.amount))}${orig}</td></tr>`;
+      }).join("")
+    : t.pays.map((x) => `<tr><td>${escapeHtml(x.customer || "")}</td><td class="dm-cred">$${escapeHtml(dailyMovementFmt(x.paid))}</td></tr>`).join("");
   const cashRow = (Number(t.cash.total) || Number(t.cash.bills))
     ? `<tr><td>زبون الكاش (بدون اسم) — ${escapeHtml(t.cash.bills || 0)} فاتورة</td><td class="dm-cred">$${escapeHtml(dailyMovementFmt(t.cash.total))}</td></tr>`
     : "";
-  const emptyBox = (!payRows && !cashRow) ? '<tr><td colspan="2" class="muted">لا دفعات دولار في هذا اليوم</td></tr>' : "";
+  const emptyBox = (!payRows && !cashRow) ? '<tr><td colspan="2" class="muted">لا دفعات في هذا اليوم</td></tr>' : "";
+  const boxTotal = detailed ? p.payments.reduce((a, x) => a + Number(x.amount || 0), 0) + Number(t.cash.total || 0) : t.boxTotal;
 
   return `
     <div class="dm-sec">تفصيل المبيعات حسب نوع الفاتورة</div>
     <div class="ds-table-wrap"><table class="dm-table"><thead><tr><th>نوع الفاتورة</th><th>كرتونة</th><th>طرد</th><th>شرحة</th></tr></thead><tbody>${breakdown}</tbody></table></div>
-    <div class="dm-sec">حركة صندوق الدولار 💵 — الدفعات الواردة</div>
-    <div class="ds-table-wrap"><table class="dm-table"><thead><tr><th>الزبون</th><th>المبلغ</th></tr></thead><tbody>${payRows}${cashRow}${emptyBox}<tr class="dm-total"><td>الإجمالي</td><td class="dm-cred">$${escapeHtml(dailyMovementFmt(t.boxTotal))}</td></tr></tbody></table></div>
-    <p class="muted" style="font-size:.74rem;margin-top:8px">آخر تحديث: ${escapeHtml(String(p.generatedAt || rep.created_at || "").slice(0, 16))} — الكميات = الكمية ÷ معامل الوحدة (مبيعات ناقص مرتجعات).</p>
+    ${dailyInvoicesByCustomerMarkup(p)}
+    <div class="dm-sec">💵 دفعات الزبائن الواردة إلى الصناديق</div>
+    <div class="ds-table-wrap"><table class="dm-table"><thead><tr><th>الزبون</th><th>المبلغ</th></tr></thead><tbody>${payRows}${cashRow}${emptyBox}<tr class="dm-total"><td>الإجمالي (بالدولار)</td><td class="dm-cred">$${escapeHtml(dailyMovementFmt(boxTotal))}</td></tr></tbody></table></div>
+    <p class="muted" style="font-size:.74rem;margin-top:8px">آخر تحديث: ${escapeHtml(String(p.generatedAt || rep.created_at || "").slice(0, 16))} — الكميات = الكمية بالوحدة الأساسية ÷ معامل الوحدة الثانية لكل مادة (مبيعات ناقص مرتجعات)، لفواتير اليوم المرحّلة وحدها.</p>
   `;
+}
+
+// أسماء الدفاتر في الإداري للتقارير التي لا تحمل label (الأقدم). مفتاح غير معروف يبقى كما هو.
+const DAILY_BILL_TYPE_LABELS = Object.freeze({
+  "sale:retail": "مبيعات المفرق (مبيعات المركز)",
+  "sale:wholesale": "مبيعات الجملة",
+  "sale_return:retail": "مرتجع مبيعات المفرق",
+  "sale_return:wholesale": "مرتجع مبيعات الجملة"
+});
+
+function baseUnitsText(list) {
+  return (list || []).filter((r) => Number(r.qty)).map((r) => `${dailyMovementFmt(r.qty)} ${r.unit || ""}`).join(" + ");
+}
+
+// فواتير اليوم لكل زبون (طلب المالك 2026-12-13): رقم الفاتورة وقيمتها بعملتها ومعادلها بالدولار والكمية.
+// التقرير بلا invoices (الأمين أو نسخة أقدم) لا يعرض القسم بدل جدول فارغ مضلِّل.
+function dailyInvoicesByCustomerMarkup(p) {
+  const list = Array.isArray(p.invoices) ? p.invoices : null;
+  if (!list) return "";
+  if (!list.length) return `<div class="dm-sec">🧾 فواتير اليوم حسب الزبون</div><p class="muted">لا فواتير بيع مرحّلة في هذا اليوم.</p>`;
+  const groups = new Map();
+  for (const inv of list) {
+    const key = `${inv.label || inv.billType}|${inv.customer || ""}`;
+    const g = groups.get(key) || { label: inv.label || DAILY_BILL_TYPE_LABELS[inv.billType] || inv.billType, customer: inv.customer || "—", invoices: [] };
+    g.invoices.push(inv);
+    groups.set(key, g);
+  }
+  const qtyText = (invs) => {
+    const sum = new Map();
+    for (const i of invs) for (const u of i.units || []) sum.set(u.unit, (sum.get(u.unit) || 0) + Number(u.units || 0));
+    const cartons = [...sum].map(([u, n]) => `${dailyMovementFmt(n)} ${u}`).join(" + ");
+    const baseSum = new Map();
+    for (const i of invs) for (const u of i.baseUnits || []) baseSum.set(u.unit, (baseSum.get(u.unit) || 0) + Number(u.qty || 0));
+    const base = baseUnitsText([...baseSum].map(([unit, qty]) => ({ unit, qty })));
+    return `${escapeHtml(cartons || "—")}${base ? `<div class="muted ds-eq">${escapeHtml(base)}</div>` : ""}`;
+  };
+  const rows = [...groups.values()].map((g) => {
+    const byCur = new Map();
+    for (const i of g.invoices) byCur.set(i.currency || "USD", (byCur.get(i.currency || "USD") || 0) + Number(i.total || 0));
+    const value = [...byCur].map(([c, v]) => dailySummaryMoney(v, c)).join(" + ");
+    const usd = g.invoices.reduce((a, i) => a + Number(i.totalUsd || 0), 0);
+    const nums = g.invoices.map((i) => i.number).join("، ");
+    return `<tr><td>${escapeHtml(g.customer)}<div class="muted ds-eq">${escapeHtml(g.label)} — ${escapeHtml(String(g.invoices.length))} فاتورة: ${escapeHtml(nums)}</div></td><td dir="ltr">${escapeHtml(value)}${[...byCur.keys()].some((c) => c !== "USD") ? `<div class="muted ds-eq">≈ ${escapeHtml(dailySummaryUsd(usd))}</div>` : ""}</td><td>${qtyText(g.invoices)}</td></tr>`;
+  }).join("");
+  const totalUsd = list.reduce((a, i) => a + Number(i.totalUsd || 0), 0);
+  return `
+    <div class="dm-sec">🧾 فواتير اليوم حسب الزبون</div>
+    <div class="ds-table-wrap"><table class="dm-table"><thead><tr><th>الزبون</th><th>القيمة</th><th>الكمية</th></tr></thead><tbody>${rows}<tr class="dm-total"><td>الإجمالي (${escapeHtml(String(list.length))} فاتورة)</td><td dir="ltr">${escapeHtml(dailySummaryUsd(totalUsd))}</td><td></td></tr></tbody></table></div>`;
 }
 
 // ── السيولة الحالية ─────────────────────────────────────────────────────────
@@ -10257,18 +10317,30 @@ function liquidityModel(payload) {
       seen.add(code);
       const b = byCode.get(code);
       // null/غياب ≠ صفر: Number(null) يساوي 0، فيُفحص الغياب صراحة.
-      const closing = b.closing === null || b.closing === undefined || b.closing === "" ? NaN : Number(b.closing);
+      const present = (v) => v !== null && v !== undefined && v !== "";
+      const closing = present(b.closing) ? Number(b.closing) : NaN;
+      // قيمة الصندوق في السيولة من الإداري (liquidityClosingUsd): الدولاري برصيده، والسوري بمعادل رصيده بالليرة على
+      // سعر الصرف المعتمد. التقارير الأقدم بلا الحقل تبقى على closing بعملة مبالغها كما كانت.
+      const atRate = present(b.liquidityClosingUsd) ? Number(b.liquidityClosingUsd) : NaN;
+      const useAtRate = Number.isFinite(atRate);
+      const nativeClosing = b.native && present(b.native.closing) ? Number(b.native.closing) : NaN;
       boxes.push({
         code,
         name: String(b.name || code),
         cardCurrency: String(b.currency || ""),
-        amountCurrency: String(b.amountCurrency || b.currency || ""),
-        closing: Number.isFinite(closing) ? closing : null
+        amountCurrency: useAtRate ? "USD" : String(b.amountCurrency || b.currency || ""),
+        closing: useAtRate ? atRate : Number.isFinite(closing) ? closing : null,
+        bookClosing: Number.isFinite(closing) ? closing : null,
+        native: Number.isFinite(nativeClosing) ? { currency: String(b.native.currency || "SYP"), closing: nativeClosing } : null,
+        valuationBasis: String(b.valuation?.basis || "")
       });
     }
     return { key: String(g.key || ""), label: String(g.label || g.key || ""), boxes, totals: liquidityTotals(boxes) };
   });
-  return { groups, totals: liquidityTotals(groups.flatMap((g) => g.boxes)), excluded: [...excluded] };
+  const rate = payload.liquidity?.sypRate;
+  const sypRate = rate && Number(rate.sypPerUsd) > 0 ? { sypPerUsd: Number(rate.sypPerUsd), from: String(rate.from || "") } : null;
+  const mismatches = Array.isArray(payload.bookMismatches) ? payload.bookMismatches : [];
+  return { groups, totals: liquidityTotals(groups.flatMap((g) => g.boxes)), excluded: [...excluded], sypRate, mismatches };
 }
 
 // إجمالي لكل عملة مبالغ على حدة؛ صندوق بلا رصيد مقروء يُعلَّم ناقصاً ولا يُحسب صفراً.
@@ -10300,6 +10372,18 @@ function liquidityTotalsMarkup(totals) {
   return totals.map((x) => `<span class="ds-total" dir="ltr">${escapeHtml(dailySummaryMoney(x.closing, x.currency))}${x.incomplete ? " +؟" : ""}</span>`).join(" · ");
 }
 
+// رصيد الصندوق في جدول السيولة: السوري بالليرة ومعادله بالدولار على السعر المعتمد، مع القيمة الدفترية بالدولار
+// في الإداري إن اختلفت؛ والدولاري برصيده.
+function liquidityBoxAmountMarkup(b) {
+  if (b.closing === null) return "غير مقروء";
+  if (!b.native) return escapeHtml(dailySummaryMoney(b.closing, b.amountCurrency));
+  const atRate = b.valuationBasis === "syp_at_rate";
+  const book = b.bookClosing !== null && atRate && Math.abs(b.bookClosing - b.closing) >= 0.01
+    ? `<div class="muted ds-eq">دفترياً في الإداري ${escapeHtml(dailySummaryUsd(b.bookClosing))}</div>`
+    : "";
+  return `<div>${escapeHtml(dailySummaryMoney(b.native.closing, b.native.currency))}</div><div class="muted ds-eq">${atRate ? "≈ " : "دفترياً "}${escapeHtml(dailySummaryUsd(b.closing))}</div>${book}`;
+}
+
 function liquiditySection() {
   const rep = state.liquidityReport;
   const model = liquidityModel(rep?.payload);
@@ -10324,11 +10408,11 @@ function liquiditySection() {
 
   const groupsMarkup = model.groups.map((g) => {
     const rows = g.boxes.length
-      ? g.boxes.map((b) => `<tr><td>${escapeHtml(b.name)} <span class="muted">(${escapeHtml(b.code)})</span></td><td class="ds-amt" dir="ltr">${b.closing === null ? "غير مقروء" : escapeHtml(dailySummaryMoney(b.closing, b.amountCurrency))}</td></tr>`).join("")
+      ? g.boxes.map((b) => `<tr><td>${escapeHtml(b.name)} <span class="muted">(${escapeHtml(b.code)})</span></td><td class="ds-amt" dir="ltr">${liquidityBoxAmountMarkup(b)}</td></tr>`).join("")
       : `<tr><td colspan="2" class="muted">لا صناديق في هذه المجموعة</td></tr>`;
-    // صندوق عملته ليرة ومبالغه بمعادل الدولار (الإداري يسجّل حركات الصناديق السورية
-    // بالدولار): يُقال ذلك صراحة كي لا يُقرأ الرقم ليرةً.
-    const equivalent = g.boxes.some((b) => b.cardCurrency && b.amountCurrency && b.cardCurrency !== b.amountCurrency)
+    // صندوق عملته ليرة ومبالغه بمعادل الدولار الدفتري (بلا رصيد بالليرة أو بلا سعر معتمد): يُقال ذلك صراحة
+    // كي لا يُقرأ الرقم ليرةً. الصندوق المقيَّم بالسعر يعرض الليرة ومعادلها في سطره.
+    const equivalent = g.boxes.some((b) => !b.native && b.cardCurrency && b.amountCurrency && b.cardCurrency !== b.amountCurrency)
       ? ` <span class="muted ds-eq">(بمعادل ${g.boxes[0]?.amountCurrency === "USD" ? "الدولار" : escapeHtml(g.boxes[0]?.amountCurrency || "")})</span>`
       : "";
     return `
@@ -10341,10 +10425,18 @@ function liquiditySection() {
   const excludedNote = model.excluded.length
     ? ` · مستبعد من السيولة: ${model.excluded.map((c) => escapeHtml(c)).join("، ")} (فروقات الصناديق)`
     : "";
+  const rateLine = model.sypRate
+    ? `<p class="muted ds-note">💱 سعر الصرف المعتمد في الإداري: <span dir="ltr">${escapeHtml(model.sypRate.sypPerUsd.toLocaleString("en-US"))}</span> ل.س للدولار${model.sypRate.from ? ` (ساري من ${escapeHtml(model.sypRate.from)})` : ""} — الصناديق السورية محسوبة في الإجمالي بمعادل رصيدها بالليرة على هذا السعر · آخر تحديث للأرصدة: ${escapeHtml(lastSync)}</p>`
+    : "";
+  const mismatchLine = model.mismatches.length
+    ? `<div class="report-status ds-liq-stale">⚠ رصيد لا يطابق بطاقة الحساب في الإداري: ${model.mismatches.map((x) => `${escapeHtml(String(x.code || ""))} (${escapeHtml(String(x.field || ""))}: فرق ${escapeHtml(dailyMovementFmt(x.diff))})`).join("، ")}. راجع الإداري قبل الاعتماد على هذا الرقم.</div>`
+    : "";
   return `
     ${badge}
     ${statusLine}
-    <div class="dm-cards ds-cards">${model.totals.map((x) => dailySummaryCard(`${dailySummaryMoney(x.closing, x.currency)}${x.incomplete ? " +؟" : ""}`, `إجمالي السيولة (${x.currency === "USD" ? "بالدولار" : x.currency === "SYP" ? "بالليرة" : x.currency})`)).join("")}</div>
+    ${mismatchLine}
+    ${rateLine}
+    <div class="dm-cards ds-cards">${model.totals.map((x) => dailySummaryCard(`${dailySummaryMoney(x.closing, x.currency)}${x.incomplete ? " +؟" : ""}`, `إجمالي السيولة (${x.currency === "USD" ? "بالدولار" : x.currency === "SYP" ? "بالليرة" : x.currency})`, x.currency === "USD" && model.sypRate ? "السوري بسعر الصرف المعتمد" : "")).join("")}</div>
     ${groupsMarkup}
     <p class="muted ds-note">الأرصدة تراكمية حتى آخر مزامنة، وكل صندوق يُحسب مرة واحدة، ولا تُجمع العملات المختلفة${excludedNote}.</p>`;
 }
