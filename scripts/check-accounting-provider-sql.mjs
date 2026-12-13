@@ -41,6 +41,8 @@ const invoicesDomain = readFileSync(new URL("../supabase/proposed/39-customer-in
 const invoicesDomainRollback = readFileSync(new URL("../supabase/proposed/39-customer-invoices-domain-rollback.sql", import.meta.url), "utf8");
 const claimBegin = readFileSync(new URL("../supabase/proposed/44-emitter-claim-begin.sql", import.meta.url), "utf8");
 const claimBeginRollback = readFileSync(new URL("../supabase/proposed/44-emitter-claim-begin-rollback.sql", import.meta.url), "utf8");
+const providerStatusRead = readFileSync(new URL("../supabase/proposed/45-service-role-read-provider-status.sql", import.meta.url), "utf8");
+const providerStatusReadRollback = readFileSync(new URL("../supabase/proposed/45-service-role-read-provider-status-rollback.sql", import.meta.url), "utf8");
 // ملفات لصق الظل الرسمي لمجالات القراءة (ليست هجرات): بدء، إيقاف، جاهزية.
 const createdTime = readFileSync(new URL("../supabase/proposed/43-edari-archive-created-time-eligibility.sql", import.meta.url), "utf8");
 const createdTimeRollback = readFileSync(new URL("../supabase/proposed/43-edari-archive-created-time-eligibility-rollback.sql", import.meta.url), "utf8");
@@ -1638,6 +1640,29 @@ async function runDbTests() {
       assert.match(sqlError(claimBeginRollback) || "", /migration 44 is not applied/);
       assert.match(sqlError(claimBeginRollback + "\n" + claimBegin) || "", /rollback ran in this same session|not applied/);
       sql(reportPublishRollback);
+    });
+    // الهجرة 45 (قرار المالك 2026-12-13): استثناء وحيد من «service_role بلا أي صلاحية» — قراءة مؤشر المزامنة فقط.
+    const v45 = () => sql("select count(*) from supabase_migrations.schema_migrations where version = '20261213100000';");
+    test("الهجرة 45: service_role يقرأ accounting_provider_status وحده، بلا كتابة ولا أي جدول أو دالة أخرى؛ والتراجع يعيد الحال", () => {
+      const anonBefore = relLeak("anon");
+      const authBefore = sql("select string_agg(relname || ':' || has_table_privilege('authenticated', oid, 'select')::text, ',' order by relname) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname like 'accounting\\_%';");
+      const srBefore = relLeak("service_role");
+      assert.ok(!srBefore.split(",").includes("accounting_provider_status"), "قبل 45: لا قراءة");
+      assert.match(sqlError(providerStatusReadRollback) || "", /migration 45 is not applied/);
+      sql(providerStatusRead);
+      assert.equal(v45(), "1");
+      assert.deepEqual(relLeak("service_role").split(",").filter(Boolean).sort(), [...srBefore.split(",").filter(Boolean), "accounting_provider_status"].sort(), "جدول واحد فقط يُضاف");
+      assert.equal(sql("select has_table_privilege('service_role', 'public.accounting_provider_status', 'insert,update,delete,truncate,references,trigger')::text;"), "false", "قراءة فقط");
+      assert.equal(sql("set role service_role; select count(*) from public.accounting_provider_status where domain = 'invoices';"), sql("select count(*) from public.accounting_provider_status where domain = 'invoices';"));
+      assert.equal(relLeak("anon"), anonBefore, "anon كما هو");
+      assert.equal(sql("select string_agg(relname || ':' || has_table_privilege('authenticated', oid, 'select')::text, ',' order by relname) from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and relname like 'accounting\\_%';"), authBefore, "authenticated كما هو");
+      assert.match(sqlError(providerStatusRead) || "", /already registered/);
+      assert.ok(providerStatusRead.indexOf("insert into supabase_migrations.schema_migrations") < providerStatusRead.indexOf("commit;"), "تسجيل الإصدار داخل المعاملة");
+      assert.match(sqlError(providerStatusRead + "\n" + providerStatusReadRollback) || "", /apply file ran in this same session|already registered/);
+      sql(providerStatusReadRollback);
+      assert.equal(v45(), "0");
+      assert.equal(relLeak("service_role"), srBefore, "بعد التراجع: كما كان");
+      assert.match(sqlError(providerStatusReadRollback + "\n" + providerStatusRead) || "", /rollback ran in this same session|not applied/);
     });
   } catch (error) {
     failed += 1;

@@ -489,3 +489,7 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 ## Migration 44 — مطالبة وبدء أثر بطلب واحد (مقترح، غير مطبَّق)
 
 `44-emitter-claim-begin.sql` يضيف `accounting_emitter_claim_begin` (تستدعي `accounting_emitter_claim` ثم `accounting_emitter_begin_effect` القائمتين في معاملة واحدة، بلا نسخ منطق) ومسارها في حارس العامل (سطر واحد في الجسم الحي). لا يمسّ جدولاً ولا وضعاً. العميل لا يستعملها إلا بـ`ledgerMergedClaim: true`، وبغيابها يعود للطلبين. التراجع: `44-emitter-claim-begin-rollback.sql`. الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**
+
+## Migration 45 — قراءة مؤشر المزامنة لدور الخادم (مقترح، غير مطبَّق)
+
+`45-service-role-read-provider-status.sql` يمنح `service_role` صلاحية SELECT على `accounting_provider_status` وحده (قرار المالك 2026-12-13). السبب: `customer-inactivity-alert` و`customer-credit-snapshot` تقرآن مؤشر آخر مزامنة ناجحة للفواتير بمفتاح الخادم، والهجرة 32 تسحب كل صلاحيات `accounting_*` من `service_role`، فاعتُمد وقت التقرير وحده وصدر بلاغ تقادم كاذب في 13/12 07:00Z. لا كتابة، ولا جدول أو دالة أخرى، ولا إعادة نشر للدوال. التراجع: `45-service-role-read-provider-status-rollback.sql`. الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**
