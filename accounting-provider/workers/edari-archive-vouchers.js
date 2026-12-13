@@ -41,6 +41,18 @@ function voucherFingerprint(rows) {
   return crypto.createHash("sha256").update(JSON.stringify(norm)).digest("hex");
 }
 
+// مرجع المحتوى لتعديلات السندات التاريخية: ما يُطبع ويؤثر على الحساب بلا Seq ولا طوابع الوقت، فإعادة حفظ القيد
+// بلا تغيير (أسطر بأرقام Seq جديدة) لا تُعدّ «تعديلاً فعلياً» ولا تُرسل (قرار المالك 2026-12-13: لا إعادة لما لم يتغيّر).
+function voucherContent(rows) {
+  const norm = rows.map((r) => JSON.stringify([str(r.Acc), str(r.Two), str(r.Dept), str(r.Am), str(r.Curr), str(r.Equal), str(r.Date), str(r.UnPosted), str(r.Exp1), str(r.Remarks)])).sort();
+  return crypto.createHash("sha256").update(JSON.stringify(norm)).digest("hex");
+}
+function contents(snap) {
+  const out = {};
+  for (const [num, rows] of voucherRows(snap)) out[num] = voucherContent(rows);
+  return out;
+}
+
 function fingerprints(snap) {
   const out = {};
   for (const [num, rows] of voucherRows(snap)) out[num] = voucherFingerprint(rows);
@@ -68,7 +80,8 @@ function createdBefore(rows, cutoverAt) {
   if (!t.length || t.some((x) => !Number.isFinite(x))) return "unknown_created";
   return Math.min(...t) < Date.parse(cutoverAt) ? "before_cutover" : null;
 }
-function classify(snap, num, { cutoverAt, mapping, noBalance }) {
+// ignoreCreated: تعديل فعلي لسند سابق لخط الأساس (قرار المالك 2026-12-13) — لا شرط وقت إنشاء؛ بقية البوابات كما هي.
+function classify(snap, num, { cutoverAt, mapping, noBalance, ignoreCreated = false }) {
   if (!cutoverAt || !Number.isFinite(Date.parse(cutoverAt))) return { printable: false, kind: "no_cutover", blockReason: "no_cutover" };
   const items = voucherLib.classifyVouchers({ ...snap, voucher_lines_by_number: snap.ledger_raw }, { number: num, cutoverAt: OPEN_BOUND, mapping });
   if (!items.length) return { printable: false, kind: "missing", blockReason: "not_found" };
@@ -76,7 +89,7 @@ function classify(snap, num, { cutoverAt, mapping, noBalance }) {
   if (item.kind === "migrated" || item.kind === "undated" || item.kind === "other_year" || item.kind === "invoice") {
     return { printable: false, kind: item.kind, posted: item.isPosted, blockReason: item.blockReason };
   }
-  const early = createdBefore(voucherRows(snap).get(str(num)) || [], cutoverAt);
+  const early = ignoreCreated ? null : createdBefore(voucherRows(snap).get(str(num)) || [], cutoverAt);
   if (early) return { printable: false, kind: early, posted: item.isPosted, blockReason: early };
   if (!item.printable) return { printable: false, kind: item.kind, posted: item.isPosted, blockReason: item.blockReason };
   const balance = voucherLib.voucherBalance(snap, item, { noBalance, includesUnposted: true });
@@ -89,4 +102,4 @@ function classify(snap, num, { cutoverAt, mapping, noBalance }) {
   };
 }
 
-module.exports = { DOC_TYPE_BY_KIND, voucherRows, voucherFingerprint, fingerprints, diff, classify };
+module.exports = { DOC_TYPE_BY_KIND, voucherRows, voucherFingerprint, voucherContent, contents, fingerprints, diff, classify };
