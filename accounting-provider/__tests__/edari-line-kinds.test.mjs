@@ -164,6 +164,26 @@ test("line kinds: an owner-listed opening voucher is opening; unlisted vouchers 
   assert.deepEqual(MAPPING.lineKinds.openingVouchers, [], "no opening voucher is listed without the owner's decision");
 });
 
+test("line kinds: owner line overrides fill only unresolved voucher lines, by date + code + side + amount; conflicts stay unknown", () => {
+  n = 0;
+  const unresolved = E({ accountId: "8201", debit: false, voucherNo: "11148", amountUsd: 15300 });
+  const proven = E({ accountId: "8202", debit: false, contraId: "701", voucherNo: "11149", amountUsd: 500 });
+  const otherSide = E({ accountId: "8201", debit: true, voucherNo: "11148", amountUsd: 15300 });
+  const conflict = E({ accountId: "8202", debit: false, voucherNo: "11150", amountUsd: 30 });
+  const bill = E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 100 });
+  const ledger = [unresolved, proven, otherSide, conflict, bill];
+  const lineOverrides = [
+    { date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 15300, kind: "payment" },
+    { date: "2026-12-10", accountCode: "1102", side: "credit", amountUsd: 500, kind: "debt_transfer" },
+    { date: "2026-12-10", accountCode: "1102", side: "credit", amountUsd: 30, kind: "payment" },
+    { date: "2026-12-10", accountCode: "1102", side: "credit", amountUsd: 30, kind: "debt_transfer" },
+    { date: "2026-12-10", accountCode: "1101", side: "debit", amountUsd: 100, kind: "adjustment" },
+  ];
+  const c = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, lineOverrides } } });
+  assert.deepEqual(ledger.map(c), ["payment", "payment", "unknown", "unknown", "sale"]);
+  assert.throws(() => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 1, kind: "unknown" }] } } }), /bad line override/);
+});
+
 test("line kinds: default cash/expense masters are the adapter's own", () => {
   assert.deepEqual(DEFAULT_MASTERS.cash, adapterDefaults.cash);
   assert.deepEqual(DEFAULT_MASTERS.expenses, adapterDefaults.expenses);

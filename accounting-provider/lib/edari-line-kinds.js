@@ -38,8 +38,20 @@ function lineKindConfig(mapping = {}) {
     // قيود الافتتاح/الترحيل بأرقامها، قائمة صريحة يعتمدها المالك (كنوع القيد «افتتاح» في الأمين). لا استنتاج
     // من التاريخ أو الملاحظة: سند خارج القائمة يبقى على قواعده.
     openingVouchers: new Set((lk.openingVouchers || []).map(s).filter(Boolean)),
+    // أسطر سندات معتمدة من المالك بدليلها (مثل تصنيف الأمين المحفوظ لسندات استوردناها منه): التاريخ + رمز الحساب + الجانب
+    // + المبلغ بالدولار ⇒ النوع. لا تمسّ إلا سطر سند لم يثبت نوعه بالقواعد (unknown/other)؛ ما ثبت لا يُستبدل.
+    lineOverrides: (lk.lineOverrides || []).map(normalizeOverride),
     books: mapping.books || {},
   };
+}
+
+const OVERRIDE_KINDS = new Set(["sale_payment", "payment", "receipt", "discount", "return", "purchase", "purchase_payment",
+  "purchase_return", "payment_out", "opening", "debt_transfer", "adjustment"]);
+function normalizeOverride(o = {}) {
+  const r = { date: s(o.date).slice(0, 10), accountCode: s(o.accountCode), side: s(o.side), amountUsd: Number(o.amountUsd), kind: s(o.kind) };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date) || !r.accountCode || !["debit", "credit"].includes(r.side)
+    || !(r.amountUsd > 0) || !OVERRIDE_KINDS.has(r.kind)) throw new Error(`bad line override ${JSON.stringify(o)}`);
+  return r;
 }
 
 function lineKindsVerified(mapping = {}) {
@@ -115,8 +127,23 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
     return "none";
   }
 
+  const overrideFor = (e) => {
+    const code = codeOf(e.accountId);
+    const side = e.debit ? "debit" : "credit";
+    const day = s(e.date).slice(0, 10);
+    const hits = cfg.lineOverrides.filter((o) => o.date === day && o.accountCode === code && o.side === side && Math.abs(o.amountUsd - amt(e)) <= MONEY);
+    // تطابقان بنوعين مختلفين = ملتبس، لا ترجيح.
+    return hits.length && hits.every((o) => o.kind === hits[0].kind) ? hits[0].kind : null;
+  };
+
   function classify(e) {
     if (isVoucher(e) && cfg.openingVouchers.has(s(e.voucherNo))) return "opening";
+    const kind = classifyByRules(e);
+    if ((kind === "unknown" || kind === "other") && isVoucher(e) && cfg.lineOverrides.length) return overrideFor(e) || kind;
+    return kind;
+  }
+
+  function classifyByRules(e) {
     const contra = contraClass(e);
     const debit = !!e.debit;
     if (!isVoucher(e)) {
