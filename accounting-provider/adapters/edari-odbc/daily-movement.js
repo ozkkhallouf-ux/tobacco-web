@@ -6,8 +6,8 @@
 // الصناديق (قرار المالك 2026-12-02): كل الصناديق الفعلية، بما فيها صندوقا عمر، مقسّمة ثلاث مجموعات (الدولار،
 // السوري، الشام كاش) في mapping.dailyMovement.cashboxGroups. حسابات فروقات الصناديق (liquidityExcludedCodes)
 // خارج إجمالي السيولة دائماً. بلا مجموعات يُرفض البناء (CASHBOXES_UNMAPPED) بدل عرض صناديق مخمَّنة، وصندوق في
-// الإداري خارج كل المجموعات يرفض البناء (CASHBOX_UNLISTED) إلا إن كان في ignoredCashCodes ورصيده وحركته صفر،
-// كي لا يختفي صندوق جديد من السيولة بصمت.
+// الإداري خارج كل المجموعات يدخل مجموعة «صناديق أخرى» (قرار المالك 2026-12-13) إلا إن كان في ignoredCashCodes
+// ورصيده وحركته صفر، كي لا يختفي صندوق جديد من السيولة بصمت ولا يوقف التقرير كله.
 // المبالغ بمكافئ الدولار (amountCurrency = USD من المحوّل)، وcurrency عملة بطاقة الصندوق.
 // usdCash (مبيع نقدي بلا اسم زبون) لا يُحسب هنا: لا مقابل مثبت في الإداري بعد، والموقع يعرض غيابه صفراً.
 
@@ -21,6 +21,7 @@ function fail(code, msg) {
   return e;
 }
 const unmapped = (msg) => fail("CASHBOXES_UNMAPPED", msg);
+const OTHER_GROUP = Object.freeze({ key: "other", label: "صناديق أخرى" });
 
 function readGroups(dm) {
   const groups = dm && dm.cashboxGroups;
@@ -48,15 +49,21 @@ async function buildEdariDailyMovement({ adapter, mapping, date, generatedAt = n
   const byCode = new Map(mov.cashboxes.map((b) => [s(b.code), b]));
   const missing = codes.filter((c) => !byCode.has(c));
   if (missing.length) throw unmapped(`cashbox codes not found in Edari: ${missing.join(", ")}`);
+  // قرار المالك 2026-12-13: الإداري المصدر الوحيد، والبيانات تُنقل كما هي. صندوق في الإداري خارج كل المجموعات لا يرفض
+  // البناء بعد اليوم ولا يختفي: يدخل مجموعة «صناديق أخرى» بعملته، ويُذكر في unlistedCodes كي يراه المالك ويقرر مكانه.
+  // الصندوق الصامت (ignoredCashCodes، رصيد وحركة صفر) يبقى خارجها كما كان.
+  const unlisted = [];
   for (const b of mov.cashboxes) {
     const c = s(b.code);
     if (codes.includes(c) || excluded.has(c)) continue;
     const idle = ignored.has(c) && Math.abs(Number(b.closing) || 0) < 0.005 && !(b.entries || []).length;
-    if (!idle) throw fail("CASHBOX_UNLISTED", `Edari cash account ${c} (${s(b.name)}) is in no group; the owner must list or exclude it`);
+    if (!idle) unlisted.push(c);
   }
+  const allGroups = unlisted.length ? [...groups, { key: OTHER_GROUP.key, label: OTHER_GROUP.label, codes: unlisted }] : groups;
+  const allCodes = [...codes, ...unlisted];
   const groupOf = new Map();
-  for (const g of groups) for (const c of g.codes) groupOf.set(s(c), s(g.key));
-  const cashboxes = codes.map((c) => {
+  for (const g of allGroups) for (const c of g.codes) groupOf.set(s(c), s(g.key));
+  const cashboxes = allCodes.map((c) => {
     const b = byCode.get(c);
     return {
       code: b.code, name: b.name, currency: b.currency, amountCurrency: b.amountCurrency || null, rateToUsd: b.rateToUsd, group: groupOf.get(c),
@@ -73,14 +80,14 @@ async function buildEdariDailyMovement({ adapter, mapping, date, generatedAt = n
   }
   // المجموعات والسيولة: المناقلات بين صناديق المجموعة لا تُعدّ وارداً ولا صادراً (external فقط)، وحسابات الفروقات خارجها.
   const sumOf = (list, f) => r2(list.reduce((a, b) => a + b[f], 0));
-  const cashboxGroups = groups.map((g) => {
+  const cashboxGroups = allGroups.map((g) => {
     const list = cashboxes.filter((b) => b.group === s(g.key));
     return { key: s(g.key), label: s(g.label), codes: list.map((b) => b.code), opening: sumOf(list, "opening"), externalIncoming: sumOf(list, "externalIncoming"), externalOutgoing: sumOf(list, "externalOutgoing"), closing: sumOf(list, "closing") };
   });
   const liquidity = { amountCurrency: "USD", opening: sumOf(cashboxGroups, "opening"), closing: sumOf(cashboxGroups, "closing"), excludedCodes: [...excluded] };
 
   // دفعات الزبائن: ما دخل أحد الصناديق المختارة فقط، كما في قاعدة الأمين (القبض = ما وصل صندوقاً).
-  const boxIds = new Set(codes.map((c) => s(byCode.get(s(c)).accountId)));
+  const boxIds = new Set(allCodes.map((c) => s(byCode.get(s(c)).accountId)));
   const chosen = mov.payments.filter((p) => p.cashboxId && boxIds.has(s(p.cashboxId)));
   const payments = chosen.map((p) => ({ customer: p.partyName || p.partyId, amount: r2(p.amountUsd), number: p.voucherNo, notes: s(p.remarks).slice(0, 120) }))
     .sort((a, b) => b.amount - a.amount || a.customer.localeCompare(b.customer));
@@ -123,6 +130,7 @@ async function buildEdariDailyMovement({ adapter, mapping, date, generatedAt = n
     cashTotals: [...totals.values()],
     cashboxGroups,
     liquidity,
+    ...(unlisted.length ? { unlistedCodes: unlisted } : {}),
   };
 }
 

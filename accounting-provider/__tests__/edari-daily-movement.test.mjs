@@ -33,11 +33,18 @@ test("daily movement: refused until cash box groups exist; unknown codes and bad
   await assert.rejects(buildEdariDailyMovement({ adapter: fake, mapping: { dailyMovement: { cashboxGroups: [{ key: "usd", label: "$", codes: ["136"] }], liquidityExcludedCodes: ["136"] } }, date: "2026-12-01" }), (e) => e.code === "BAD_MAPPING");
 });
 
-test("daily movement: a moving cash box in no group refuses the report; an idle ignored one does not", async () => {
-  await assert.rejects(buildEdariDailyMovement({ adapter: fake, mapping: { dailyMovement: { cashboxGroups: [{ key: "usd", label: "$", codes: ["136", "134"] }], ignoredCashCodes: ["139"] } }, date: "2026-12-01" }), (e) => e.code === "CASHBOX_UNLISTED");
+test("daily movement: a moving cash box in no group joins «صناديق أخرى» as is (owner 2026-12-13); an idle ignored one stays out", async () => {
+  const moving = await buildEdariDailyMovement({ adapter: fake, mapping: { dailyMovement: { cashboxGroups: [{ key: "usd", label: "$", codes: ["136", "134"] }], ignoredCashCodes: ["139"] } }, date: "2026-12-01" });
+  assert.deepEqual(moving.cashboxes.map((b) => [b.code, b.group]), [["136", "usd"], ["134", "usd"], ["139", "other"]]);
+  assert.deepEqual(moving.unlistedCodes, ["139"]);
+  const other = moving.cashboxGroups.find((g) => g.key === "other");
+  assert.deepEqual([other.label, other.codes, other.closing], ["صناديق أخرى", ["139"], 150]);
+  assert.equal(moving.liquidity.closing, moving.cashboxGroups.reduce((a, g) => a + g.closing, 0), "داخل السيولة");
+  assert.ok(moving.payments.some((p) => p.number === "13"), "دفعات الصندوق الجديد لا تُسقط");
   const idle = { ...fake, getCashMovement: async (d) => { const m = await fake.getCashMovement(d); m.cashboxes[2] = { ...m.cashboxes[2], closing: 0, entries: [] }; return m; } };
   const p = await buildEdariDailyMovement({ adapter: idle, mapping: { dailyMovement: { cashboxGroups: [{ key: "usd", label: "$", codes: ["136", "134"] }], ignoredCashCodes: ["139"] } }, date: "2026-12-01" });
   assert.deepEqual(p.cashboxes.map((b) => b.code), ["136", "134"]);
+  assert.equal(p.unlistedCodes, undefined);
 });
 
 test("daily movement: committed mapping groups every real box (USD, SYP, Sham Cash) and keeps cash differences out of liquidity", () => {
