@@ -11,9 +11,10 @@
 //   ← قبل الرفع: مطالبة دفتر المُصدِرات «archive» ← رفع ← تأكيد (finish)
 //   ← قبل الإرسال: مطالبة «telegram» (حين يتبع مجال telegram الإداري) ← إرسال ← تأكيد.
 //
-// النسخ: عامل الأمين يؤرشف الفاتورة المعدّلة نسخةً جديدة (V2) بجانب الأولى إن تغيّرت بصمتها. هنا كذلك، لكن
-// CHANGED لا يُقبل إلا لفاتورة أرشفها هذا العامل نفسه (أو ما زالت في انتظاره): الإداري يعيد إنشاء أسطر الفاتورة
-// المعدّلة بوقت إنشاء جديد، فتعديل فاتورة تاريخية لا يجعلها «جديدة» أبداً.
+// النسخ: عامل الأمين يؤرشف الفاتورة المعدّلة نسخةً جديدة (V2) بجانب الأولى إن تغيّرت بصمتها. هنا كذلك. وتعديل مستند
+// تاريخي (سابق لخط الأساس، ولو أُنشئ قبل 10/12) بعد التفعيل يُرسل «معدّلاً» V2 (قرار المالك 2026-12-13)، بشرط تغيّر
+// محتواه فعلاً عن مرجع المحتوى المحفوظ مع خط الأساس (إعادة الحفظ بلا تغيير لا تُرسل)، والمنقول من الأمين ممنوع دائماً.
+// الإداري يعيد إنشاء أسطر الفاتورة المعدّلة بوقت إنشاء جديد، فتعديل فاتورة تاريخية لا يجعلها «جديدة» أبداً.
 //
 // القالب (طلب المالك 2026-12-12): فاتورة الدولار بالقالب الرسمي نفسه لأداة A4 اليدوية — edariOriginalInvoice
 // (tools/manual-a4-print/lib/edari-source.js) ثم buildInvoiceHtml بـusdDetail + flowPages: أسعار الأسطر وإجمالياتها من
@@ -152,6 +153,8 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     if (prev.baselinedAt) throw new Error("خط الأساس موجود مسبقاً؛ لا كتابة فوقه");
     const r = syncState.advance(prev, snap, { now: new Date(now()).toISOString() });
     const vb = voucherBaseline(snap);
+    const built = buildInvoices(snap, snap);
+    if (built) setInvoiceContentRef(built);
     store.saveState();
     syncState.saveState(syncFile, r.state);
     emit("edari_baseline", { historical: r.historical, historicalVouchers: vb });
@@ -162,7 +165,25 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const v = edState().vouchers;
     v.fingerprints = vouchers.fingerprints(snap);
     v.baselinedAt = new Date(now()).toISOString();
+    setVoucherContentRef(snap);
     return Object.keys(v.fingerprints).length;
+  }
+
+  // مرجع المحتوى للمستندات التاريخية (قرار المالك 2026-12-13): يُرسل تعديلها بعد التفعيل فقط إن تغيّر محتواها فعلاً
+  // عن خط الأساس؛ إعادة حفظ بلا تغيير (رقم إصدار الأسطر، Seq جديدة) لا تُرسل. عامل أُخذ أساسه قبل هذا المرجع يأخذه
+  // من أول دورة بعد التحديث (حدث edari_content_ref_initialized).
+  function setInvoiceContentRef(built) {
+    const ed = edState();
+    ed.contentRef = {};
+    for (const x of built.printable) if (archivableSale(x.canonical)) ed.contentRef[x.canonical.docId] = fingerprint(x.canonical);
+    ed.contentRefAt = new Date(now()).toISOString();
+    return Object.keys(ed.contentRef).length;
+  }
+  function setVoucherContentRef(snap) {
+    const v = edState().vouchers;
+    v.contentRef = vouchers.contents(snap);
+    v.contentRefAt = new Date(now()).toISOString();
+    return Object.keys(v.contentRef).length;
   }
 
   // فاتورة بيع جملة وحدها. المفرق لا يُرشَّح أبداً (قرار المالك الدائم 2026-12-12 17:31Z)، بلا مفتاح يعيده.
@@ -195,17 +216,22 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const ed = edState();
     if (ed.skipped[id]) return "skipped";
     const latest = latestInvoice(id);
-    if (kind === "changed" && !latest && !ed.pending[id]) return "ignored_not_ours"; // تعديل فاتورة سابقة للأساس أو لم تُقبل
+    // تعديل فعلي بعد التفعيل لفاتورة سابقة لخط الأساس (قرار المالك 2026-12-13): يُرسل «فاتورة معدّلة» ولو أُنشئت
+    // قبل 10/12. ما لم يتغيّر لا يظهر في الفرق أصلاً، فلا يُعاد إرسال الأرشيف القديم. المنقول من الأمين يبقى ممنوعاً.
+    // مستند تاريخي يبقى تاريخياً في كل نسخه اللاحقة (V3...): الدفتر يرى وقت إنشاء النسخة لا الأصل (Codex P1 على 1913b970).
+    const hist = latest ? Boolean(latest.historicalEdit)
+      : (kind === "changed" && !ed.pending[id]) || Boolean(ed.pending[id] && ed.pending[id].historicalEdit);
+    const setPending = (p) => { ed.pending[id] = hist ? { ...p, historicalEdit: true } : p; };
     if (!item) {
       if (refused) {
-        ed.pending[id] = { reason: "refused", detail: String(refused.reason).slice(0, 120), observedAt: now() };
+        setPending({ reason: "refused", detail: String(refused.reason).slice(0, 120), observedAt: now() });
         emit("edari_invoice_refused", { docId: id, number: refused.number, reason: refused.reason });
         return "refused";
       }
       // لم تعد فاتورة قابلة للرسم (أُزيلت أسطرها والرأس باقٍ): النسخة المنتظرة قديمة ولا تُؤرشف ولا تُرسل أبداً
       // (Codex على 7b019dfc). تُعلَّق كما المرفوضة حتى يعيدها تعديل لاحق إلى الفرق، أو تنتهي مهلتها.
       if (ed.pending[id]) {
-        ed.pending[id] = { reason: "not_printable", observedAt: now() };
+        setPending({ reason: "not_printable", observedAt: now() });
         emit("edari_pending_superseded", { docId: id, reason: "not_printable" });
         return "pending_superseded";
       }
@@ -213,27 +239,32 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     }
     const c = item.canonical;
     if (!archivableSale(c)) { delete ed.pending[id]; return "not_archivable_sale"; }
+    if (hist && !latest && ed.contentRef && ed.contentRef[id] === fingerprint(c)) {
+      delete ed.pending[id];
+      emit("edari_historical_unchanged", { docId: id, number: c.number });
+      return "historical_unchanged";
+    }
     // الفاتورة الأصلية (V1) فقط تمرّ بقرار التحويل؛ نسخة لاحقة لفاتورة أرشفها العامل لا تُرفض لأن الإداري
     // أعاد إنشاء أسطرها. المنقول يبقى ممنوعاً في كل حال.
-    const decision = latest ? (c.migratedFromAmeen ? "suppress_migrated" : "emit") : decide(c, cutoverAt);
+    const decision = latest || hist ? (c.migratedFromAmeen ? "suppress_migrated" : "emit") : decide(c, cutoverAt);
     if (decision !== "emit") {
       delete ed.pending[id];
       ed.skipped[id] = { decision, number: c.number, at: new Date(now()).toISOString() };
       emit("edari_invoice_suppressed", { docId: id, number: c.number, decision });
       return decision;
     }
-    if (!c.posted) { ed.pending[id] = { reason: "unposted", observedAt: now() }; return "unposted"; }
+    if (!c.posted) { setPending({ reason: "unposted", observedAt: now() }); return "unposted"; }
     let model;
     try {
       model = invoiceModel(item, itemName);
     } catch (err) {
       if (!err || err.code !== "PRINT_REFUSED") throw err;
-      ed.pending[id] = { reason: "print_refused", detail: String(err.message).slice(0, 120), observedAt: now() };
+      setPending({ reason: "print_refused", detail: String(err.message).slice(0, 120), observedAt: now() });
       emit("edari_invoice_print_refused", { docId: id, number: c.number, message: err.message });
       return "print_refused";
     }
-    ed.pending[id] = { reason: null, observedAt: now(), canonical: c, model };
-    return "pending";
+    setPending({ reason: null, observedAt: now(), canonical: c, model });
+    return hist ? "pending_historical_edit" : "pending";
   }
 
   // الرسم ثم الفحص: الخط الرسمي مضمَّن، صفحات > 0، والأرقام المتوقعة كلها في نص الصفحة التي طُبع منها الـPDF.
@@ -251,9 +282,11 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   }
 
   // وقت تعديل النسخة لرسالة «فاتورة معدّلة»/«سند معدّل»: آخر تعديل في الإداري، أو لحظة الرصد إن غاب.
-  function editedAtFor(version, updatedAt) {
+  // تعديل مستند تاريخي: وقت تعديل أقدم من رصد التغيير الأول بدورة كاملة لا يُصدَّق (طابع لم يتحرك) ⇒ لحظة الرصد.
+  function editedAtFor(version, updatedAt, p = {}) {
     if (version <= 1) return null;
     const t = Date.parse(updatedAt || "");
+    if (p.historicalEdit && (!Number.isFinite(t) || t < Date.parse(edState().contentRefAt || edState().vouchers.contentRefAt || ""))) return new Date(p.observedAt || now()).toISOString();
     return new Date(Number.isFinite(t) ? t : now()).toISOString();
   }
 
@@ -277,6 +310,12 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return "adopted";
   }
 
+  // تعديل مستند تاريخي: الأصل (V1) لم يُؤرشف من هنا، فأول نسخة يرسلها العامل هي V2 «معدّلة».
+  function versionFor(docType, sourceGuid, p) {
+    const next = store.nextVersionNumber(docType, sourceGuid);
+    return p.historicalEdit ? Math.max(2, next) : next;
+  }
+
   // فاتورة ثابتة: نسخة جديدة فقط إن اختلفت بصمتها عن آخر نسخة (كما يفعل عامل الأمين).
   async function archiveInvoice(id, p, { catchUp = false } = {}) {
     const c = p.canonical;
@@ -286,7 +325,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const latest = store.latestVersion(docType, sourceGuid);
     if (latest && latest.versionHash === versionHash) return catchUp ? adoptForCatchUp(latest) : "same";
     const expected = invoiceExpectations(p.model, c); // قبل الرسم: النموذج مقابل الإداري
-    const version = store.nextVersionNumber(docType, sourceGuid);
+    const version = versionFor(docType, sourceGuid, p);
     const jobId = jobIdFor(docType, sourceGuid, versionHash, version);
     const checked = await renderChecked(template.buildInvoiceHtml(p.model, INVOICE_HTML_OPTIONS), expected, store.pdfPath(jobId));
     const pdf = fs.readFileSync(store.pdfPath(jobId));
@@ -298,7 +337,8 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       amount: Math.round(template.invoiceSummary(p.model).net * 1000) / 1000, currencyIso: p.model.currencyIso,
       version, versionHash, hashSchema: HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
       previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
-      contentChecked: checked.checked, editedAt: editedAtFor(version, c.updatedAt), ...(catchUp ? { catchUp: true } : {}),
+      contentChecked: checked.checked, editedAt: editedAtFor(version, c.updatedAt, p), ...(catchUp ? { catchUp: true } : {}),
+      ...(p.historicalEdit ? { historicalEdit: true } : {}),
     }));
     emit(version > 1 ? "invoice_edited" : "invoice_detected", { jobId, docType, number: c.number, version, checked: checked.checked, catchUp });
     return "created";
@@ -313,7 +353,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const latest = store.latestVersion(docType, sourceGuid);
     if (latest && latest.versionHash === versionHash) return catchUp ? adoptForCatchUp(latest) : "same";
     const expected = voucherExpectations(v, p.balance);
-    const version = store.nextVersionNumber(docType, sourceGuid);
+    const version = versionFor(docType, sourceGuid, p);
     const jobId = jobIdFor(docType, sourceGuid, versionHash, version);
     const checked = await renderChecked(p.html, expected, store.pdfPath(jobId));
     const pdf = fs.readFileSync(store.pdfPath(jobId));
@@ -327,7 +367,8 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       amount: Math.round(Number(v.amount) * 1000) / 1000, currencyIso: v.currencyIso,
       version, versionHash, hashSchema: VOUCHER_HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
       previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
-      contentChecked: checked.checked, editedAt: editedAtFor(version, p.updatedAt), ...(catchUp ? { catchUp: true } : {}),
+      contentChecked: checked.checked, editedAt: editedAtFor(version, p.updatedAt, p), ...(catchUp ? { catchUp: true } : {}),
+      ...(p.historicalEdit ? { historicalEdit: true } : {}),
     }));
     emit(version > 1 ? "voucher_edited" : "voucher_detected", { jobId, number: num, kind: v.kind, version, checked: checked.checked, catchUp });
     return "created";
@@ -379,9 +420,18 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   function considerVoucher(num, kind, snap, cutoverAt) {
     const vs = edState().vouchers;
     if (vs.skipped[num]) return "skipped";
-    const had = Boolean(vs.pending[num]) || store.jobs().some((j) => j.provider === "edari" && j.edariDocId === `voucher:${num}`);
-    if (kind === "changed" && !had) return "ignored_not_ours";
-    const r = vouchers.classify(snap, num, { cutoverAt, mapping, noBalance });
+    const jobs = store.jobs().filter((j) => j.provider === "edari" && j.edariDocId === `voucher:${num}`);
+    // تعديل فعلي بعد التفعيل لسند سابق لخط الأساس (قرار المالك 2026-12-13) ⇒ «سند معدّل»، بلا شرط وقت الإنشاء،
+    // ويبقى كذلك في نسخه اللاحقة.
+    const hist = jobs.length ? jobs.some((j) => j.historicalEdit)
+      : (kind === "changed" && !vs.pending[num]) || Boolean(vs.pending[num] && vs.pending[num].historicalEdit);
+    const setPending = (p) => { vs.pending[num] = hist ? { ...p, historicalEdit: true } : p; };
+    if (hist && !jobs.length && vs.contentRef && vs.contentRef[num] === vouchers.voucherContent(vouchers.voucherRows(snap).get(String(num)) || [])) {
+      delete vs.pending[num];
+      emit("edari_voucher_historical_unchanged", { number: num });
+      return "historical_unchanged";
+    }
+    const r = vouchers.classify(snap, num, { cutoverAt, mapping, noBalance, ignoreCreated: hist });
     if (!r.printable) {
       delete vs.pending[num];
       if (["migrated", "before_cutover", "no_cutover", "unknown_created", "undated", "other_year"].includes(r.kind)) {
@@ -393,17 +443,20 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       if (["receipt", "payment"].includes(r.kind)) emit("edari_voucher_unsupported", { number: num, kind: r.kind, reason: r.blockReason });
       return `not_voucher_${r.kind}`;
     }
-    if (!r.posted) { vs.pending[num] = { reason: "unposted", observedAt: now() }; return "unposted"; }
+    if (!r.posted) { setPending({ reason: "unposted", observedAt: now() }); return "unposted"; }
     const rows = vouchers.voucherRows(snap).get(String(num)) || [];
     const updatedAt = rows.map((x) => x.DtModified || x.DtCreated).filter(Boolean).sort().pop() || null;
-    vs.pending[num] = { reason: null, observedAt: now(), voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt, updatedAt };
-    return "pending";
+    setPending({ reason: null, observedAt: now(), voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt, updatedAt });
+    return hist ? "pending_historical_edit" : "pending";
   }
 
   // مستند الدفتر: النسخة الأولى بمعرّف الإداري ومفتاحه المحاسبي، والنسخ اللاحقة بلاحقة :vN (الدفتر فريد لكل مستند).
   function ledgerDoc(job) {
     const suffix = job.version > 1 ? `:v${job.version}` : "";
-    return { docType: job.docType || DOC_TYPE, docId: `${job.edariDocId}${suffix}`, docKey: `${job.edariDocKey}${suffix}`, docDate: job.date, createdAt: job.edariCreatedAt, migrated: false, fingerprint: job.versionHash };
+    return { docType: job.docType || DOC_TYPE, docId: `${job.edariDocId}${suffix}`, docKey: `${job.edariDocKey}${suffix}`, docDate: job.date,
+      // نسخة معدّلة (V2+) أو تعديل مستند تاريخي: لحظة الإصدار هي لحظة إنشاء هذه النسخة في العامل (بعد التفعيل حتماً)،
+      // لا إنشاء الأصل. وإلا رفض الدفتر تعديل مستند أُنشئ قبل وقت تحويل تيليغرام، ومنه كل ما أرسله اللحاق (حادثة C2 13/12).
+      createdAt: job.historicalEdit || job.version > 1 ? job.createdAt : job.edariCreatedAt, migrated: false, fingerprint: job.versionHash };
   }
 
   // قبل الأثر: مطالبة لكل مهمة لم يُطالَب لها بعد. «لا» صريحة ⇒ المهمة موقوفة لإعادة المالك وحدها.
@@ -493,6 +546,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const refRaw = ref || snap;
     const built = buildInvoices(snap, refRaw);
     if (!built) return { status: "unmapped", mode };
+    if (!edState().contentRefAt) emit("edari_content_ref_initialized", { invoices: setInvoiceContentRef(built) });
     const adv = syncState.advance(prev, snap, { now: new Date(now()).toISOString() });
     const byDoc = new Map(built.printable.map((x) => [x.canonical.docId, x]));
     const refusedByDoc = new Map(built.refused.map((x) => [String(x.docId).toLowerCase(), x]));
@@ -524,9 +578,11 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       if (!vs.baselinedAt) {
         vs.fingerprints = vFingerprints;
         vs.baselinedAt = new Date(now()).toISOString();
+        setVoucherContentRef(snap);
         emit("edari_voucher_baseline", { historical: Object.keys(vFingerprints).length });
         vOutcomes.baseline = Object.keys(vFingerprints).length;
       } else {
+        if (!vs.contentRefAt) emit("edari_voucher_content_ref_initialized", { vouchers: setVoucherContentRef(snap) });
         const d = vouchers.diff(vs.fingerprints, vFingerprints);
         for (const [kind, nums] of [["added", d.added], ["changed", d.changed]]) {
           for (const num of nums) {
@@ -708,6 +764,9 @@ function readUserConfig(file = process.env.OZK_EDARI_ARCHIVE_CONFIG || CONFIG_FI
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")) : {};
 }
 
+// بديل الدفتر لأوامر لا تتصل بـSupabase (تجربة جافة، قائمة اللحاق): يرفض كل استدعاء ⇒ مغلق عند الفشل.
+const NO_LEDGER_RPC = async (name) => { throw new Error(`no ledger connection in this run (${name})`); };
+
 async function main(argv) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = edariConfig(readUserConfig());
@@ -730,7 +789,8 @@ async function main(argv) {
   const listSince = arg("list-since");
   if (listSince) {
     // قراءة فقط: لا قفل ولا رسم ولا شبكة ولا كتابة في الصندوق.
-    const ea = createEdariArchive({ cfg, store, renderer: null, paper: null, mapping, noBalance });
+    // القائمة لا تلمس الدفتر؛ مع إعداد enforce يرفض عميل الدفتر البدء بلا rpc (حادثة C1 2026-12-13) ⇒ بديل يرفض كل استدعاء.
+    const ea = createEdariArchive({ cfg, store, renderer: null, paper: null, mapping, noBalance, rpc: NO_LEDGER_RPC });
     const r = ea.listSince(loadSnapshot(snapDir).raw, listSince, arg("ref") ? loadSnapshot(arg("ref")).raw : null);
     const outFile = arg("out");
     if (outFile) fs.writeFileSync(outFile, JSON.stringify(r, null, 2));
@@ -743,7 +803,7 @@ async function main(argv) {
   const host = `${os.hostname()}${HOST_SUFFIX}`.slice(0, 64);
   try {
     const snap = loadSnapshot(snapDir).raw;
-    const { createRenderer } = require(path.join(DA, "renderer"));
+    const { createRenderer, puppeteerPath } = require(path.join(DA, "renderer"));
     const { paperFor } = require(path.join(DA, "..", "..", "manual-a4-print", "lib", "paper"));
     const renderer = createRenderer({ browserPath: cfg.browserPath });
     const mode = effectiveMode(cfg.mode, fs.existsSync(FLAG_FILE));
@@ -759,10 +819,23 @@ async function main(argv) {
         deps.edge = require(path.join(DA, "edge")).createEdge({ url: cfg.edgeUrl, secret, host });
       }
       if (cfg.ledgerMode !== "off") deps.rpc = await require("./worker-rpc").supabaseRpcFromEnv();
+    } else if (cfg.ledgerMode !== "off") {
+      // تجربة جافة (بلا الملف المفعِّل) مع إعداد enforce: لا تسجيل دخول ولا اتصال. عميل الدفتر يرفض البدء بلا rpc
+      // (حادثة B1 2026-12-13: «rpc required unless mode is off» أوقف خط الأساس). بديل يرفض كل استدعاء ⇒ مغلق عند
+      // الفشل: لو ظهر الملف المفعِّل أثناء هذه العملية لا يُرفع ولا يُرسل شيء بلا دفتر.
+      deps.rpc = NO_LEDGER_RPC;
     }
     const ea = createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, mapping, noBalance, ...deps });
     try {
       if (argv.includes("--baseline")) return ea.baseline(snap);
+      // تبعية الرسم تُحمَّل كسولاً عند أول مستند: غيابها كان يُفشل كل مستند بـMODULE_NOT_FOUND بينما تنجح الدورة
+      // (حادثة C2 2026-12-13: tools/drive-invoice-archive/node_modules غير مثبّت في نسخة المستودع على الجهاز).
+      // فحص مبكر ⇒ الدورة كلها تفشل برسالة واضحة، ولا يُقرأ فرق ولا يُحفظ شيء. خط الأساس لا يرسم فلا يحتاجها.
+      try { puppeteerPath(); } catch (err) {
+        const e = new Error(`puppeteer-core غير مثبّت لعامل الأرشيف (npm ci --omit=dev في tools/drive-invoice-archive): ${String(err && err.message).split("\n")[0]}`);
+        e.code = "RENDER_DEPENDENCY_MISSING";
+        throw e;
+      }
       const ref = arg("ref") ? loadSnapshot(arg("ref")).raw : null;
       const catchUpFile = arg("catch-up");
       if (catchUpFile) {

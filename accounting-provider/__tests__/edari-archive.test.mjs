@@ -60,6 +60,8 @@ function fakeLedger({ m43 = false } = {}) {
       // كالخادم: تاريخ محاسبي قبل يوم التحويل (دمشق) ⇒ رفض حتى لو أُنشئ المستند بعده.
       // بعد الهجرة 43: الأرشيف وتيليغرام بوقت الإنشاء وحده (الطباعة على شرط التاريخ).
       if (!(m43 && ["archive", "telegram"].includes(a.p_emitter)) && a.p_doc_date < "2026-12-05") return { emit: false, reason: "suppress_historical_date" };
+      // كالخادم: وقت إنشاء قبل التحويل ⇒ رفض (coalesce(telegram, invoices) = CUTOVER هنا).
+      if (a.p_created_at && Date.parse(a.p_created_at) < Date.parse(CUTOVER)) return { emit: false, reason: "suppress_before_cutover" };
       const r = rows.get(key(a));
       if (!r) { rows.set(key(a), { token: a.p_token, confirmed: false, started: false, docKey: a.p_doc_key }); return { emit: true, reason: "claimed" }; }
       return { emit: false, reason: r.confirmed ? "already_emitted" : "in_progress" };
@@ -163,23 +165,67 @@ test("retry after a crash before the sync state was saved: no duplicate file, me
   assert.equal(t.ledger.calls.filter(([n]) => n === "accounting_emitter_claim").length, 2);
 });
 
-test("edited invoice ⇒ V2 beside V1 (as the Ameen archive does); edits to historical invoices are ignored", async () => {
+test("edited invoice ⇒ V2 beside V1 (as the Ameen archive does)", async () => {
   const t = await setup();
   t.baseline(full([HIST]));
   await t.cycle(full([HIST, W]));
   t.advance(300);
   await t.cycle(full([HIST, W]));
   const W2 = { h: head(2, { Total: 930 }), l: [line(2, { Quant: 3, DtCreated: "2026-12-05T14:59:00+03:00" })] };
-  const HIST2 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 930 }), l: [line(1, { Quant: 3, DtCreated: "2026-12-05T14:59:00+03:00" })] };
-  await t.cycle(full([HIST2, W2]));
+  await t.cycle(full([HIST, W2]));
   t.advance(300);
-  const r = await t.cycle(full([HIST2, W2]));
+  const r = await t.cycle(full([HIST, W2]));
   assert.equal(r.detect.created, 1);
   const versions = t.store.jobs().sort((a, b) => a.version - b.version);
   assert.deepEqual(versions.map((j) => [j.edariDocId, j.version, j.changeKind, j.status]), [["2", 1, "new", "notified"], ["2", 2, "edited", "notified"]]);
   assert.equal(t.drive.pdfFiles().length, 2);
   const v2Claims = t.ledger.calls.filter(([n, a]) => n === "accounting_emitter_claim" && a.p_doc_id === "2:v2");
   assert.deepEqual(v2Claims.map(([, a]) => a.p_doc_key), ["sale:wholesale:102:2026-12-05:v2", "sale:wholesale:102:2026-12-05:v2"]);
+});
+
+test("owner 2026-12-13: a real edit after activation to an invoice created before 10/12 ⇒ «فاتورة معدّلة» V2 once; a no-op re-save never; migrated never", async () => {
+  const t = await setup({ ledger: fakeLedger({ m43: true }) });
+  const MIG = { h: head(4, { Date: "2026-11-21T00:00:00+03:00", remarks: "أمين مبيعات 9001" }), l: [line(4, { DtCreated: "2026-11-21T10:00:00+03:00" })] };
+  t.baseline(full([HIST, MIG]));
+  // إعادة حفظ بلا تغيير في المحتوى (رقم إصدار الأسطر فقط) ⇒ لا شيء.
+  const HIST_RESAVED = { h: HIST.h, l: [line(1, { DtCreated: "2026-11-20T10:00:00+03:00", Version: 2 })] };
+  await t.cycle(full([HIST_RESAVED, MIG]));
+  t.advance(300);
+  const r0 = await t.cycle(full([HIST_RESAVED, MIG]));
+  assert.equal(r0.detect.created, 0);
+  assert.equal(t.store.jobs().length, 0, "unchanged historical invoice is never resent");
+  assert.ok(t.logs.some((e) => e.event === "edari_historical_unchanged"));
+  // تعديل فعلي: كمية وإجمالي ⇒ V2 «معدّلة» بتاريخها المحاسبي الأصلي ووقت التعديل.
+  const HIST2 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 930 }), l: [line(1, { Quant: 3, DtCreated: "2026-11-20T10:00:00+03:00", DtModified: "2026-12-05T15:05:30+03:00", Version: 3 })] };
+  const MIG2 = { h: head(4, { Date: "2026-11-21T00:00:00+03:00", remarks: "أمين مبيعات 9001", Total: 930 }), l: [line(4, { Quant: 3, DtCreated: "2026-11-21T10:00:00+03:00" })] };
+  t.advance(60);
+  await t.cycle(full([HIST2, MIG2]));
+  t.advance(300);
+  const r = await t.cycle(full([HIST2, MIG2]));
+  assert.equal(r.detect.created, 1);
+  const [job] = t.store.jobs();
+  assert.deepEqual([job.edariDocId, job.version, job.changeKind, job.status, job.historicalEdit, job.date], ["1", 2, "edited", "notified", true, "2026-11-20"]);
+  assert.equal(job.editedAt, "2026-12-05T12:05:30.000Z");
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  const cap = t.edgeFake.state.sent[0].caption.replace(/[\u2066-\u2069\u200f]/g, "");
+  assert.match(cap, /فاتورة معدّلة/);
+  assert.match(cap, /رقم 101/);
+  const claims = t.ledger.calls.filter(([n, a]) => n === "accounting_emitter_claim" && a.p_doc_id === "1:v2");
+  assert.equal(claims.length, 2);
+  assert.ok(claims.every(([, a]) => Date.parse(a.p_created_at) >= Date.parse("2026-12-05T12:00:00Z")), "ledger sees the edit moment, not the original creation");
+  assert.equal(t.store.state.edari.skipped["4"].decision, "suppress_migrated", "migrated from Ameen stays suppressed");
+  // لا تكرار في الدورات اللاحقة ولا بعد إعادة التشغيل.
+  t.restart();
+  t.advance(300);
+  await t.cycle(full([HIST2, MIG2]));
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  // تعديل ثانٍ ⇒ V3 عبر المسار العادي.
+  const HIST3 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 1240 }), l: [line(1, { Quant: 4, DtCreated: "2026-11-20T10:00:00+03:00", Version: 4 })] };
+  await t.cycle(full([HIST3, MIG2]));
+  t.advance(300);
+  await t.cycle(full([HIST3, MIG2]));
+  assert.deepEqual(t.store.jobs().map((j) => [j.version, j.status, j.historicalEdit]).sort(), [[2, "notified", true], [3, "notified", true]]);
+  assert.equal(t.edgeFake.state.sent.length, 2);
 });
 
 test("flag file absent ⇒ dry run: local PDF only, no Drive, no Telegram, no ledger", async () => {
@@ -372,6 +418,39 @@ test("Edari vouchers: receipt and payment archived and sent once with their own 
   assert.equal(t.edgeFake.state.sent.length, 2);
 });
 
+test("owner 2026-12-13: a real edit after activation to a voucher created before 10/12 ⇒ «سند معدّل» V2 once; re-saved rows (new Seq) never", async () => {
+  const t = await setup({ ledger: fakeLedger({ m43: true }) });
+  t.baseline(vsnap([HIST], OLD_V()));
+  // OLD_V() يعيد الأسطر بأرقام Seq جديدة: إعادة حفظ بلا تغيير ⇒ لا شيء.
+  await t.cycle(vsnap([HIST], OLD_V()));
+  t.advance(300);
+  await t.cycle(vsnap([HIST], OLD_V()));
+  assert.equal(t.store.jobs().length, 0);
+  assert.ok(t.logs.some((e) => e.event === "edari_voucher_historical_unchanged"));
+  const editedRows = vPair(11300, 20, 700, true, 9, { Date: "2026-11-20T00:00:00+03:00", DtCreated: "2026-11-20T10:00:00+03:00" });
+  const EDITED = () => editedRows;
+  await t.cycle(vsnap([HIST], EDITED()));
+  t.advance(300);
+  const r = await t.cycle(vsnap([HIST], EDITED()));
+  assert.equal(r.detect.created, 1);
+  const [job] = t.store.jobs();
+  assert.deepEqual([job.number, job.docType, job.version, job.changeKind, job.status, job.historicalEdit, job.amount], ["11300", "receipt", 2, "edited", "notified", true, 9]);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  assert.match(t.edgeFake.state.sent[0].caption.replace(/[\u2066-\u2069\u200f]/g, ""), /سند معدّل/);
+  t.restart();
+  t.advance(300);
+  await t.cycle(vsnap([HIST], EDITED()));
+  assert.equal(t.edgeFake.state.sent.length, 1, "no resend");
+  // تعديل ثانٍ ⇒ V3 يبقى «تاريخياً»: لا يرفضه شرط وقت الإنشاء ولا الدفتر (Codex P1 على 1913b970).
+  const edited3 = vPair(11300, 20, 700, true, 12, { Date: "2026-11-20T00:00:00+03:00", DtCreated: "2026-11-20T10:00:00+03:00" });
+  await t.cycle(vsnap([HIST], edited3));
+  t.advance(300);
+  await t.cycle(vsnap([HIST], edited3));
+  const v3 = t.store.jobs().find((j) => j.version === 3);
+  assert.ok(v3 && v3.status === "notified" && v3.historicalEdit === true, JSON.stringify(t.store.jobs().map((j) => [j.version, j.status])));
+  assert.equal(t.edgeFake.state.sent.length, 2);
+});
+
 test("content check: a PDF whose text misses an amount is never uploaded nor sent, and retries later", async () => {
   const base = fakes.createFakeRenderer();
   let broken = true;
@@ -445,6 +524,30 @@ test("historical documents are never sent automatically; the owner's explicit ca
   const retailTry = await t.catchUp(all, { schema: EA.CATCH_UP_SCHEMA, from: "2026-12-04", invoices: ["3"], vouchers: [] });
   assert.deepEqual(retailTry.catchUp.missing, [{ kind: "invoice", number: "3" }]);
   assert.equal(t.edgeFake.state.sent.length, 4);
+});
+
+test("13/12 C2: an edit after activation to a document sent by the owner's catch-up list ⇒ «فاتورة معدّلة» V2 once (ledger sees the edit moment)", async () => {
+  const t = await setup({ ledger: fakeLedger({ m43: true }) });
+  t.baseline(full([HIST]));
+  const list = t.listSince(full([HIST]), "2026-11-19");
+  const r = await t.catchUp(full([HIST]), list.suggested);
+  assert.deepEqual(r.catchUp.results.map((x) => x.result), ["created"]);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  // تعديل فعلي بعد التفعيل لمستند أُرسل باللحاق (أُنشئ قبل وقت تحويل تيليغرام).
+  const HIST2 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 930 }), l: [line(1, { Quant: 3, DtCreated: "2026-11-20T10:00:00+03:00", DtModified: "2026-12-05T15:05:30+03:00", Version: 3 })] };
+  t.advance(60);
+  const c1 = await t.cycle(full([HIST2]));
+  t.advance(600);
+  const c2 = await t.cycle(full([HIST2]));
+  const v2 = t.store.jobs().find((j) => j.version === 2);
+  assert.ok(v2, "V2 created " + JSON.stringify([c1, c2]));
+  assert.equal(v2.status, "notified", JSON.stringify({ status: v2.status, ledger: v2.ledger, err: v2.lastError }));
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  assert.match(t.edgeFake.state.sent[1].caption.replace(/[\u2066-\u2069\u200f]/g, ""), /فاتورة معدّلة/);
+  t.restart();
+  t.advance(300);
+  await t.cycle(full([HIST2]));
+  assert.equal(t.edgeFake.state.sent.length, 2, "no repeat");
 });
 
 test("catch-up refuses a foreign list schema and reports numbers that are not in Edari", async () => {
@@ -691,4 +794,29 @@ test("official A4 template (usdDetail): unit price and line total columns are in
   assert.match(text, /620\.00/, "line total with two decimals (usdDetail)");
   assert.deepEqual(EA.INVOICE_HTML_OPTIONS, { usdDetail: true, flowPages: true });
   assert.equal(EA.HOST_SUFFIX, "-EDARI");
+});
+
+test("B1 2026-12-13: CLI baseline without the flag works with config ledgerMode=enforce (no sign-in, ledger fails closed)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const pd = fs.mkdtempSync(path.join(os.tmpdir(), "edari-cli-"));
+  const dir = path.join(pd, "OZK-TOBACCO", "EdariArchive");
+  fs.mkdirSync(dir, { recursive: true });
+  const noBal = path.join(pd, "no-balance.json");
+  fs.writeFileSync(noBal, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: [] }));
+  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ mode: "live", ledgerMode: "enforce", stableSeconds: 90, expectedAccountEmail: "ozkkhallouf@gmail.com", edgeUrl: "https://example.invalid/notify", noBalancePartiesPath: noBal, lockPort: 47990 + Math.floor(Math.random() * 9) }));
+  const snapDir = path.join(pd, "snap");
+  fs.mkdirSync(snapDir);
+  const raw = full([HIST]);
+  for (const [k, v] of Object.entries(raw)) fs.writeFileSync(path.join(snapDir, `${k}.json`), JSON.stringify(v));
+  fs.writeFileSync(path.join(snapDir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", finishedAt: new Date().toISOString(), queries: Object.fromEntries(Object.keys(raw).map((k) => [k, {}])) }));
+  const env = { ...process.env, ProgramData: pd, PROGRAMDATA: pd, OZK_EDARI_ARCHIVE_CONFIG: "" };
+  delete env.ACCOUNTING_WORKER_PASSWORD;
+  const out = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--baseline", "--snap", snapDir], { env, encoding: "utf8" });
+  assert.equal(JSON.parse(out.trim().split("\n").pop()).status, "baseline");
+  assert.ok(fs.existsSync(path.join(dir, "data", "edari-sync-state.json")));
+  // C1 2026-12-13: قائمة اللحاق بالإعداد نفسه (enforce، بلا اتصال) تعمل للقراءة فقط.
+  const listFile = path.join(pd, "list.json");
+  const lo = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--list-since", "2026-12-04", "--snap", snapDir, "--out", listFile], { env, encoding: "utf8" });
+  assert.equal(JSON.parse(lo.trim().split("\n").pop()).status, "ok");
+  assert.equal(JSON.parse(fs.readFileSync(listFile, "utf8")).schema, "ozk.edari-archive-catchup-list.v1");
 });
