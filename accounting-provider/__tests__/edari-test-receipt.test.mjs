@@ -110,3 +110,54 @@ test("the tool source has no route to Edari, Ameen, Supabase, the emitter ledger
     assert.ok(!src.toLowerCase().includes(forbidden.toLowerCase()), `must not reference ${forbidden}`);
   }
 });
+
+test("--stream (M2) passes a stream factory, forces stream=true, reports the mode, and closes the channel", async () => {
+  const dir = tmp();
+  const cfgFile = path.join(dir, "config.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ stateDir: dir, receipt: { dispatch: "remote", cashierRoot: dir } }));
+  let seen = null; let closed = 0;
+  const factory = (rcfg, run, sf) => {
+    seen = { rcfg, run, hasFactory: typeof sf === "function" };
+    const d = async () => ({ requestId: "r1", confirmation: "spooler_completed", timing: { viaStream: true } });
+    d.close = () => { closed += 1; };
+    return d;
+  };
+  const r = await T.main(["--config", cfgFile, "--confirm-physical-test", "--stream", "--count", "1"], { dispatchFactory: factory, log: () => {} });
+  assert.equal(seen.rcfg.stream, true);
+  assert.equal(seen.run, undefined);
+  assert.equal(seen.hasFactory, true);
+  assert.equal(closed, 1);
+  assert.equal(r.mode, "m2-stream");
+  assert.equal(r.stopped, null);
+});
+
+test("runTest with requireStream stops after a sheet that fell back to the single path and summarizes first vs rest", async () => {
+  const dir = tmp();
+  let n = 0;
+  const dispatch = async () => { n += 1; return { requestId: `r${n}`, confirmation: "spooler_completed", timing: { viaStream: n === 1 } }; };
+  const rep = await T.runTest({ count: 3, gapSeconds: 30, dispatch, runId: "s1", requireStream: true, outDir: dir, sleep: async () => {} });
+  assert.equal(rep.stopped.reason, "stream_not_used");
+  assert.equal(rep.runs.length, 2);
+  assert.equal(n, 2); // never a third sheet, never a retry
+
+  let k = 0;
+  const good = async () => { k += 1; return { requestId: `g${k}`, confirmation: "spooler_completed", timing: { viaStream: true } }; };
+  let clock = 0;
+  const rep2 = await T.runTest({ count: 3, gapSeconds: 30, dispatch: good, runId: "s2", requireStream: true, outDir: dir, sleep: async () => {}, now: () => (clock += 500) });
+  assert.equal(rep2.stopped, null);
+  assert.equal(rep2.summary.viaStream, 3);
+  assert.equal(rep2.summary.first, 500);
+  assert.equal(rep2.summary.rest.n, 2);
+});
+
+test("without --stream the dispatch is still forced to the single path (M3 only)", async () => {
+  const dir = tmp();
+  const cfgFile = path.join(dir, "config.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ stateDir: dir, receipt: { dispatch: "remote", stream: true, cashierRoot: dir } }));
+  let cfgSeen = null; let factoryArg = "none";
+  const factory = (rcfg, run, sf) => { cfgSeen = rcfg; factoryArg = sf; return async () => ({ requestId: "r", confirmation: "spooler_completed", timing: {} }); };
+  const r = await T.main(["--config", cfgFile, "--confirm-physical-test", "--count", "1"], { dispatchFactory: factory, log: () => {} });
+  assert.equal(cfgSeen.stream, false);
+  assert.equal(factoryArg, undefined);
+  assert.equal(r.mode, "m3-single");
+});
