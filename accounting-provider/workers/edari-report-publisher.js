@@ -61,6 +61,8 @@ const PAYLOADS = Object.freeze([
   { kind: "daily_movement", domain: "supabase_sync", summaryKey: "dailyMovement", file: "daily-movement.json" },
   { kind: "daily_profit", domain: "reports_profit", summaryKey: "dailyProfit", file: "daily-profit.json" },
   { kind: "invoice_series", domain: "invoices", summaryKey: "invoiceSeries", file: "invoice-series.json" },
+  { kind: "item_sales", domain: "stock", summaryKey: "itemSales", file: "item-sales.json" },
+  { kind: "item_details", domain: "stock", summaryKey: "itemDetails", file: "item-details.json" },
 ]);
 
 class PayloadError extends Error {}
@@ -100,6 +102,19 @@ function buildArgs(kind, body, { date, nowIso }) {
       need(isObj(x) && /^edari-book:\d+:\d+$/.test(String(x.typeGuid || "")) && Number.isInteger(x.lastNo) && x.nextNo === x.lastNo + 1, "items need typeGuid edari-book:<kind>:<book>, lastNo and nextNo = lastNo + 1");
     }
     payload = { report_date: date, summary: { ...(isObj(body.summary) ? body.summary : {}), seriesCount: body.items.length }, items: body.items };
+  } else if (kind === "item_sales") {
+    const sm = body.summary;
+    need(isObj(sm) && sm.payloadVersion === 1 && sm.toDate === date && Number.isInteger(sm.windowDays) && sm.windowDays > 0 && DAY.test(String(sm.fromDate || "")), "summary {payloadVersion 1, windowDays, fromDate, toDate = date} required");
+    need(Array.isArray(body.items), "items must be an array");
+    for (const x of body.items) {
+      need(isObj(x) && String(x.itemGuid || "") !== "" && [x.saleQty, x.returnQty].every((n) => typeof n === "number" && n >= 0) && Number.isInteger(x.saleInvoiceCount) && x.saleInvoiceCount >= 0, "items need itemGuid, saleQty >= 0, returnQty >= 0 and saleInvoiceCount");
+    }
+    payload = { report_date: date, summary: sm, items: body.items };
+  } else if (kind === "item_details") {
+    need(isObj(body.summary) && body.summary.source === "ameen_item_details", "summary.source must be ameen_item_details");
+    need(Array.isArray(body.items) && body.items.length > 0, "items required");
+    for (const x of body.items) need(isObj(x) && String(x.name || "") !== "" && Array.isArray(x.stores), "items need name and stores[]");
+    payload = { report_date: date, summary: body.summary, items: body.items };
   } else {
     throw new PayloadError(`unknown kind ${kind}`);
   }

@@ -102,6 +102,8 @@ function buildEdariNativeStockRows({ edariItems, edariStock, ameenItems = [], ma
   const rows = [];
   const warnings = [];
   const usedGuids = new Set();
+  // معرّف الصف المنشور لكل مادة إداري: تقارير المواد الأخرى (مبيعات الأصناف، تفاصيل المستودعات) تأخذ المفتاح نفسه.
+  const keyByItemId = {};
   for (const [id, card] of cards) {
     let guid = ameenItemGuidOf(mapResult, id);
     if (guid && usedGuids.has(guid)) { warnings.push({ kind: "AMEEN_GUID_SHARED", edariItemId: id, itemGuid: guid }); guid = ""; }
@@ -111,6 +113,7 @@ function buildEdariNativeStockRows({ edariItems, edariStock, ameenItems = [], ma
     const native = !guid;
     const key = native ? ITEM_NS + id : guid;
     usedGuids.add(key);
+    keyByItemId[id] = key;
     rows.push({
       item_name: (ameen && s(ameen.name)) || s(card.name) || `مادة الإداري ${id}`,
       item_guid: key,
@@ -126,7 +129,7 @@ function buildEdariNativeStockRows({ edariItems, edariStock, ameenItems = [], ma
   }
   for (const [guid, it] of ameenByGuid) if (guid && !usedGuids.has(guid)) warnings.push({ kind: "AMEEN_ONLY_ITEM", itemGuid: guid, name: s(it.name) });
   if (!rows.length) return { ok: false, rows: [], problems: [{ kind: "NO_ITEMS" }], warnings };
-  return { ok: true, rows, problems: [], warnings, native: { items: rows.length, nativeKeys: rows.filter((r) => r.item_guid.startsWith(ITEM_NS)).length } };
+  return { ok: true, rows, problems: [], warnings, keyByItemId, native: { items: rows.length, nativeKeys: rows.filter((r) => r.item_guid.startsWith(ITEM_NS)).length } };
 }
 
 module.exports = { buildEdariStockRows, buildEdariNativeStockRows, edariNetByItem, ITEM_NS };
