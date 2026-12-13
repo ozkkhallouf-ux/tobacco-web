@@ -10283,7 +10283,8 @@ function liquidityTotals(boxes) {
 }
 
 function liquidityAgeMinutes(rep) {
-  const at = Date.parse(rep?.created_at || "");
+  // sync_confirmed_at: آخر مزامنة ناجحة للإداري تشهد أن التقرير ما زال مطابقاً (الهجرة 47)؛ وإلا وقت كتابته.
+  const at = Date.parse(rep?.sync_confirmed_at || rep?.created_at || "");
   return Number.isFinite(at) ? Math.max(0, Math.round((Date.now() - at) / 60000)) : null;
 }
 
@@ -10315,7 +10316,7 @@ function liquiditySection() {
     return `${badge}<div class="report-status ds-liq-wait">${why}</div>`;
   }
 
-  const lastSync = formatDateTime(rep.created_at);
+  const lastSync = formatDateTime(rep.sync_confirmed_at || rep.created_at);
   const statusLine = stale || failed
     ? `<div class="report-status ds-liq-stale">⚠ البيانات غير محدثة. آخر مزامنة ناجحة: ${escapeHtml(lastSync)} — منذ ${escapeHtml(liquidityDuration(age))}.${failed ? " فشلت آخر محاولة تحديث، والأرصدة المعروضة هي آخر أرصدة مؤكدة." : ""}</div>`
     : `<p class="muted ds-note">🟢 متصل — آخر مزامنة ناجحة: ${escapeHtml(lastSync)}</p>`;
