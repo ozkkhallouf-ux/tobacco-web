@@ -1559,6 +1559,21 @@
       return saved;
     },
 
+    // حالة مزامنة الأسعار إلى الإداري لكل مادة (الهجرة 50، للموظفين): آخر حالة خلال 30 يوماً.
+    // غياب الدالة (قبل 50) أو أي خطأ أو بلا جلسة ⇒ null بصمت، فلا تظهر شارة ولا يتغيّر شيء.
+    async listEdariPriceSyncStatus() {
+      if (!client) return null;
+      try {
+        const session = await getSupabaseSession();
+        if (!session) return null;
+        const { data, error } = await client.rpc("edari_price_sync_status");
+        if (error || !Array.isArray(data)) return null;
+        return data;
+      } catch {
+        return null;
+      }
+    },
+
     async listApprovedPriceItems() {
       if (!client) return readJson(APPROVED_PRICES_KEY, []);
 

@@ -221,6 +221,7 @@ const state = {
   customerCreditLimits: [],
   customerLimitError: null,
   approvedPriceItems: [],
+  edariPriceSync: null,
   approvedPriceError: null,
   itemCosts: [],
   // "idle" قبل أول تحميل · "ok" · "error" · "not_owner" — يميّز فشل التحميل عن «لا تكلفة».
@@ -2580,8 +2581,68 @@ async function loadApprovedPriceItems() {
   }
   await loadBulletinClassifications();
   await loadBulletinVisibility();
+  await loadEdariPriceSync();
   // لائحة الأسعار احتياط دليل المواد للفواتير الفورية: وصولها يعيد الدمج فوراً.
   await loadLiveInvoices();
+}
+
+// ── حالة مزامنة الأسعار إلى الإداري (الهجرة 50) ─────────────────────────────────────────────────
+// شارة صغيرة على بطاقة التسعير فقط حين يوجد سطر للمادة خلال 30 يوماً: تمت / بانتظار / تعذرت.
+// null = الدالة غير متاحة (قبل الهجرة أو غير موظف) ⇒ لا شارة، ويبقى شريط الأمين القديم كما هو.
+async function loadEdariPriceSync() {
+  const rows = dataStore.listEdariPriceSyncStatus ? await dataStore.listEdariPriceSyncStatus() : null;
+  state.edariPriceSync = Array.isArray(rows)
+    ? new Map(rows.map((r) => [String(r.item_guid || "").toUpperCase(), r]))
+    : null;
+  return state.edariPriceSync;
+}
+
+const EDARI_SYNC_REASONS = Object.freeze({
+  EXCLUDED_BY_OWNER: "مستثناة من الكتابة بقرار المالك",
+  FACTOR_MISMATCH: "عامل التحويل في الموقع يختلف عن الإداري",
+  ITEM_NOT_FOUND: "المادة غير موجودة في الإداري",
+  NO_IDENTITY: "المادة بلا رمز في الموقع",
+  CURRENCY_MISMATCH: "عملة المبيع في الإداري ليست الدولار",
+  READBACK_MISMATCH: "القيمة في الإداري لم تطابق بعد الكتابة",
+  EDARI_READ: "تعذّر الوصول إلى الإداري، ستُعاد المحاولة تلقائياً"
+});
+
+function edariSyncReason(error) {
+  const text = String(error || "");
+  const key = Object.keys(EDARI_SYNC_REASONS).find((k) => text.includes(k));
+  return key ? EDARI_SYNC_REASONS[key] : text;
+}
+
+function pricingEdariSyncLine(item) {
+  if (!(state.edariPriceSync instanceof Map)) return "";
+  const guid = String(item.approvedPrice?.itemGuid || item.itemGuid || "").toUpperCase();
+  const row = guid ? state.edariPriceSync.get(guid) : null;
+  if (!row) return "";
+  if (row.status === "synced") {
+    return `<small class="muted" title="${escapeHtml(row.processed_at ? `آخر مزامنة: ${formatDateTime(row.processed_at)}` : "")}">✅ تمت المزامنة مع الإداري</small>`;
+  }
+  if (row.status === "pending") {
+    const reason = row.last_error ? ` — ${edariSyncReason(row.last_error)}` : "";
+    return `<small class="muted">⏳ بانتظار المزامنة مع الإداري${escapeHtml(reason)}</small>`;
+  }
+  return `<small style="color:var(--danger)">⚠️ تعذرت المزامنة مع الإداري${row.status === "partial" ? " جزئياً" : ""}: ${escapeHtml(edariSyncReason(row.last_error))}</small>`;
+}
+
+// بعد حفظ سعر: تُقرأ الحالة كل 3 ثوانٍ حتى لا يبقى المحفوظ معلّقاً (حد أقصى دقيقتان)، وتُرسم الصفحة عند التغيّر فقط.
+let edariSyncFollowTimer = null;
+function followEdariPriceSync(guids, startedAt = Date.now()) {
+  const keys = (guids || []).map((g) => String(g || "").toUpperCase()).filter(Boolean);
+  if (!keys.length || !(state.edariPriceSync instanceof Map)) return;
+  if (edariSyncFollowTimer) clearTimeout(edariSyncFollowTimer);
+  edariSyncFollowTimer = setTimeout(async () => {
+    edariSyncFollowTimer = null;
+    const before = keys.map((k) => state.edariPriceSync?.get(k)?.status || "").join(",");
+    await loadEdariPriceSync();
+    const now = keys.map((k) => state.edariPriceSync?.get(k)?.status || "").join(",");
+    if (now !== before && state.route === "pricing") render();
+    const stillPending = keys.some((k) => { const st = state.edariPriceSync?.get(k)?.status; return !st || st === "pending"; });
+    if (stillPending && Date.now() - startedAt < 120000) followEdariPriceSync(keys, startedAt);
+  }, 3000);
 }
 
 // تصحيحات تصنيف النشرة: فشل التحميل لا يُسقط الصفحة — يبقى التصنيف على
@@ -5278,9 +5339,19 @@ async function savePricingItem(form) {
       ? ` · ℹ️ تحت التكلفة (${formatMoney(savedCostUnit2)}$ لل${unit2Name || "كرتونة"}) — حُفظ كما هو`
       : "";
     // تحذير لا يمنع الحفظ: مزامنة الأسعار مع الأمين ليست سليمة الآن (src/price-sync-status.js).
-    const syncWarning = window.ozkPriceSyncStatus?.saveWarning?.() || "";
-    const syncWarningLabel = syncWarning ? ` · ${syncWarning}` : "";
+    // منذ أن صار الإداري هدف كتابة الأسعار (الهجرة 50 متاحة) الحالة تُتابع على البطاقة نفسها بدل تحذير الأمين.
+    const edariTracked = state.edariPriceSync instanceof Map;
+    const syncWarning = edariTracked ? "" : (window.ozkPriceSyncStatus?.saveWarning?.() || "");
+    const syncWarningLabel = syncWarning ? ` · ${syncWarning}` : (edariTracked ? " · ⏳ بانتظار المزامنة مع الإداري" : "");
     setNotice(syncWarning ? "warning" : "success", `✓ تم حفظ سعر ${savedLabel}: ${itemName}${mergedLabel}${skippedLabel}${belowCostLabel}${syncWarningLabel}`);
+    if (edariTracked) {
+      for (const item of saved) {
+        const g = String(item.itemGuid || "").toUpperCase();
+        if (g && !state.edariPriceSync.has(g)) state.edariPriceSync.set(g, { item_guid: g, status: "pending" });
+        else if (g) state.edariPriceSync.set(g, { ...state.edariPriceSync.get(g), status: "pending", last_error: null });
+      }
+      followEdariPriceSync(saved.map((item) => item.itemGuid));
+    }
     scheduleBulletinPublish();
     render();
     return true;
@@ -6456,6 +6527,7 @@ function pricingRow(item) {
         <b>جملة: ${wholesale > 0 ? `${escapeHtml(formatMoney(wholesale))} $` : "غير مسعّر"}</b>
         <b>مفرق: ${retail > 0 ? `${escapeHtml(formatMoney(retail))} $` : "غير مسعّر"}</b>
       </div>
+      ${pricingEdariSyncLine(item)}
       ${costLine}
       ${belowCostLine}
       ${retailHint}
