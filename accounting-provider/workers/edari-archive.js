@@ -218,7 +218,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const latest = latestInvoice(id);
     // تعديل فعلي بعد التفعيل لفاتورة سابقة لخط الأساس (قرار المالك 2026-12-13): يُرسل «فاتورة معدّلة» ولو أُنشئت
     // قبل 10/12. ما لم يتغيّر لا يظهر في الفرق أصلاً، فلا يُعاد إرسال الأرشيف القديم. المنقول من الأمين يبقى ممنوعاً.
-    const hist = !latest && ((kind === "changed" && !ed.pending[id]) || Boolean(ed.pending[id] && ed.pending[id].historicalEdit));
+    // مستند تاريخي يبقى تاريخياً في كل نسخه اللاحقة (V3...): الدفتر يرى وقت إنشاء النسخة لا الأصل (Codex P1 على 1913b970).
+    const hist = latest ? Boolean(latest.historicalEdit)
+      : (kind === "changed" && !ed.pending[id]) || Boolean(ed.pending[id] && ed.pending[id].historicalEdit);
     const setPending = (p) => { ed.pending[id] = hist ? { ...p, historicalEdit: true } : p; };
     if (!item) {
       if (refused) {
@@ -237,7 +239,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     }
     const c = item.canonical;
     if (!archivableSale(c)) { delete ed.pending[id]; return "not_archivable_sale"; }
-    if (hist && ed.contentRef && ed.contentRef[id] === fingerprint(c)) {
+    if (hist && !latest && ed.contentRef && ed.contentRef[id] === fingerprint(c)) {
       delete ed.pending[id];
       emit("edari_historical_unchanged", { docId: id, number: c.number });
       return "historical_unchanged";
@@ -418,11 +420,13 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   function considerVoucher(num, kind, snap, cutoverAt) {
     const vs = edState().vouchers;
     if (vs.skipped[num]) return "skipped";
-    const hadJob = store.jobs().some((j) => j.provider === "edari" && j.edariDocId === `voucher:${num}`);
-    // تعديل فعلي بعد التفعيل لسند سابق لخط الأساس (قرار المالك 2026-12-13) ⇒ «سند معدّل»، بلا شرط وقت الإنشاء.
-    const hist = !hadJob && ((kind === "changed" && !vs.pending[num]) || Boolean(vs.pending[num] && vs.pending[num].historicalEdit));
+    const jobs = store.jobs().filter((j) => j.provider === "edari" && j.edariDocId === `voucher:${num}`);
+    // تعديل فعلي بعد التفعيل لسند سابق لخط الأساس (قرار المالك 2026-12-13) ⇒ «سند معدّل»، بلا شرط وقت الإنشاء،
+    // ويبقى كذلك في نسخه اللاحقة.
+    const hist = jobs.length ? jobs.some((j) => j.historicalEdit)
+      : (kind === "changed" && !vs.pending[num]) || Boolean(vs.pending[num] && vs.pending[num].historicalEdit);
     const setPending = (p) => { vs.pending[num] = hist ? { ...p, historicalEdit: true } : p; };
-    if (hist && vs.contentRef && vs.contentRef[num] === vouchers.voucherContent(vouchers.voucherRows(snap).get(String(num)) || [])) {
+    if (hist && !jobs.length && vs.contentRef && vs.contentRef[num] === vouchers.voucherContent(vouchers.voucherRows(snap).get(String(num)) || [])) {
       delete vs.pending[num];
       emit("edari_voucher_historical_unchanged", { number: num });
       return "historical_unchanged";

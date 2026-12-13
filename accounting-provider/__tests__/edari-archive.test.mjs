@@ -60,6 +60,8 @@ function fakeLedger({ m43 = false } = {}) {
       // كالخادم: تاريخ محاسبي قبل يوم التحويل (دمشق) ⇒ رفض حتى لو أُنشئ المستند بعده.
       // بعد الهجرة 43: الأرشيف وتيليغرام بوقت الإنشاء وحده (الطباعة على شرط التاريخ).
       if (!(m43 && ["archive", "telegram"].includes(a.p_emitter)) && a.p_doc_date < "2026-12-05") return { emit: false, reason: "suppress_historical_date" };
+      // كالخادم: وقت إنشاء قبل التحويل ⇒ رفض (coalesce(telegram, invoices) = CUTOVER هنا).
+      if (a.p_created_at && Date.parse(a.p_created_at) < Date.parse(CUTOVER)) return { emit: false, reason: "suppress_before_cutover" };
       const r = rows.get(key(a));
       if (!r) { rows.set(key(a), { token: a.p_token, confirmed: false, started: false, docKey: a.p_doc_key }); return { emit: true, reason: "claimed" }; }
       return { emit: false, reason: r.confirmed ? "already_emitted" : "in_progress" };
@@ -222,7 +224,7 @@ test("owner 2026-12-13: a real edit after activation to an invoice created befor
   await t.cycle(full([HIST3, MIG2]));
   t.advance(300);
   await t.cycle(full([HIST3, MIG2]));
-  assert.deepEqual(t.store.jobs().map((j) => j.version).sort(), [2, 3]);
+  assert.deepEqual(t.store.jobs().map((j) => [j.version, j.status, j.historicalEdit]).sort(), [[2, "notified", true], [3, "notified", true]]);
   assert.equal(t.edgeFake.state.sent.length, 2);
 });
 
@@ -439,6 +441,14 @@ test("owner 2026-12-13: a real edit after activation to a voucher created before
   t.advance(300);
   await t.cycle(vsnap([HIST], EDITED()));
   assert.equal(t.edgeFake.state.sent.length, 1, "no resend");
+  // تعديل ثانٍ ⇒ V3 يبقى «تاريخياً»: لا يرفضه شرط وقت الإنشاء ولا الدفتر (Codex P1 على 1913b970).
+  const edited3 = vPair(11300, 20, 700, true, 12, { Date: "2026-11-20T00:00:00+03:00", DtCreated: "2026-11-20T10:00:00+03:00" });
+  await t.cycle(vsnap([HIST], edited3));
+  t.advance(300);
+  await t.cycle(vsnap([HIST], edited3));
+  const v3 = t.store.jobs().find((j) => j.version === 3);
+  assert.ok(v3 && v3.status === "notified" && v3.historicalEdit === true, JSON.stringify(t.store.jobs().map((j) => [j.version, j.status])));
+  assert.equal(t.edgeFake.state.sent.length, 2);
 });
 
 test("content check: a PDF whose text misses an amount is never uploaded nor sent, and retries later", async () => {
