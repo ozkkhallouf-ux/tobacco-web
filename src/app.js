@@ -10283,7 +10283,8 @@ function liquidityTotals(boxes) {
 }
 
 function liquidityAgeMinutes(rep) {
-  const at = Date.parse(rep?.created_at || "");
+  // sync_confirmed_at: آخر مزامنة ناجحة للإداري تشهد أن التقرير ما زال مطابقاً (الهجرة 47)؛ وإلا وقت كتابته.
+  const at = Date.parse(rep?.sync_confirmed_at || rep?.created_at || "");
   return Number.isFinite(at) ? Math.max(0, Math.round((Date.now() - at) / 60000)) : null;
 }
 
@@ -10315,7 +10316,7 @@ function liquiditySection() {
     return `${badge}<div class="report-status ds-liq-wait">${why}</div>`;
   }
 
-  const lastSync = formatDateTime(rep.created_at);
+  const lastSync = formatDateTime(rep.sync_confirmed_at || rep.created_at);
   const statusLine = stale || failed
     ? `<div class="report-status ds-liq-stale">⚠ البيانات غير محدثة. آخر مزامنة ناجحة: ${escapeHtml(lastSync)} — منذ ${escapeHtml(liquidityDuration(age))}.${failed ? " فشلت آخر محاولة تحديث، والأرصدة المعروضة هي آخر أرصدة مؤكدة." : ""}</div>`
     : `<p class="muted ds-note">🟢 متصل — آخر مزامنة ناجحة: ${escapeHtml(lastSync)}</p>`;
@@ -11023,16 +11024,30 @@ const SALES_AMEEN_SERIES = {
   mufrak: { guid: "cc1097b1-662d-4d80-8e4e-3b493249591c", name: "مبيعات مركز" }
 };
 
-function salesSeriesTarget(mode) {
-  return SALES_AMEEN_SERIES[mode === "mufrak" ? "mufrak" : "jumla"];
+// بعد تحويل مجال الفواتير إلى الإداري (2026-12-13) ينشر ناشر الإداري التقرير نفسه (summary.provider = "edari") بسلسلة
+// لكل دفتر: "edari-book:<نوع الفاتورة>:<الدفتر>" (منتِج تقارير الإداري). الجملة دفتر
+// المبيعات 4:1 والمفرق دفتر «مبيعات مركز» 4:0 (mapping.books). تقرير الإداري لا يُطابَق بالاسم: الدفتر وحده.
+const SALES_EDARI_SERIES = {
+  jumla: { guid: "edari-book:4:1", name: "مبيعات" },
+  mufrak: { guid: "edari-book:4:0", name: "مبيعات مركز" }
+};
+
+function salesSeriesFromEdari() {
+  return String(state.invoiceSeriesReport?.summary?.provider || "").toLowerCase() === "edari";
 }
 
-// سلسلة الترقيم الحيّة من تقرير الأمين — بالمعرّف أولاً ثم بالاسم بعد التطبيع.
+function salesSeriesTarget(mode) {
+  const table = salesSeriesFromEdari() ? SALES_EDARI_SERIES : SALES_AMEEN_SERIES;
+  return table[mode === "mufrak" ? "mufrak" : "jumla"];
+}
+
+// سلسلة الترقيم الحيّة من التقرير — بالمعرّف أولاً ثم (للأمين وحده) بالاسم بعد التطبيع.
 function salesAmeenSeries(mode) {
   const target = salesSeriesTarget(mode);
   const items = Array.isArray(state.invoiceSeriesReport?.items) ? state.invoiceSeriesReport.items : [];
   const byGuid = items.find((s) => String(s?.typeGuid || "").toLowerCase() === target.guid);
   if (byGuid) return byGuid;
+  if (salesSeriesFromEdari()) return null;
   const wanted = normalizeItemName(target.name);
   return items.find((s) => normalizeItemName(s?.typeName || "") === wanted) || null;
 }

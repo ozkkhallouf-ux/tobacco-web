@@ -11,6 +11,7 @@
 //   customer-movements.json ← receivables   ← inventory_reports / ameen_customer_movements (كشف الحساب)
 //   daily-movement.json    ← supabase_sync  ← daily_movement_reports
 //   daily-profit.json      ← reports_profit ← inventory_reports / ameen_daily_profit
+//   invoice-series.json    ← invoices       ← inventory_reports / ameen_invoice_series (الهجرة 48؛ رقم الفاتورة التالي)
 // stock-report.json وbalance-report.json يبنيهما المشغّل (run-edari-report-publisher.ps1) من صفوف المنتِج
 // بدالتي الأمين نفسيهما Build-InventoryReport وBuild-CustomerBalanceReport، فلا تنجرف قاعدة «قارب النفاد»
 // ولا شكل البطاقة عن الأمين.
@@ -59,6 +60,7 @@ const PAYLOADS = Object.freeze([
   { kind: "customer_movements", domain: "receivables", summaryKey: "customerMovements", file: "customer-movements.json" },
   { kind: "daily_movement", domain: "supabase_sync", summaryKey: "dailyMovement", file: "daily-movement.json" },
   { kind: "daily_profit", domain: "reports_profit", summaryKey: "dailyProfit", file: "daily-profit.json" },
+  { kind: "invoice_series", domain: "invoices", summaryKey: "invoiceSeries", file: "invoice-series.json" },
 ]);
 
 class PayloadError extends Error {}
@@ -92,6 +94,12 @@ function buildArgs(kind, body, { date, nowIso }) {
     // الحقول التي يضيفها New-DailyProfitSummary للأمين (sync_mode، synced_at، complete) كي يقرأها البوت كما هي.
     const complete = Number(p.missing_cost_lines || 0) === 0 && Number(p.undated_sale_bills || 0) === 0;
     payload = { report_date: p.report_date, summary: { ...p, complete, sync_mode: "today", synced_at: nowIso }, items: [] };
+  } else if (kind === "invoice_series") {
+    need(Array.isArray(body.items) && body.items.length > 0, "items required");
+    for (const x of body.items) {
+      need(isObj(x) && /^edari-book:\d+:\d+$/.test(String(x.typeGuid || "")) && Number.isInteger(x.lastNo) && x.nextNo === x.lastNo + 1, "items need typeGuid edari-book:<kind>:<book>, lastNo and nextNo = lastNo + 1");
+    }
+    payload = { report_date: date, summary: { ...(isObj(body.summary) ? body.summary : {}), seriesCount: body.items.length }, items: body.items };
   } else {
     throw new PayloadError(`unknown kind ${kind}`);
   }

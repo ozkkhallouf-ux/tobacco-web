@@ -9,6 +9,7 @@
 //   customer-movements.json حمولة push-customer-movements.ps1 (ameen_customer_movements، كشف الحساب)
 //   daily-movement.json    حمولة push-daily-movement.ps1 (daily_movement_reports)
 //   daily-profit.json      شكل ameen_daily_profit
+//   invoice-series.json    حمولة push-invoice-series.ps1 (ameen_invoice_series، رقم الفاتورة التالي لكل دفتر)
 //   summary.json           لكل حمولة: ok أو سبب الرفض، ودور العامل لو شُغّل الآن (produce/idle)
 //
 // الوضع الافتراضي native (قرار المالك 2026-12-13): الإداري المصدر الوحيد، كل مادة وزبون بمعرّفه الأصلي إن لم يُربط
@@ -32,6 +33,7 @@ const { buildEdariStockRows, buildEdariNativeStockRows } = require("../lib/edari
 const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows");
 const { createLineKindClassifier, lineKindsVerified } = require("../lib/edari-line-kinds");
+const { buildEdariInvoiceSeries } = require("../lib/edari-invoice-series");
 const { validateMap } = require("../lib/identity-map");
 
 const MAPPING = require("../config/edari-odbc.mapping.json");
@@ -143,6 +145,7 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
     snap: raw, ref: raw, mapping, mapResult, fromDate: invoicesFrom || invoiceWindowFrom(date), itemNames, now: new Date(now || Date.now()),
   }));
   const movement = await attempt(async () => ({ ok: true, problems: [], payload: await buildEdariDailyMovement({ adapter, mapping, date }) }));
+  const series = await attempt(async () => buildEdariInvoiceSeries({ heads: await runQuery("invoices_changed"), books: mapping.books || {}, now: now || Date.now() }));
   const profit = await attempt(async () => ({ ok: true, problems: [], payload: await adapter.getDailyProfit(date) }));
 
   const brief = (r, n) => ({
@@ -159,13 +162,14 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
     balances: brief(balances, (balances.rows || []).length),
     customerInvoices: brief(invoices, (invoices.items || []).length),
     customerMovements: brief(movements, (movements.items || []).length),
+    invoiceSeries: brief(series, (series.items || []).length),
     dailyMovement: brief(movement, 1),
     dailyProfit: brief(profit, 1),
     invoicesFrom: invoicesFrom || invoiceWindowFrom(date),
     sent: false,
     note: "files only: nothing was sent to Supabase; sending needs approved identities and the owner's domain switch",
   };
-  return { summary, stock, balances, invoices, movements, movement, profit };
+  return { summary, stock, balances, invoices, movements, movement, profit, series };
 }
 
 async function main(argv) {
@@ -189,6 +193,7 @@ async function main(argv) {
   w("customer-movements.json", res.movements);
   w("daily-movement.json", res.movement);
   w("daily-profit.json", res.profit);
+  w("invoice-series.json", res.series);
   w("summary.json", res.summary);
   process.stdout.write(JSON.stringify(res.summary) + "\n");
 }

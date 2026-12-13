@@ -73,6 +73,7 @@ export const CHECKS = [
   'check-document-filenames.mjs',
   'check-drive-invoice-archive.mjs',
   'check-edari-customer-invoices-site.mjs',
+  'check-edari-read-sync-freshness-sql.mjs',
   'check-edari-sync-alerts-sql.mjs',
   'check-error-monitoring.mjs',
   'check-evening-supplier-purchases.mjs',
