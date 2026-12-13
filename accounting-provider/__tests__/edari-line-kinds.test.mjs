@@ -184,6 +184,24 @@ test("line kinds: owner line overrides fill only unresolved voucher lines, by da
   assert.throws(() => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 1, kind: "unknown" }] } } }), /bad line override/);
 });
 
+test("line kinds: an evidenced debt transfer counts only toward a customer or supplier line of the same amount (owner option A)", () => {
+  n = 0;
+  // 11187: 8201 دائن 500 ومقابله مورد 3101 مدين 500 في القيد المركب نفسه ⇒ نقل دين.
+  const toParty = E({ accountId: "8201", debit: false, voucherNo: "11187", amountUsd: 500 });
+  const party = E({ accountId: "3101", debit: true, voucherNo: "11187", amountUsd: 500 });
+  // 11150: 8202 دائن 40، ومقابله مصروف 4402 مدين 40 ⇒ يبقى غير محسوم.
+  const toExpense = E({ accountId: "8202", debit: false, voucherNo: "11150", amountUsd: 40 });
+  const expense = E({ accountId: "4402", debit: true, voucherNo: "11150", amountUsd: 40 });
+  const ledger = [toParty, party, toExpense, expense];
+  const lineOverrides = [
+    { date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 500, kind: "debt_transfer" },
+    { date: "2026-12-10", accountCode: "1102", side: "credit", amountUsd: 40, kind: "debt_transfer" },
+  ];
+  const c = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, lineOverrides } } });
+  assert.equal(c(toParty), "debt_transfer");
+  assert.equal(c(toExpense), "unknown");
+});
+
 test("line kinds: default cash/expense masters are the adapter's own", () => {
   assert.deepEqual(DEFAULT_MASTERS.cash, adapterDefaults.cash);
   assert.deepEqual(DEFAULT_MASTERS.expenses, adapterDefaults.expenses);

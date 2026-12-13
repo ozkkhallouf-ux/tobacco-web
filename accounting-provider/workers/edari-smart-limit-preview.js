@@ -112,6 +112,8 @@ async function smartLimitPreview({ snapshotDir, runDir, identityRows, openingVou
     customers: nonUuid.length,
     withMovements: nonUuid.filter((i) => (i.movements || []).length).length,
     debitBalanceUsd: Math.round(nonUuid.reduce((t, i) => t + Math.max(0, Number(i.closingBalance) || 0), 0) * 100) / 100,
+    list: nonUuid.map((i) => ({ customerGuid: s(i.customerGuid), name: s(i.name), closingBalance: Number(i.closingBalance) || 0, movements: (i.movements || []).length }))
+      .sort((a, b) => b.closingBalance - a.closingBalance),
   };
   const byGuid = (rows) => new Map(rows.map((r) => [s(r.customer_guid).toLowerCase(), r]));
   const cur = byGuid(runs.current.snap.rows);

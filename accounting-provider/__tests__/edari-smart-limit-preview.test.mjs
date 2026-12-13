@@ -85,7 +85,8 @@ test("preview: in-memory classification, both rules through the site engine, unm
   assert.equal(out.debtTransferCreditLinesRewrittenForCurrent, 1);
   assert.deepEqual(out.eligibility.policy, { eligible: true, reason: null });
   assert.deepEqual(out.customers.map((c) => c.customerGuid).sort(), [G1, G2]);
-  assert.deepEqual(out.outsideEngine, { customers: 1, withMovements: 1, debitBalanceUsd: 40 });
+  assert.deepEqual({ ...out.outsideEngine, list: undefined }, { customers: 1, withMovements: 1, debitBalanceUsd: 40, list: undefined });
+  assert.deepEqual(out.outsideEngine.list.map((x) => [x.customerGuid, x.name, x.closingBalance]), [["edari-party:8203", "زبون غير مربوط", 40]]);
   assert.equal(JSON.stringify(MAPPING.lineKinds), before, "the mapping on disk is not changed");
   assert.equal(MAPPING.lineKinds.verified, false);
 });

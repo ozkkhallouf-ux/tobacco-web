@@ -139,7 +139,13 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   function classify(e) {
     if (isVoucher(e) && cfg.openingVouchers.has(s(e.voucherNo))) return "opening";
     const kind = classifyByRules(e);
-    if ((kind === "unknown" || kind === "other") && isVoucher(e) && cfg.lineOverrides.length) return overrideFor(e) || kind;
+    if ((kind === "unknown" || kind === "other") && isVoucher(e) && cfg.lineOverrides.length) {
+      const o = overrideFor(e);
+      // نقل الدين سداد فقط إلى حساب زبون أو مورد (قرار المالك 2026-12-13، الخيار A): يلزم سطر طرف معاكس بالمبلغ نفسه
+      // في السند نفسه. التحويل إلى مصاريف أو سلفة موظف أو بلا مقابل مثبت يبقى غير محسوم.
+      if (o === "debt_transfer" && !opposite(e, isParty, true)) return kind;
+      return o || kind;
+    }
     return kind;
   }
 
