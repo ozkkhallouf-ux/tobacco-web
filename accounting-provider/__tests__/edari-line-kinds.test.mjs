@@ -92,6 +92,44 @@ test("line kinds: invoice discount without contra needs the 4111 line of the sam
   assert.equal(createLineKindClassifier({ accounts, parties, heads, ledger: [other, exp], mapping })(other), "unknown");
 });
 
+test("line kinds: a bill with a payment and an invoice discount (no contra) keeps the discount a discount", () => {
+  n = 300;
+  const B = (o) => E({ billKind: 4, billSeq: "500", voucherNo: "f500", ...o });
+  const sale = B({ accountId: "8201", debit: true, amountUsd: 100 });
+  const disc = B({ accountId: "8201", debit: false, amountUsd: 5 });
+  const exp = B({ accountId: "4401", debit: true, amountUsd: 5 });
+  const paid = B({ accountId: "8201", debit: false, amountUsd: 60 });
+  const box = B({ accountId: "701", debit: true, amountUsd: 60 });
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger: [sale, disc, exp, paid, box], mapping });
+  assert.equal(classify(disc), "discount", "a cash line elsewhere in the bill is not evidence for the discount line");
+  assert.equal(classify(paid), "sale_payment");
+  assert.equal(classify(sale), "sale");
+  // بلا سطر 4111: الحسم لا يُنسب للصندوق (المبلغ لا يطابق) ⇒ unknown لا sale_payment.
+  const noExp = createLineKindClassifier({ accounts, parties, heads, ledger: [sale, disc, paid, box], mapping });
+  assert.equal(noExp(disc), "unknown");
+  assert.equal(noExp(paid), "sale_payment");
+  // صندوق وحسم بالمبلغ نفسه معاً ⇒ ملتبس ⇒ unknown.
+  const d2 = B({ accountId: "8201", debit: false, amountUsd: 5 });
+  const e2 = B({ accountId: "4401", debit: true, amountUsd: 5 });
+  const b2 = B({ accountId: "701", debit: true, amountUsd: 5 });
+  const amb = createLineKindClassifier({ accounts, parties, heads, ledger: [d2, e2, b2], mapping });
+  assert.equal(amb.contraClass(d2), "ambiguous");
+  assert.equal(amb(d2), "unknown");
+});
+
+test("line kinds: compound receipt from several customers matches the cash total; a partial cash line is no evidence", () => {
+  n = 400;
+  const a = E({ accountId: "8201", debit: false, voucherNo: "m1", amountUsd: 30 });
+  const b = E({ accountId: "8202", debit: false, voucherNo: "m1", amountUsd: 20 });
+  const box = E({ accountId: "701", debit: true, voucherNo: "m1", amountUsd: 50 });
+  const c = E({ accountId: "8201", debit: false, voucherNo: "m2", amountUsd: 30 });
+  const part = E({ accountId: "701", debit: true, voucherNo: "m2", amountUsd: 10 });
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger: [a, b, box, c, part], mapping });
+  assert.equal(classify(a), "payment");
+  assert.equal(classify(b), "payment");
+  assert.equal(classify(c), "unknown");
+});
+
 test("line kinds: default cash/expense masters are the adapter's own", () => {
   assert.deepEqual(DEFAULT_MASTERS.cash, adapterDefaults.cash);
   assert.deepEqual(DEFAULT_MASTERS.expenses, adapterDefaults.expenses);

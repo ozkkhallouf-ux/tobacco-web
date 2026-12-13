@@ -5,7 +5,8 @@
 //
 // التصنيف من العلاقات المحاسبية وحدها، لا من نص الملاحظة (كالأمين):
 //   * سطر فاتورة (BillKind ≠ 0): نوع الفاتورة من رأسها (book_code ← mapping.books) + جانب السطر + الحساب المقابل.
-//   * سطر سند (BillKind = 0): الحساب المقابل في سطر القيد، أو — لقيد مركب بلا مقابل — سطر صندوق معاكس في السند نفسه.
+//   * سطر سند (BillKind = 0): الحساب المقابل في سطر القيد، أو — لقيد مركب بلا مقابل — سطر صندوق معاكس مطابق المبلغ
+//     في المستند نفسه (أو مجموع مطابق)؛ مطابقة صندوق وحسم معاً = ملتبس ⇒ unknown.
 //   * ما لا يثبت نوعه = unknown (الموقع يعدّه غير محسوم: لا سحب ولا دفعة، والحساب بلا حد آلي إن كان مادياً).
 //
 // الاستعمال في المنتِج مشروط بـmapping.lineKinds.verified = true مع دليل قراءة على الجهاز (أداة
@@ -65,7 +66,26 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   const opposite = (e, test, sameAmount) => (byDoc.get(docKey(e)) || []).some((o) => o !== e && !!o.debit !== !!e.debit && test(o.accountId)
     && (!sameAmount || Math.abs(Number(o.amountUsd) - Number(e.amountUsd)) <= MONEY));
 
-  // المقابل: حقل الحساب المقابل في السطر، وإلا (قيد مركب) سطر معاكس في المستند — صندوق أولاً بالتعريف الموحّد للدفعة.
+  const noContra = (e) => { const c = s(e.contraId); return !c || c === "0"; };
+  const amt = (e) => Number(e.amountUsd) || 0;
+  // حسم الرأس في قيد مركب: سطر مصروف الحسم المعاكس بالمبلغ نفسه.
+  const invoiceDiscountMatch = (e) => opposite(e, (id) => hasCode(id, cfg.invoiceDiscountCodes), true);
+  // دفعة في قيد مركب: وجود صندوق في المستند لا يكفي (مستند واحد قد يجمع دفعة وحسماً). الدليل سطر صندوق معاكس
+  // بالمبلغ نفسه، أو أن مجموع أسطر الصندوق المعاكسة يساوي مجموع أسطر الجانب نفسه بلا مقابل (غير الصناديق وغير
+  // الحسم المطابق) — قبض واحد من عدة زبائن. غير ذلك لا دليل.
+  function cashMatch(e) {
+    const lines = byDoc.get(docKey(e)) || [];
+    const cash = lines.filter((o) => o !== e && !!o.debit !== !!e.debit && isCash(o.accountId));
+    if (!cash.length) return false;
+    if (cash.some((o) => Math.abs(amt(o) - amt(e)) <= MONEY)) return true;
+    const peers = lines.filter((o) => !!o.debit === !!e.debit && noContra(o) && !isCash(o.accountId) && !invoiceDiscountMatch(o));
+    if (!peers.includes(e)) return false;
+    const sum = (xs) => xs.reduce((t, o) => t + amt(o), 0);
+    return Math.abs(sum(peers) - sum(cash)) <= MONEY;
+  }
+
+  // المقابل: حقل الحساب المقابل في السطر، وإلا (قيد مركب) سطر معاكس مطابق المبلغ في المستند؛ إن طابق صندوقاً وحسماً
+  // معاً فالعلاقة ملتبسة (ambiguous ⇒ unknown)، لا ترجيح.
   function contraClass(e) {
     const c = s(e.contraId);
     if (c && c !== "0") {
@@ -78,8 +98,11 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
       if (under(c, cfg.expenseMasters)) return "expense";
       return acc.has(c) ? "account" : "missing";
     }
-    if (opposite(e, isCash, false)) return "cash";
-    if (opposite(e, (id) => hasCode(id, cfg.invoiceDiscountCodes), true)) return "invoice_discount";
+    const disc = invoiceDiscountMatch(e);
+    const cash = cashMatch(e);
+    if (disc && cash) return "ambiguous";
+    if (disc) return "invoice_discount";
+    if (cash) return "cash";
     return "none";
   }
 
