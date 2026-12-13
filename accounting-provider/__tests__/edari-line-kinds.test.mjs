@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { createLineKindClassifier, lineKindsVerified, DEFAULT_MASTERS } = require("../lib/edari-line-kinds.js");
+const { createLineKindClassifier, lineKindsVerified, resolveLineKinds, DEFAULT_MASTERS } = require("../lib/edari-line-kinds.js");
+const crypto = require("node:crypto");
 const adapterDefaults = require("../adapters/edari-odbc/adapter.js").DEFAULT_MASTERS;
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows.js");
 const { produceReports } = require("../workers/edari-report-producer.js");
@@ -240,6 +241,26 @@ test("line kinds gate: only an evidenced verified flag enables v1", () => {
   assert.equal(lineKindsVerified({ lineKinds: { verified: true, evidence: "x" } }), true);
 });
 
+test("line kinds overrides file: pinned SHA-256 or no line kinds at all (fail closed)", () => {
+  const rows = [{ date: "2026-12-01", kind: "payment", side: "credit", amountUsd: 10, accountCode: "1211001" }];
+  const text = JSON.stringify(rows);
+  const sha = crypto.createHash("sha256").update(text, "utf8").digest("hex");
+  const base = { lineKinds: { verified: true, evidence: "x" } };
+  assert.equal(resolveLineKinds({ lineKinds: { verified: false } }, text).reason, "not_verified");
+  assert.deepEqual(resolveLineKinds(base, null).enabled, true, "no pin = mapping rules alone, as before");
+  const pinned = { lineKinds: { ...base.lineKinds, overridesSha256: sha.toUpperCase() } };
+  assert.equal(resolveLineKinds(pinned, null).reason, "overrides_missing");
+  assert.equal(resolveLineKinds(pinned, text + " ").reason, "overrides_hash_mismatch");
+  const ok = resolveLineKinds(pinned, "\uFEFF" + text);
+  assert.equal(ok.enabled, true);
+  assert.equal(ok.rows, 1);
+  assert.equal(ok.mapping.lineKinds.lineOverrides.length, 1);
+  const bad = JSON.stringify([{ date: "2026-12-01", kind: "nope", side: "credit", amountUsd: 10, accountCode: "1" }]);
+  const badPin = crypto.createHash("sha256").update(bad, "utf8").digest("hex");
+  assert.equal(resolveLineKinds({ lineKinds: { ...base.lineKinds, overridesSha256: badPin } }, bad).reason, "overrides_invalid");
+  assert.equal(MAPPING.lineKinds.overridesSha256, null, "no production pin committed while unverified");
+});
+
 test("movement rows: a classifier sets lineKind on every movement and the v1 marker; none keeps the old shape", () => {
   const cs = cases().filter(([e]) => e.accountId === "8201");
   const ledger = cs.map(([e]) => e);
@@ -317,6 +338,12 @@ test("producer: line kinds only with the verified mapping; evidence tool aggrega
   const on = await produceReports({ snapshotDir: dir, identityRows: [], date: "2026-12-12", now, mapping });
   assert.equal(on.movements.summary.lineKinds, "v1");
   assert.deepEqual(on.movements.items[0].movements.map((m) => m.lineKind), ["sale", "payment"]);
+  assert.deepEqual(on.summary.lineKinds, { enabled: true, reason: null, overridesSha256: null, overrides: null });
+  const pinned = { ...mapping, lineKinds: { ...mapping.lineKinds, overridesSha256: "0".repeat(64) } };
+  const closed = await produceReports({ snapshotDir: dir, identityRows: [], date: "2026-12-12", now, mapping: pinned, lineOverridesText: "[]" });
+  assert.equal(closed.summary.customerMovements.ok, true, "statements still publish");
+  assert.equal(closed.movements.summary.lineKinds, null, "a wrong overrides file turns line kinds off, never partial");
+  assert.equal(closed.summary.lineKinds.reason, "overrides_hash_mismatch");
 
   const ev = await lineKindsEvidence({ snapshotDir: dir, now });
   assert.equal(ev.lines, 2);

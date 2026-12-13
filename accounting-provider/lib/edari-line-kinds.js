@@ -79,6 +79,32 @@ function lineKindsVerified(mapping = {}) {
   return !!(lk && lk.verified === true && s(lk.evidence));
 }
 
+// أسطر المالك (lineOverrides) بيانات إنتاج: لا تدخل المستودع. تُحفظ ملفاً محلياً على الجهاز
+// (EdariReportPublisher\reference\line-kinds-overrides.json) والمستودع يثبّت بصمته SHA-256 وحدها
+// (mapping.lineKinds.overridesSha256). بصمة مثبّتة + ملف غائب أو مختلف ⇒ لا مصنِّف إطلاقاً (fail closed: بلا lineKinds،
+// فيبقى الحد الذكي مطفأً) مع سبب صريح؛ لا تصنيف جزئي بلا أدلة المالك.
+// النتيجة: { enabled, reason, mapping } — mapping مع lineOverrides من الملف حين يُقبل.
+function resolveLineKinds(mapping = {}, overridesText = null) {
+  if (!lineKindsVerified(mapping)) return { enabled: false, reason: "not_verified", mapping };
+  const lk = mapping.lineKinds;
+  const pin = s(lk.overridesSha256).toLowerCase();
+  if (!pin) return { enabled: true, reason: null, mapping };
+  if (overridesText == null) return { enabled: false, reason: "overrides_missing", mapping };
+  const text = String(overridesText).replace(/^\uFEFF/, "");
+  const got = require("crypto").createHash("sha256").update(text, "utf8").digest("hex");
+  if (got !== pin) return { enabled: false, reason: "overrides_hash_mismatch", mapping, sha256: got };
+  let rows;
+  try {
+    const body = JSON.parse(text);
+    rows = Array.isArray(body) ? body : body && Array.isArray(body.rows) ? body.rows : null;
+    if (!rows) throw new Error("no rows");
+    rows.forEach(normalizeOverride);
+  } catch (e) {
+    return { enabled: false, reason: "overrides_invalid", mapping, error: String(e && e.message || e).slice(0, 200) };
+  }
+  return { enabled: true, reason: null, sha256: got, rows: rows.length, mapping: { ...mapping, lineKinds: { ...lk, lineOverrides: rows } } };
+}
+
 // accounts: normalize.accounts (account_id, code, ancestors). parties: getParties() (partyId, kind).
 // heads: رؤوس الفواتير (doc_id, book_code). ledger: getLedger() كاملاً (كل الحسابات) لقراءة القيد المركب.
 function createLineKindClassifier({ accounts = [], parties = [], heads = [], ledger = [], mapping = {} } = {}) {
@@ -228,4 +254,4 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   return classify;
 }
 
-module.exports = { createLineKindClassifier, lineKindConfig, lineKindsVerified, DEFAULT_MASTERS };
+module.exports = { createLineKindClassifier, lineKindConfig, lineKindsVerified, resolveLineKinds, DEFAULT_MASTERS };
