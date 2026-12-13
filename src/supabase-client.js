@@ -940,7 +940,8 @@
         .limit(1)
         .maybeSingle();
       if (error) return null; // ميزة عرض فقط — لا تُفشل تحميل الصفحة
-      return data || null;
+      // تقرير الإداري يُنشر عند التغيّر وحده: وقته آخر مزامنة ناجحة لمجال stock (القاعدة نفسها في تقرير المخزون).
+      return withReadSyncStatus(data || null, "stock");
     },
 
     async listInventoryReports() {

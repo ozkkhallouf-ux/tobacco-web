@@ -381,7 +381,45 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     emit(err && err.code === "VERIFY" ? "content_check_failed" : "detect_error", { ...label, code: err && err.code, check: err && err.check, message: err && err.message });
   }
 
-  async function processPending() {
+  // الرصيد على الفاتورة/السند يُثبت من لقطتين منفصلتين (حادثة 7211، 2026-12-13): اللقطة تقرأ بطاقة الطرف (Tot1−Tot2)
+  // والدفتر بأمرين متتاليين، وحفظ في الإداري بينهما يعطي بطاقة لا تحمل الفاتورة ودفتراً يحملها، فيُطبع رصيد جديد ناقص
+  // أثرها (والسابق متسق معه فيمرّ فحص الاتساق). الرصيد «عند المستند» ثابت لا يتغير بحركة لاحقة (يُطرح أثرها)، فاختلافه
+  // بين لقطة الرصد ولقطة الأرشفة دليل لقطة غير متسقة: يُعاد بناء النموذج من اللقطة الحالية وينتظر مهلة ثبات جديدة.
+  const balanceSig = (model) => JSON.stringify([Boolean(model && model.customerBalanceFound), model ? model.customerBalance : null, model ? model.customerPreviousBalance : null]);
+
+  // يرجع "ready" (النموذج الحالي في p) أو "unsettled" أو "unavailable" (المستند غائب عن اللقطة الحالية هذه الدورة).
+  function settleInvoice(id, p, current) {
+    if (!current) return "ready"; // استدعاء بلا لقطة (اختبارات قديمة): السلوك السابق
+    const item = current.byDoc.get(id);
+    if (!item) return "unavailable";
+    let model;
+    try {
+      model = invoiceModel(item, current.itemName);
+    } catch (err) {
+      if (!err || err.code !== "PRINT_REFUSED") throw err;
+      return "unavailable";
+    }
+    if (fingerprint(item.canonical) === fingerprint(p.canonical) && balanceSig(model) === balanceSig(p.model)) {
+      p.canonical = item.canonical;
+      p.model = model;
+      return "ready";
+    }
+    Object.assign(p, { canonical: item.canonical, model, observedAt: now() });
+    emit("edari_balance_unsettled", { docId: id, number: item.canonical.number });
+    return "unsettled";
+  }
+
+  function settleVoucher(num, p, current) {
+    if (!current || !current.snap) return "ready";
+    const r = vouchers.classify(current.snap, num, { cutoverAt: current.cutoverAt, mapping, noBalance, ignoreCreated: Boolean(p.historicalEdit) });
+    if (!r.printable || !r.posted) return "unavailable";
+    if (JSON.stringify([r.voucher, r.balance]) === JSON.stringify([p.voucher, p.balance])) return "ready";
+    Object.assign(p, { voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt, observedAt: now() });
+    emit("edari_balance_unsettled", { voucher: num });
+    return "unsettled";
+  }
+
+  async function processPending(current = null) {
     const ed = edState();
     let created = 0;
     const stableMs = cfg.stableSeconds * 1000;
@@ -395,6 +433,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       if (p.reason) continue; // غير مرحّلة أو مرفوضة: تنتظر تعديلاً يعيدها إلى الفرق
       if (!due(p, p.canonical.updatedAt)) continue;
       try {
+        if (settleInvoice(id, p, current) !== "ready") continue;
         if ((await archiveInvoice(id, p)) === "created") created++;
         delete ed.pending[id];
       } catch (err) {
@@ -407,6 +446,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       if (p.reason) continue;
       if (!due(p, p.updatedAt)) continue;
       try {
+        if (settleVoucher(num, p, current) !== "ready") continue;
         if ((await archiveVoucher(num, p)) === "created") created++;
         delete vs.pending[num];
       } catch (err) {
@@ -595,7 +635,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
         }
       }
     }
-    const created = await processPending();
+    const created = await processPending({ byDoc, itemName, snap: cfg.vouchers !== false ? snap : null, cutoverAt });
     if (vFingerprints) vs.fingerprints = vFingerprints;
     store.saveState();
     syncState.saveState(syncFile, adv.state); // آخر خطوة: انقطاع قبلها يعيد الفرق نفسه، والبصمة تمنع أي تكرار

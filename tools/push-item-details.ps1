@@ -12,6 +12,10 @@
 # التشغيل الفعلي:               .\tools\push-item-details.ps1
 param([switch]$WhatIf)
 $ErrorActionPreference = "Stop"
+# الإداري المصدر الوحيد (قرار المالك 2026-12-13): حين يكون مجال stock على الإداري ينشر عامل الإداري
+# توزيع المستودعات بنفسه (item_details)، فلا يرفع هذا السكربت مخزون الأمين المجمّد. -WhatIf قراءة فقط فيبقى متاحاً.
+. "$PSScriptRoot\lib\accounting-domain-gate.ps1"
+if (-not $WhatIf -and -not (Test-OzkAmeenDomainActive -Domain "stock")) { exit 0 }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # نفس تطبيع الاسم المستخدم في ameen-sync-agent.ps1 (item_key = الاسم المطبّع)
