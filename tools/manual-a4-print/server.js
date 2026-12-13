@@ -535,7 +535,12 @@ function createApp(deps) {
   // لأي سعر بالدولار عبر الأداة أو طلباتها). المبالغ تبقى على الخادم وفي PDF المعاينة وحده.
   function publicHeader(h) {
     const { guid, number, date, typeName, isPosted, customer, lineCount, printable, blockReason } = h;
-    return { guid, number, date, typeName, isPosted, customer, lineCount, printable, blockReason };
+    const out = { guid, number, date, typeName, isPosted, customer, lineCount, printable, blockReason };
+    // السندات وحدها: رقم السند في وحدة السندات، ومصدره، والمبلغ بعملته (الفواتير لا تحمل مبالغ في البحث كما كانت).
+    if (voucherLib && voucherLib.VOUCHER_ID_RE.test(String(guid))) {
+      for (const k of ["voucherRef", "sourceLabel", "amount", "currencyIso"]) out[k] = h[k] == null ? null : h[k];
+    }
+    return out;
   }
 
   // ─── مصدر الإداري ───
@@ -666,21 +671,30 @@ function createApp(deps) {
       throw httpError(503, "تعذّرت القراءة من الإداري — تأكد أن خادم الإداري يعمل على هذا الجهاز.");
     }
     const cutoverAt = flow.remote ? flow.cutoverAt() : src.cutoverAt || null;
-    const items = voucherLib.classifyVouchers(snap, { number, cutoverAt, fiscalYear: fiscalYear() });
+    const items = voucherLib.classifyVouchers(snap, { number, type, cutoverAt, fiscalYear: fiscalYear() });
     return { snap, items, src };
   }
 
-  function voucherHeader(type, number, item) {
+  // رأس نتيجة البحث لكل مستند: المعرّف برقم القيد دائماً (File12n.Num)، فسند الوحدة R.V 155 وقيد رقمه 155 لا يختلطان.
+  const VOUCHER_SOURCE_LABEL = { voucher_unit: "وحدة السندات", journal: "قيد يومية" };
+  function voucherHeader(type, item) {
     const wrongType = item.printable && item.kind !== type;
     const v = item.voucher;
+    const typeText = voucherLib.VOUCHER_TYPES[item.kind];
+    const unitRef = item.voucherNo ? `${item.kind === "payment" ? "P.V" : "R.V"} ${item.voucherNo}` : "";
     return {
-      guid: `edari-voucher:${type}:${number}`,
-      number,
+      guid: `edari-voucher:${type}:${item.entryNumber}`,
+      number: item.entryNumber,
+      voucherRef: unitRef,
+      sourceLabel: typeText ? (VOUCHER_SOURCE_LABEL[item.source] || "") : "",
       date: item.date,
-      typeName: voucherLib.VOUCHER_TYPES[item.kind] ? `${voucherLib.VOUCHER_TYPES[item.kind]} (الإداري)` : "قيد (الإداري)",
+      typeName: typeText ? `${typeText} (الإداري)` : item.kind === "invoice" ? "قيد فاتورة (الإداري)" : "قيد (الإداري)",
       isPosted: item.isPosted,
-      customer: v ? v.party.name : "",
+      customer: v ? v.party.name : item.partyName || "",
       lineCount: item.lineCount,
+      // المبلغ بعملة الصندوق كما قُيّد في الإداري (طلب المالك 2026-12-13: إظهار المبلغ والعملة في نتيجة البحث).
+      amount: v ? v.amount : null,
+      currencyIso: v ? v.currencyIso : null,
       printable: item.printable && !wrongType,
       blockReason: wrongType ? voucherLib.MSG.wrongType(item.kind, type) : item.blockReason,
     };
@@ -689,7 +703,7 @@ function createApp(deps) {
   async function voucherSearch(type, number) {
     if (!["receipt", "payment"].includes(type)) throw httpError(400, "نوع سند غير معروف");
     const { items, src } = await voucherItems(type, number);
-    const matches = items.map((it) => voucherHeader(type, number, it));
+    const matches = items.map((it) => voucherHeader(type, it));
     log.append({ event: "search", kind: `voucher_${type}`, number, matches: matches.length, source: src.source });
     return matches;
   }
@@ -701,9 +715,11 @@ function createApp(deps) {
     const number = Number(numText);
     if (knownNumbers.get(guid) !== number) throw httpError(404, "السند غير موجود — ابحث عنه أولاً");
     // يُعاد التصنيف من قراءة جديدة: سند عُدّل بعد البحث يُطبع بآخر قيمه، ونوع تغيّر يُرفض.
-    const { snap, items, src } = await voucherItems(type, number);
+    const { snap, items: found, src } = await voucherItems(type, number);
+    // المعرّف رقم قيد: المعاينة لهذا القيد وحده، لا لسند وحدة رقمه في الوحدة يساوي الرقم نفسه.
+    const items = found.filter((it) => it.entryNumber === number);
     if (items.length !== 1) throw httpError(404, "السند غير موجود");
-    const header = voucherHeader(type, number, items[0]);
+    const header = voucherHeader(type, items[0]);
     if (!header.printable) throw httpError(409, header.blockReason);
     const balance = voucherLib.voucherBalance(snap, items[0], { noBalance: noBalanceParties("السند"), includesUnposted: true });
     const html = voucherLib.buildVoucherHtml(items[0].voucher, balance);
@@ -951,7 +967,8 @@ function createHttpHandler(app, cfg, sessionKey) {
       const number = Number(raw);
       if (number < 1) throw httpError(400, "أدخل رقم سند صحيحاً");
       const matches = await app.voucherSearch(type, number);
-      for (const m of matches) app.knownNumbers.set(m.guid, number);
+      // المعرّف برقم القيد (قد يختلف عن الرقم المبحوث حين يطابق رقم السند في الوحدة R.V/P.V).
+      for (const m of matches) app.knownNumbers.set(m.guid, m.number);
       return [200, { number, type, matches }];
     },
     "GET /api/cashier/status": async () => [200, app.cashierStatus ? app.cashierStatus() : { configured: false }],
