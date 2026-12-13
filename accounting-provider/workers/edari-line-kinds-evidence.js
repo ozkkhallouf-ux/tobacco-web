@@ -34,7 +34,7 @@ async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD
   const patterns = new Map();
   const kinds = {};
   const unresolvedByAccount = new Map();
-  let lines = 0, billKindMismatch = 0, billNoHead = 0;
+  let lines = 0, billKindMismatch = 0, billNoHead = 0, voucherUnitLines = 0;
   for (const e of ledger) {
     const party = partyKind.get(s(e.accountId));
     if (!party || !e.date || e.date < from) continue;
@@ -49,7 +49,9 @@ async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD
       else if (hk !== String(billKind)) billKindMismatch++;
     }
     const amount = Number(e.amountUsd) || 0;
-    const key = [party, billKind, book ? `${book.kind}/${book.channel}` : billKind ? "no_book" : "voucher", e.debit ? "debit" : "credit", contra,
+    const voucherUnit = billKind !== 0 && classify.isVoucher(e);
+    if (voucherUnit) voucherUnitLines++;
+    const key = [party, billKind, book ? `${book.kind}/${book.channel}` : voucherUnit ? "voucher_unit" : billKind ? "no_book" : "voucher", e.debit ? "debit" : "credit", contra,
       contra === "account" || contra === "expense" || contra === "missing" ? code.get(s(e.contraId)) || `#${s(e.contraId)}` : "", kind].join("|");
     const p = patterns.get(key) || { count: 0, usd: 0 };
     p.count++; p.usd += amount; patterns.set(key, p);
@@ -64,7 +66,7 @@ async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD
     fromDate: from,
     periodDays: days,
     lines,
-    checks: { billKindMismatch, billNoHead },
+    checks: { billKindMismatch, billNoHead, voucherUnitLines },
     kinds: Object.fromEntries(Object.entries(kinds).sort().map(([k, v]) => [k, { count: v.count, usd: r2(v.usd) }])),
     accountsWithMaterialUnresolved: [...unresolvedByAccount.values()].filter((v) => v >= MATERIAL_USD).length,
     patterns: [...patterns.entries()]

@@ -34,10 +34,15 @@ function windowStart(now) {
   return new Date(day).toISOString().slice(0, 10);
 }
 
-function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, lastInvoices = null, ameenParties, mapResult, now = Date.now(), native = false, excludedPartyIds = [] } = {}) {
+function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, lastInvoices = null, ameenParties, mapResult, now = Date.now(), native = false, excludedPartyIds = [], invoiceHeadIds = null } = {}) {
   if (!mapResult || !mapResult.ok) return { ok: false, rows: [], problems: [{ kind: "MAP_INVALID", errors: (mapResult && mapResult.errors) || [] }] };
   if (!Array.isArray(cashAccountIds)) throw new Error("cashAccountIds must be an explicit array");
   const cash = new Set(cashAccountIds.map(s));
+  // سند = قيد يومية (BillKind 0)، أو سند قبض/دفع من «وحدة السندات» في الإداري: BillKind 1/2 وBillSeq بلا رأس فاتورة
+  // (التعريف نفسه في adapter.receipts، #536). بلا قائمة الرؤوس (invoiceHeadIds = null) يبقى التعريف القديم (BillKind 0).
+  const heads = invoiceHeadIds ? new Set([...invoiceHeadIds].map(s)) : null;
+  const isVoucher = (e) => e.billKind === 0
+    || (!!heads && (e.billKind === 1 || e.billKind === 2) && !!s(e.billSeq) && !heads.has(s(e.billSeq)));
   const partyById = new Map((parties || []).map((p) => [s(p.partyId), p]));
   const balById = new Map((balances || []).map((b) => [s(b.accountId), Number(b.balance)]));
   const byAccount = new Map();
@@ -86,9 +91,9 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
     const lines = (byAccount.get(id) || []).filter((e) => e.date).sort(desc);
     // القبض من الزبون: سطر دائن في سند (لا فاتورة) مقابله صندوق. الدفع للمورد: مرآته (مدين). الحسم والتسويات خارجها
     // بنيوياً لأن مقابلها ليس صندوقاً — تعريف payment_lines في استعلام الأمين نفسه.
-    const isPayment = (e) => e.billKind === 0 && e.contraId && cash.has(s(e.contraId)) && (supplier ? e.debit : !e.debit);
+    const isPayment = (e) => isVoucher(e) && e.contraId && cash.has(s(e.contraId)) && (supplier ? e.debit : !e.debit);
     const pays = lines.filter(isPayment);
-    const cashLines = lines.filter((e) => e.billKind === 0 && e.contraId && cash.has(s(e.contraId)));
+    const cashLines = lines.filter((e) => isVoucher(e) && e.contraId && cash.has(s(e.contraId)));
     const balance = balById.get(id);
     const inv = lastInvoices ? lastInvoices[id] || {} : null;
     return {
@@ -103,7 +108,7 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
       payments_in_window: pays.filter((e) => e.date >= from).length,
       payments_window_start: from,
       recent_movements_json: JSON.stringify(lines.slice(0, RECENT_MOVEMENTS).map((e) => ({
-        debit: e.debit ? r3(e.amountUsd) : 0, credit: e.debit ? 0 : r3(e.amountUsd), date: e.date, notes: s(e.remarks), number: s(e.voucherNo), type: e.billKind === 0 ? 0 : 1,
+        debit: e.debit ? r3(e.amountUsd) : 0, credit: e.debit ? 0 : r3(e.amountUsd), date: e.date, notes: s(e.remarks), number: s(e.voucherNo), type: isVoucher(e) ? 0 : 1,
       }))),
       customer_guid: guid,
       customer_account_guid: accountGuid,

@@ -130,6 +130,26 @@ test("line kinds: compound receipt from several customers matches the cash total
   assert.equal(classify(c), "unknown");
 });
 
+test("line kinds: a receipt from Edari's voucher unit (BillKind 1/2, no head) is a voucher, not a purchase line", () => {
+  n = 500;
+  // سند قبض من وحدة السندات: BillKind 1 وBillSeq بلا رأس في File15n، مقابله صندوق.
+  const rcpt = E({ accountId: "8201", debit: false, contraId: "701", billKind: 1, billSeq: "9001", voucherNo: "s1", amountUsd: 40 });
+  // سند قبض مركب بلا مقابل من الوحدة نفسها (BillKind 2): الصندوق في السند نفسه بالمبلغ نفسه.
+  const rc2 = E({ accountId: "8202", debit: false, billKind: 2, billSeq: "9002", voucherNo: "s2", amountUsd: 25 });
+  const box2 = E({ accountId: "701", debit: true, billKind: 2, billSeq: "9002", voucherNo: "s2", amountUsd: 25 });
+  // فاتورة شراء حقيقية لها رأس (502) تبقى فاتورة؛ وفاتورة بيع بلا رأس تبقى unknown.
+  const purchase = E({ accountId: "3101", debit: false, contraId: "4100", billKind: 1, billSeq: "502", voucherNo: "f502" });
+  const saleNoHead = E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "9003", voucherNo: "f9003" });
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger: [rcpt, rc2, box2, purchase, saleNoHead], mapping });
+  assert.equal(classify(rcpt), "payment");
+  assert.equal(classify(rc2), "payment");
+  assert.equal(classify(purchase), "purchase");
+  assert.equal(classify(saleNoHead), "unknown");
+  assert.equal(classify.isVoucher(rcpt), true);
+  assert.equal(classify.isVoucher(purchase), false);
+  assert.equal(classify.bookOf(rcpt), null);
+});
+
 test("line kinds: default cash/expense masters are the adapter's own", () => {
   assert.deepEqual(DEFAULT_MASTERS.cash, adapterDefaults.cash);
   assert.deepEqual(DEFAULT_MASTERS.expenses, adapterDefaults.expenses);
@@ -199,7 +219,7 @@ test("producer: line kinds only with the verified mapping; evidence tool aggrega
 
   const ev = await lineKindsEvidence({ snapshotDir: dir, now });
   assert.equal(ev.lines, 2);
-  assert.deepEqual(ev.checks, { billKindMismatch: 0, billNoHead: 0 });
+  assert.deepEqual(ev.checks, { billKindMismatch: 0, billNoHead: 0, voucherUnitLines: 0 });
   assert.deepEqual(Object.keys(ev.kinds), ["payment", "sale"]);
   assert.equal(ev.accountsWithMaterialUnresolved, 0);
   const text = JSON.stringify(ev);
