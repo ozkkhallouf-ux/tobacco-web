@@ -790,4 +790,9 @@ test("B1 2026-12-13: CLI baseline without the flag works with config ledgerMode=
   const out = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--baseline", "--snap", snapDir], { env, encoding: "utf8" });
   assert.equal(JSON.parse(out.trim().split("\n").pop()).status, "baseline");
   assert.ok(fs.existsSync(path.join(dir, "data", "edari-sync-state.json")));
+  // C1 2026-12-13: قائمة اللحاق بالإعداد نفسه (enforce، بلا اتصال) تعمل للقراءة فقط.
+  const listFile = path.join(pd, "list.json");
+  const lo = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--list-since", "2026-12-04", "--snap", snapDir, "--out", listFile], { env, encoding: "utf8" });
+  assert.equal(JSON.parse(lo.trim().split("\n").pop()).status, "ok");
+  assert.equal(JSON.parse(fs.readFileSync(listFile, "utf8")).schema, "ozk.edari-archive-catchup-list.v1");
 });

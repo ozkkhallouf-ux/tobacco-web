@@ -763,6 +763,9 @@ function readUserConfig(file = process.env.OZK_EDARI_ARCHIVE_CONFIG || CONFIG_FI
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")) : {};
 }
 
+// بديل الدفتر لأوامر لا تتصل بـSupabase (تجربة جافة، قائمة اللحاق): يرفض كل استدعاء ⇒ مغلق عند الفشل.
+const NO_LEDGER_RPC = async (name) => { throw new Error(`no ledger connection in this run (${name})`); };
+
 async function main(argv) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = edariConfig(readUserConfig());
@@ -785,7 +788,8 @@ async function main(argv) {
   const listSince = arg("list-since");
   if (listSince) {
     // قراءة فقط: لا قفل ولا رسم ولا شبكة ولا كتابة في الصندوق.
-    const ea = createEdariArchive({ cfg, store, renderer: null, paper: null, mapping, noBalance });
+    // القائمة لا تلمس الدفتر؛ مع إعداد enforce يرفض عميل الدفتر البدء بلا rpc (حادثة C1 2026-12-13) ⇒ بديل يرفض كل استدعاء.
+    const ea = createEdariArchive({ cfg, store, renderer: null, paper: null, mapping, noBalance, rpc: NO_LEDGER_RPC });
     const r = ea.listSince(loadSnapshot(snapDir).raw, listSince, arg("ref") ? loadSnapshot(arg("ref")).raw : null);
     const outFile = arg("out");
     if (outFile) fs.writeFileSync(outFile, JSON.stringify(r, null, 2));
@@ -818,7 +822,7 @@ async function main(argv) {
       // تجربة جافة (بلا الملف المفعِّل) مع إعداد enforce: لا تسجيل دخول ولا اتصال. عميل الدفتر يرفض البدء بلا rpc
       // (حادثة B1 2026-12-13: «rpc required unless mode is off» أوقف خط الأساس). بديل يرفض كل استدعاء ⇒ مغلق عند
       // الفشل: لو ظهر الملف المفعِّل أثناء هذه العملية لا يُرفع ولا يُرسل شيء بلا دفتر.
-      deps.rpc = async (name) => { throw new Error(`dry run: no ledger connection (${name})`); };
+      deps.rpc = NO_LEDGER_RPC;
     }
     const ea = createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, mapping, noBalance, ...deps });
     try {
