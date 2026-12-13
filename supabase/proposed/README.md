@@ -489,3 +489,15 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 ## Migration 44 — مطالبة وبدء أثر بطلب واحد (مقترح، غير مطبَّق)
 
 `44-emitter-claim-begin.sql` يضيف `accounting_emitter_claim_begin` (تستدعي `accounting_emitter_claim` ثم `accounting_emitter_begin_effect` القائمتين في معاملة واحدة، بلا نسخ منطق) ومسارها في حارس العامل (سطر واحد في الجسم الحي). لا يمسّ جدولاً ولا وضعاً. العميل لا يستعملها إلا بـ`ledgerMergedClaim: true`، وبغيابها يعود للطلبين. التراجع: `44-emitter-claim-begin-rollback.sql`. الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**
+
+## Migration 46 — تبديل مصدر مجال قراءة بقرار المالك بلا مطابقة مع الأمين (مقترح، غير مطبَّق)
+
+قرار المالك 2026-12-13 10:17Z: الإداري المصدر الوحيد لبيانات الموقع، ولم تعد المطابقة مع الأمين مطلوبة. شرط 38 (ظل بلا أي
+فرق) يقيس المطابقة نفسها فلا يُستوفى بعد اليوم. `46-owner-source-cutover.sql` يضيف عموداً اختيارياً `owner_waiver` لطلبات
+التبديل، ودالة للمالك وحده `accounting_provider_request_owner_cutover(domain, to_primary, cutover_at, reason)` لمجالات القراءة
+الستة فقط (لا كتابة، لا مُصدِرات، لا invoices)، بسبب مكتوب. ويعدّل الحسم بأربعة أسطر من نصه الحي (38): طلب بتنازل يتخطى شرط
+الظل عند الانتقال إلى الإداري، وشرط دليل التراجع المحاسبي عند الرجوع اليدوي إلى الأمين. باقٍ كما هو: الحسم من العامل لا من
+الطالب، قراءة الإداري الموثّقة، موعد التحويل، لا قفل كتابة ولا دفعة معلّقة ولا إصدار جارٍ، وسجل `accounting_provider_modes_audit`.
+الطلبات العادية بلا أي تغيير. التراجع: `46-owner-source-cutover-rollback.sql` (نص 38 حرفياً؛ يرفض مع طلب بتنازل معلّق).
+ملف اللصق بعده: `owner-cutover-read-domains.sql` (stock وreceivables وsupabase_sync وreports_profit؛ الرجوع اليدوي بالملف نفسه
+مع `v_to = 'ameen'`). الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**
