@@ -35,6 +35,7 @@ const { buildEdariStockRows, buildEdariNativeStockRows } = require("../lib/edari
 const { buildEdariItemSales, buildEdariItemDetails } = require("../lib/edari-item-reports");
 const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows");
+const { createLineKindClassifier, lineKindsVerified } = require("../lib/edari-line-kinds");
 const { buildEdariInvoiceSeries } = require("../lib/edari-invoice-series");
 const { validateMap } = require("../lib/identity-map");
 
@@ -130,10 +131,18 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
     });
   });
   // دفتر حركات الزبائن من اللقطة نفسها التي تُبنى منها الأرصدة، فيغلق كل كشف على رصيد البطاقة المنشور معه.
-  const movements = await attempt(async () => buildEdariMovementRows({
-    parties: await adapter.getParties(), balances: await adapter.getBalances(), ledger: await adapter.getLedger(),
-    ameenParties: ameenBalances, mapResult, now: now || Date.now(), native, excludedPartyIds,
-  }));
+  // نوع كل سطر (lineKinds v1) بعد دليل قراءة معتمد وحده (mapping.lineKinds.verified)؛ وإلا بلا نوع كما كان.
+  const movements = await attempt(async () => {
+    const parties = await adapter.getParties();
+    const ledger = await adapter.getLedger();
+    const classify = lineKindsVerified(mapping)
+      ? createLineKindClassifier({ accounts: await runQuery("accounts"), parties, heads: await runQuery("invoices_changed"), ledger, mapping })
+      : null;
+    return buildEdariMovementRows({
+      parties, balances: await adapter.getBalances(), ledger,
+      ameenParties: ameenBalances, mapResult, now: now || Date.now(), native, excludedPartyIds, classify,
+    });
+  });
   const itemNames = new Map((ameenStock || []).map((r) => [s(r.itemGuid).toLowerCase(), s(r.name)]));
   const invoices = await attempt(async () => buildEdariCustomerInvoices({
     snap: raw, ref: raw, mapping, mapResult, fromDate: invoicesFrom || invoiceWindowFrom(date), itemNames, now: new Date(now || Date.now()),
