@@ -97,7 +97,10 @@ function validateMapping(mapping) {
   }
   const inc = m.ledgerIncludesUnposted;
   if (inc !== undefined && inc !== null && typeof inc !== "boolean") throw new EdariAdapterError("BAD_MAPPING", "ledgerIncludesUnposted must be true, false or null");
-  return { books, priceLevels: { wholesale: levels.wholesale ?? null, retail: levels.retail ?? null }, accountMasters, ledgerIncludesUnposted: inc === true, journalAdjustments };
+  // رموز عملات File12n.Curr / File17n.Curr (mapping.print.currencyByCurr، المثبتة لمسار الطباعة): 0 دولار، 2 ليرة.
+  const currencyByCurr = {};
+  for (const [k, v] of Object.entries((m.print && m.print.currencyByCurr) || { 0: "USD", 2: "SYP" })) currencyByCurr[String(k)] = String(v).toUpperCase();
+  return { books, priceLevels: { wholesale: levels.wholesale ?? null, retail: levels.retail ?? null }, accountMasters, ledgerIncludesUnposted: inc === true, journalAdjustments, currencyByCurr };
 }
 
 // مجموع بعملة كل سطر (Am) لا يُجمع عبر العملات: المفتاح رمز العملة الخام في القيد (File12n.Curr) كما هو،
@@ -284,15 +287,23 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       .sort(byDateThenId);
   }
 
-  // المقبوض = قيد دائن (معتمد حسب ledgerIncludesUnposted) على حساب زبون في سند (BillKind 0، لا فاتورة). الصندوق: الحساب المقابل إن كان
+  // المقبوض = قيد دائن (معتمد حسب ledgerIncludesUnposted) على حساب زبون في سند لا فاتورة. الصندوق: الحساب المقابل إن كان
   // صندوقاً، وإلا أول قيد مدين على صندوق في السند نفسه. لا صندوق ⇒ cashboxId = null (تسوية، لا قبض نقدي).
+  // «سند» = قيد يومية (BillKind 0)، أو سند قبض/دفع من وحدة السندات في الإداري: BillKind 1/2 وBillSeq لا يقابل أي رأس
+  // فاتورة في File15n (مثبت على OZK2026 2026-12-13: 58 سطراً منذ 08/12، منها قبض 11475 من محل الليث 4,500,000 ل.س
+  // و11488 من بسطة 950,000 ل.س إلى الصندوق 134، كانت تسقط من دفعات اليوم). سطر فاتورة شراء/مرتجع له رأس فيبقى فاتورة.
+  async function voucherTest() {
+    const heads = new Set((await q("invoices_changed")).map((h) => str(h.doc_id)));
+    return (e) => e.billKind === 0 || ((e.billKind === 1 || e.billKind === 2) && !!e.billSeq && !heads.has(e.billSeq));
+  }
   async function receipts() {
     const { acc, entries } = await allEntries();
+    const isVoucher = await voucherTest();
     const isCash = (id) => inGroup(acc, id, masters.cash);
     const isCustomer = (id) => inGroup(acc, id, masters.customers);
     const cashByVoucher = new Map();
     for (const e of entries) if (counted(e) && e.debit && isCash(e.accountId) && !cashByVoucher.has(e.voucherNo)) cashByVoucher.set(e.voucherNo, e.accountId);
-    return entries.filter((e) => counted(e) && !e.debit && e.billKind === 0 && isCustomer(e.accountId)).map((e) => {
+    return entries.filter((e) => counted(e) && !e.debit && isVoucher(e) && isCustomer(e.accountId)).map((e) => {
       const box = e.contraId && isCash(e.contraId) ? e.contraId : cashByVoucher.get(e.voucherNo) || null;
       return {
         docId: `${e.voucherNo}:${e.entryId}`, voucherNo: e.voucherNo, date: e.date,
@@ -311,33 +322,68 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
 
   // ---- الصناديق والملخص اليومي (شكل تقرير الحركة اليومية في الأمين) ----
   // المبالغ بمكافئ الدولار (Am × Equal): الإداري يسجّل أغلب حركات الصناديق السورية بالدولار ويخلط العملات
-  // داخل الصندوق الواحد (مطابقة 2026-12-02)، فجمع Am الخام يخلط عملتين. بمكافئ الدولار طابقت الأرصدة
-  // ميزان المراجعة الرسمي. currency = عملة بطاقة الحساب، وamountCurrency = عملة المبالغ (USD دائماً).
-  // المناقلة = قيد مقابله صندوق آخر.
+  // داخل الصندوق الواحد (مطابقة 2026-12-02)، فجمع Am الخام يخلط عملتين. currency = عملة بطاقة الحساب،
+  // وamountCurrency = عملة المبالغ (USD دائماً). المناقلة = قيد مقابله صندوق آخر.
+  //
+  // الرصيد = رصيد الإداري الرسمي (Tot1 − Tot2) لا مجموع الأسطر المؤرَّخة وحدها (تصحيح 2026-12-13): يدخل الافتتاحي
+  // الرصيد الافتتاحي من بطاقة الحساب (−Bal) والأسطر بلا تاريخ (قيم 1899-12-30، كقيود إعداد الإداري على 131). كان
+  // الصندوق 136 يظهر −13,054 بدل 400 لأن بطاقته تحمل Bal = −13,454 (تاريخ التثبيت 12/12) لم يُقرأ، و131 يظهر 455.02
+  // بدل صفر لأن سطريه غير المؤرَّخين سقطا. bookCheck يقارن الإغلاق بالبطاقة فيظهر أي انحراف بدل أن يمرّ صامتاً.
+  //
+  // الصندوق بعملة الليرة يحمل أيضاً native: رصيده بالليرة كما يحفظه الإداري (CTot1 − CTot2): سطر بالليرة بمبلغه،
+  // وسطر بعملة أخرى بمكافئه الدولاري على السعر الأساسي للّيرة (صف File17n بلا تاريخ)، ناقص CBal (51/51 على OZK2026).
+  // بلا ذلك السعر لا يُخمَّن الرصيد بالليرة (native = null).
   async function getCashMovement(date) {
     const day = isoDate(date, "date");
     const { acc, entries } = await allEntries();
     const isCash = (id) => inGroup(acc, id, masters.cash);
     const boxes = [...acc.values()].filter((a) => a.ancestors.some((m) => masters.cash.includes(m)))
       .sort((a, b) => Number(a.account_id) - Number(b.account_id));
-    const posted = entries.filter((e) => counted(e) && e.date);
+    const counts = entries.filter((e) => counted(e));
+    const currencyCode = map.currencyByCurr;
+    const sypCode = Object.keys(currencyCode).find((k) => currencyCode[k] === "SYP");
+    const rates = await q("currency_rates").catch(() => []);
+    const baseRow = (rates || []).filter((r) => str(r.Curr) === sypCode && !str(r.Date));
+    const baseEqual = baseRow.length === 1 && Number(baseRow[0].Equal) > 0 ? Number(baseRow[0].Equal) : null;
     const cashboxes = boxes.map((b) => {
       const id = b.account_id;
-      const mine = posted.filter((e) => e.accountId === id);
+      const mine = counts.filter((e) => e.accountId === id);
       const signed = (e) => (e.debit ? e.amountUsd : -e.amountUsd);
-      const opening = round(mine.filter((e) => e.date < day).reduce((s, e) => s + signed(e), 0));
+      const cardOpening = b.opening_balance == null ? 0 : Number(b.opening_balance);
+      const before = mine.filter((e) => !e.date || e.date < day);
+      const opening = round(cardOpening + before.reduce((s, e) => s + signed(e), 0));
       const today = mine.filter((e) => e.date === day).sort(byDateThenId);
       const sum = (f) => round(today.filter(f).reduce((s, e) => s + e.amountUsd, 0));
       const transfer = (e) => e.contraId != null && e.contraId !== id && isCash(e.contraId);
       const incoming = sum((e) => e.debit), outgoing = sum((e) => !e.debit);
+      const closing = round(opening + incoming - outgoing);
+      // التحقق من البطاقة: كل الأسطر (حتى المؤرَّخة بعد اليوم) + الافتتاحي = Tot1 − Tot2. يوم في الماضي يختلف بقيود ما بعده.
+      const allLines = round(cardOpening + mine.reduce((s, e) => s + signed(e), 0));
+      const later = round(mine.filter((e) => e.date && e.date > day).reduce((s, e) => s + signed(e), 0));
+      const bookCheck = b.book_balance == null ? null : { bookBalance: round(Number(b.book_balance), 2), diff: round(allLines - Number(b.book_balance), 2), laterEntries: later };
+      let native = null;
+      if (b.currency === "SYP" && baseEqual) {
+        const nat = (e) => (str(e.currency) === sypCode ? e.amount : (e.amount * (e.rate || 1)) / baseEqual) * (e.debit ? 1 : -1);
+        const cardNative = b.opening_balance_native == null ? 0 : Number(b.opening_balance_native);
+        const nOpen = round(cardNative + before.reduce((s, e) => s + nat(e), 0), 2);
+        const nIn = round(today.filter((e) => e.debit).reduce((s, e) => s + nat(e), 0), 2);
+        const nOut = round(-today.filter((e) => !e.debit).reduce((s, e) => s + nat(e), 0), 2);
+        const nAll = round(cardNative + mine.reduce((s, e) => s + nat(e), 0), 2);
+        native = {
+          currency: "SYP", opening: nOpen, incoming: nIn, outgoing: nOut, closing: round(nOpen + nIn - nOut, 2),
+          baseSypPerUsd: round(1 / baseEqual, 3),
+          bookCheck: b.book_balance_native == null ? null : { bookBalance: round(Number(b.book_balance_native), 2), diff: round(nAll - Number(b.book_balance_native), 2) },
+        };
+      }
       return {
         accountId: id, code: str(b.code), name: str(b.name), currency: str(b.currency) || null, amountCurrency: "USD",
         rateToUsd: 1,
-        opening, incoming, outgoing, closing: round(opening + incoming - outgoing),
+        opening, incoming, outgoing, closing,
         externalIncoming: sum((e) => e.debit && !transfer(e)), externalOutgoing: sum((e) => !e.debit && !transfer(e)),
         transferIn: sum((e) => e.debit && transfer(e)), transferOut: sum((e) => !e.debit && transfer(e)),
+        cardOpening: round(cardOpening, 2), bookCheck, native,
         entries: today.map((e) => ({
-          entryId: e.entryId, voucherNo: e.voucherNo, debit: e.debit, amount: e.amount, amountUsd: e.amountUsd,
+          entryId: e.entryId, voucherNo: e.voucherNo, debit: e.debit, amount: e.amount, amountUsd: e.amountUsd, currency: e.currency,
           contraId: e.contraId, contraName: e.contraId ? str(acc.get(e.contraId)?.name) || null : null, remarks: e.remarks,
         })),
       };
@@ -358,6 +404,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       payments, paymentSummary: { count: payments.length, totalUsd: round(payments.reduce((s, p) => s + p.amountUsd, 0)), byCurrency: sumByCurrency(payments, (p) => p.amount) },
       usdPayments: [...perCustomer].map(([customer, paid]) => ({ customer, paid })),
       cashboxes, cashTotals,
+      sypRates: (rates || []).filter((r) => str(r.Curr) === sypCode).map((r) => ({ from: str(r.Date).slice(0, 10) || null, equal: Number(r.Equal) })),
     };
   }
 

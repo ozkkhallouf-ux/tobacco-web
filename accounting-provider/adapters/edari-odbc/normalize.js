@@ -84,9 +84,18 @@ function accounts(raw) {
     while (cur && cur !== "0" && !out.includes(cur) && out.length < 32) { out.push(cur); cur = parentOf.get(cur); }
     return out;
   };
+  const has = (r, f) => r[f] !== undefined && r[f] !== null && r[f] !== "";
   return all.filter((r) => Number(r.SubCount) === 0).map((r) => ({
     account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1), master: str(r.Master), ancestors: chain(str(r.Seq)),
     currency: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] || null,
+    // الرصيد الافتتاحي في بطاقة الحساب (Bal، وCBal بعملة الحساب) ليس قيداً في File12n، ورصيد الإداري الرسمي
+    // Tot1 − Tot2 = مجموع كل أسطر File12n (المؤرَّخة وغير المؤرَّخة) − Bal: مثبت على OZK2026 2026-12-13 في 394/394
+    // حساباً، و51/51 بعملة الحساب (CTot1 − CTot2 = أسطر العملة − CBal). فالسالب مدين: الافتتاحي = −Bal.
+    // حقل غائب ⇒ null (لقطة قديمة أو اختبار) فلا يُخترع رصيد.
+    opening_balance: has(r, "Bal") ? -numOr(r.Bal, 0) : null,
+    opening_balance_native: has(r, "CBal") ? -numOr(r.CBal, 0) : null,
+    book_balance: has(r, "Tot1") || has(r, "Tot2") ? Math.round((numOr(r.Tot1, 0) - numOr(r.Tot2, 0)) * 1e6) / 1e6 : null,
+    book_balance_native: has(r, "CTot1") || has(r, "CTot2") ? Math.round((numOr(r.CTot1, 0) - numOr(r.CTot2, 0)) * 1e4) / 1e4 : null,
   }));
 }
 function parties(raw) {
@@ -221,6 +230,8 @@ function runQueryFromRaw(raw) {
       case "parties": return parties(raw);
       case "accounts": return accounts(raw);
       case "ledger": return (led ||= ledger(raw));
+      // File17n كما هو (Curr، Date، Equal = دولار لكل وحدة): سعر الليرة المعتمد في الإداري. لقطة بلا الجدول ⇒ [].
+      case "currency_rates": return Array.isArray(raw.currency_rates) ? raw.currency_rates : [];
       default: throw new Error(`no normalized query ${name}`);
     }
   };
