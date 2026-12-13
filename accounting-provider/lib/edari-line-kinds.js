@@ -54,6 +54,17 @@ function normalizeOverride(o = {}) {
   const r = { date: s(o.date).slice(0, 10), accountCode: s(o.accountCode), side: s(o.side), amountUsd: Number(o.amountUsd), kind: s(o.kind) };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date) || !r.accountCode || !["debit", "credit"].includes(r.side)
     || !(r.amountUsd > 0) || !OVERRIDE_KINDS.has(r.kind)) throw new Error(`bad line override ${JSON.stringify(o)}`);
+  // سطر واحد في الإداري يجمع حركتين في الأمين (مثل دفعة + تسوية في اليوم نفسه): parts تقسمه بمبالغ الأمين
+  // نفسها، ومجموعها يساوي السطر بالضبط، فلا احتساب مزدوج ولا مبلغ مخترع. kind يبقى نوع أكبر جزء للعرض.
+  if (o.parts != null) {
+    const parts = Array.isArray(o.parts) ? o.parts.map((x) => ({ kind: s(x && x.kind), amountUsd: Number(x && x.amountUsd) })) : [];
+    const sum = parts.reduce((a, x) => a + x.amountUsd, 0);
+    // نقل الدين يحتاج سطر طرف معاكس بمبلغه هو (الخيار A)، فلا يدخل جزءاً من سطر مقسوم.
+    if (parts.length < 2 || parts.some((x) => !OVERRIDE_KINDS.has(x.kind) || x.kind === "debt_transfer" || !(x.amountUsd > 0))
+      || Math.abs(sum - r.amountUsd) > MONEY)
+      throw new Error(`bad line override parts ${JSON.stringify(o)}`);
+    r.parts = parts;
+  }
   return r;
 }
 
@@ -132,14 +143,16 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
     return "none";
   }
 
-  const overrideFor = (e) => {
+  const overrideHit = (e) => {
     const code = codeOf(e.accountId);
     const side = e.debit ? "debit" : "credit";
     const day = s(e.date).slice(0, 10);
     const hits = cfg.lineOverrides.filter((o) => o.date === day && o.accountCode === code && o.side === side && Math.abs(o.amountUsd - amt(e)) <= MONEY);
-    // تطابقان بنوعين مختلفين = ملتبس، لا ترجيح.
-    return hits.length && hits.every((o) => o.kind === hits[0].kind) ? hits[0].kind : null;
+    // تطابقان بنوعين أو تقسيمين مختلفين = ملتبس، لا ترجيح.
+    const sig = (o) => o.kind + JSON.stringify(o.parts || null);
+    return hits.length && hits.every((o) => sig(o) === sig(hits[0])) ? hits[0] : null;
   };
+  const overrideFor = (e) => (overrideHit(e) || {}).kind || null;
 
   function classify(e) {
     if (isVoucher(e) && cfg.openingVouchers.has(s(e.voucherNo))) return "opening";
@@ -194,6 +207,14 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
       default: return "unknown";
     }
   }
+  // أجزاء سطر مقسوم بقرار المالك، فقط حين يكون التصنيف نفسه من التجاوز (سطر سند غير محسوم بالقواعد).
+  classify.partsOf = (e) => {
+    if (!cfg.lineOverrides.length || !isVoucher(e) || cfg.openingVouchers.has(s(e.voucherNo))) return null;
+    const kind = classifyByRules(e);
+    if (kind !== "unknown" && kind !== "other") return null;
+    const o = overrideHit(e);
+    return o && o.parts ? o.parts.map((x) => ({ ...x })) : null;
+  };
   classify.contraClass = contraClass;
   classify.bookOf = (e) => (!isVoucher(e) && s(e.billSeq) ? bookOf.get(s(e.billSeq)) || null : null);
   classify.isVoucher = isVoucher;

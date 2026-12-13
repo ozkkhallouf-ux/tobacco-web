@@ -251,6 +251,28 @@ test("movement rows: a classifier sets lineKind on every movement and the v1 mar
   assert.ok(plain.items[0].movements.every((m) => m.lineKind === ""));
 });
 
+test("line kinds: an owner split override turns one Edari line into the Ameen parts (payment + adjustment), sum exact, balance ends on the line", () => {
+  n = 0;
+  // 11187: الخيال دائن 7,628 في قيد مركب = في الأمين 7,500 دفعة + 128 تسوية «سحب ابو زياد».
+  const split = E({ accountId: "8201", debit: false, voucherNo: "11187", amountUsd: 7628 });
+  const sale = E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 10000, date: "2026-12-09" });
+  const ledger = [sale, split];
+  const lineOverrides = [{ date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 7628, kind: "payment",
+    parts: [{ kind: "payment", amountUsd: 7500 }, { kind: "adjustment", amountUsd: 128 }] }];
+  const lk = { ...mapping.lineKinds, lineOverrides };
+  const c = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: lk } });
+  assert.deepEqual(c.partsOf(split), [{ kind: "payment", amountUsd: 7500 }, { kind: "adjustment", amountUsd: 128 }]);
+  assert.equal(c.partsOf(sale), null, "invoice lines are never split");
+  const rows = buildEdariMovementRows({ parties: [{ partyId: "8201", code: "1101", name: "زبون", kind: "customer" }], balances: [{ accountId: "8201", balance: 2372 }],
+    ledger, mapResult: idmap.validateMap([]), now: Date.parse("2026-12-12T00:00:00Z"), native: true, classify: c });
+  const mv = rows.items[0].movements;
+  assert.deepEqual(mv.map((m) => [m.lineKind, m.debit, m.credit, m.balance]), [["sale", 10000, 0, 10000], ["payment", 0, 7500, 2500], ["adjustment", 0, 128, 2372]]);
+  const bad = (parts) => () => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ ...lineOverrides[0], parts }] } } });
+  assert.throws(bad([{ kind: "payment", amountUsd: 7500 }, { kind: "adjustment", amountUsd: 100 }]), /parts/, "parts must sum to the line");
+  assert.throws(bad([{ kind: "payment", amountUsd: 7628 }]), /parts/, "a split has at least two parts");
+  assert.throws(bad([{ kind: "debt_transfer", amountUsd: 7500 }, { kind: "adjustment", amountUsd: 128 }]), /parts/, "a debt transfer needs its own party line");
+});
+
 const T = "2026-12-12T15:00:00+03:00";
 function snapshot() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-lk-"));
