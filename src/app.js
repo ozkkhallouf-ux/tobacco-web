@@ -11024,16 +11024,30 @@ const SALES_AMEEN_SERIES = {
   mufrak: { guid: "cc1097b1-662d-4d80-8e4e-3b493249591c", name: "مبيعات مركز" }
 };
 
-function salesSeriesTarget(mode) {
-  return SALES_AMEEN_SERIES[mode === "mufrak" ? "mufrak" : "jumla"];
+// بعد تحويل مجال الفواتير إلى الإداري (2026-12-13) ينشر ناشر الإداري التقرير نفسه (summary.provider = "edari") بسلسلة
+// لكل دفتر: "edari-book:<نوع الفاتورة>:<الدفتر>" (منتِج تقارير الإداري). الجملة دفتر
+// المبيعات 4:1 والمفرق دفتر «مبيعات مركز» 4:0 (mapping.books). تقرير الإداري لا يُطابَق بالاسم: الدفتر وحده.
+const SALES_EDARI_SERIES = {
+  jumla: { guid: "edari-book:4:1", name: "مبيعات" },
+  mufrak: { guid: "edari-book:4:0", name: "مبيعات مركز" }
+};
+
+function salesSeriesFromEdari() {
+  return String(state.invoiceSeriesReport?.summary?.provider || "").toLowerCase() === "edari";
 }
 
-// سلسلة الترقيم الحيّة من تقرير الأمين — بالمعرّف أولاً ثم بالاسم بعد التطبيع.
+function salesSeriesTarget(mode) {
+  const table = salesSeriesFromEdari() ? SALES_EDARI_SERIES : SALES_AMEEN_SERIES;
+  return table[mode === "mufrak" ? "mufrak" : "jumla"];
+}
+
+// سلسلة الترقيم الحيّة من التقرير — بالمعرّف أولاً ثم (للأمين وحده) بالاسم بعد التطبيع.
 function salesAmeenSeries(mode) {
   const target = salesSeriesTarget(mode);
   const items = Array.isArray(state.invoiceSeriesReport?.items) ? state.invoiceSeriesReport.items : [];
   const byGuid = items.find((s) => String(s?.typeGuid || "").toLowerCase() === target.guid);
   if (byGuid) return byGuid;
+  if (salesSeriesFromEdari()) return null;
   const wanted = normalizeItemName(target.name);
   return items.find((s) => normalizeItemName(s?.typeName || "") === wanted) || null;
 }

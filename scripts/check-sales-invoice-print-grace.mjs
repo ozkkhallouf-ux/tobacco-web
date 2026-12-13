@@ -30,6 +30,8 @@ const PATTERNS = {
   normalizeItemName: /function normalizeItemName\(value\) \{[\s\S]*?\n\}\n/,
   salesCurrentMode: /function salesCurrentMode\(\) \{[\s\S]*?\n\}\n/,
   SALES_AMEEN_SERIES: /const SALES_AMEEN_SERIES = \{[\s\S]*?\n\};/,
+  SALES_EDARI_SERIES: /const SALES_EDARI_SERIES = \{[\s\S]*?\n\};/,
+  salesSeriesFromEdari: /function salesSeriesFromEdari\(\) \{[\s\S]*?\n\}\n/,
   salesSeriesTarget: /function salesSeriesTarget\(mode\) \{[\s\S]*?\n\}\n/,
   salesAmeenSeries: /function salesAmeenSeries\(mode\) \{[\s\S]*?\n\}\n/,
   salesSeqState: /function salesSeqState\(mode\) \{[\s\S]*?\n\}\n/,
@@ -116,6 +118,23 @@ function check(label, condition) {
   check("1c: peek يُرجع الرقم الحقيقي في الحالة الطبيعية", sb.peekSalesInvoiceNumber("jumla") === "100");
   check("1d: ensureSalesInvoiceNo يُرجع نفس الرقم الحقيقي", sb.ensureSalesInvoiceNo() === "100");
   check("1e: لا شارة تحذير على رقم حقيقي", sb.salesDraftBannerHtml("100") === "");
+}
+
+// ── 1x) بعد تحويل الفواتير إلى الإداري: الدفتر وحده (edari-book)، لا معرّف الأمين ولا الاسم ─────────────
+{
+  const sb = makeSandbox();
+  sb.state.invoiceSeriesReport = {
+    items: [
+      { typeGuid: "edari-book:4:1", typeName: "مبيعات", nextNo: 7212, lastNo: 7211 },
+      { typeGuid: "edari-book:4:0", typeName: "مبيعات مركز", nextNo: 7267, lastNo: 7266 },
+      { typeGuid: JUMLA_GUID, typeName: "مبيعات", nextNo: 1473, lastNo: 1472 },
+    ],
+    summary: { provider: "edari", syncedAt: agoIso(2) },
+  };
+  check("1x-a: الجملة من دفتر الإداري 4:1", sb.peekSalesInvoiceNumber("jumla") === "7212");
+  check("1x-b: المفرق من دفتر الإداري 4:0", sb.peekSalesInvoiceNumber("mufrak") === "7267");
+  sb.state.invoiceSeriesReport = { items: [{ typeGuid: "edari-book:9:9", typeName: "مبيعات", nextNo: 5, lastNo: 4 }], summary: { provider: "edari", syncedAt: agoIso(2) } };
+  check("1x-c: تقرير الإداري بلا الدفتر ⇒ لا رقم (لا مطابقة بالاسم)", sb.peekSalesInvoiceNumber("jumla") === "");
 }
 
 // ── 2) انقطاع قصير تجاوز 15 دقيقة (تدهور — طباعة مسودة بلا رقم فقط) ─────────

@@ -1223,7 +1223,8 @@
         .limit(1);
 
       if (error) throw new Error(translateDbError(error.message));
-      return (data && data[0]) || null;
+      // تقرير الإداري يُنشر عند التغيّر فقط؛ آخر مزامنة ناجحة لمجال الفواتير تشهد أنه ما زال مطابقاً (الهجرة 47).
+      return withReadSyncStatus((data && data[0]) || null, "invoices");
     },
 
     async getDailyMovementReport(date) {
