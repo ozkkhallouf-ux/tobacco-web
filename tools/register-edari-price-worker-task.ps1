@@ -14,10 +14,17 @@
 # password), MultipleInstances IgnoreNew, 4 minute limit, through the
 # deploy-gate launcher so deploying.flag and the writer allowlist apply.
 #
+# -Watch (owner order 2026-12-13 19:14Z, prices reach Edari within seconds): the task
+# starts the resident worker (run-edari-price-worker.ps1 -Watch: polls the Supabase
+# price queue every 3 s, writes only changed items, full compare every 30 min) at boot
+# and every 5 minutes if it is not running (IgnoreNew); each run lives up to 24 h,
+# then the next start takes over. Same launcher, flag, lease and gates.
+#
 # Remove:  Unregister-ScheduledTask -TaskName "TOBACCO Edari Price Worker" -Confirm:$false
 # ============================================================
 param(
     [int]$IntervalMinutes = 5,
+    [switch]$Watch,
     [string]$Launcher = "C:\ProgramData\OZK-TOBACCO\DeployGate\run-repo-task.ps1",
     [string]$UserId = "$env:USERDOMAIN\$env:USERNAME",
     [switch]$WhatIf
@@ -36,10 +43,19 @@ if (-not (Test-Path -LiteralPath $Launcher -PathType Leaf)) { throw "deploy-gate
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw "task already exists: review it before replacing." }
 
 $arg = "-NoProfile -ExecutionPolicy Bypass -File `"$Launcher`" -Script `"$scriptRel`" -Apply"
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
+$limit = New-TimeSpan -Minutes 4
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
+if ($Watch) {
+    $arg += " -Watch -WatchMinutes 1440"
+    $limit = New-TimeSpan -Hours 25
+    $trigger = @(
+        (New-ScheduledTaskTrigger -AtStartup),
+        (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes))
+    )
+}
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $arg
 $settings = New-ScheduledTaskSettingsSet `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 4) `
+    -ExecutionTimeLimit $limit `
     -MultipleInstances IgnoreNew `
     -StartWhenAvailable `
     -AllowStartIfOnBatteries `
@@ -47,7 +63,7 @@ $settings = New-ScheduledTaskSettingsSet `
 $principal = New-ScheduledTaskPrincipal -UserId $UserId -LogonType S4U -RunLevel Limited
 
 if ($WhatIf) {
-    Write-Host ("WHATIF {0}: every {1} min as {2} (S4U): powershell.exe {3}" -f $taskName, $IntervalMinutes, $UserId, $arg)
+    Write-Host ("WHATIF {0}: every {1} min{4} as {2} (S4U): powershell.exe {3}" -f $taskName, $IntervalMinutes, $UserId, $arg, $(if ($Watch) { ' + at boot (resident)' } else { '' }))
     exit 0
 }
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal | Out-Null

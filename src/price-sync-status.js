@@ -158,10 +158,21 @@
     };
 
     // يضع الشريط أعلى صفحة الأسعار، أو يستبدله في مكانه دون إعادة رسم الصفحة.
+    // الأسعار تُكتب على الإداري منذ 2026-12-10، والأمين مجمّد: متى توفّرت حالة مزامنة الإداري (الهجرة 50) تُعرض
+    // على بطاقة كل مادة، فيُرفع شريط الأمين كي لا يقول «متوقفة» عن مسار لم يعد مستعملاً.
+    const edariTracked = () => {
+      try { return typeof state !== "undefined" && state.edariPriceSync instanceof Map; } catch { return false; }
+    };
+
     function paint() {
       if (!onPricing()) return;
       const host = document.querySelector(".newsletter-hub");
       if (!host) return;
+      if (edariTracked()) {
+        const stale = host.querySelector("[data-price-sync-status]");
+        if (stale) stale.remove();
+        return;
+      }
       const html = renderHtml(current || buildModel(window.ozkPriceSyncHealth, [], { readError: "loading" }));
       const existing = host.querySelector("[data-price-sync-status]");
       const template = document.createElement("template");
@@ -193,7 +204,7 @@
       }
     }
 
-    api.saveWarning = () => saveWarningFor(current);
+    api.saveWarning = () => (edariTracked() ? "" : saveWarningFor(current));
     api.refresh = refresh;
 
     try {

@@ -501,3 +501,12 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 الطلبات العادية بلا أي تغيير. التراجع: `46-owner-source-cutover-rollback.sql` (نص 38 حرفياً؛ يرفض مع طلب بتنازل معلّق).
 ملف اللصق بعده: `owner-cutover-read-domains.sql` (stock وreceivables وsupabase_sync وreports_profit؛ الرجوع اليدوي بالملف نفسه
 مع `v_to = 'ameen'`). الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**
+
+## Migration 50 — طابور مزامنة الأسعار الفورية إلى الإداري (2026-12-13، أمر المالك 19:14Z)
+
+`50-edari-price-sync-queue.sql` (النسخة `20261213190000`) والتراجع `50-edari-price-sync-queue-rollback.sql`.
+مشغّل على `approved_price_items` يُدخل سطراً في `edari_price_sync_queue` عند تغيّر سعر فعلاً (لا عند تحديث المخزون)،
+ودوال العامل `edari_price_sync_pending/report/heartbeat` (حساب العامل وحده)، و`edari_price_sync_status` للموظفين (شارة
+الحالة في صفحة الأسعار)، ومهمة cron `edari-price-sync-watch` كل 5 دقائق (تنبيه تيليغرام إن بقي سعر معلّقاً > 10 دقائق).
+لا تمس الأسعار نفسها ولا سياسات الجدول ولا الأوضاع. الفحص: `scripts/check-edari-price-sync-queue-sql.mjs`.
+المستهلك: `edari-price-live.js --watch` (عبر `run-edari-price-worker.ps1 -Watch`). المرجع: `docs/ai/topics/edari-price-sync.md`.
