@@ -820,3 +820,91 @@ test("B1 2026-12-13: CLI baseline without the flag works with config ledgerMode=
   assert.equal(JSON.parse(lo.trim().split("\n").pop()).status, "ok");
   assert.equal(JSON.parse(fs.readFileSync(listFile, "utf8")).schema, "ozk.edari-archive-catchup-list.v1");
 });
+
+// حادثة 7211 (2026-12-13): لقطة الرصد قرأت بطاقة الطرف قبل أن يضيف الإداري أثر الفاتورة، والدفتر بعده، فطُبع رصيد
+// جديد ناقص الفاتورة (والسابق متسق معه). الرصيد «عند الفاتورة» لا يتغير بحركة لاحقة، فاختلافه بين لقطة الرصد ولقطة
+// الأرشفة يعني لقطة غير متسقة: يُعاد بناء النموذج ويُنتظر الثبات، ويُرسل الرصيد الصحيح مرة واحدة فقط.
+test("13/12 7211: a balance read mid-save is never archived; the settled balance from a later snapshot is sent once", async () => {
+  const texts = [];
+  const base = fakes.createFakeRenderer();
+  const renderer = { ...base, async render(html, paper, out) { const r = await base.render(html, paper, out); texts.push(r.text); return r; } };
+  const t = await setup({ renderer });
+  const L = (o) => ({ Num: 1, Date: "2026-12-05T00:00:00+03:00", Acc: 700, Two: 4100, Dept: true, Equal: 1, Curr: 0, BillKind: 4, UnPosted: false, DtCreated: "2026-12-05T10:00:00+03:00", ...o });
+  const earlier = L({ Seq: 1, Date: "2026-12-01T00:00:00+03:00", Am: 2000, BillSeq: 1, BillNum: 101 });
+  const own = L({ Seq: 2, Am: 620, BillSeq: 2, BillNum: 102 });
+  const snapWith = (tot1, ledger) => ({ ...full([HIST, W], ledger), accounts_raw: [{ ...REF.accounts_raw[0], Tot1: tot1, Tot2: 0 }] });
+  t.baseline({ ...full([HIST], [earlier]), accounts_raw: [{ ...REF.accounts_raw[0], Tot1: 2000, Tot2: 0 }] });
+  const stale = snapWith(2000, [earlier, own]); // البطاقة بلا الفاتورة، والدفتر بها
+  const settled = snapWith(2620, [earlier, own]);
+  await t.cycle(stale);
+  t.advance(300);
+  const r1 = await t.cycle(settled);
+  assert.equal(r1.detect.created, 0, "balance differs from the first sighting ⇒ wait, nothing sent");
+  assert.equal(t.store.jobs().length, 0);
+  assert.ok(t.logs.some((e) => e.event === "edari_balance_unsettled" && e.docId === "2"));
+  t.advance(30);
+  assert.equal((await t.cycle(settled)).detect.created, 0, "a fresh stable window is required");
+  t.advance(300);
+  const r2 = await t.cycle(settled);
+  assert.equal(r2.detect.created, 1);
+  assert.equal(t.store.jobs().length, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  const text = texts.at(-1);
+  assert.match(text, /2,620/, "new balance includes the invoice");
+  assert.match(text, /2,000/, "previous balance");
+  assert.doesNotMatch(text, /1,380/, "never the mid-save balance");
+  t.advance(300);
+  assert.equal((await t.cycle(settled)).detect.created, 0, "no resend");
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+// الحماية نفسها على السندات (طلب المالك 13/12): رصيد سند قُرئ أثناء الحفظ لا يُرسل أبداً.
+test("13/12 7211 vouchers: a receipt whose balance was read mid-save waits and is sent once with the settled balance", async () => {
+  const texts = [];
+  const base = fakes.createFakeRenderer();
+  const renderer = { ...base, async render(html, paper, out) { const r = await base.render(html, paper, out); texts.push(r.text); return r; } };
+  const t = await setup({ renderer });
+  const withParty = (tot2, ledger) => ({ ...full([HIST], ledger), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Acur: 0, Tot1: 1500, Tot2: tot2 } : a)) });
+  t.baseline(withParty(1000, OLD_V()));
+  const rows = [...OLD_V(), ...RECEIPT_V()];
+  await t.cycle(withParty(1000, rows)); // البطاقة بلا القبض، والدفتر به
+  t.advance(300);
+  const rr = await t.cycle(withParty(1250, rows));
+  assert.equal(rr.detect.created, 0, "balance moved ⇒ wait");
+  assert.ok(t.logs.some((e) => e.event === "edari_balance_unsettled" && e.voucher === "11340"));
+  t.advance(300);
+  assert.equal((await t.cycle(withParty(1250, rows))).detect.created, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  assert.match(texts.at(-1), /الرصيد الجديد بعد السند \$ 500\.00 عليه \(مدين\) \$ 250\.00 \$ 250\.00 عليه/, "previous 500, new 250");
+  assert.doesNotMatch(texts.at(-1), /750\.00/, "never the mid-save balance (previous 750)");
+  t.advance(300);
+  assert.equal((await t.cycle(withParty(1250, rows))).detect.created, 0, "no resend");
+});
+
+// دفعة لاحقة للزبون ليست تعديلاً على الفاتورة (طلب المالك 13/12): الرصيد «عند الفاتورة» يطرح أثرها، فلا انتظار
+// إضافي ولا نسخة «معدّلة»، والسند الجديد يُرسل وحده.
+test("13/12: a later payment by the same customer neither delays the pending invoice nor makes it «معدّلة»", async () => {
+  const texts = [];
+  const base = fakes.createFakeRenderer();
+  const renderer = { ...base, async render(html, paper, out) { const r = await base.render(html, paper, out); texts.push(r.text); return r; } };
+  const t = await setup({ renderer });
+  const L = (o) => ({ Num: 1, Date: "2026-12-05T00:00:00+03:00", Acc: 700, Two: 4100, Dept: true, Equal: 1, Curr: 0, BillKind: 4, UnPosted: false, DtCreated: "2026-12-05T10:00:00+03:00", ...o });
+  const earlier = L({ Seq: 1, Date: "2026-12-01T00:00:00+03:00", Am: 2000, BillSeq: 1, BillNum: 101 });
+  const own = L({ Seq: 2, Am: 620, BillSeq: 2, BillNum: 102 });
+  const pay = vPair(11350, 20, 700, true, 500);
+  const snapOf = (docs, tot2, ledger) => ({ ...full(docs, ledger), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Tot1: 2620, Tot2: tot2 } : a)) });
+  t.baseline({ ...snapOf([HIST], 0, [earlier]), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Tot1: 2000, Tot2: 0 } : a)) });
+  await t.cycle(snapOf([HIST, W], 0, [earlier, own]));
+  t.advance(300);
+  const r = await t.cycle(snapOf([HIST, W], 500, [earlier, own, ...pay])); // دفعة بعد الرصد وقبل الأرشفة
+  assert.equal(r.detect.created, 1, "the invoice is not delayed by the payment");
+  assert.ok(!t.logs.some((e) => e.event === "edari_balance_unsettled" && e.docId === "2"));
+  const inv = t.store.jobs().find((j) => j.docType === "wholesale_invoice");
+  assert.equal(inv.version, 1);
+  assert.match(texts[0], /2,620/);
+  t.advance(300);
+  await t.cycle(snapOf([HIST, W], 500, [earlier, own, ...pay]));
+  const invoices = t.store.jobs().filter((j) => j.docType === "wholesale_invoice");
+  assert.equal(invoices.length, 1, "no «فاتورة معدّلة» for a later payment");
+  assert.equal(t.store.jobs().filter((j) => j.docType === "receipt").length, 1, "the payment is its own receipt, once");
+});
