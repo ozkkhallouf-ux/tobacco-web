@@ -78,6 +78,8 @@ async function smartLimitPreview({ snapshotDir, runDir, identityRows, openingVou
   const res = await produceReports({ snapshotDir, identityRows, date, mapping: previewMapping, now: snapAt });
   if (!res.movements.ok) throw new Error(`movements not ok: ${JSON.stringify((res.movements.problems || []).slice(0, 5))}`);
 
+  const accountsFile = path.join(snapshotDir, "accounts_raw.json");
+  const accountsRaw = fs.existsSync(accountsFile) ? readJson(accountsFile) : [];
   const createdAt = new Date(snapAt).toISOString();
   const now = new Date(snapAt + 60 * 1000);
   const balancesReport = { report_date: date, created_at: createdAt, summary: balances.summary, items: balances.items };
@@ -146,6 +148,11 @@ async function smartLimitPreview({ snapshotDir, runDir, identityRows, openingVou
     },
     smartStatus: { current: statusCounts(runs.current.snap), policy: statusCounts(runs.policy.snap) },
     outsideEngine,
+    // حسابات الموظفين المستبعدة من نقل الدين، بأسمائها من اللقطة نفسها لمراجعة المالك.
+    employeeParties: (previewMapping.lineKinds.employeeParties || []).map((x) => {
+      const seq = s(x && typeof x === "object" ? x.seq : x);
+      return { seq, name: s((accountsRaw.find((a) => s(a.Seq) === seq) || {}).Name1) };
+    }),
     changedCustomers: customers.filter((c) => c.changed).length,
     customers,
   };

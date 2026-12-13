@@ -38,6 +38,9 @@ function lineKindConfig(mapping = {}) {
     // قيود الافتتاح/الترحيل بأرقامها، قائمة صريحة يعتمدها المالك (كنوع القيد «افتتاح» في الأمين). لا استنتاج
     // من التاريخ أو الملاحظة: سند خارج القائمة يبقى على قواعده.
     openingVouchers: new Set((lk.openingVouchers || []).map(s).filter(Boolean)),
+    // حسابات رواتب وسلف الموظفين المسجّلة تحت شجرة الموردين في الإداري (قرار المالك 2026-12-13): نقل دين الزبون إليها
+    // ليس سداداً، فتُعامل كمقابل مصروف (تسوية تُنقص الدين بلا احتساب دفعة). قائمة صريحة برقم الحساب (Seq)، لا بالاسم.
+    employeeParties: new Set((lk.employeeParties || []).map((x) => s(x && typeof x === "object" ? x.seq : x)).filter(Boolean)),
     // أسطر سندات معتمدة من المالك بدليلها (مثل تصنيف الأمين المحفوظ لسندات استوردناها منه): التاريخ + رمز الحساب + الجانب
     // + المبلغ بالدولار ⇒ النوع. لا تمسّ إلا سطر سند لم يثبت نوعه بالقواعد (unknown/other)؛ ما ثبت لا يُستبدل.
     lineOverrides: (lk.lineOverrides || []).map(normalizeOverride),
@@ -76,7 +79,8 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   const under = (id, masters) => { const a = acc.get(s(id)); return !!a && a.ancestors.some((m) => masters.includes(m)); };
   const isCashDiff = (id) => cfg.cashDiffCodes.includes(codeOf(id));
   const isCash = (id) => !!s(id) && under(id, cfg.cashMasters) && !isCashDiff(id);
-  const isParty = (id) => partyKind.has(s(id));
+  const isEmployee = (id) => cfg.employeeParties.has(s(id));
+  const isParty = (id) => partyKind.has(s(id)) && !isEmployee(id);
   const hasCode = (id, list) => !!s(id) && list.includes(codeOf(id));
 
   // أسطر كل مستند: الفاتورة برقم رأسها، والسند برقمه.
@@ -115,6 +119,7 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
       if (hasCode(c, cfg.invoiceDiscountCodes)) return "invoice_discount";
       if (hasCode(c, cfg.discountCodes)) return "discount";
       if (hasCode(c, cfg.extraCodes)) return "extra";
+      if (isEmployee(c)) return "employee";
       if (isParty(c)) return "party";
       if (under(c, cfg.expenseMasters)) return "expense";
       return acc.has(c) ? "account" : "missing";
@@ -183,7 +188,8 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
       case "invoice_discount": return debit ? "adjustment" : "discount";
       case "extra": return "adjustment";
       case "party": return "debt_transfer";
-      case "expense": return "adjustment";
+      case "expense":
+      case "employee": return "adjustment";
       case "account": return "other";
       default: return "unknown";
     }

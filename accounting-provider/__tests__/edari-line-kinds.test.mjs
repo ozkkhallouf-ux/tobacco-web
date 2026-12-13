@@ -202,6 +202,27 @@ test("line kinds: an evidenced debt transfer counts only toward a customer or su
   assert.equal(c(toExpense), "unknown");
 });
 
+test("line kinds: a debt moved to a listed employee account under the supplier tree is settle-only, not a transfer (owner 2026-12-13)", () => {
+  n = 0;
+  const toEmployee = E({ accountId: "8201", debit: false, contraId: "3101", voucherNo: "11450", amountUsd: 9.68 });
+  const employee = E({ accountId: "3101", debit: true, contraId: "8201", voucherNo: "11450", amountUsd: 9.68 });
+  const ledger = [toEmployee, employee];
+  const plain = createLineKindClassifier({ accounts, parties, heads, ledger, mapping });
+  assert.equal(plain(toEmployee), "debt_transfer");
+  const listed = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, employeeParties: ["3101"] } } });
+  assert.equal(listed(toEmployee), "adjustment");
+  // دليل الأمين بنقل دين لا يتجاوز القائمة: المقابل ليس زبوناً ولا مورداً.
+  const compound = [E({ accountId: "8201", debit: false, voucherNo: "11451", amountUsd: 50 }), E({ accountId: "3101", debit: true, voucherNo: "11451", amountUsd: 50 })];
+  const lineOverrides = [{ date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 50, kind: "debt_transfer" }];
+  const c = createLineKindClassifier({ accounts, parties, heads, ledger: compound, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, employeeParties: [{ seq: "3101" }], lineOverrides } } });
+  assert.equal(c(compound[0]), "unknown");
+});
+
+test("line kinds: the shipped employee list holds Edari account numbers only", () => {
+  assert.ok(MAPPING.lineKinds.employeeParties.length > 0);
+  for (const x of MAPPING.lineKinds.employeeParties) assert.match(x, /^\d+$/);
+});
+
 test("line kinds: default cash/expense masters are the adapter's own", () => {
   assert.deepEqual(DEFAULT_MASTERS.cash, adapterDefaults.cash);
   assert.deepEqual(DEFAULT_MASTERS.expenses, adapterDefaults.expenses);
