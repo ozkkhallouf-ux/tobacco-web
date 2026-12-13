@@ -34,13 +34,34 @@ const approved = (entity, ameenId, edariId) => ({ entity, ameenId, edariId, stat
 const ameenStock = [{ itemGuid: "g-1", itemCode: "0005", name: "ماستر", unit1Name: "كروز", unit2Name: "كرتونة", unit2Factor: 50 }];
 const ameenBalances = [{ customerGuid: "c-1", customerAccountGuid: "a-1", name: "زبون", creditLimit: 1000 }];
 
-test("producer: nothing approved ⇒ every report refused, nothing sent", async () => {
-  const r = await produceReports({ snapshotDir: snapshot(), ameenStock, ameenBalances, identityRows: [], date: "2026-12-02", now: Date.parse(T) });
+test("producer parity mode: nothing approved ⇒ every report refused, nothing sent", async () => {
+  const r = await produceReports({ snapshotDir: snapshot(), ameenStock, ameenBalances, identityRows: [], date: "2026-12-02", now: Date.parse(T), mode: "parity" });
+  assert.equal(r.summary.mode, "parity");
   assert.equal(r.summary.sent, false);
   assert.equal(r.summary.stock.ok, false);
   assert.equal(r.summary.balances.ok, false);
   assert.equal(r.summary.dailyMovement.ok, false, "cash boxes not mapped by the owner");
   assert.equal(r.summary.dailyMovement.firstProblems[0].kind, "CASHBOXES_UNMAPPED");
+});
+
+test("producer native mode (default): nothing approved ⇒ Edari data published with native ids, no Ameen inputs needed", async () => {
+  const r = await produceReports({ snapshotDir: snapshot(), identityRows: [], date: "2026-12-02", now: Date.parse(T) });
+  assert.equal(r.summary.mode, "native");
+  assert.equal(r.summary.sent, false);
+  assert.equal(r.summary.stock.ok, true, JSON.stringify(r.summary.stock));
+  assert.deepEqual(r.stock.rows.map((x) => [x.item_guid, x.item_name, x.stock_qty]), [["edari-item:10", "ماستر", 120]]);
+  assert.equal(r.summary.balances.ok, true, JSON.stringify(r.summary.balances));
+  assert.deepEqual(r.balances.rows.map((x) => [x.customer_guid, x.customer_name, x.balance, x.credit_limit]), [["edari-party:8201", "زبون", 500, 0]]);
+  assert.equal(r.summary.customerMovements.ok, true, JSON.stringify(r.summary.customerMovements));
+  assert.deepEqual(r.movements.items.map((x) => [x.customerGuid, x.closingBalance]), [["edari-party:8201", 500]]);
+});
+
+test("producer native mode: approved links keep the Ameen keys and credit limit", async () => {
+  const rows = [approved("item", "g-1", "10"), approved("party", "c-1", "8201")];
+  const r = await produceReports({ snapshotDir: snapshot(), ameenStock, ameenBalances, identityRows: rows, date: "2026-12-02", now: Date.parse(T) });
+  assert.deepEqual(r.stock.rows.map((x) => [x.item_guid, x.stock_qty]), [["g-1", 120]]);
+  assert.deepEqual(r.balances.rows.map((x) => [x.customer_guid, x.customer_account_guid, x.credit_limit]), [["c-1", "a-1", 1000]]);
+  assert.equal(r.movements.items[0].customerGuid, "c-1");
 });
 
 test("producer: approved identities ⇒ stock and balance rows in the Ameen query shape", async () => {

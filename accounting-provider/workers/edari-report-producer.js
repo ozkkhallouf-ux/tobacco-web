@@ -11,12 +11,14 @@
 //   daily-profit.json      شكل ameen_daily_profit
 //   summary.json           لكل حمولة: ok أو سبب الرفض، ودور العامل لو شُغّل الآن (produce/idle)
 //
+// الوضع الافتراضي native (قرار المالك 2026-12-13): الإداري المصدر الوحيد، كل مادة وزبون بمعرّفه الأصلي إن لم يُربط
+// (التفاصيل عند MODES أدناه). الوضع parity القديم:
 // لا تقرير ناقص: كل باني يرفض الحمولة كلها (ok=false) عند أي مادة أو زبون بلا ربط معتمد في identity map،
 // أو صناديق لم يقرّر المالك ربطها. لا إرسال إلى Supabase في هذا الملف إطلاقاً: الإرسال يأتي بعد اعتماد الهويات
 // وتبديل المجال في accounting_provider_modes، كلٌّ بموافقة المالك.
 //
 //   node accounting-provider/workers/edari-report-producer.js --snapshot <مجلد لقطة full> \
-//     --ameen-stock <تقرير ameen_sql_agent JSON> --ameen-balances <تقرير ameen_customer_balances JSON> \
+//     [--ameen-stock <تقرير ameen_sql_agent JSON>] [--ameen-balances <تقرير ameen_customer_balances JSON>] [--mode native|parity] \
 //     --identity <صفوف identity map المعتمدة JSON> --date YYYY-MM-DD --out <مجلد> [--invoices-from YYYY-MM-DD]
 
 const fs = require("fs");
@@ -24,9 +26,9 @@ const path = require("path");
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { readItems } = require("./edari-identity-proposal");
 const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
-const { buildEdariCustomerInvoices } = require("../adapters/edari-odbc/customer-invoices");
+const { buildEdariCustomerInvoices, nonCustomerParties } = require("../adapters/edari-odbc/customer-invoices");
 const { buildEdariDailyMovement } = require("../adapters/edari-odbc/daily-movement");
-const { buildEdariStockRows } = require("../lib/edari-stock-rows");
+const { buildEdariStockRows, buildEdariNativeStockRows } = require("../lib/edari-stock-rows");
 const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows");
 const { validateMap } = require("../lib/identity-map");
@@ -42,8 +44,11 @@ function args(argv) {
     if (!/^--[a-z-]+$/.test(k)) throw new Error(`bad argument ${k}`);
     out[k.slice(2)] = argv[++i];
   }
-  for (const need of ["snapshot", "ameen-stock", "ameen-balances", "identity", "date", "out"]) if (!out[need]) throw new Error(`--${need} required`);
+  const required = ["snapshot", "identity", "date", "out", ...(out.mode === "parity" ? ["ameen-stock", "ameen-balances"] : [])];
+  for (const need of required) if (!out[need]) throw new Error(`--${need} required`);
   if (!DAY.test(out.date)) throw new Error("--date must be YYYY-MM-DD");
+  if (out.mode == null) out.mode = "native";
+  if (!MODES.has(out.mode)) throw new Error("--mode must be native or parity");
   return out;
 }
 
@@ -59,6 +64,12 @@ function lastInvoicesByParty(heads, books) {
     const p = (out[s(h.party_id)] ||= { lastSale: null, lastPurchase: null });
     if (!p[field] || d > p[field]) p[field] = d;
   }
+  return out;
+}
+
+function countKinds(list) {
+  const out = {};
+  for (const w of list) out[w.kind] = (out[w.kind] || 0) + 1;
   return out;
 }
 
@@ -80,14 +91,29 @@ function invoiceWindowFrom(date, days = INVOICE_WINDOW_DAYS) {
   return d.toISOString().slice(0, 10);
 }
 
-async function produceReports({ snapshotDir, ameenStock, ameenBalances, identityRows, date, invoicesFrom = null, mapping = MAPPING, now } = {}) {
+// mode:
+//   "native" (الافتراضي، قرار المالك 2026-12-13): الإداري المصدر الوحيد للموقع. كل مادة وزبون في الإداري يُنشر كما هو،
+//            بمعرّف الأمين إن كان له ربط معتمد (فلا تنقطع الروابط القائمة: الأسعار وحدود الائتمان وكشف الحساب)،
+//            وإلا بمعرّف الإداري الأصلي (edari-item:<id> / edari-party:<id>). لا يشترط الربط ولا مطابقة الأمين؛
+//            ما لا يُربط يُذكر في warnings ولا يوقف الحمولة.
+//   "parity" السلوك السابق: كل مادة وزبون يجب أن يُربط بالأمين وإلا رُفضت الحمولة كلها.
+const MODES = new Set(["native", "parity"]);
+
+async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = [], identityRows, date, invoicesFrom = null, mapping = MAPPING, now, mode = "native" } = {}) {
+  if (!MODES.has(mode)) throw new Error(`bad mode ${mode}`);
+  const native = mode === "native";
   const { manifest, raw, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
   const adapter = createEdariOdbcAdapter({ runQuery, mapping });
   const mapResult = validateMap(identityRows || []);
+  const excludedPartyIds = native ? [...nonCustomerParties(mapping)] : [];
 
-  const stock = await attempt(async () => buildEdariStockRows({
-    edariStock: await adapter.getStock(), ameenItems: ameenStock, mapResult, excludedStores: mapping.stockExcludedStores,
-  }));
+  const stock = await attempt(async () => (native
+    ? buildEdariNativeStockRows({
+      edariItems: await adapter.getItems(), edariStock: await adapter.getStock(), ameenItems: ameenStock, mapResult, excludedStores: mapping.stockExcludedStores,
+    })
+    : buildEdariStockRows({
+      edariStock: await adapter.getStock(), ameenItems: ameenStock, mapResult, excludedStores: mapping.stockExcludedStores,
+    })));
   // لقطة بلا فواتير (profile balances) ⇒ lastInvoices = null، فتغيب أعمدة آخر نشاط ويعرض الموقع «بانتظار المزامنة».
   const balances = await attempt(async () => {
     const mov = await adapter.getCashMovement(date);
@@ -95,24 +121,28 @@ async function produceReports({ snapshotDir, ameenStock, ameenBalances, identity
       parties: await adapter.getParties(), balances: await adapter.getBalances(), ledger: await adapter.getLedger(),
       cashAccountIds: mov.cashboxes.map((b) => b.accountId),
       lastInvoices: await runQuery("invoices_changed").then((h) => lastInvoicesByParty(h, mapping.books || {}), () => null),
-      ameenParties: ameenBalances, mapResult, now: now || Date.now(),
+      ameenParties: ameenBalances, mapResult, now: now || Date.now(), native, excludedPartyIds,
     });
   });
   // دفتر حركات الزبائن من اللقطة نفسها التي تُبنى منها الأرصدة، فيغلق كل كشف على رصيد البطاقة المنشور معه.
   const movements = await attempt(async () => buildEdariMovementRows({
     parties: await adapter.getParties(), balances: await adapter.getBalances(), ledger: await adapter.getLedger(),
-    ameenParties: ameenBalances, mapResult, now: now || Date.now(),
+    ameenParties: ameenBalances, mapResult, now: now || Date.now(), native, excludedPartyIds,
   }));
-  const itemNames = new Map(ameenStock.map((r) => [s(r.itemGuid).toLowerCase(), s(r.name)]));
+  const itemNames = new Map((ameenStock || []).map((r) => [s(r.itemGuid).toLowerCase(), s(r.name)]));
   const invoices = await attempt(async () => buildEdariCustomerInvoices({
     snap: raw, ref: raw, mapping, mapResult, fromDate: invoicesFrom || invoiceWindowFrom(date), itemNames, now: new Date(now || Date.now()),
   }));
   const movement = await attempt(async () => ({ ok: true, problems: [], payload: await buildEdariDailyMovement({ adapter, mapping, date }) }));
   const profit = await attempt(async () => ({ ok: true, problems: [], payload: await adapter.getDailyProfit(date) }));
 
-  const brief = (r, n) => ({ ok: !!r.ok, count: r.ok ? n : 0, problems: (r.problems || []).length, firstProblems: (r.problems || []).slice(0, 10) });
+  const brief = (r, n) => ({
+    ok: !!r.ok, count: r.ok ? n : 0, problems: (r.problems || []).length, firstProblems: (r.problems || []).slice(0, 10),
+    ...(r.warnings ? { warnings: r.warnings.length, warningKinds: countKinds(r.warnings) } : {}),
+  });
   const summary = {
     schema: "ozk.edari-report-producer.v1",
+    mode,
     date,
     snapshot: { startedAt: manifest.startedAt, finishedAt: manifest.finishedAt, profile: manifest.profile },
     identity: { ok: mapResult.ok, errors: mapResult.ok ? [] : (mapResult.errors || []).slice(0, 10) },
@@ -134,8 +164,10 @@ async function main(argv) {
   const identity = JSON.parse(fs.readFileSync(a.identity, "utf8").replace(/^﻿/, ""));
   const res = await produceReports({
     snapshotDir: a.snapshot,
-    ameenStock: readItems(a["ameen-stock"]),
-    ameenBalances: readItems(a["ameen-balances"]),
+    // مرجعا الأمين اختياريان في native: منهما أسماء المواد المربوطة وحدود الائتمان فقط.
+    ameenStock: a["ameen-stock"] ? readItems(a["ameen-stock"]) : [],
+    ameenBalances: a["ameen-balances"] ? readItems(a["ameen-balances"]) : [],
+    mode: a.mode,
     identityRows: Array.isArray(identity) ? identity : identity.rows || [],
     date: a.date,
     invoicesFrom: a["invoices-from"] || null,
@@ -152,6 +184,6 @@ async function main(argv) {
   process.stdout.write(JSON.stringify(res.summary) + "\n");
 }
 
-module.exports = { produceReports, lastInvoicesByParty, invoiceWindowFrom, INVOICE_WINDOW_DAYS };
+module.exports = { produceReports, MODES, lastInvoicesByParty, invoiceWindowFrom, INVOICE_WINDOW_DAYS };
 
 if (require.main === module) main(process.argv.slice(2)).catch((err) => { process.stderr.write(`edari-report-producer: ${err.message}\n`); process.exit(1); });

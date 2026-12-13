@@ -29,6 +29,7 @@
 
 const { resolve, reverse } = require("./identity-map");
 const { MONEY_TOLERANCE } = require("./comparator");
+const { ameenPartyGuidOf, PARTY_NS } = require("./edari-balance-rows");
 
 const s = (v) => String(v == null ? "" : v).trim();
 const r3 = (x) => Math.round(Number(x) * 1000) / 1000;
@@ -81,7 +82,7 @@ function accountMovements(lines, official, from) {
   return { opening, movements };
 }
 
-function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapResult, now = Date.now(), periodDays = PERIOD_DAYS, maxPerCustomer = MAX_PER_CUSTOMER } = {}) {
+function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapResult, now = Date.now(), periodDays = PERIOD_DAYS, maxPerCustomer = MAX_PER_CUSTOMER, native = false, excludedPartyIds = [] } = {}) {
   if (!mapResult || !mapResult.ok) return { ok: false, items: [], problems: [{ kind: "MAP_INVALID", errors: (mapResult && mapResult.errors) || [] }] };
   const partyById = new Map((parties || []).map((p) => [s(p.partyId), p]));
   const balById = new Map((balances || []).map((b) => [s(b.accountId), Number(b.balance)]));
@@ -97,6 +98,7 @@ function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapRe
   const from = periodStart(now, periodDays);
   const items = [];
   const used = new Set();
+  if (native) return buildNative();
 
   for (const ap of ameenParties || []) {
     const guid = s(ap.customerGuid).toLowerCase();
@@ -118,38 +120,68 @@ function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapRe
     if (!p) { problems.push({ kind: "EDARI_PARTY_MISSING", customerGuid: guid, edariId: id }); continue; }
     if (!balById.has(id) || !Number.isFinite(balById.get(id))) { problems.push({ kind: "EDARI_BALANCE_MISSING", edariId: id }); continue; }
     used.add(id);
+    const item = itemFor(id, s(ap.name) || s(p.name), guid);
+    if (item) items.push(item);
+  }
+  return finish();
+
+  function itemFor(id, name, guid) {
     const official = balById.get(id);
     const { opening, movements } = accountMovements(byAccount.get(id) || [], official, from);
-    if (Math.abs(opening) <= MONEY_TOLERANCE && !movements.length) continue;
+    if (Math.abs(opening) <= MONEY_TOLERANCE && !movements.length) return null;
     const truncated = movements.length > maxPerCustomer;
     const shown = truncated ? movements.slice(-maxPerCustomer) : movements;
-    items.push({
-      name: s(ap.name) || s(p.name),
+    return {
+      name,
       customerGuid: guid,
       // كالأمين: الافتتاحي = رصيد ما قبل أول حركة معروضة، فيصحّ بعد الاقتطاع أيضاً.
       openingBalance: r3(shown.length ? shown[0].balance - (shown[0].debit - shown[0].credit) : opening),
       closingBalance: r3(official),
       movements: shown,
       truncated,
-    });
+    };
   }
-  for (const [id] of partyById) {
-    if (used.has(id)) continue;
-    const b = balById.get(id);
-    const inPeriod = (byAccount.get(id) || []).some((e) => e.date >= from);
-    if ((Number.isFinite(b) && Math.abs(b) > MONEY_TOLERANCE) || inPeriod) problems.push({ kind: "EDARI_ACCOUNT_UNCLAIMED", edariId: id, balance: Number.isFinite(b) ? r3(b) : null });
+
+  // الإداري المصدر الوحيد (قرار المالك 2026-12-13): كل حساب زبون/مورد في الإداري، بمفتاح الأمين إن كان له ربط
+  // معتمد واحد وإلا "edari-party:<id>" — المفتاح نفسه الذي يعطيه تقرير الأرصدة الأصلي لنفس الحساب.
+  function buildNative() {
+    const warnings = [];
+    const usedGuids = new Set();
+    const excluded = new Set((excludedPartyIds || []).map(s));
+    for (const [id, p] of partyById) {
+      if (excluded.has(id)) continue; // صندوق مسجّل كطرف (قرار المالك)، ليس زبوناً
+      if (!balById.has(id) || !Number.isFinite(balById.get(id))) { warnings.push({ kind: "EDARI_BALANCE_MISSING", edariId: id }); continue; }
+      let guid = ameenPartyGuidOf(mapResult, id);
+      if (guid && usedGuids.has(guid)) guid = "";
+      const key = guid || PARTY_NS + id;
+      usedGuids.add(key);
+      used.add(id);
+      const item = itemFor(id, s(p.name) || `حساب الإداري ${id}`, key);
+      if (item) items.push(item);
+    }
+    return finish({ warnings });
   }
-  if (!items.length && !problems.length) problems.push({ kind: "NO_PARTIES" });
-  if (problems.length) return { ok: false, items: [], problems };
-  return {
-    ok: true,
-    problems: [],
-    summary: {
-      periodDays, fromDate: from, customers: items.length, maxPerCustomer, syncedAt: new Date(now).toISOString(),
-      billLinks: null, lineKinds: null,
-    },
-    items,
-  };
+
+  function finish(extra = {}) {
+    if (!native) for (const [id] of partyById) {
+      if (used.has(id)) continue;
+      const b = balById.get(id);
+      const inPeriod = (byAccount.get(id) || []).some((e) => e.date >= from);
+      if ((Number.isFinite(b) && Math.abs(b) > MONEY_TOLERANCE) || inPeriod) problems.push({ kind: "EDARI_ACCOUNT_UNCLAIMED", edariId: id, balance: Number.isFinite(b) ? r3(b) : null });
+    }
+    if (!items.length && !problems.length) problems.push({ kind: "NO_PARTIES" });
+    if (problems.length) return { ok: false, items: [], problems, ...extra };
+    return {
+      ok: true,
+      problems: [],
+      ...extra,
+      summary: {
+        periodDays, fromDate: from, customers: items.length, maxPerCustomer, syncedAt: new Date(now).toISOString(),
+        billLinks: null, lineKinds: null,
+      },
+      items,
+    };
+  }
 }
 
 module.exports = { buildEdariMovementRows, accountMovements, periodStart, PERIOD_DAYS, MAX_PER_CUSTOMER };
