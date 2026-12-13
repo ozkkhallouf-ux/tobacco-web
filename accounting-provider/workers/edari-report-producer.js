@@ -22,7 +22,8 @@
 //
 //   node accounting-provider/workers/edari-report-producer.js --snapshot <مجلد لقطة full> \
 //     [--ameen-stock <تقرير ameen_sql_agent JSON>] [--ameen-balances <تقرير ameen_customer_balances JSON>] [--mode native|parity] \
-//     --identity <صفوف identity map المعتمدة JSON> --date YYYY-MM-DD --out <مجلد> [--invoices-from YYYY-MM-DD]
+//     --identity <صفوف identity map المعتمدة JSON> --date YYYY-MM-DD --out <مجلد> [--invoices-from YYYY-MM-DD] \
+//     [--line-kinds-overrides <ملف أسطر المالك المحلي؛ بصمته في mapping.lineKinds.overridesSha256>]
 
 const fs = require("fs");
 const path = require("path");
@@ -35,7 +36,7 @@ const { buildEdariStockRows, buildEdariNativeStockRows } = require("../lib/edari
 const { buildEdariItemSales, buildEdariItemDetails } = require("../lib/edari-item-reports");
 const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows");
-const { createLineKindClassifier, lineKindsVerified } = require("../lib/edari-line-kinds");
+const { createLineKindClassifier, resolveLineKinds } = require("../lib/edari-line-kinds");
 const { buildEdariInvoiceSeries } = require("../lib/edari-invoice-series");
 const { validateMap } = require("../lib/identity-map");
 
@@ -105,7 +106,7 @@ function invoiceWindowFrom(date, days = INVOICE_WINDOW_DAYS) {
 //   "parity" السلوك السابق: كل مادة وزبون يجب أن يُربط بالأمين وإلا رُفضت الحمولة كلها.
 const MODES = new Set(["native", "parity"]);
 
-async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = [], identityRows, date, invoicesFrom = null, mapping = MAPPING, now, mode = "native" } = {}) {
+async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = [], identityRows, date, invoicesFrom = null, mapping = MAPPING, now, mode = "native", lineOverridesText = null } = {}) {
   if (!MODES.has(mode)) throw new Error(`bad mode ${mode}`);
   const native = mode === "native";
   const { manifest, raw, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
@@ -134,11 +135,13 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
   });
   // دفتر حركات الزبائن من اللقطة نفسها التي تُبنى منها الأرصدة، فيغلق كل كشف على رصيد البطاقة المنشور معه.
   // نوع كل سطر (lineKinds v1) بعد دليل قراءة معتمد وحده (mapping.lineKinds.verified)؛ وإلا بلا نوع كما كان.
+  // أسطر المالك من ملف محلي ببصمة مثبّتة (resolveLineKinds)؛ أي خلل فيه ⇒ بلا نوع (الحد الذكي مطفأ) لا كشف ناقص.
+  const lineKinds = resolveLineKinds(mapping, lineOverridesText);
   const movements = await attempt(async () => {
     const parties = await adapter.getParties();
     const ledger = await adapter.getLedger();
-    const classify = lineKindsVerified(mapping)
-      ? createLineKindClassifier({ accounts: await runQuery("accounts"), parties, heads: await runQuery("invoices_changed"), ledger, mapping })
+    const classify = lineKinds.enabled
+      ? createLineKindClassifier({ accounts: await runQuery("accounts"), parties, heads: await runQuery("invoices_changed"), ledger, mapping: lineKinds.mapping })
       : null;
     return buildEdariMovementRows({
       parties, balances: await adapter.getBalances(), ledger,
@@ -177,6 +180,7 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
     balances: brief(balances, (balances.rows || []).length),
     customerInvoices: brief(invoices, (invoices.items || []).length),
     customerMovements: brief(movements, (movements.items || []).length),
+    lineKinds: { enabled: lineKinds.enabled, reason: lineKinds.reason, overridesSha256: lineKinds.sha256 || null, overrides: lineKinds.rows == null ? null : lineKinds.rows },
     invoiceSeries: brief(series, (series.items || []).length),
     itemSales: brief(itemSales, (itemSales.items || []).length),
     itemDetails: brief(itemDetails, (itemDetails.items || []).length),
@@ -201,6 +205,7 @@ async function main(argv) {
     identityRows: Array.isArray(identity) ? identity : identity.rows || [],
     date: a.date,
     invoicesFrom: a["invoices-from"] || null,
+    lineOverridesText: a["line-kinds-overrides"] && fs.existsSync(a["line-kinds-overrides"]) ? fs.readFileSync(a["line-kinds-overrides"], "utf8") : null,
   });
   fs.mkdirSync(a.out, { recursive: true });
   const w = (name, body) => fs.writeFileSync(path.join(a.out, name), JSON.stringify(body, null, 2), "utf8");

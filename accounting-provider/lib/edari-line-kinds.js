@@ -38,13 +38,71 @@ function lineKindConfig(mapping = {}) {
     // قيود الافتتاح/الترحيل بأرقامها، قائمة صريحة يعتمدها المالك (كنوع القيد «افتتاح» في الأمين). لا استنتاج
     // من التاريخ أو الملاحظة: سند خارج القائمة يبقى على قواعده.
     openingVouchers: new Set((lk.openingVouchers || []).map(s).filter(Boolean)),
+    // حسابات رواتب وسلف الموظفين المسجّلة تحت شجرة الموردين في الإداري (قرار المالك 2026-12-13): نقل دين الزبون إليها
+    // ليس سداداً، فتُعامل كمقابل مصروف (تسوية تُنقص الدين بلا احتساب دفعة). قائمة صريحة برقم الحساب (Seq)، لا بالاسم.
+    employeeParties: new Set((lk.employeeParties || []).map((x) => s(x && typeof x === "object" ? x.seq : x)).filter(Boolean)),
+    // أسطر سندات معتمدة من المالك بدليلها (مثل تصنيف الأمين المحفوظ لسندات استوردناها منه): التاريخ + رمز الحساب + الجانب
+    // + المبلغ بالدولار ⇒ النوع. لا تمسّ إلا سطر سند لم يثبت نوعه بالقواعد (unknown/other)؛ ما ثبت لا يُستبدل.
+    lineOverrides: (lk.lineOverrides || []).map(normalizeOverride),
     books: mapping.books || {},
   };
+}
+
+const OVERRIDE_KINDS = new Set(["sale_payment", "payment", "receipt", "discount", "return", "purchase", "purchase_payment",
+  "purchase_return", "payment_out", "opening", "debt_transfer", "adjustment"]);
+function normalizeOverride(o = {}) {
+  const r = { date: s(o.date).slice(0, 10), accountCode: s(o.accountCode), side: s(o.side), amountUsd: Number(o.amountUsd), kind: s(o.kind) };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date) || !r.accountCode || !["debit", "credit"].includes(r.side)
+    || !(r.amountUsd > 0) || !OVERRIDE_KINDS.has(r.kind)) throw new Error(`bad line override ${JSON.stringify(o)}`);
+  // سطر واحد في الإداري يجمع حركتين في الأمين (مثل دفعة + تسوية في اليوم نفسه): parts تقسمه بمبالغ الأمين
+  // نفسها، ومجموعها يساوي السطر بالضبط، فلا احتساب مزدوج ولا مبلغ مخترع. kind يبقى نوع أكبر جزء للعرض.
+  if (o.parts != null) {
+    const parts = Array.isArray(o.parts) ? o.parts.map((x) => ({ kind: s(x && x.kind), amountUsd: Number(x && x.amountUsd) })) : [];
+    const sum = parts.reduce((a, x) => a + x.amountUsd, 0);
+    // نقل الدين يحتاج سطر طرف معاكس بمبلغه هو (الخيار A)، فلا يدخل جزءاً من سطر مقسوم.
+    if (parts.length < 2 || parts.some((x) => !OVERRIDE_KINDS.has(x.kind) || x.kind === "debt_transfer" || !(x.amountUsd > 0))
+      || Math.abs(sum - r.amountUsd) > MONEY)
+      throw new Error(`bad line override parts ${JSON.stringify(o)}`);
+    r.parts = parts;
+  }
+  // نقل دين أكّده المالك نصاً حين يجمع الإداري سطر الطرف المقابل مع حركات أخرى (مثل المجتهد 1,000 داخل سطر
+  // مانشستر 5,000 = 1,000 تحويل + 4,000 دفعة في الأمين): لا يُشترط سطر معاكس بالمبلغ نفسه، والسبب إلزامي.
+  if (o.ownerConfirmed != null) {
+    if (r.kind !== "debt_transfer" || !s(o.ownerConfirmed)) throw new Error(`bad line override ownerConfirmed ${JSON.stringify(o)}`);
+    r.ownerConfirmed = s(o.ownerConfirmed);
+  }
+  return r;
 }
 
 function lineKindsVerified(mapping = {}) {
   const lk = mapping.lineKinds;
   return !!(lk && lk.verified === true && s(lk.evidence));
+}
+
+// أسطر المالك (lineOverrides) بيانات إنتاج: لا تدخل المستودع. تُحفظ ملفاً محلياً على الجهاز
+// (EdariReportPublisher\reference\line-kinds-overrides.json) والمستودع يثبّت بصمته SHA-256 وحدها
+// (mapping.lineKinds.overridesSha256). بصمة مثبّتة + ملف غائب أو مختلف ⇒ لا مصنِّف إطلاقاً (fail closed: بلا lineKinds،
+// فيبقى الحد الذكي مطفأً) مع سبب صريح؛ لا تصنيف جزئي بلا أدلة المالك.
+// النتيجة: { enabled, reason, mapping } — mapping مع lineOverrides من الملف حين يُقبل.
+function resolveLineKinds(mapping = {}, overridesText = null) {
+  if (!lineKindsVerified(mapping)) return { enabled: false, reason: "not_verified", mapping };
+  const lk = mapping.lineKinds;
+  const pin = s(lk.overridesSha256).toLowerCase();
+  if (!pin) return { enabled: true, reason: null, mapping };
+  if (overridesText == null) return { enabled: false, reason: "overrides_missing", mapping };
+  const text = String(overridesText).replace(/^\uFEFF/, "");
+  const got = require("crypto").createHash("sha256").update(text, "utf8").digest("hex");
+  if (got !== pin) return { enabled: false, reason: "overrides_hash_mismatch", mapping, sha256: got };
+  let rows;
+  try {
+    const body = JSON.parse(text);
+    rows = Array.isArray(body) ? body : body && Array.isArray(body.rows) ? body.rows : null;
+    if (!rows) throw new Error("no rows");
+    rows.forEach(normalizeOverride);
+  } catch (e) {
+    return { enabled: false, reason: "overrides_invalid", mapping, error: String(e && e.message || e).slice(0, 200) };
+  }
+  return { enabled: true, reason: null, sha256: got, rows: rows.length, mapping: { ...mapping, lineKinds: { ...lk, lineOverrides: rows } } };
 }
 
 // accounts: normalize.accounts (account_id, code, ancestors). parties: getParties() (partyId, kind).
@@ -64,7 +122,8 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   const under = (id, masters) => { const a = acc.get(s(id)); return !!a && a.ancestors.some((m) => masters.includes(m)); };
   const isCashDiff = (id) => cfg.cashDiffCodes.includes(codeOf(id));
   const isCash = (id) => !!s(id) && under(id, cfg.cashMasters) && !isCashDiff(id);
-  const isParty = (id) => partyKind.has(s(id));
+  const isEmployee = (id) => cfg.employeeParties.has(s(id));
+  const isParty = (id) => partyKind.has(s(id)) && !isEmployee(id);
   const hasCode = (id, list) => !!s(id) && list.includes(codeOf(id));
 
   // أسطر كل مستند: الفاتورة برقم رأسها، والسند برقمه.
@@ -103,6 +162,7 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
       if (hasCode(c, cfg.invoiceDiscountCodes)) return "invoice_discount";
       if (hasCode(c, cfg.discountCodes)) return "discount";
       if (hasCode(c, cfg.extraCodes)) return "extra";
+      if (isEmployee(c)) return "employee";
       if (isParty(c)) return "party";
       if (under(c, cfg.expenseMasters)) return "expense";
       return acc.has(c) ? "account" : "missing";
@@ -115,8 +175,31 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
     return "none";
   }
 
+  const overrideHit = (e) => {
+    const code = codeOf(e.accountId);
+    const side = e.debit ? "debit" : "credit";
+    const day = s(e.date).slice(0, 10);
+    const hits = cfg.lineOverrides.filter((o) => o.date === day && o.accountCode === code && o.side === side && Math.abs(o.amountUsd - amt(e)) <= MONEY);
+    // تطابقان بنوعين أو تقسيمين مختلفين = ملتبس، لا ترجيح.
+    const sig = (o) => o.kind + JSON.stringify(o.parts || null) + (o.ownerConfirmed ? "!" : "");
+    return hits.length && hits.every((o) => sig(o) === sig(hits[0])) ? hits[0] : null;
+  };
+
   function classify(e) {
     if (isVoucher(e) && cfg.openingVouchers.has(s(e.voucherNo))) return "opening";
+    const kind = classifyByRules(e);
+    if ((kind === "unknown" || kind === "other") && isVoucher(e) && cfg.lineOverrides.length) {
+      const hit = overrideHit(e);
+      const o = hit ? hit.kind : null;
+      // نقل الدين سداد فقط إلى حساب زبون أو مورد (قرار المالك 2026-12-13، الخيار A): يلزم سطر طرف معاكس بالمبلغ نفسه
+      // في السند نفسه، إلا ما أكّده المالك نصاً (ownerConfirmed). التحويل إلى مصاريف أو سلفة موظف يبقى غير محسوم.
+      if (o === "debt_transfer" && !hit.ownerConfirmed && !opposite(e, isParty, true)) return kind;
+      return o || kind;
+    }
+    return kind;
+  }
+
+  function classifyByRules(e) {
     const contra = contraClass(e);
     const debit = !!e.debit;
     if (!isVoucher(e)) {
@@ -150,11 +233,20 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
       case "invoice_discount": return debit ? "adjustment" : "discount";
       case "extra": return "adjustment";
       case "party": return "debt_transfer";
-      case "expense": return "adjustment";
+      case "expense":
+      case "employee": return "adjustment";
       case "account": return "other";
       default: return "unknown";
     }
   }
+  // أجزاء سطر مقسوم بقرار المالك، فقط حين يكون التصنيف نفسه من التجاوز (سطر سند غير محسوم بالقواعد).
+  classify.partsOf = (e) => {
+    if (!cfg.lineOverrides.length || !isVoucher(e) || cfg.openingVouchers.has(s(e.voucherNo))) return null;
+    const kind = classifyByRules(e);
+    if (kind !== "unknown" && kind !== "other") return null;
+    const o = overrideHit(e);
+    return o && o.parts ? o.parts.map((x) => ({ ...x })) : null;
+  };
   classify.contraClass = contraClass;
   classify.bookOf = (e) => (!isVoucher(e) && s(e.billSeq) ? bookOf.get(s(e.billSeq)) || null : null);
   classify.isVoucher = isVoucher;
@@ -162,4 +254,4 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   return classify;
 }
 
-module.exports = { createLineKindClassifier, lineKindConfig, lineKindsVerified, DEFAULT_MASTERS };
+module.exports = { createLineKindClassifier, lineKindConfig, lineKindsVerified, resolveLineKinds, DEFAULT_MASTERS };

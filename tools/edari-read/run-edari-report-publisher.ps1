@@ -211,8 +211,13 @@ if (-not $snapDir -or -not (Test-Path -LiteralPath (Join-Path $snapDir 'manifest
 # ---- 2. producer (files only) ----
 $date = (Get-Date).ToString('yyyy-MM-dd')
 $invoicesFrom = (Get-Date).Date.AddDays(-$InvoicePeriodDays).ToString('yyyy-MM-dd')
-$p = Invoke-Node @($producer, '--snapshot', $snapDir, '--ameen-stock', $refStock, '--ameen-balances', $refBalances,
+$producerArgs = @($producer, '--snapshot', $snapDir, '--ameen-stock', $refStock, '--ameen-balances', $refBalances,
     '--identity', $refIdentity, '--date', $date, '--invoices-from', $invoicesFrom, '--out', $runDir)
+# Owner-approved ledger line overrides (production data, never in git). The repo pins its SHA-256
+# (mapping.lineKinds.overridesSha256); the producer verifies it and runs without line kinds when absent or different.
+$refLineKinds = Join-Path $ReferenceDir 'line-kinds-overrides.json'
+if (Test-Path -LiteralPath $refLineKinds -PathType Leaf) { $producerArgs += @('--line-kinds-overrides', $refLineKinds) }
+$p = Invoke-Node $producerArgs
 if ($p.Code -ne 0) { Write-PublisherLog ('FAIL producer exit={0} {1}' -f $p.Code, (Limit $p.Last)); throw 'edari report publisher: producer failed' }
 
 # ---- 3. Ameen report builders, loaded as definitions only ----
