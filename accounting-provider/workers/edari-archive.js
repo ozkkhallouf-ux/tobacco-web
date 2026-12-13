@@ -802,7 +802,15 @@ async function main(argv) {
   const host = `${os.hostname()}${HOST_SUFFIX}`.slice(0, 64);
   try {
     const snap = loadSnapshot(snapDir).raw;
-    const { createRenderer } = require(path.join(DA, "renderer"));
+    const { createRenderer, puppeteerPath } = require(path.join(DA, "renderer"));
+    // تبعية الرسم تُحمَّل كسولاً عند أول مستند: غيابها كان يُفشل كل مستند بـMODULE_NOT_FOUND بينما تنجح الدورة
+    // (حادثة C2 2026-12-13: tools/drive-invoice-archive/node_modules غير مثبّت في نسخة المستودع على الجهاز).
+    // فحص مبكر ⇒ الدورة كلها تفشل برسالة واضحة، ولا يُقرأ فرق ولا يُحفظ شيء.
+    try { puppeteerPath(); } catch (err) {
+      const e = new Error(`puppeteer-core غير مثبّت لعامل الأرشيف (npm ci --omit=dev في tools/drive-invoice-archive): ${String(err && err.message).split("\n")[0]}`);
+      e.code = "RENDER_DEPENDENCY_MISSING";
+      throw e;
+    }
     const { paperFor } = require(path.join(DA, "..", "..", "manual-a4-print", "lib", "paper"));
     const renderer = createRenderer({ browserPath: cfg.browserPath });
     const mode = effectiveMode(cfg.mode, fs.existsSync(FLAG_FILE));
