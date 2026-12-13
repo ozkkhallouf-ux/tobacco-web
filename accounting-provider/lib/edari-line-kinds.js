@@ -158,7 +158,6 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
     const sig = (o) => o.kind + JSON.stringify(o.parts || null) + (o.ownerConfirmed ? "!" : "");
     return hits.length && hits.every((o) => sig(o) === sig(hits[0])) ? hits[0] : null;
   };
-  const overrideFor = (e) => (overrideHit(e) || {}).kind || null;
 
   function classify(e) {
     if (isVoucher(e) && cfg.openingVouchers.has(s(e.voucherNo))) return "opening";
