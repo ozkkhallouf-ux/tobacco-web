@@ -454,8 +454,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   function ledgerDoc(job) {
     const suffix = job.version > 1 ? `:v${job.version}` : "";
     return { docType: job.docType || DOC_TYPE, docId: `${job.edariDocId}${suffix}`, docKey: `${job.edariDocKey}${suffix}`, docDate: job.date,
-      // تعديل مستند تاريخي: لحظة الإصدار هي لحظة إنشاء هذه النسخة في العامل (بعد التحويل حتماً)، لا إنشاء الأصل.
-      createdAt: job.historicalEdit ? job.createdAt : job.edariCreatedAt, migrated: false, fingerprint: job.versionHash };
+      // نسخة معدّلة (V2+) أو تعديل مستند تاريخي: لحظة الإصدار هي لحظة إنشاء هذه النسخة في العامل (بعد التفعيل حتماً)،
+      // لا إنشاء الأصل. وإلا رفض الدفتر تعديل مستند أُنشئ قبل وقت تحويل تيليغرام، ومنه كل ما أرسله اللحاق (حادثة C2 13/12).
+      createdAt: job.historicalEdit || job.version > 1 ? job.createdAt : job.edariCreatedAt, migrated: false, fingerprint: job.versionHash };
   }
 
   // قبل الأثر: مطالبة لكل مهمة لم يُطالَب لها بعد. «لا» صريحة ⇒ المهمة موقوفة لإعادة المالك وحدها.

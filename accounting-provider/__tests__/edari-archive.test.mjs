@@ -526,6 +526,30 @@ test("historical documents are never sent automatically; the owner's explicit ca
   assert.equal(t.edgeFake.state.sent.length, 4);
 });
 
+test("13/12 C2: an edit after activation to a document sent by the owner's catch-up list ⇒ «فاتورة معدّلة» V2 once (ledger sees the edit moment)", async () => {
+  const t = await setup({ ledger: fakeLedger({ m43: true }) });
+  t.baseline(full([HIST]));
+  const list = t.listSince(full([HIST]), "2026-11-19");
+  const r = await t.catchUp(full([HIST]), list.suggested);
+  assert.deepEqual(r.catchUp.results.map((x) => x.result), ["created"]);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  // تعديل فعلي بعد التفعيل لمستند أُرسل باللحاق (أُنشئ قبل وقت تحويل تيليغرام).
+  const HIST2 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 930 }), l: [line(1, { Quant: 3, DtCreated: "2026-11-20T10:00:00+03:00", DtModified: "2026-12-05T15:05:30+03:00", Version: 3 })] };
+  t.advance(60);
+  const c1 = await t.cycle(full([HIST2]));
+  t.advance(600);
+  const c2 = await t.cycle(full([HIST2]));
+  const v2 = t.store.jobs().find((j) => j.version === 2);
+  assert.ok(v2, "V2 created " + JSON.stringify([c1, c2]));
+  assert.equal(v2.status, "notified", JSON.stringify({ status: v2.status, ledger: v2.ledger, err: v2.lastError }));
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  assert.match(t.edgeFake.state.sent[1].caption.replace(/[\u2066-\u2069\u200f]/g, ""), /فاتورة معدّلة/);
+  t.restart();
+  t.advance(300);
+  await t.cycle(full([HIST2]));
+  assert.equal(t.edgeFake.state.sent.length, 2, "no repeat");
+});
+
 test("catch-up refuses a foreign list schema and reports numbers that are not in Edari", async () => {
   const t = await setup();
   const all = vsnap([HIST, W], OLD_V());
