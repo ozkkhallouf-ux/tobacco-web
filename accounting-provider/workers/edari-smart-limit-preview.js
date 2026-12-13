@@ -73,7 +73,7 @@ async function smartLimitPreview({ snapshotDir, runDir, identityRows, openingVou
 
   const previewMapping = {
     ...mapping,
-    lineKinds: { ...(mapping.lineKinds || {}), verified: true, evidence: "smart-limit-preview (in memory only)", openingVouchers, lineOverrides },
+    lineKinds: { ...mapping.lineKinds, verified: true, evidence: "smart-limit-preview (in memory only)", openingVouchers, lineOverrides },
   };
   const res = await produceReports({ snapshotDir, identityRows, date, mapping: previewMapping, now: snapAt });
   if (!res.movements.ok) throw new Error(`movements not ok: ${JSON.stringify((res.movements.problems || []).slice(0, 5))}`);
