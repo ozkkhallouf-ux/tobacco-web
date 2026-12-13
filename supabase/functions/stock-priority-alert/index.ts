@@ -90,7 +90,8 @@ async function withStockSyncStatus(admin: Admin, report: Record<string, unknown>
 async function buildResult(admin: Admin, engine: Engine) {
   const [stockReport, salesReport, thresholdRow] = await Promise.all([
     latestReport(admin, engine.CONFIG.stockSource).then((r) => withStockSyncStatus(admin, r)),
-    latestReport(admin, engine.CONFIG.salesSource),
+    // مبيعات الأصناف من الإداري تُنشر عند التغيّر وحده على مجال stock (الهجرة 49): القاعدة نفسها.
+    latestReport(admin, engine.CONFIG.salesSource).then((r) => withStockSyncStatus(admin, r)),
     admin.from("bot_config").select("value").eq("key", "low_stock_threshold").maybeSingle()
   ]);
   if (thresholdRow.error) throw new Error("threshold_failed");

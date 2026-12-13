@@ -10,6 +10,8 @@
 //   daily-movement.json    حمولة push-daily-movement.ps1 (daily_movement_reports)
 //   daily-profit.json      شكل ameen_daily_profit
 //   invoice-series.json    حمولة push-invoice-series.ps1 (ameen_invoice_series، رقم الفاتورة التالي لكل دفتر)
+//   item-sales.json        حمولة push-item-sales.ps1 (ameen_item_sales، ترتيب تنبيه النفاد حسب المبيعات)
+//   item-details.json      حمولة push-item-details.ps1 (ameen_item_details، توزيع المستودعات في شاشة البيع)
 //   summary.json           لكل حمولة: ok أو سبب الرفض، ودور العامل لو شُغّل الآن (produce/idle)
 //
 // الوضع الافتراضي native (قرار المالك 2026-12-13): الإداري المصدر الوحيد، كل مادة وزبون بمعرّفه الأصلي إن لم يُربط
@@ -30,6 +32,7 @@ const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
 const { buildEdariCustomerInvoices, nonCustomerParties } = require("../adapters/edari-odbc/customer-invoices");
 const { buildEdariDailyMovement } = require("../adapters/edari-odbc/daily-movement");
 const { buildEdariStockRows, buildEdariNativeStockRows } = require("../lib/edari-stock-rows");
+const { buildEdariItemSales, buildEdariItemDetails } = require("../lib/edari-item-reports");
 const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows");
 const { buildEdariInvoiceSeries } = require("../lib/edari-invoice-series");
@@ -138,6 +141,16 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
   const movement = await attempt(async () => ({ ok: true, problems: [], payload: await buildEdariDailyMovement({ adapter, mapping, date }) }));
   const series = await attempt(async () => buildEdariInvoiceSeries({ heads: await runQuery("invoices_changed"), books: mapping.books || {}, now: now || Date.now() }));
   const profit = await attempt(async () => ({ ok: true, problems: [], payload: await adapter.getDailyProfit(date) }));
+  // مبيعات الأصناف وتوزيع المستودعات: بمفاتيح تقرير المخزون نفسه (native وحده؛ parity لا يحمل keyByItemId فيُرفضان).
+  const itemSales = await attempt(async () => {
+    const page = await adapter.getInvoicesChangedSince(null);
+    const books = mapping.books || {};
+    const undatedSaleBills = page.undated.filter((u) => ["sale", "sale_return"].includes((books[u.bookCode] || {}).kind)).length;
+    return buildEdariItemSales({ invoices: page.items, undatedSaleBills, stock, date, now: now || Date.now() });
+  });
+  const itemDetails = await attempt(async () => buildEdariItemDetails({
+    edariStock: await adapter.getStock(), stock, storeNames: mapping.stores || {}, excludedStores: mapping.stockExcludedStores, now: now || Date.now(),
+  }));
 
   const brief = (r, n) => ({
     ok: !!r.ok, count: r.ok ? n : 0, problems: (r.problems || []).length, firstProblems: (r.problems || []).slice(0, 10),
@@ -154,13 +167,15 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
     customerInvoices: brief(invoices, (invoices.items || []).length),
     customerMovements: brief(movements, (movements.items || []).length),
     invoiceSeries: brief(series, (series.items || []).length),
+    itemSales: brief(itemSales, (itemSales.items || []).length),
+    itemDetails: brief(itemDetails, (itemDetails.items || []).length),
     dailyMovement: brief(movement, 1),
     dailyProfit: brief(profit, 1),
     invoicesFrom: invoicesFrom || invoiceWindowFrom(date),
     sent: false,
     note: "files only: nothing was sent to Supabase; sending needs approved identities and the owner's domain switch",
   };
-  return { summary, stock, balances, invoices, movements, movement, profit, series };
+  return { summary, stock, balances, invoices, movements, movement, profit, series, itemSales, itemDetails };
 }
 
 async function main(argv) {
@@ -185,6 +200,8 @@ async function main(argv) {
   w("daily-movement.json", res.movement);
   w("daily-profit.json", res.profit);
   w("invoice-series.json", res.series);
+  w("item-sales.json", res.itemSales);
+  w("item-details.json", res.itemDetails);
   w("summary.json", res.summary);
   process.stdout.write(JSON.stringify(res.summary) + "\n");
 }
