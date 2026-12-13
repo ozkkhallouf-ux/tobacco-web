@@ -65,6 +65,12 @@ function normalizeOverride(o = {}) {
       throw new Error(`bad line override parts ${JSON.stringify(o)}`);
     r.parts = parts;
   }
+  // نقل دين أكّده المالك نصاً حين يجمع الإداري سطر الطرف المقابل مع حركات أخرى (مثل المجتهد 1,000 داخل سطر
+  // مانشستر 5,000 = 1,000 تحويل + 4,000 دفعة في الأمين): لا يُشترط سطر معاكس بالمبلغ نفسه، والسبب إلزامي.
+  if (o.ownerConfirmed != null) {
+    if (r.kind !== "debt_transfer" || !s(o.ownerConfirmed)) throw new Error(`bad line override ownerConfirmed ${JSON.stringify(o)}`);
+    r.ownerConfirmed = s(o.ownerConfirmed);
+  }
   return r;
 }
 
@@ -149,7 +155,7 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
     const day = s(e.date).slice(0, 10);
     const hits = cfg.lineOverrides.filter((o) => o.date === day && o.accountCode === code && o.side === side && Math.abs(o.amountUsd - amt(e)) <= MONEY);
     // تطابقان بنوعين أو تقسيمين مختلفين = ملتبس، لا ترجيح.
-    const sig = (o) => o.kind + JSON.stringify(o.parts || null);
+    const sig = (o) => o.kind + JSON.stringify(o.parts || null) + (o.ownerConfirmed ? "!" : "");
     return hits.length && hits.every((o) => sig(o) === sig(hits[0])) ? hits[0] : null;
   };
   const overrideFor = (e) => (overrideHit(e) || {}).kind || null;
@@ -158,10 +164,11 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
     if (isVoucher(e) && cfg.openingVouchers.has(s(e.voucherNo))) return "opening";
     const kind = classifyByRules(e);
     if ((kind === "unknown" || kind === "other") && isVoucher(e) && cfg.lineOverrides.length) {
-      const o = overrideFor(e);
+      const hit = overrideHit(e);
+      const o = hit ? hit.kind : null;
       // نقل الدين سداد فقط إلى حساب زبون أو مورد (قرار المالك 2026-12-13، الخيار A): يلزم سطر طرف معاكس بالمبلغ نفسه
-      // في السند نفسه. التحويل إلى مصاريف أو سلفة موظف أو بلا مقابل مثبت يبقى غير محسوم.
-      if (o === "debt_transfer" && !opposite(e, isParty, true)) return kind;
+      // في السند نفسه، إلا ما أكّده المالك نصاً (ownerConfirmed). التحويل إلى مصاريف أو سلفة موظف يبقى غير محسوم.
+      if (o === "debt_transfer" && !hit.ownerConfirmed && !opposite(e, isParty, true)) return kind;
       return o || kind;
     }
     return kind;

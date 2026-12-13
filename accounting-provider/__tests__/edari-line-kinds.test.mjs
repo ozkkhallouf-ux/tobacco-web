@@ -200,6 +200,12 @@ test("line kinds: an evidenced debt transfer counts only toward a customer or su
   const c = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, lineOverrides } } });
   assert.equal(c(toParty), "debt_transfer");
   assert.equal(c(toExpense), "unknown");
+  // تأكيد المالك نصاً (سطر المقابل مجمّع في الإداري) يقبل النقل؛ بلا سبب مكتوب يُرفض الإعداد.
+  const confirmed = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds,
+    lineOverrides: [{ ...lineOverrides[1], ownerConfirmed: "owner 2026-12-13: transfer to his company account" }] } } });
+  assert.equal(confirmed(toExpense), "debt_transfer");
+  assert.throws(() => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ ...lineOverrides[1], ownerConfirmed: " " }] } } }), /ownerConfirmed/);
+  assert.throws(() => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ ...lineOverrides[1], kind: "payment", ownerConfirmed: "x" }] } } }), /ownerConfirmed/);
 });
 
 test("line kinds: a debt moved to a listed employee account under the supplier tree is settle-only, not a transfer (owner 2026-12-13)", () => {
