@@ -803,14 +803,6 @@ async function main(argv) {
   try {
     const snap = loadSnapshot(snapDir).raw;
     const { createRenderer, puppeteerPath } = require(path.join(DA, "renderer"));
-    // تبعية الرسم تُحمَّل كسولاً عند أول مستند: غيابها كان يُفشل كل مستند بـMODULE_NOT_FOUND بينما تنجح الدورة
-    // (حادثة C2 2026-12-13: tools/drive-invoice-archive/node_modules غير مثبّت في نسخة المستودع على الجهاز).
-    // فحص مبكر ⇒ الدورة كلها تفشل برسالة واضحة، ولا يُقرأ فرق ولا يُحفظ شيء.
-    try { puppeteerPath(); } catch (err) {
-      const e = new Error(`puppeteer-core غير مثبّت لعامل الأرشيف (npm ci --omit=dev في tools/drive-invoice-archive): ${String(err && err.message).split("\n")[0]}`);
-      e.code = "RENDER_DEPENDENCY_MISSING";
-      throw e;
-    }
     const { paperFor } = require(path.join(DA, "..", "..", "manual-a4-print", "lib", "paper"));
     const renderer = createRenderer({ browserPath: cfg.browserPath });
     const mode = effectiveMode(cfg.mode, fs.existsSync(FLAG_FILE));
@@ -835,6 +827,14 @@ async function main(argv) {
     const ea = createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, mapping, noBalance, ...deps });
     try {
       if (argv.includes("--baseline")) return ea.baseline(snap);
+      // تبعية الرسم تُحمَّل كسولاً عند أول مستند: غيابها كان يُفشل كل مستند بـMODULE_NOT_FOUND بينما تنجح الدورة
+      // (حادثة C2 2026-12-13: tools/drive-invoice-archive/node_modules غير مثبّت في نسخة المستودع على الجهاز).
+      // فحص مبكر ⇒ الدورة كلها تفشل برسالة واضحة، ولا يُقرأ فرق ولا يُحفظ شيء. خط الأساس لا يرسم فلا يحتاجها.
+      try { puppeteerPath(); } catch (err) {
+        const e = new Error(`puppeteer-core غير مثبّت لعامل الأرشيف (npm ci --omit=dev في tools/drive-invoice-archive): ${String(err && err.message).split("\n")[0]}`);
+        e.code = "RENDER_DEPENDENCY_MISSING";
+        throw e;
+      }
       const ref = arg("ref") ? loadSnapshot(arg("ref")).raw : null;
       const catchUpFile = arg("catch-up");
       if (catchUpFile) {
