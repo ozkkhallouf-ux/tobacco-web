@@ -29,9 +29,9 @@ const RAW = {
     { Seq: 90, Num: "134", Name1: "صندوق مبيعات المركز ل.س", Master: 7, Acur: 2, SubCount: 0, Bal: -100, Tot1: 602, Tot2: 200, CBal: -1550000, CTot1: 9331000, CTot2: 3100000 },
     { Seq: 82, Num: "1211", Name1: "زبائن دولار", Master: 0, SubCount: 1 },
     { Seq: 83, Num: "1212", Name1: "زبائن سوري", Master: 0, SubCount: 2 },
-    { Seq: 86, Num: "1212014", Name1: "بسطة", Master: 83, Acur: 2, SubCount: 0 },
+    { Seq: 86, Num: "1212014", Name1: "زبون ليرة", Master: 83, Acur: 2, SubCount: 0 },
     { Seq: 1205, Num: "1212005", Name1: "زبون سوري", Master: 83, Acur: 2, SubCount: 0 },
-    { Seq: 97, Num: "1211039", Name1: "مركز الخيال", Master: 82, Acur: 0, SubCount: 0 },
+    { Seq: 97, Num: "1211039", Name1: "زبون دولار", Master: 82, Acur: 0, SubCount: 0 },
     { Seq: 129, Num: "129", Name1: "وسيط مؤقت – استيراد بضاعة", Master: 0, Acur: 0, SubCount: 0 },
   ],
   ledger_raw: [
@@ -50,9 +50,9 @@ const RAW = {
     // 134 بالليرة: سطر بالدولار (200$ = 3,100,000 ل.س بالسعر الأساسي) وسطر بالليرة قبل اليوم.
     line({ Seq: 11, Num: "10960", Date: D("2026-12-10"), Acc: 90, Two: 129, Dept: true, Am: 200, UnPosted: true }),
     line({ Seq: 12, Num: "11200", Date: D("2026-12-11"), Acc: 90, Two: 129, Dept: false, Am: 1550000, Equal: SYP, Curr: 2, UnPosted: true }),
-    // سند قبض من وحدة السندات (BillKind 1، BillSeq 28 لا يقابل رأس فاتورة): بسطة تدفع 4,650,000 ل.س إلى 134.
+    // سند قبض من وحدة السندات (BillKind 1، BillSeq 28 لا يقابل رأس فاتورة): زبون ليرة تدفع 4,650,000 ل.س إلى 134.
     line({ Seq: 13, Num: "11488", Date: D(DAY), Acc: 90, Two: 86, Dept: true, Am: 4650000, Equal: SYP, Curr: 2, BillKind: 1, BillSeq: 28, BillNum: 152 }),
-    line({ Seq: 14, Num: "11488", Date: D(DAY), Acc: 86, Two: 90, Dept: false, Am: 4650000, Equal: SYP, Curr: 2, BillKind: 1, BillSeq: 28, BillNum: 152, Exp1: "بيد مختار" }),
+    line({ Seq: 14, Num: "11488", Date: D(DAY), Acc: 86, Two: 90, Dept: false, Am: 4650000, Equal: SYP, Curr: 2, BillKind: 1, BillSeq: 28, BillNum: 152, Exp1: "دفعة نقدية" }),
     // سطر فاتورة شراء (BillKind 1 ورأسها 3222 موجود) دائن على زبون: ليس دفعة.
     line({ Seq: 15, Num: "1631", Date: D(DAY), Acc: 97, Two: 129, Dept: false, Am: 50, BillKind: 1, BillSeq: 3222, BillNum: 151 }),
   ],
@@ -124,7 +124,7 @@ test("a card that disagrees with the lines is reported, not hidden", async () =>
 
 test("receipts: voucher-module receipt (BillKind 1, no invoice head) is a customer payment; a purchase invoice line is not", async () => {
   const { items } = await adapter().getReceiptsChangedSince(null);
-  assert.deepEqual(items.map((r) => [r.voucherNo, r.partyName, r.cashboxName, r.amount]), [["11488", "بسطة", "صندوق مبيعات المركز ل.س", 4650000]]);
+  assert.deepEqual(items.map((r) => [r.voucherNo, r.partyName, r.cashboxName, r.amount]), [["11488", "زبون ليرة", "صندوق مبيعات المركز ل.س", 4650000]]);
 });
 
 test("daily movement from Edari: true balances, SYP at the approved rate, liquidity counts each box once", async () => {
@@ -144,7 +144,7 @@ test("daily movement from Edari: true balances, SYP at the approved rate, liquid
 
 test("daily movement from Edari: payments in their own currency and box; Arabic invoice-type labels; base units; today's invoices per customer", async () => {
   const p = await buildEdariDailyMovement({ adapter: adapter(), mapping: MAPPING, date: DAY });
-  assert.deepEqual(p.payments, [{ customer: "بسطة", amount: 300, number: "11488", notes: "بيد مختار", currency: "SYP", amountOriginal: 4650000, box: "134" }]);
+  assert.deepEqual(p.payments, [{ customer: "زبون ليرة", amount: 300, number: "11488", notes: "دفعة نقدية", currency: "SYP", amountOriginal: 4650000, box: "134" }]);
   assert.deepEqual(p.paymentSummary, { count: 1, totalUsd: 300 });
   assert.deepEqual(p.sales, [
     { billType: "sale:retail", billClass: 1, label: "مبيعات المفرق (مبيعات المركز)", unit: "كرتونة", units: 0.06, bills: 1 },
@@ -154,7 +154,7 @@ test("daily movement from Edari: payments in their own currency and box; Arabic 
   assert.deepEqual(p.salesBaseUnits.map((g) => [g.billType, g.unit, g.qty]), [["sale:retail", "كروز", 5], ["sale:wholesale", "كروز", 500]]);
   assert.deepEqual(p.invoices.map((i) => [i.number, i.label, i.customer, i.currency, i.total, i.totalUsd]), [
     ["7255", "مبيعات المفرق (مبيعات المركز)", "زبون سوري", "SYP", 475000, 30.31],
-    ["7206", "مبيعات الجملة", "مركز الخيال", "USD", 2900, 2900],
+    ["7206", "مبيعات الجملة", "زبون دولار", "USD", 2900, 2900],
   ], "غير المرحّلة 7275 وفاتورة الشراء خارج القائمة");
   assert.deepEqual(p.invoices[0].units, [{ unit: "كرتونة", units: 0.06 }, { unit: "شرحة", units: 0.167 }]);
   assert.deepEqual(p.invoices[1].baseUnits, [{ unit: "كروز", qty: 500 }]);
