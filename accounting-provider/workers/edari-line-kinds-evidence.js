@@ -21,7 +21,7 @@ const MATERIAL_USD = 50;
 const UNRESOLVED = new Set(["unknown", "other"]);
 
 async function lineKindsEvidence({ snapshotDir, mapping = MAPPING, days = PERIOD_DAYS, now = Date.now(), openingVouchers = null } = {}) {
-  if (openingVouchers) mapping = { ...mapping, lineKinds: { ...(mapping.lineKinds || {}), openingVouchers } };
+  if (openingVouchers) mapping = { ...mapping, lineKinds: { ...mapping.lineKinds, openingVouchers } };
   const { manifest, runQuery } = loadSnapshot(snapshotDir, { now });
   const adapter = createEdariOdbcAdapter({ runQuery, mapping });
   const accounts = await runQuery("accounts");
