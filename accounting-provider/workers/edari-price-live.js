@@ -203,74 +203,72 @@ function chunkRows(rows, size) {
 
 const round4 = (n) => Math.round(Number(n) * 10000) / 10000;
 
-// نتيجة كل مادة معلّقة من تقارير الدفعات. لا نتيجة في التشغيل الجاف (لا تُغلق أسطر بلا كتابة حقيقية).
-function itemOutcomes({ pending, feedByGuid, screened, reportsByCode, full = false }) {
-  const screenedByCode = new Map();
-  for (const s of screened || []) screenedByCode.set(s.code, s);
-  const results = [];
-  const seen = new Set();
-  for (const p of pending || []) {
-    const g = p.item_guid;
-    seen.add(String(g).toLowerCase());
-    const row = feedByGuid.get(String(g).toLowerCase());
-    const base = { item_guid: g, upto_id: p.upto_id };
-    if (!row) { results.push({ ...base, status: "skipped", error: "NO_IDENTITY: المادة بلا رمز أو حُذفت من الموقع" }); continue; }
-    const code = String(row.item_code || "").trim();
-    base.item_code = code;
-    const sc = screenedByCode.get(code);
-    if (sc && !sc.partial) { results.push({ ...base, status: "skipped", error: sc.reason }); continue; }
-    const rep = reportsByCode.get(code);
-    if (!rep) { results.push({ ...base, status: "retry", error: "NOT_PLANNED" }); continue; }
-    if (rep.status === "dry_run") continue;
-    const planSkip = (rep.skipped || []).find((x) => String(x.item).toLowerCase() === String(g).toLowerCase());
-    if (planSkip) { results.push({ ...base, status: "skipped", error: planSkip.reason }); continue; }
-    if (!OK_STATUSES.has(rep.status)) { results.push({ ...base, status: "retry", error: `${rep.status}${rep.error ? `: ${String(rep.error).slice(0, 300)}` : ""}` }); continue; }
-    const mism = (rep.mismatches || []).filter((m) => String(m.itemId).trim() === code);
-    const written = (rep.audit || []).filter((a) => String(a.itemId).trim() === code);
-    const result = { written: written.map((a) => ({ level: a.level, old: a.old && a.old.unit1, new: a.new.unit1 })), batch: rep.writeBatchId || null,
-      site: { sale_price: round4(row.sale_price), unit2_price: round4(row.unit2_price), unit2_factor: row.unit2_factor, retail_carton: round4(row.retail_carton_usd) } };
-    if (mism.length) { results.push({ ...base, status: "failed", error: `READBACK_MISMATCH ${mism.map((m) => m.level).join(",")}`, result }); continue; }
-    if (sc && sc.partial) { results.push({ ...base, status: "partial", error: sc.reason, result }); continue; }
-    results.push({ ...base, status: "synced", result });
-  }
-  if (full) {
-    // المقارنة الدورية: ما كُتب لمادة غير معلّقة = الإداري تغيّر خارج الموقع وأُعيد إلى سعر الموقع ⇒ سطر reconcile.
-    for (const [code, rep] of reportsByCode) {
-      if (rep.status !== "written_verified" && rep.status !== "written_mismatch") continue;
-      const written = (rep.audit || []).filter((a) => String(a.itemId).trim() === code);
-      if (!written.length || seen.has(String(written[0].sourceItemGuid).toLowerCase())) continue;
-      if ((rep.mismatches || []).some((m) => String(m.itemId).trim() === code)) continue;
-      seen.add(String(written[0].sourceItemGuid).toLowerCase());
-      const src = feedByGuid.get(String(written[0].sourceItemGuid).toLowerCase());
-      results.push({ item_guid: src ? src.item_guid : written[0].sourceItemGuid, item_code: code, upto_id: null, status: "synced",
-        result: { reconcile: true, written: written.map((a) => ({ level: a.level, old: a.old && a.old.unit1, new: a.new.unit1 })), batch: rep.writeBatchId || null } });
-    }
-  }
-  return results;
+const lc = (v) => String(v || "").trim().toLowerCase();
+const byCode = (list, code) => (list || []).filter((x) => String(x.itemId).trim() === code);
+const writtenOf = (audit) => audit.map((a) => ({ level: a.level, old: a.old && a.old.unit1, new: a.new.unit1 }));
+const retryError = (rep) => `${rep.status}${rep.error ? `: ${String(rep.error).slice(0, 300)}` : ""}`;
+
+// نتيجة مادة معلّقة واحدة من تقرير دفعتها. null = لا نتيجة (تشغيل جاف: لا تُغلق أسطر بلا كتابة حقيقية).
+function outcomeFor(p, { feedByGuid, screenedByCode, reportsByCode }) {
+  const base = { item_guid: p.item_guid, upto_id: p.upto_id };
+  const row = feedByGuid.get(lc(p.item_guid));
+  if (!row) return { ...base, status: "skipped", error: "NO_IDENTITY: المادة بلا رمز أو حُذفت من الموقع" };
+  const code = String(row.item_code || "").trim();
+  base.item_code = code;
+  const sc = screenedByCode.get(code);
+  if (sc && !sc.partial) return { ...base, status: "skipped", error: sc.reason };
+  const rep = reportsByCode.get(code);
+  if (!rep) return { ...base, status: "retry", error: "NOT_PLANNED" };
+  if (rep.status === "dry_run") return null;
+  const planSkip = (rep.skipped || []).find((x) => lc(x.item) === lc(p.item_guid));
+  if (planSkip) return { ...base, status: "skipped", error: planSkip.reason };
+  if (!OK_STATUSES.has(rep.status)) return { ...base, status: "retry", error: retryError(rep) };
+  const mism = byCode(rep.mismatches, code);
+  const result = { written: writtenOf(byCode(rep.audit, code)), batch: rep.writeBatchId || null,
+    site: { sale_price: round4(row.sale_price), unit2_price: round4(row.unit2_price), unit2_factor: row.unit2_factor, retail_carton: round4(row.retail_carton_usd) } };
+  if (mism.length) return { ...base, status: "failed", error: `READBACK_MISMATCH ${mism.map((m) => m.level).join(",")}`, result };
+  if (sc) return { ...base, status: "partial", error: sc.reason, result };
+  return { ...base, status: "synced", result };
 }
 
-// دورة واحدة. full = مقارنة شاملة (عند البدء وكل نصف ساعة) وإلا المعلّق وحده.
-async function syncQueueCycle({ rpc, io, modesLoaded, apply, maxBatch = 200, token, full = false, exclusions = (MAPPING.priceExclusions || {}).items || [], chunkItems = CHUNK_ITEMS }) {
-  if (modesLoaded.state !== "ok" || workerRole(modesLoaded.modes, "prices_write", "edari") !== "produce") {
-    return { status: "idle_not_active_target", modesState: modesLoaded.state };
+// المقارنة الدورية: ما كُتب لمادة غير معلّقة = الإداري تغيّر خارج الموقع وأُعيد إلى سعر الموقع ⇒ سطر reconcile.
+function reconcileResults({ reportsByCode, feedByGuid, seen }) {
+  const out = [];
+  for (const [code, rep] of reportsByCode) {
+    if (rep.status !== "written_verified" && rep.status !== "written_mismatch") continue;
+    const written = byCode(rep.audit, code);
+    if (!written.length || byCode(rep.mismatches, code).length) continue;
+    const g = lc(written[0].sourceItemGuid);
+    if (seen.has(g)) continue;
+    seen.add(g);
+    const src = feedByGuid.get(g);
+    out.push({ item_guid: src ? src.item_guid : written[0].sourceItemGuid, item_code: code, upto_id: null, status: "synced",
+      result: { reconcile: true, written: writtenOf(written), batch: rep.writeBatchId || null } });
   }
+  return out;
+}
+
+// نتيجة كل مادة معلّقة من تقارير الدفعات، ومع المقارنة الشاملة أسطر reconcile.
+function itemOutcomes({ pending, feedByGuid, screened, reportsByCode, full = false }) {
+  const screenedByCode = new Map((screened || []).map((s) => [s.code, s]));
+  const seen = new Set((pending || []).map((p) => lc(p.item_guid)));
+  const results = (pending || []).map((p) => outcomeFor(p, { feedByGuid, screenedByCode, reportsByCode })).filter(Boolean);
+  return full ? results.concat(reconcileResults({ reportsByCode, feedByGuid, seen })) : results;
+}
+
+// المعلّق + الأسعار الحالية في الموقع (كلها للمقارنة الشاملة، وإلا المعلّق وحده).
+async function loadCycleInput(rpc, full) {
   const pending = (await rpc("edari_price_sync_pending", { p_limit: 300 })) || [];
-  if (!full && pending.length === 0) return { status: "idle_no_pending", pending: 0 };
+  if (!full && pending.length === 0) return { pending, idle: true };
   const feedAll = (await rpc("accounting_edari_price_feed", {})) || [];
-  const pendingGuids = new Set(pending.map((p) => String(p.item_guid).toLowerCase()));
-  const feed = full ? feedAll : feedAll.filter((r) => pendingGuids.has(String(r.item_guid || "").toLowerCase()));
-  const feedByGuid = new Map(feedAll.filter((r) => r.item_guid).map((r) => [String(r.item_guid).toLowerCase(), r]));
-  const codes = [...new Set(feed.map((r) => String(r.item_code || "").trim()).filter(Boolean))];
-  let cards = [];
-  try {
-    cards = codes.length ? await io.readCards(codes) : [];
-  } catch (err) {
-    const results = pending.map((p) => ({ item_guid: p.item_guid, upto_id: p.upto_id, status: "retry", error: `EDARI_READ: ${String(err.message || err).slice(0, 300)}` }));
-    if (apply && results.length) await rpc("edari_price_sync_report", { p_results: results });
-    return { status: "edari_read_failed", error: String(err.message || err), pending: pending.length, reported: apply ? results.length : 0 };
-  }
-  const { rows, mapResult, screened } = prepareRows(feed, cards, { exclusions, currency: MAPPING.priceCurrency });
-  if (!mapResult.ok) return { status: "identity_map_invalid", errors: mapResult.errors.slice(0, 10) };
+  const pendingGuids = new Set(pending.map((p) => lc(p.item_guid)));
+  const feed = full ? feedAll : feedAll.filter((r) => pendingGuids.has(lc(r.item_guid)));
+  const feedByGuid = new Map(feedAll.filter((r) => r.item_guid).map((r) => [lc(r.item_guid), r]));
+  return { pending, feed, feedByGuid, codes: [...new Set(feed.map((r) => String(r.item_code || "").trim()).filter(Boolean))] };
+}
+
+// دفعات ≤ chunkItems مادة، كلٌّ بقفلها ومعاملتها وتحققها. فشل دفعة لا يوقف البقية.
+async function runChunks({ rpc, io, cards, rows, mapResult, feedByGuid, modesLoaded, apply, maxBatch, token, chunkItems }) {
   const reportsByCode = new Map();
   const batches = [];
   let i = 0;
@@ -283,16 +281,38 @@ async function syncQueueCycle({ rpc, io, modesLoaded, apply, maxBatch = 200, tok
       rep = { status: "cycle_error", error: String((err && err.message) || err), audit: [], mismatches: [], skipped: [] };
     }
     batches.push({ status: rep.status, toWrite: rep.toWrite || 0, written: rep.written || 0, batchId: rep.writeBatchId || null, error: rep.error || null });
-    for (const r of chunk) reportsByCode.set(mapRowCode(feedByGuid.get(String(r.item_guid).toLowerCase()) || r), rep);
+    for (const r of chunk) reportsByCode.set(mapRowCode(feedByGuid.get(lc(r.item_guid)) || r), rep);
   }
+  return { reportsByCode, batches };
+}
+
+// دورة واحدة. full = مقارنة شاملة (عند البدء وكل نصف ساعة) وإلا المعلّق وحده.
+async function syncQueueCycle({ rpc, io, modesLoaded, apply, maxBatch = 200, token, full = false, exclusions = (MAPPING.priceExclusions || {}).items || [], chunkItems = CHUNK_ITEMS }) {
+  if (modesLoaded.state !== "ok" || workerRole(modesLoaded.modes, "prices_write", "edari") !== "produce") {
+    return { status: "idle_not_active_target", modesState: modesLoaded.state };
+  }
+  const input = await loadCycleInput(rpc, full);
+  if (input.idle) return { status: "idle_no_pending", pending: 0 };
+  const { pending, feed, feedByGuid, codes } = input;
+  let cards;
+  try {
+    cards = codes.length ? await io.readCards(codes) : [];
+  } catch (err) {
+    const results = pending.map((p) => ({ item_guid: p.item_guid, upto_id: p.upto_id, status: "retry", error: `EDARI_READ: ${String(err.message || err).slice(0, 300)}` }));
+    if (apply && results.length) await rpc("edari_price_sync_report", { p_results: results });
+    return { status: "edari_read_failed", error: String(err.message || err), pending: pending.length, reported: apply ? results.length : 0 };
+  }
+  const { rows, mapResult, screened } = prepareRows(feed, cards, { exclusions, currency: MAPPING.priceCurrency });
+  if (!mapResult.ok) return { status: "identity_map_invalid", errors: mapResult.errors.slice(0, 10) };
+  const { reportsByCode, batches } = await runChunks({ rpc, io, cards, rows, mapResult, feedByGuid, modesLoaded, apply, maxBatch, token, chunkItems });
   const results = itemOutcomes({ pending, feedByGuid, screened, reportsByCode, full });
-  let reported = null;
-  if (apply && results.length) reported = await rpc("edari_price_sync_report", { p_results: results });
-  const audit = batches.length ? [...reportsByCode.values()].filter((v, k, a) => a.indexOf(v) === k).flatMap((r) => r.audit || []) : [];
+  const reported = apply && results.length ? await rpc("edari_price_sync_report", { p_results: results }) : null;
+  const allOk = batches.every((b) => OK_STATUSES.has(b.status) || b.status === "dry_run");
   return {
-    status: batches.every((b) => OK_STATUSES.has(b.status) || b.status === "dry_run") ? (apply ? "ok" : "dry_run") : "degraded",
+    status: allOk ? (apply ? "ok" : "dry_run") : "degraded",
     full, pending: pending.length, items: rows.length, batches, written: batches.reduce((a, b) => a + b.written, 0),
-    screened, results: results.map((r) => ({ item_code: r.item_code, status: r.status, error: r.error || null })), audit, reported,
+    screened, results: results.map((r) => ({ item_code: r.item_code, status: r.status, error: r.error || null })),
+    audit: [...new Set(reportsByCode.values())].flatMap((r) => r.audit || []), reported,
   };
 }
 
