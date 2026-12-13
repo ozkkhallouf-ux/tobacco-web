@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const { createLineKindClassifier, lineKindsVerified, DEFAULT_MASTERS } = require("../lib/edari-line-kinds.js");
+const { createLineKindClassifier, lineKindsVerified, resolveLineKinds, DEFAULT_MASTERS } = require("../lib/edari-line-kinds.js");
+const crypto = require("node:crypto");
 const adapterDefaults = require("../adapters/edari-odbc/adapter.js").DEFAULT_MASTERS;
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows.js");
 const { produceReports } = require("../workers/edari-report-producer.js");
@@ -161,7 +162,72 @@ test("line kinds: an owner-listed opening voucher is opening; unlisted vouchers 
   assert.deepEqual(ledger.map(listed), ["opening", "opening", "unknown", "sale"]);
   const none = createLineKindClassifier({ accounts, parties, heads, ledger, mapping });
   assert.deepEqual(ledger.map(none), ["unknown", "unknown", "unknown", "sale"]);
-  assert.deepEqual(MAPPING.lineKinds.openingVouchers, [], "no opening voucher is listed without the owner's decision");
+  assert.deepEqual(MAPPING.lineKinds.openingVouchers, ["10960", "10961", "10999", "11001", "11002", "11003"], "only the owner-approved opening vouchers");
+});
+
+test("line kinds: owner line overrides fill only unresolved voucher lines, by date + code + side + amount; conflicts stay unknown", () => {
+  n = 0;
+  const unresolved = E({ accountId: "8201", debit: false, voucherNo: "11148", amountUsd: 15300 });
+  const proven = E({ accountId: "8202", debit: false, contraId: "701", voucherNo: "11149", amountUsd: 500 });
+  const otherSide = E({ accountId: "8201", debit: true, voucherNo: "11148", amountUsd: 15300 });
+  const conflict = E({ accountId: "8202", debit: false, voucherNo: "11150", amountUsd: 30 });
+  const bill = E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 100 });
+  const ledger = [unresolved, proven, otherSide, conflict, bill];
+  const lineOverrides = [
+    { date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 15300, kind: "payment" },
+    { date: "2026-12-10", accountCode: "1102", side: "credit", amountUsd: 500, kind: "debt_transfer" },
+    { date: "2026-12-10", accountCode: "1102", side: "credit", amountUsd: 30, kind: "payment" },
+    { date: "2026-12-10", accountCode: "1102", side: "credit", amountUsd: 30, kind: "debt_transfer" },
+    { date: "2026-12-10", accountCode: "1101", side: "debit", amountUsd: 100, kind: "adjustment" },
+  ];
+  const c = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, lineOverrides } } });
+  assert.deepEqual(ledger.map(c), ["payment", "payment", "unknown", "unknown", "sale"]);
+  assert.throws(() => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 1, kind: "unknown" }] } } }), /bad line override/);
+});
+
+test("line kinds: an evidenced debt transfer counts only toward a customer or supplier line of the same amount (owner option A)", () => {
+  n = 0;
+  // 11187: 8201 دائن 500 ومقابله مورد 3101 مدين 500 في القيد المركب نفسه ⇒ نقل دين.
+  const toParty = E({ accountId: "8201", debit: false, voucherNo: "11187", amountUsd: 500 });
+  const party = E({ accountId: "3101", debit: true, voucherNo: "11187", amountUsd: 500 });
+  // 11150: 8202 دائن 40، ومقابله مصروف 4402 مدين 40 ⇒ يبقى غير محسوم.
+  const toExpense = E({ accountId: "8202", debit: false, voucherNo: "11150", amountUsd: 40 });
+  const expense = E({ accountId: "4402", debit: true, voucherNo: "11150", amountUsd: 40 });
+  const ledger = [toParty, party, toExpense, expense];
+  const lineOverrides = [
+    { date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 500, kind: "debt_transfer" },
+    { date: "2026-12-10", accountCode: "1102", side: "credit", amountUsd: 40, kind: "debt_transfer" },
+  ];
+  const c = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, lineOverrides } } });
+  assert.equal(c(toParty), "debt_transfer");
+  assert.equal(c(toExpense), "unknown");
+  // تأكيد المالك نصاً (سطر المقابل مجمّع في الإداري) يقبل النقل؛ بلا سبب مكتوب يُرفض الإعداد.
+  const confirmed = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds,
+    lineOverrides: [{ ...lineOverrides[1], ownerConfirmed: "owner 2026-12-13: transfer to his company account" }] } } });
+  assert.equal(confirmed(toExpense), "debt_transfer");
+  assert.throws(() => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ ...lineOverrides[1], ownerConfirmed: " " }] } } }), /ownerConfirmed/);
+  assert.throws(() => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ ...lineOverrides[1], kind: "payment", ownerConfirmed: "x" }] } } }), /ownerConfirmed/);
+});
+
+test("line kinds: a debt moved to a listed employee account under the supplier tree is settle-only, not a transfer (owner 2026-12-13)", () => {
+  n = 0;
+  const toEmployee = E({ accountId: "8201", debit: false, contraId: "3101", voucherNo: "11450", amountUsd: 9.68 });
+  const employee = E({ accountId: "3101", debit: true, contraId: "8201", voucherNo: "11450", amountUsd: 9.68 });
+  const ledger = [toEmployee, employee];
+  const plain = createLineKindClassifier({ accounts, parties, heads, ledger, mapping });
+  assert.equal(plain(toEmployee), "debt_transfer");
+  const listed = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, employeeParties: ["3101"] } } });
+  assert.equal(listed(toEmployee), "adjustment");
+  // دليل الأمين بنقل دين لا يتجاوز القائمة: المقابل ليس زبوناً ولا مورداً.
+  const compound = [E({ accountId: "8201", debit: false, voucherNo: "11451", amountUsd: 50 }), E({ accountId: "3101", debit: true, voucherNo: "11451", amountUsd: 50 })];
+  const lineOverrides = [{ date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 50, kind: "debt_transfer" }];
+  const c = createLineKindClassifier({ accounts, parties, heads, ledger: compound, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, employeeParties: [{ seq: "3101" }], lineOverrides } } });
+  assert.equal(c(compound[0]), "unknown");
+});
+
+test("line kinds: the shipped employee list holds Edari account numbers only", () => {
+  assert.ok(MAPPING.lineKinds.employeeParties.length > 0);
+  for (const x of MAPPING.lineKinds.employeeParties) assert.match(x, /^\d+$/);
 });
 
 test("line kinds: default cash/expense masters are the adapter's own", () => {
@@ -170,9 +236,30 @@ test("line kinds: default cash/expense masters are the adapter's own", () => {
 });
 
 test("line kinds gate: only an evidenced verified flag enables v1", () => {
-  assert.equal(lineKindsVerified(MAPPING), false, "the committed mapping stays unverified until device evidence");
+  assert.equal(lineKindsVerified(MAPPING), true, "owner-approved activation with device evidence");
   assert.equal(lineKindsVerified({ lineKinds: { verified: true } }), false, "verified without evidence is refused");
   assert.equal(lineKindsVerified({ lineKinds: { verified: true, evidence: "x" } }), true);
+});
+
+test("line kinds overrides file: pinned SHA-256 or no line kinds at all (fail closed)", () => {
+  const rows = [{ date: "2026-12-01", kind: "payment", side: "credit", amountUsd: 10, accountCode: "1211001" }];
+  const text = JSON.stringify(rows);
+  const sha = crypto.createHash("sha256").update(text, "utf8").digest("hex");
+  const base = { lineKinds: { verified: true, evidence: "x" } };
+  assert.equal(resolveLineKinds({ lineKinds: { verified: false } }, text).reason, "not_verified");
+  assert.deepEqual(resolveLineKinds(base, null).enabled, true, "no pin = mapping rules alone, as before");
+  const pinned = { lineKinds: { ...base.lineKinds, overridesSha256: sha.toUpperCase() } };
+  assert.equal(resolveLineKinds(pinned, null).reason, "overrides_missing");
+  assert.equal(resolveLineKinds(pinned, text + " ").reason, "overrides_hash_mismatch");
+  const ok = resolveLineKinds(pinned, "\uFEFF" + text);
+  assert.equal(ok.enabled, true);
+  assert.equal(ok.rows, 1);
+  assert.equal(ok.mapping.lineKinds.lineOverrides.length, 1);
+  const bad = JSON.stringify([{ date: "2026-12-01", kind: "nope", side: "credit", amountUsd: 10, accountCode: "1" }]);
+  const badPin = crypto.createHash("sha256").update(bad, "utf8").digest("hex");
+  assert.equal(resolveLineKinds({ lineKinds: { ...base.lineKinds, overridesSha256: badPin } }, bad).reason, "overrides_invalid");
+  assert.match(MAPPING.lineKinds.overridesSha256, /^[0-9a-f]{64}$/, "verified mapping pins the device overrides file");
+  assert.equal(resolveLineKinds(MAPPING, null).reason, "overrides_missing", "the committed mapping without the device file stays off");
 });
 
 test("movement rows: a classifier sets lineKind on every movement and the v1 marker; none keeps the old shape", () => {
@@ -190,6 +277,28 @@ test("movement rows: a classifier sets lineKind on every movement and the v1 mar
   const plain = buildEdariMovementRows(base);
   assert.equal(plain.summary.lineKinds, null);
   assert.ok(plain.items[0].movements.every((m) => m.lineKind === ""));
+});
+
+test("line kinds: an owner split override turns one Edari line into the Ameen parts (payment + adjustment), sum exact, balance ends on the line", () => {
+  n = 0;
+  // 11187: الخيال دائن 7,628 في قيد مركب = في الأمين 7,500 دفعة + 128 تسوية «سحب ابو زياد».
+  const split = E({ accountId: "8201", debit: false, voucherNo: "11187", amountUsd: 7628 });
+  const sale = E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 10000, date: "2026-12-09" });
+  const ledger = [sale, split];
+  const lineOverrides = [{ date: "2026-12-10", accountCode: "1101", side: "credit", amountUsd: 7628, kind: "payment",
+    parts: [{ kind: "payment", amountUsd: 7500 }, { kind: "adjustment", amountUsd: 128 }] }];
+  const lk = { ...mapping.lineKinds, lineOverrides };
+  const c = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: lk } });
+  assert.deepEqual(c.partsOf(split), [{ kind: "payment", amountUsd: 7500 }, { kind: "adjustment", amountUsd: 128 }]);
+  assert.equal(c.partsOf(sale), null, "invoice lines are never split");
+  const rows = buildEdariMovementRows({ parties: [{ partyId: "8201", code: "1101", name: "زبون", kind: "customer" }], balances: [{ accountId: "8201", balance: 2372 }],
+    ledger, mapResult: idmap.validateMap([]), now: Date.parse("2026-12-12T00:00:00Z"), native: true, classify: c });
+  const mv = rows.items[0].movements;
+  assert.deepEqual(mv.map((m) => [m.lineKind, m.debit, m.credit, m.balance]), [["sale", 10000, 0, 10000], ["payment", 0, 7500, 2500], ["adjustment", 0, 128, 2372]]);
+  const bad = (parts) => () => createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { lineOverrides: [{ ...lineOverrides[0], parts }] } } });
+  assert.throws(bad([{ kind: "payment", amountUsd: 7500 }, { kind: "adjustment", amountUsd: 100 }]), /parts/, "parts must sum to the line");
+  assert.throws(bad([{ kind: "payment", amountUsd: 7628 }]), /parts/, "a split has at least two parts");
+  assert.throws(bad([{ kind: "debt_transfer", amountUsd: 7500 }, { kind: "adjustment", amountUsd: 128 }]), /parts/, "a debt transfer needs its own party line");
 });
 
 const T = "2026-12-12T15:00:00+03:00";
@@ -230,6 +339,12 @@ test("producer: line kinds only with the verified mapping; evidence tool aggrega
   const on = await produceReports({ snapshotDir: dir, identityRows: [], date: "2026-12-12", now, mapping });
   assert.equal(on.movements.summary.lineKinds, "v1");
   assert.deepEqual(on.movements.items[0].movements.map((m) => m.lineKind), ["sale", "payment"]);
+  assert.deepEqual(on.summary.lineKinds, { enabled: true, reason: null, overridesSha256: null, overrides: null });
+  const pinned = { ...mapping, lineKinds: { ...mapping.lineKinds, overridesSha256: "0".repeat(64) } };
+  const closed = await produceReports({ snapshotDir: dir, identityRows: [], date: "2026-12-12", now, mapping: pinned, lineOverridesText: "[]" });
+  assert.equal(closed.summary.customerMovements.ok, true, "statements still publish");
+  assert.equal(closed.movements.summary.lineKinds, null, "a wrong overrides file turns line kinds off, never partial");
+  assert.equal(closed.summary.lineKinds.reason, "overrides_hash_mismatch");
 
   const ev = await lineKindsEvidence({ snapshotDir: dir, now });
   assert.equal(ev.lines, 2);
@@ -240,7 +355,6 @@ test("producer: line kinds only with the verified mapping; evidence tool aggrega
   const trial = await lineKindsEvidence({ snapshotDir: dir, now, openingVouchers: ["v3"] });
   assert.deepEqual(trial.openingVouchers, ["v3"]);
   assert.deepEqual(Object.keys(trial.kinds), ["opening", "sale"], "a candidate list is tried without editing the mapping");
-  assert.deepEqual(MAPPING.lineKinds.openingVouchers, []);
   const text = JSON.stringify(ev);
   assert.ok(!text.includes("زبون") && !text.includes("8201"), "no party names or account ids in the evidence");
 });

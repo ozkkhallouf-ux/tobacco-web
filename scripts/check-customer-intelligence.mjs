@@ -2028,7 +2028,8 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   // 77) Codex P1 / قرار المالك (2026-09-27) — نوع الدائن من `lineKind` الموسوم وحده.
   //     تحت summary.lineKinds = "v1": sale_payment (الاسم القانوني لدفعة البيع) و
   //     payment/receipt (توافق) دفعة زبون تدخل التغطية والجودة والانتظام وFIFO واختبار
-  //     التعثّر. discount/debt_transfer/adjustment تُنقص الدين (FIFO) ولا تُعدّ دفعة.
+  //     التعثّر. discount/adjustment تُنقص الدين (FIFO) ولا تُعدّ دفعة. debt_transfer الدائن سداد
+  //     (سياسة المالك 2026-12-13: تحويل الدين إلى حساب آخر يُخفّض مديونية الزبون فعلياً).
   //     purchase/purchase_payment/unknown لا دفعة ولا تسوية. return مرتجع لا دفعة.
   //     بلا العلامة يُتجاهل الحقل ويبقى السلوك الحالي (الدائن دفعة) — لا نافذة انتقال.
   const portfolio77 = [82, 83, 84, 85, 86, 87].map((id) => ({
@@ -2061,7 +2062,7 @@ if (!process.env.OZK_CI_TZ_CHILD) {
     { id: 91, kind: "discount", ...SETTLE },      // 4) يُنقص الفاتورة، ليس دفعة
     { id: 92, kind: "purchase", ...NONE },        // 5) مشترياتنا ليست سداداً
     { id: 93, kind: "purchase_payment", ...NONE },// 6) ليس دفعة زبون
-    { id: 94, kind: "debt_transfer", ...SETTLE }, // 7) نقل الدين ليس دفعة
+    { id: 94, kind: "debt_transfer", ...PAY },    // 7) نقل الدين الدائن سداد (سياسة المالك 2026-12-13)
     { id: 96, kind: "adjustment", ...SETTLE },
     { id: 97, kind: "return", ...SETTLE },
     { id: 99, kind: "purchase_return", ...NONE }  //    جانب الشراء: لا دفعة ولا تسوية

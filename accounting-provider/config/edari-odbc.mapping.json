@@ -123,9 +123,13 @@
   },
   "printDecisions": "Owner 2026-12-02 05:43Z: keep the original entry unit when known, else whole cartons as cartons (per-item factor) and the rest in unit 1; invoice totals displayed with 2 decimals without changing the accounting value; wholesale price only (retail box untouched).",
   "lineKinds": {
-    "verified": false,
-    "evidence": null,
-    "openingVouchers": [],
+    "verified": true,
+    "evidence": "owner 2026-12-13 19:05Z: activation approved after read-only device previews on OZK2026 (publisher runs 20261213T181900Z and 20261213T183300Z; smart limits 104,800 USD, needs_review 12) with owner decisions 16:23Z-19:05Z (cash and bank payments; debt transfer to a customer or supplier = payment; salary/advance accounts, savings circle and expenses = settle only; supplier financing excluded). Report go-no-go-smart-limit-2026-12-13.md; overrides file pinned below.",
+    "overridesSha256": "6fc9b35024eec31ea032f448e700d3983bccfcbe4594977821749b7876c9ae2a",
+    "openingVouchers": ["10960", "10961", "10999", "11001", "11002", "11003"],
+    "openingVouchersDecision": "owner 2026-12-13 18:13Z (card): the six unposted, balanced 30/11 transfer vouchers are the opening entries (not payments); differences against Ameen go to the accountant separately.",
+    "employeeParties": ["330", "331", "337", "339", "343", "354", "364", "374", "376", "377", "378", "379", "380", "381", "382"],
+    "employeePartiesDecision": "owner 2026-12-13 17:16Z (card): salary and employee-advance accounts filed under the supplier tree (master 31) are not a debt-transfer target; a customer debt moved to them is settle-only, never a payment. Seq list from the device read of the 16:27Z snapshot.",
     "_comment": "Customer ledger line kinds (lineKinds v1) for the smart credit limit, classified in lib/edari-line-kinds.js. Stays unverified until a read-only device run of workers/edari-line-kinds-evidence.js on a fresh publisher snapshot is reviewed and the owner approves; then verified=true with that evidence. Unverified = no line kinds, the smart limit stays off (fail closed)."
   }
 }

@@ -68,6 +68,23 @@ function accountMovements(lines, official, from, classify = null) {
     const v = span.get(docKey(e));
     const contiguous = v.last - v.first + 1 === v.count;
     const amount = r3(e.amountUsd);
+    const parts = classify && classify.partsOf ? classify.partsOf(e) : null;
+    if (parts) {
+      // سطر مقسوم: حركة لكل جزء بالترتيب، والرصيد يتدرّج حتى رصيد السطر الكامل نفسه.
+      let bal = after[i] - effect(e);
+      parts.forEach((p, n) => {
+        const pa = r3(p.amountUsd);
+        bal = n === parts.length - 1 ? after[i] : bal + (e.debit ? 1 : -1) * pa;
+        movements.push({
+          date: e.date, debit: e.debit ? pa : 0, credit: e.debit ? 0 : pa, notes: s(e.remarks).slice(0, NOTES_MAX),
+          billGuid: "", balance: r3(bal), balanceChrono: r3(bal),
+          docNew: r3(contiguous ? after[v.last] : after[i]),
+          docPrev: r3(contiguous ? after[v.first] - effect(all[v.first]) : after[i] - effect(e)),
+          lineKind: p.kind,
+        });
+      });
+      continue;
+    }
     movements.push({
       date: e.date,
       debit: e.debit ? amount : 0,
