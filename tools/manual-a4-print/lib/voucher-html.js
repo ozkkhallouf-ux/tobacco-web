@@ -29,6 +29,17 @@ function balanceText(value) {
   return `${amt(Math.abs(v), "USD")} <span class="side">${v > 0 ? "عليه (مدين)" : "له (دائن)"}</span>`;
 }
 
+// رقم السند الرسمي (قرار المالك 2026-12-13): سند «وحدة السندات» في الإداري يُطبع برقمه في الوحدة (R.V للقبض، P.V للدفع)
+// رقماً رئيسياً، ورقم القيد المحاسبي (File12n.Num) ثانوياً تحته. تسلسلا القبض والدفع مستقلان في الإداري (R.V 1–4 وP.V 1–4
+// معاً)، فالبادئة جزء من الرقم. قيد اليومية بلا رقم وحدة ⇒ رقم القيد كما كان (#492)، بلا سطر ثانوي.
+function voucherNumber(v, isReceipt) {
+  if (!(Number.isInteger(v.voucherNo) && v.voucherNo > 0)) return { docNo: String(v.number), entryLine: "" };
+  return {
+    docNo: `${isReceipt ? "R.V" : "P.V"} ${v.voucherNo}`,
+    entryLine: `<small class="entry" style="display:block;margin-top:2px;font-size:11.5px;font-weight:700;color:var(--muted)">رقم القيد المحاسبي <span dir="ltr">${esc(v.number)}</span></small>`,
+  };
+}
+
 // voucher: من classifyVouchers؛ balance: من voucherBalance.
 function buildVoucherHtml(voucher, balance) {
   const v = voucher;
@@ -46,12 +57,7 @@ function buildVoucherHtml(voucher, balance) {
     ? ["توقيع المحاسب (المستلم)", "توقيع الدافع", "اعتماد الإدارة"]
     : ["توقيع المحاسب (الدافع)", "توقيع المستلم", "اعتماد الإدارة"];
 
-  // رقم السند الرسمي (قرار المالك 2026-12-13): سند «وحدة السندات» في الإداري يُطبع برقمه في الوحدة (R.V للقبض، P.V للدفع)
-  // رقماً رئيسياً، ورقم القيد المحاسبي (File12n.Num) ثانوياً تحته. تسلسلا القبض والدفع مستقلان في الإداري (R.V 1–4 وP.V 1–4
-  // معاً)، فالبادئة جزء من الرقم. قيد اليومية بلا رقم وحدة ⇒ رقم القيد كما كان (#492).
-  const unitNo = Number.isInteger(v.voucherNo) && v.voucherNo > 0 ? `${isReceipt ? "R.V" : "P.V"} ${v.voucherNo}` : "";
-  const docNo = unitNo || String(v.number);
-  const entryLine = unitNo ? `<small class="entry" style="display:block;margin-top:2px;font-size:11.5px;font-weight:700;color:var(--muted)">رقم القيد المحاسبي <span dir="ltr">${esc(v.number)}</span></small>` : "";
+  const { docNo, entryLine } = voucherNumber(v, isReceipt);
 
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
