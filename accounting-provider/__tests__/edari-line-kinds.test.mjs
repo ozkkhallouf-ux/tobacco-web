@@ -162,7 +162,7 @@ test("line kinds: an owner-listed opening voucher is opening; unlisted vouchers 
   assert.deepEqual(ledger.map(listed), ["opening", "opening", "unknown", "sale"]);
   const none = createLineKindClassifier({ accounts, parties, heads, ledger, mapping });
   assert.deepEqual(ledger.map(none), ["unknown", "unknown", "unknown", "sale"]);
-  assert.deepEqual(MAPPING.lineKinds.openingVouchers, [], "no opening voucher is listed without the owner's decision");
+  assert.deepEqual(MAPPING.lineKinds.openingVouchers, ["10960", "10961", "10999", "11001", "11002", "11003"], "only the owner-approved opening vouchers");
 });
 
 test("line kinds: owner line overrides fill only unresolved voucher lines, by date + code + side + amount; conflicts stay unknown", () => {
@@ -236,7 +236,7 @@ test("line kinds: default cash/expense masters are the adapter's own", () => {
 });
 
 test("line kinds gate: only an evidenced verified flag enables v1", () => {
-  assert.equal(lineKindsVerified(MAPPING), false, "the committed mapping stays unverified until device evidence");
+  assert.equal(lineKindsVerified(MAPPING), true, "owner-approved activation with device evidence");
   assert.equal(lineKindsVerified({ lineKinds: { verified: true } }), false, "verified without evidence is refused");
   assert.equal(lineKindsVerified({ lineKinds: { verified: true, evidence: "x" } }), true);
 });
@@ -258,7 +258,8 @@ test("line kinds overrides file: pinned SHA-256 or no line kinds at all (fail cl
   const bad = JSON.stringify([{ date: "2026-12-01", kind: "nope", side: "credit", amountUsd: 10, accountCode: "1" }]);
   const badPin = crypto.createHash("sha256").update(bad, "utf8").digest("hex");
   assert.equal(resolveLineKinds({ lineKinds: { ...base.lineKinds, overridesSha256: badPin } }, bad).reason, "overrides_invalid");
-  assert.equal(MAPPING.lineKinds.overridesSha256, null, "no production pin committed while unverified");
+  assert.match(MAPPING.lineKinds.overridesSha256, /^[0-9a-f]{64}$/, "verified mapping pins the device overrides file");
+  assert.equal(resolveLineKinds(MAPPING, null).reason, "overrides_missing", "the committed mapping without the device file stays off");
 });
 
 test("movement rows: a classifier sets lineKind on every movement and the v1 marker; none keeps the old shape", () => {
@@ -354,7 +355,6 @@ test("producer: line kinds only with the verified mapping; evidence tool aggrega
   const trial = await lineKindsEvidence({ snapshotDir: dir, now, openingVouchers: ["v3"] });
   assert.deepEqual(trial.openingVouchers, ["v3"]);
   assert.deepEqual(Object.keys(trial.kinds), ["opening", "sale"], "a candidate list is tried without editing the mapping");
-  assert.deepEqual(MAPPING.lineKinds.openingVouchers, []);
   const text = JSON.stringify(ev);
   assert.ok(!text.includes("زبون") && !text.includes("8201"), "no party names or account ids in the evidence");
 });

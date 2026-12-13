@@ -88,6 +88,5 @@ test("preview: in-memory classification, both rules through the site engine, unm
   assert.deepEqual({ ...out.outsideEngine, list: undefined }, { customers: 1, withMovements: 1, debitBalanceUsd: 40, list: undefined });
   assert.deepEqual(out.outsideEngine.list.map((x) => [x.customerGuid, x.name, x.closingBalance]), [["edari-party:8203", "زبون غير مربوط", 40]]);
   assert.equal(JSON.stringify(MAPPING.lineKinds), before, "the mapping on disk is not changed");
-  assert.equal(MAPPING.lineKinds.verified, false);
   assert.deepEqual(out.employeeParties.map((x) => x.seq), MAPPING.lineKinds.employeeParties);
 });
