@@ -50,6 +50,11 @@ function Write-Log($msg) {
     Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
 }
 
+# الإداري المصدر الوحيد (قرار المالك 2026-12-13): حين يكون مجال stock على الإداري ينشر عامل الإداري
+# مبيعات الأصناف بنفسه (item_sales)، فلا يرفع هذا السكربت مبيعات الأمين المجمّد. -Discover قراءة فقط فيبقى متاحاً.
+. "$PSScriptRoot\lib\accounting-domain-gate.ps1"
+if (-not $Discover -and -not (Test-OzkAmeenDomainActive -Domain "stock" -LogPath $LogFile)) { exit 0 }
+
 $connStr = Get-Setting "AMEEN_SQL_CONNECTION_STRING"
 $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"
 if (-not $supabaseUrl) { $supabaseUrl = "https://dyxbirfpxeocqffnfdeb.supabase.co" }

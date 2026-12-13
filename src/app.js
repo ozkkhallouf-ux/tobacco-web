@@ -292,6 +292,7 @@ const state = {
   salesHistoryFocus: false, // أعِد التركيز لحقل البحث بعد إعادة الرسم
   itemDetails: null,       // خريطة مفتاح ← تفاصيل (تكلفة/مستودعات) من تقرير الأمين
   itemDetailsAt: "",       // وقت التقرير — يُعرض كي يعرف المستخدم حداثة الأرقام
+  itemDetailsProvider: "", // edari | ameen — مصدر تقرير المستودعات المعروض
   salesRows: [{ q: "", key: "", name: "", num: "", unit: "unit2", qty: "1", price: "", edited: false }],
   // ===== فاتورة مشتريات (route: purchases) — مسودة/معتمدة/بانتظار مزامنة/مُزامَنة/فشلت =====
   purchaseInvoices: [],
@@ -10812,7 +10813,8 @@ async function loadItemDetails() {
       if (k && !map[k]) map[k] = entry;
     }
     state.itemDetails = map;
-    state.itemDetailsAt = report.created_at || "";
+    state.itemDetailsAt = report.summary?.syncedAt || report.created_at || "";
+    state.itemDetailsProvider = String(report.summary?.provider || "").toLowerCase() === "edari" ? "edari" : "ameen";
   } catch (_) {
     // ميزة عرض فقط — تجاهل الفشل بصمت ولا تعطّل الفاتورة
   }
@@ -11380,7 +11382,7 @@ function salesInfoCard() {
   })();
 
   const stamp = state.itemDetailsAt
-    ? `<p class="muted sales-info-stamp">تفاصيل الأمين بتاريخ ${escapeHtml(formatDateTime(state.itemDetailsAt))}</p>`
+    ? `<p class="muted sales-info-stamp">تفاصيل ${state.itemDetailsProvider === "edari" ? "الإداري" : "الأمين"} بتاريخ ${escapeHtml(formatDateTime(state.itemDetailsAt))}</p>`
     : "";
 
   return `

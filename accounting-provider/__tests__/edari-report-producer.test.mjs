@@ -56,6 +56,21 @@ test("producer native mode (default): nothing approved ⇒ Edari data published 
   assert.deepEqual(r.movements.items.map((x) => [x.customerGuid, x.closingBalance]), [["edari-party:8201", 500]]);
 });
 
+test("producer native mode: item sales and store details from the same snapshot, keyed like the stock report", async () => {
+  const r = await produceReports({ snapshotDir: snapshot(), identityRows: [], date: "2026-12-02", now: Date.parse(T) });
+  assert.equal(r.summary.itemSales.ok, true, JSON.stringify(r.summary.itemSales));
+  assert.equal(r.itemSales.summary.toDate, "2026-12-02");
+  assert.equal(r.itemSales.summary.fromDate, "2026-11-03");
+  assert.equal(r.itemSales.summary.bills, 0, "fixture has no invoices; the window logic is covered in edari-item-reports.test.mjs");
+  for (const x of r.itemSales.items) assert.ok(r.stock.rows.some((row) => row.item_guid === x.itemGuid), `${x.itemGuid} is a stock key`);
+  assert.equal(r.summary.itemDetails.ok, true, JSON.stringify(r.summary.itemDetails));
+  assert.deepEqual(r.itemDetails.items.map((x) => x.itemGuid), r.stock.rows.map((x) => x.item_guid));
+  // parity لا يحمل مفاتيح المخزون الأصلية: الحمولتان مرفوضتان، فلا تُنشران بمفاتيح مختلفة.
+  const p = await produceReports({ snapshotDir: snapshot(), ameenStock, ameenBalances, identityRows: [approved("item", "g-1", "10"), approved("party", "c-1", "8201")], date: "2026-12-02", now: Date.parse(T), mode: "parity" });
+  assert.equal(p.summary.itemSales.ok, false);
+  assert.equal(p.summary.itemDetails.ok, false);
+});
+
 test("producer native mode: approved links keep the Ameen keys and credit limit", async () => {
   const rows = [approved("item", "g-1", "10"), approved("party", "c-1", "8201")];
   const r = await produceReports({ snapshotDir: snapshot(), ameenStock, ameenBalances, identityRows: rows, date: "2026-12-02", now: Date.parse(T) });
