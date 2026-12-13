@@ -35,6 +35,9 @@ function lineKindConfig(mapping = {}) {
     invoiceDiscountCodes: (lk.invoiceDiscountCodes || ja.invoiceDiscountExpenseCodes || []).map(s),
     // الإضافة/التدوير: تسوية.
     extraCodes: (lk.extraCodes || ja.extraAccountCodes || []).map(s),
+    // قيود الافتتاح/الترحيل بأرقامها، قائمة صريحة يعتمدها المالك (كنوع القيد «افتتاح» في الأمين). لا استنتاج
+    // من التاريخ أو الملاحظة: سند خارج القائمة يبقى على قواعده.
+    openingVouchers: new Set((lk.openingVouchers || []).map(s).filter(Boolean)),
     books: mapping.books || {},
   };
 }
@@ -51,6 +54,12 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   const acc = new Map(accounts.map((a) => [s(a.account_id), { code: s(a.code), ancestors: (a.ancestors || []).map(s) }]));
   const partyKind = new Map(parties.map((p) => [s(p.partyId), s(p.kind)]));
   const bookOf = new Map(heads.map((h) => [s(h.doc_id), cfg.books[s(h.book_code)] || null]));
+  // سند من «وحدة السندات» في الإداري: BillKind 1/2 وBillSeq لا يقابل أي رأس في File15n (كل الرؤوس في اللقطة).
+  // هو سند قبض/دفع لا فاتورة شراء (التعريف نفسه في adapter.receipts، #536)، فيُصنَّف كالسند (BillKind 0).
+  const isVoucher = (e) => {
+    const k = Number(e.billKind) || 0;
+    return k === 0 || ((k === 1 || k === 2) && !!s(e.billSeq) && !bookOf.has(s(e.billSeq)));
+  };
   const codeOf = (id) => (acc.get(s(id)) || {}).code || "";
   const under = (id, masters) => { const a = acc.get(s(id)); return !!a && a.ancestors.some((m) => masters.includes(m)); };
   const isCashDiff = (id) => cfg.cashDiffCodes.includes(codeOf(id));
@@ -59,7 +68,7 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   const hasCode = (id, list) => !!s(id) && list.includes(codeOf(id));
 
   // أسطر كل مستند: الفاتورة برقم رأسها، والسند برقمه.
-  const docKey = (e) => (Number(e.billKind) !== 0 && s(e.billSeq) ? `b:${s(e.billSeq)}` : `v:${s(e.voucherNo)}`);
+  const docKey = (e) => (!isVoucher(e) && s(e.billSeq) ? `b:${s(e.billSeq)}` : `v:${s(e.voucherNo)}`);
   const byDoc = new Map();
   for (const e of ledger) { const k = docKey(e); if (!byDoc.has(k)) byDoc.set(k, []); byDoc.get(k).push(e); }
   // سطر معاكس في المستند نفسه على حساب يحقق الشرط (وبالمبلغ نفسه إن طُلب).
@@ -107,9 +116,10 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   }
 
   function classify(e) {
+    if (isVoucher(e) && cfg.openingVouchers.has(s(e.voucherNo))) return "opening";
     const contra = contraClass(e);
     const debit = !!e.debit;
-    if (Number(e.billKind) !== 0) {
+    if (!isVoucher(e)) {
       const book = s(e.billSeq) ? bookOf.get(s(e.billSeq)) : null;
       if (!book) return "unknown";
       switch (book.kind) {
@@ -146,7 +156,9 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
     }
   }
   classify.contraClass = contraClass;
-  classify.bookOf = (e) => (Number(e.billKind) !== 0 && s(e.billSeq) ? bookOf.get(s(e.billSeq)) || null : null);
+  classify.bookOf = (e) => (!isVoucher(e) && s(e.billSeq) ? bookOf.get(s(e.billSeq)) || null : null);
+  classify.isVoucher = isVoucher;
+  classify.docKey = docKey;
   return classify;
 }
 

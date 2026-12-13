@@ -130,6 +130,40 @@ test("line kinds: compound receipt from several customers matches the cash total
   assert.equal(classify(c), "unknown");
 });
 
+test("line kinds: a receipt from Edari's voucher unit (BillKind 1/2, no head) is a voucher, not a purchase line", () => {
+  n = 500;
+  // سند قبض من وحدة السندات: BillKind 1 وBillSeq بلا رأس في File15n، مقابله صندوق.
+  const rcpt = E({ accountId: "8201", debit: false, contraId: "701", billKind: 1, billSeq: "9001", voucherNo: "s1", amountUsd: 40 });
+  // سند قبض مركب بلا مقابل من الوحدة نفسها (BillKind 2): الصندوق في السند نفسه بالمبلغ نفسه.
+  const rc2 = E({ accountId: "8202", debit: false, billKind: 2, billSeq: "9002", voucherNo: "s2", amountUsd: 25 });
+  const box2 = E({ accountId: "701", debit: true, billKind: 2, billSeq: "9002", voucherNo: "s2", amountUsd: 25 });
+  // فاتورة شراء حقيقية لها رأس (502) تبقى فاتورة؛ وفاتورة بيع بلا رأس تبقى unknown.
+  const purchase = E({ accountId: "3101", debit: false, contraId: "4100", billKind: 1, billSeq: "502", voucherNo: "f502" });
+  const saleNoHead = E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "9003", voucherNo: "f9003" });
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger: [rcpt, rc2, box2, purchase, saleNoHead], mapping });
+  assert.equal(classify(rcpt), "payment");
+  assert.equal(classify(rc2), "payment");
+  assert.equal(classify(purchase), "purchase");
+  assert.equal(classify(saleNoHead), "unknown");
+  assert.equal(classify.isVoucher(rcpt), true);
+  assert.equal(classify.isVoucher(purchase), false);
+  assert.equal(classify.bookOf(rcpt), null);
+});
+
+test("line kinds: an owner-listed opening voucher is opening; unlisted vouchers and invoice lines keep their rules", () => {
+  n = 0;
+  const open = E({ accountId: "8201", debit: true, voucherNo: "10960", amountUsd: 5000 });
+  const openOther = E({ accountId: "8202", debit: false, voucherNo: "10960", amountUsd: 5000 });
+  const notListed = E({ accountId: "8201", debit: true, voucherNo: "10961", amountUsd: 5000 });
+  const bill = E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "500", voucherNo: "10960", amountUsd: 100 });
+  const ledger = [open, openOther, notListed, bill];
+  const listed = createLineKindClassifier({ accounts, parties, heads, ledger, mapping: { ...mapping, lineKinds: { ...mapping.lineKinds, openingVouchers: ["10960"] } } });
+  assert.deepEqual(ledger.map(listed), ["opening", "opening", "unknown", "sale"]);
+  const none = createLineKindClassifier({ accounts, parties, heads, ledger, mapping });
+  assert.deepEqual(ledger.map(none), ["unknown", "unknown", "unknown", "sale"]);
+  assert.deepEqual(MAPPING.lineKinds.openingVouchers, [], "no opening voucher is listed without the owner's decision");
+});
+
 test("line kinds: default cash/expense masters are the adapter's own", () => {
   assert.deepEqual(DEFAULT_MASTERS.cash, adapterDefaults.cash);
   assert.deepEqual(DEFAULT_MASTERS.expenses, adapterDefaults.expenses);
@@ -199,9 +233,14 @@ test("producer: line kinds only with the verified mapping; evidence tool aggrega
 
   const ev = await lineKindsEvidence({ snapshotDir: dir, now });
   assert.equal(ev.lines, 2);
-  assert.deepEqual(ev.checks, { billKindMismatch: 0, billNoHead: 0 });
+  assert.deepEqual(ev.checks, { billKindMismatch: 0, billNoHead: 0, voucherUnitLines: 0 });
   assert.deepEqual(Object.keys(ev.kinds), ["payment", "sale"]);
   assert.equal(ev.accountsWithMaterialUnresolved, 0);
+  assert.deepEqual(ev.unresolvedDocs, []);
+  const trial = await lineKindsEvidence({ snapshotDir: dir, now, openingVouchers: ["v3"] });
+  assert.deepEqual(trial.openingVouchers, ["v3"]);
+  assert.deepEqual(Object.keys(trial.kinds), ["opening", "sale"], "a candidate list is tried without editing the mapping");
+  assert.deepEqual(MAPPING.lineKinds.openingVouchers, []);
   const text = JSON.stringify(ev);
   assert.ok(!text.includes("زبون") && !text.includes("8201"), "no party names or account ids in the evidence");
 });

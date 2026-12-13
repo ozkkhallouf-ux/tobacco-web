@@ -123,11 +123,13 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
   // لقطة بلا فواتير (profile balances) ⇒ lastInvoices = null، فتغيب أعمدة آخر نشاط ويعرض الموقع «بانتظار المزامنة».
   const balances = await attempt(async () => {
     const mov = await adapter.getCashMovement(date);
+    const heads = await runQuery("invoices_changed").catch(() => null);
     return buildEdariBalanceRows({
       parties: await adapter.getParties(), balances: await adapter.getBalances(), ledger: await adapter.getLedger(),
       cashAccountIds: mov.cashboxes.map((b) => b.accountId),
-      lastInvoices: await runQuery("invoices_changed").then((h) => lastInvoicesByParty(h, mapping.books || {}), () => null),
+      lastInvoices: heads ? lastInvoicesByParty(heads, mapping.books || {}) : null,
       ameenParties: ameenBalances, mapResult, now: now || Date.now(), native, excludedPartyIds,
+      invoiceHeadIds: heads ? heads.map((h) => h.doc_id) : null,
     });
   });
   // دفتر حركات الزبائن من اللقطة نفسها التي تُبنى منها الأرصدة، فيغلق كل كشف على رصيد البطاقة المنشور معه.

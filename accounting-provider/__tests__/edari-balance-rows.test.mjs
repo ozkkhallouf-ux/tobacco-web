@@ -76,3 +76,20 @@ test("balance rows: a merged Edari account (many_to_one) is refused, never copie
   assert.deepEqual(r.problems.filter((p) => p.kind === "MERGED_TARGET").map((p) => p.customerGuid), ["g-a", "g-b"]);
   assert.deepEqual(r.rows, []);
 });
+
+test("balance rows: a receipt from Edari's voucher unit (BillKind 1/2, no invoice head) is a payment when heads are known", () => {
+  const unit = E({ entryId: "6", accountId: "8201", date: "2026-12-02", debit: false, amountUsd: 90, contraId: "701", billKind: 1, billSeq: "9001", remarks: "سند قبض" });
+  const purchase = E({ entryId: "7", accountId: "8201", date: "2026-12-02", debit: false, amountUsd: 30, contraId: "701", billKind: 1, billSeq: "502" });
+  const input = { ...base(), ledger: [...ledger, unit, purchase] };
+  // بلا قائمة الرؤوس: التعريف القديم (BillKind 0 وحده)، فلا يتغيّر شيء لمن لا يمرّرها.
+  const old = buildEdariBalanceRows(input).rows.find((x) => x.customer_guid === "g-a");
+  assert.equal(old.last_payment_amount, 40);
+  const r = buildEdariBalanceRows({ ...input, invoiceHeadIds: ["502"] });
+  assert.equal(r.ok, true, JSON.stringify(r.problems));
+  const a = r.rows.find((x) => x.customer_guid === "g-a");
+  assert.deepEqual(JSON.parse(a.recent_payments_json).map((p) => p.amount).sort((x, y) => x - y), [5, 40, 90], "the voucher-unit receipt counts; the purchase line with a head does not");
+  assert.equal(a.payments_in_window, 2);
+  const mv = JSON.parse(a.recent_movements_json);
+  assert.equal(mv.find((m) => m.credit === 90).type, 0);
+  assert.equal(mv.find((m) => m.credit === 30).type, 1);
+});
