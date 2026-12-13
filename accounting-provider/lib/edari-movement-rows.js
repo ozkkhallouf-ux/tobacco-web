@@ -21,8 +21,10 @@
 //     الموقع لا يربط فاتورة بقيدها إلا إن ساوى مبلغ القيد قيمة الفاتورة، فربط خاطئ يُرفض هناك.
 //   * docPrev/docNew: رصيد قبل وبعد المستند كاملاً (أسطر الفاتورة أو السند نفسه على الحساب) إن تتالت أسطره؛ وإلا
 //     رصيد السطر وحده، كحارس الأمين للقيود بلا سند.
-//   * lineKind فارغ، والعلامتان billLinks وlineKinds = null: الإداري لا يثبت بعد ربط المرتجع بفاتورته ولا نوع السطر،
-//     والموقع بلا العلامتين لا يصنّف (src/app.js: RETURN_LINK_MARKER) بدل تصنيف كاذب.
+//   * lineKind: من lib/edari-line-kinds.js حين يمرّر المنتِج المصنِّف (classify) — وهو لا يمرّره إلا بعد دليل قراءة
+//     معتمد (mapping.lineKinds.verified)؛ عندها العلامة lineKinds = "v1". بلا مصنِّف: lineKind فارغ والعلامة null.
+//     billLinks = null دائماً: الإداري لا يثبت بعد ربط المرتجع بفاتورته، والموقع بلا العلامة لا يربط
+//     (src/app.js: RETURN_LINK_MARKER) بدل ربط كاذب.
 //
 // fail closed، لا تقرير ناقص: زبون أمين بلا ربط معتمد، حساب إداري مدمج من عدة أطراف، رصيد رسمي غائب، سطر بلا تاريخ
 // على حساب زبون، أو حساب إداري برصيد أو حركة في الفترة لا يعود لزبون أمين ⇒ الحمولة كلها مرفوضة.
@@ -47,7 +49,7 @@ function periodStart(now, days = PERIOD_DAYS) {
 }
 
 // أسطر حساب واحد مرتبة زمنياً + رصيده الرسمي ⇒ حركات بشكل الأمين ورصيد أول الفترة.
-function accountMovements(lines, official, from) {
+function accountMovements(lines, official, from, classify = null) {
   const all = [...lines].sort(chrono);
   // الرصيد بعد كل سطر، رجوعاً من الرسمي.
   const after = new Array(all.length);
@@ -76,13 +78,13 @@ function accountMovements(lines, official, from) {
       balanceChrono: r3(after[i]),
       docNew: r3(contiguous ? after[v.last] : after[i]),
       docPrev: r3(contiguous ? after[v.first] - effect(all[v.first]) : after[i] - effect(e)),
-      lineKind: "",
+      lineKind: classify ? classify(e) : "",
     });
   }
   return { opening, movements };
 }
 
-function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapResult, now = Date.now(), periodDays = PERIOD_DAYS, maxPerCustomer = MAX_PER_CUSTOMER, native = false, excludedPartyIds = [] } = {}) {
+function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapResult, now = Date.now(), periodDays = PERIOD_DAYS, maxPerCustomer = MAX_PER_CUSTOMER, native = false, excludedPartyIds = [], classify = null } = {}) {
   if (!mapResult || !mapResult.ok) return { ok: false, items: [], problems: [{ kind: "MAP_INVALID", errors: (mapResult && mapResult.errors) || [] }] };
   const partyById = new Map((parties || []).map((p) => [s(p.partyId), p]));
   const balById = new Map((balances || []).map((b) => [s(b.accountId), Number(b.balance)]));
@@ -127,7 +129,7 @@ function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapRe
 
   function itemFor(id, name, guid) {
     const official = balById.get(id);
-    const { opening, movements } = accountMovements(byAccount.get(id) || [], official, from);
+    const { opening, movements } = accountMovements(byAccount.get(id) || [], official, from, classify);
     if (Math.abs(opening) <= MONEY_TOLERANCE && !movements.length) return null;
     const truncated = movements.length > maxPerCustomer;
     const shown = truncated ? movements.slice(-maxPerCustomer) : movements;
@@ -177,7 +179,7 @@ function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapRe
       ...extra,
       summary: {
         periodDays, fromDate: from, customers: items.length, maxPerCustomer, syncedAt: new Date(now).toISOString(),
-        billLinks: null, lineKinds: null,
+        billLinks: null, lineKinds: classify ? "v1" : null,
       },
       items,
     };

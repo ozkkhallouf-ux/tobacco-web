@@ -1,0 +1,130 @@
+"use strict";
+// نوع كل سطر في دفتر حركات الزبائن من الإداري (lineKind، عقد v1 نفسه في tools/push-customer-movements.ps1)، كي يعود
+// الحد الائتماني الذكي (customer-credit-snapshot) للعمل بعد تحويل الذمم: المحرّك مغلق (auto_credit_disabled) ما لم
+// يحمل التقرير summary.lineKinds = "v1"، لأن دفتراً بلا نوع يخلط الحسم والمشتريات بالدفعات.
+//
+// التصنيف من العلاقات المحاسبية وحدها، لا من نص الملاحظة (كالأمين):
+//   * سطر فاتورة (BillKind ≠ 0): نوع الفاتورة من رأسها (book_code ← mapping.books) + جانب السطر + الحساب المقابل.
+//   * سطر سند (BillKind = 0): الحساب المقابل في سطر القيد، أو — لقيد مركب بلا مقابل — سطر صندوق معاكس في السند نفسه.
+//   * ما لا يثبت نوعه = unknown (الموقع يعدّه غير محسوم: لا سحب ولا دفعة، والحساب بلا حد آلي إن كان مادياً).
+//
+// الاستعمال في المنتِج مشروط بـmapping.lineKinds.verified = true مع دليل قراءة على الجهاز (أداة
+// workers/edari-line-kinds-evidence.js)؛ بدونه يبقى lineKind فارغاً والعلامة null كما كان (fail closed).
+
+// آباء المجموعات في الشجرة (Seq)، القيم الافتراضية نفسها في المحوّل (DEFAULT_MASTERS؛ اختبار يثبت التطابق).
+const DEFAULT_MASTERS = Object.freeze({ cash: ["7"], expenses: ["44"] });
+
+const s = (v) => String(v == null ? "" : v).trim();
+const MONEY = 0.01;
+
+// كل مجموعات الحسابات بالرمز (Num) أو بالأب في الشجرة (Seq)، من الإعداد نفسه الذي تستعمله بقية التقارير.
+function lineKindConfig(mapping = {}) {
+  const lk = mapping.lineKinds || {};
+  const ja = mapping.journalAdjustments || {};
+  const dm = mapping.dailyMovement || {};
+  const masters = mapping.accountMasters || {};
+  return {
+    cashMasters: (masters.cash || DEFAULT_MASTERS.cash).map(s),
+    expenseMasters: (masters.expenses || DEFAULT_MASTERS.expenses).map(s),
+    // فروقات الصندوق: تسوية لا دفعة (كـ135 في الأمين).
+    cashDiffCodes: (lk.cashDiffCodes || dm.liquidityExcludedCodes || []).map(s),
+    // الحسم الممنوح بسند يدوي.
+    discountCodes: (lk.discountCodes || ja.discountAccountCodes || []).map(s),
+    // حسم رأس الفاتورة: يولّده الإداري قيداً على مصروف الحسم بالمبلغ نفسه (invoiceDiscountExpenseEvidence).
+    invoiceDiscountCodes: (lk.invoiceDiscountCodes || ja.invoiceDiscountExpenseCodes || []).map(s),
+    // الإضافة/التدوير: تسوية.
+    extraCodes: (lk.extraCodes || ja.extraAccountCodes || []).map(s),
+    books: mapping.books || {},
+  };
+}
+
+function lineKindsVerified(mapping = {}) {
+  const lk = mapping.lineKinds;
+  return !!(lk && lk.verified === true && s(lk.evidence));
+}
+
+// accounts: normalize.accounts (account_id, code, ancestors). parties: getParties() (partyId, kind).
+// heads: رؤوس الفواتير (doc_id, book_code). ledger: getLedger() كاملاً (كل الحسابات) لقراءة القيد المركب.
+function createLineKindClassifier({ accounts = [], parties = [], heads = [], ledger = [], mapping = {} } = {}) {
+  const cfg = lineKindConfig(mapping);
+  const acc = new Map(accounts.map((a) => [s(a.account_id), { code: s(a.code), ancestors: (a.ancestors || []).map(s) }]));
+  const partyKind = new Map(parties.map((p) => [s(p.partyId), s(p.kind)]));
+  const bookOf = new Map(heads.map((h) => [s(h.doc_id), cfg.books[s(h.book_code)] || null]));
+  const codeOf = (id) => (acc.get(s(id)) || {}).code || "";
+  const under = (id, masters) => { const a = acc.get(s(id)); return !!a && a.ancestors.some((m) => masters.includes(m)); };
+  const isCashDiff = (id) => cfg.cashDiffCodes.includes(codeOf(id));
+  const isCash = (id) => !!s(id) && under(id, cfg.cashMasters) && !isCashDiff(id);
+  const isParty = (id) => partyKind.has(s(id));
+  const hasCode = (id, list) => !!s(id) && list.includes(codeOf(id));
+
+  // أسطر كل مستند: الفاتورة برقم رأسها، والسند برقمه.
+  const docKey = (e) => (Number(e.billKind) !== 0 && s(e.billSeq) ? `b:${s(e.billSeq)}` : `v:${s(e.voucherNo)}`);
+  const byDoc = new Map();
+  for (const e of ledger) { const k = docKey(e); if (!byDoc.has(k)) byDoc.set(k, []); byDoc.get(k).push(e); }
+  // سطر معاكس في المستند نفسه على حساب يحقق الشرط (وبالمبلغ نفسه إن طُلب).
+  const opposite = (e, test, sameAmount) => (byDoc.get(docKey(e)) || []).some((o) => o !== e && !!o.debit !== !!e.debit && test(o.accountId)
+    && (!sameAmount || Math.abs(Number(o.amountUsd) - Number(e.amountUsd)) <= MONEY));
+
+  // المقابل: حقل الحساب المقابل في السطر، وإلا (قيد مركب) سطر معاكس في المستند — صندوق أولاً بالتعريف الموحّد للدفعة.
+  function contraClass(e) {
+    const c = s(e.contraId);
+    if (c && c !== "0") {
+      if (isCashDiff(c)) return "cash_diff";
+      if (isCash(c)) return "cash";
+      if (hasCode(c, cfg.invoiceDiscountCodes)) return "invoice_discount";
+      if (hasCode(c, cfg.discountCodes)) return "discount";
+      if (hasCode(c, cfg.extraCodes)) return "extra";
+      if (isParty(c)) return "party";
+      if (under(c, cfg.expenseMasters)) return "expense";
+      return acc.has(c) ? "account" : "missing";
+    }
+    if (opposite(e, isCash, false)) return "cash";
+    if (opposite(e, (id) => hasCode(id, cfg.invoiceDiscountCodes), true)) return "invoice_discount";
+    return "none";
+  }
+
+  function classify(e) {
+    const contra = contraClass(e);
+    const debit = !!e.debit;
+    if (Number(e.billKind) !== 0) {
+      const book = s(e.billSeq) ? bookOf.get(s(e.billSeq)) : null;
+      if (!book) return "unknown";
+      switch (book.kind) {
+        case "sale":
+          if (contra === "invoice_discount" || contra === "discount") return debit ? "adjustment" : "discount";
+          if (contra === "cash") return debit ? "unknown" : "sale_payment";
+          if (contra === "extra") return "adjustment";
+          return debit && (contra === "account" || contra === "none") ? "sale" : "unknown";
+        case "sale_return":
+          if (contra === "cash") return "unknown";
+          return !debit && (contra === "account" || contra === "none") ? "return" : "unknown";
+        case "purchase":
+          if (contra === "cash") return debit ? "purchase_payment" : "unknown";
+          return !debit && (contra === "account" || contra === "none") ? "purchase" : "unknown";
+        case "purchase_return":
+          return debit && (contra === "account" || contra === "none") ? "purchase_return" : "unknown";
+        case "other":
+          return "adjustment";
+        default:
+          return "unknown";
+      }
+    }
+    switch (contra) {
+      // القبض دفعة زبون فقط على حساب زبون (كتعريف الأرصدة)؛ الصرف من الصندوق للحساب payment_out.
+      case "cash": return debit ? "payment_out" : partyKind.get(s(e.accountId)) === "customer" ? "payment" : "other";
+      case "cash_diff": return "adjustment";
+      case "discount":
+      case "invoice_discount": return debit ? "adjustment" : "discount";
+      case "extra": return "adjustment";
+      case "party": return "debt_transfer";
+      case "expense": return "adjustment";
+      case "account": return "other";
+      default: return "unknown";
+    }
+  }
+  classify.contraClass = contraClass;
+  classify.bookOf = (e) => (Number(e.billKind) !== 0 && s(e.billSeq) ? bookOf.get(s(e.billSeq)) || null : null);
+  return classify;
+}
+
+module.exports = { createLineKindClassifier, lineKindConfig, lineKindsVerified, DEFAULT_MASTERS };

@@ -1,0 +1,169 @@
+// نوع كل سطر في دفتر زبائن الإداري (lineKinds v1) وبوابة اعتماده في المنتِج. بيانات وهمية فقط.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const { createLineKindClassifier, lineKindsVerified, DEFAULT_MASTERS } = require("../lib/edari-line-kinds.js");
+const adapterDefaults = require("../adapters/edari-odbc/adapter.js").DEFAULT_MASTERS;
+const { buildEdariMovementRows } = require("../lib/edari-movement-rows.js");
+const { produceReports } = require("../workers/edari-report-producer.js");
+const { lineKindsEvidence } = require("../workers/edari-line-kinds-evidence.js");
+const MAPPING = require("../config/edari-odbc.mapping.json");
+const idmap = require("../lib/identity-map.js");
+
+// الشجرة: 7 الصناديق، 44 المصاريف، 82 الزبائن، 31 الموردون.
+const acc = (id, code, ancestors) => ({ account_id: id, code, ancestors });
+const accounts = [
+  acc("701", "132", ["7"]), acc("702", "4113", ["7"]),
+  acc("4401", "4111", ["44"]), acc("4402", "4115", ["44"]),
+  acc("3400", "34", ["3"]), acc("3330", "333", ["3"]),
+  acc("4100", "41", ["4"]),
+  acc("8201", "1101", ["82"]), acc("8202", "1102", ["82"]), acc("3101", "2201", ["31"]),
+];
+const parties = [{ partyId: "8201", kind: "customer" }, { partyId: "8202", kind: "customer" }, { partyId: "3101", kind: "supplier" }];
+const heads = [
+  { doc_id: "500", book_code: "4:1" }, { doc_id: "501", book_code: "5:1" },
+  { doc_id: "502", book_code: "1:0" }, { doc_id: "503", book_code: "2:0" }, { doc_id: "504", book_code: "6:0" },
+];
+let n = 0;
+const E = (o) => ({ entryId: String(++n), date: "2026-12-10", billKind: 0, billSeq: null, voucherNo: `v${n}`, contraId: null, amountUsd: 10, ...o });
+const mapping = { ...MAPPING, lineKinds: { verified: true, evidence: "test" } };
+
+function cases() {
+  n = 0;
+  return [
+    // فاتورة بيع 500: مدين على الزبون مقابل المبيعات، دفعة نقدية، حسم الرأس على 4111.
+    [E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 100 }), "sale"],
+    [E({ accountId: "8201", debit: false, contraId: "701", billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 60 }), "sale_payment"],
+    [E({ accountId: "8201", debit: false, contraId: "4401", billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 5 }), "discount"],
+    // مرتجع 501، شراء 502 ودفعته، مرتجع شراء 503، إخراج مخزون 504.
+    [E({ accountId: "8201", debit: false, contraId: "4100", billKind: 5, billSeq: "501", voucherNo: "f501" }), "return"],
+    [E({ accountId: "3101", debit: false, contraId: "4100", billKind: 1, billSeq: "502", voucherNo: "f502" }), "purchase"],
+    [E({ accountId: "3101", debit: true, contraId: "701", billKind: 1, billSeq: "502", voucherNo: "f502" }), "purchase_payment"],
+    [E({ accountId: "3101", debit: true, contraId: "4100", billKind: 2, billSeq: "503", voucherNo: "f503" }), "purchase_return"],
+    [E({ accountId: "8201", debit: true, contraId: "4100", billKind: 6, billSeq: "504", voucherNo: "f504" }), "adjustment"],
+    // فاتورة بلا رأس في اللقطة ⇒ unknown، لا تخمين.
+    [E({ accountId: "8201", debit: true, contraId: "4100", billKind: 4, billSeq: "999", voucherNo: "f999" }), "unknown"],
+    // سندات: قبض زبون، قبض مورد، صرف، فروقات صندوق، حسم يدوي، تدوير، نقل دين، مصروف، حساب آخر.
+    [E({ accountId: "8201", debit: false, contraId: "701" }), "payment"],
+    [E({ accountId: "3101", debit: false, contraId: "701" }), "other"],
+    [E({ accountId: "3101", debit: true, contraId: "701" }), "payment_out"],
+    [E({ accountId: "8201", debit: false, contraId: "702" }), "adjustment"],
+    [E({ accountId: "8201", debit: false, contraId: "3400" }), "discount"],
+    [E({ accountId: "8201", debit: true, contraId: "3330" }), "adjustment"],
+    [E({ accountId: "8201", debit: false, contraId: "8202" }), "debt_transfer"],
+    [E({ accountId: "8201", debit: true, contraId: "4402" }), "adjustment"],
+    [E({ accountId: "8201", debit: true, contraId: "4100" }), "other"],
+    // مقابل غير موجود في الدليل ⇒ unknown.
+    [E({ accountId: "8201", debit: true, contraId: "9999" }), "unknown"],
+  ];
+}
+
+test("line kinds: invoice lines by head book + side + contra; vouchers by contra (no remarks, no guessing)", () => {
+  const cs = cases();
+  const ledger = cs.map(([e]) => e);
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger, mapping });
+  for (const [e, want] of cs) assert.equal(classify(e), want, `entry ${e.entryId} (${e.accountId} ${e.debit ? "Dr" : "Cr"} ${e.contraId} bill ${e.billSeq})`);
+});
+
+test("line kinds: compound voucher without contra ⇒ cash only if an opposite cash line exists in the same voucher", () => {
+  n = 100;
+  const paid = E({ accountId: "8201", debit: false, voucherNo: "c1", amountUsd: 30 });
+  const box = E({ accountId: "701", debit: true, voucherNo: "c1", amountUsd: 30 });
+  const sameSide = E({ accountId: "8202", debit: false, voucherNo: "c2", amountUsd: 30 });
+  const boxSameSide = E({ accountId: "701", debit: false, voucherNo: "c2", amountUsd: 30 });
+  const lonely = E({ accountId: "8201", debit: true, voucherNo: "c3" });
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger: [paid, box, sameSide, boxSameSide, lonely], mapping });
+  assert.equal(classify(paid), "payment");
+  assert.equal(classify(sameSide), "unknown", "a cash line on the same side is not a payment");
+  assert.equal(classify(lonely), "unknown");
+});
+
+test("line kinds: invoice discount without contra needs the 4111 line of the same amount in the same bill", () => {
+  n = 200;
+  const disc = E({ accountId: "8201", debit: false, billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 7 });
+  const exp = E({ accountId: "4401", debit: true, billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 7 });
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger: [disc, exp], mapping });
+  assert.equal(classify(disc), "discount");
+  const other = E({ accountId: "8201", debit: false, billKind: 4, billSeq: "500", voucherNo: "f500", amountUsd: 8 });
+  assert.equal(createLineKindClassifier({ accounts, parties, heads, ledger: [other, exp], mapping })(other), "unknown");
+});
+
+test("line kinds: default cash/expense masters are the adapter's own", () => {
+  assert.deepEqual(DEFAULT_MASTERS.cash, adapterDefaults.cash);
+  assert.deepEqual(DEFAULT_MASTERS.expenses, adapterDefaults.expenses);
+});
+
+test("line kinds gate: only an evidenced verified flag enables v1", () => {
+  assert.equal(lineKindsVerified(MAPPING), false, "the committed mapping stays unverified until device evidence");
+  assert.equal(lineKindsVerified({ lineKinds: { verified: true } }), false, "verified without evidence is refused");
+  assert.equal(lineKindsVerified({ lineKinds: { verified: true, evidence: "x" } }), true);
+});
+
+test("movement rows: a classifier sets lineKind on every movement and the v1 marker; none keeps the old shape", () => {
+  const cs = cases().filter(([e]) => e.accountId === "8201");
+  const ledger = cs.map(([e]) => e);
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger, mapping });
+  const base = { parties: [{ partyId: "8201", code: "1101", name: "زبون", kind: "customer" }], balances: [{ accountId: "8201", balance: 0 }], ledger, mapResult: idmap.validateMap([]), now: Date.parse("2026-12-12T00:00:00Z"), native: true };
+  const withKinds = buildEdariMovementRows({ ...base, classify });
+  assert.equal(withKinds.ok, true, JSON.stringify(withKinds.problems));
+  assert.equal(withKinds.summary.lineKinds, "v1");
+  assert.equal(withKinds.summary.billLinks, null);
+  const got = new Map(withKinds.items[0].movements.map((m, i) => [i, m.lineKind]));
+  assert.equal(got.size, cs.length);
+  assert.ok([...got.values()].every((k) => k), "every movement carries a kind");
+  const plain = buildEdariMovementRows(base);
+  assert.equal(plain.summary.lineKinds, null);
+  assert.ok(plain.items[0].movements.every((m) => m.lineKind === ""));
+});
+
+const T = "2026-12-12T15:00:00+03:00";
+function snapshot() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-lk-"));
+  const L = (Seq, Acc, Two, Dept, Am, extra = {}) => ({ Seq, Num: `v${Seq}`, Date: "2026-12-10", Acc, Two, Dept, Am, Equal: 1, Curr: "1", BillKind: 0, BillSeq: null, BillNum: null, Exp1: "", UnPosted: false, DtCreated: T, DtModified: T, ...extra });
+  const raw = {
+    items_raw: [{ Seq: 10, Num: "0005", Name1: "ماستر", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50, SellPr1: 5, SellPr2: 0, SellPr3: 0, SellPr4: 0, SellPr5: 0, CurTot1: 1 }],
+    accounts_raw: [
+      { Seq: 7, Num: "13", Name1: "الصناديق", Master: 0, Acur: 0, SubCount: 1 },
+      { Seq: 701, Num: "132", Name1: "صندوق", Master: 7, Acur: 0, SubCount: 0, Tot1: 60, Tot2: 0 },
+      { Seq: 4100, Num: "41", Name1: "المبيعات", Master: 0, Acur: 0, SubCount: 0, Tot1: 0, Tot2: 100 },
+      { Seq: 8201, Num: "1101", Name1: "زبون", Master: 82, Acur: 0, SubCount: 0, Tot1: 100, Tot2: 60 },
+    ],
+    masters_raw: [{ Type: 2, Seq: 1, Num: 1, Name: "مركز" }],
+    stock_by_store: [{ Mat: 10, Mst: 1, Qty: 1 }],
+    ledger_raw: [
+      L(1, 8201, 4100, true, 100, { Num: "f500", BillKind: 4, BillSeq: 500, BillNum: 7000 }),
+      L(2, 4100, 8201, false, 100, { Num: "f500", BillKind: 4, BillSeq: 500, BillNum: 7000 }),
+      L(3, 8201, 701, false, 60),
+      L(4, 701, 8201, true, 60),
+    ],
+    invoice_heads_raw: [{ Seq: 500, Num: 7000, Kind: 4, Book: 1, Date: "2026-12-10", Two: 8201, curr: "1", Equa: 1, Total: 100, DisCnt: 0, Discnt2: 0, UnPosted: false, remarks: "" }],
+    invoice_lines_changed: [{ BillSeq: 500, Seq: 1, Mat: 10, OUnt: "1", Quant: 20, Price: 5, Mst: 1, OCurAvrg: 4, OBonus: 0, Kind: 4, DtCreated: T, DtModified: T }],
+  };
+  const queries = {};
+  for (const [k, v] of Object.entries(raw)) { fs.writeFileSync(path.join(dir, `${k}.json`), JSON.stringify(v)); queries[k] = { rows: v.length }; }
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", profile: "full", startedAt: T, finishedAt: T, queries }));
+  return dir;
+}
+
+test("producer: line kinds only with the verified mapping; evidence tool aggregates without names or ids", async () => {
+  const dir = snapshot();
+  const now = Date.parse(T);
+  const off = await produceReports({ snapshotDir: dir, identityRows: [], date: "2026-12-12", now });
+  assert.equal(off.summary.customerMovements.ok, true, JSON.stringify(off.summary.customerMovements));
+  assert.equal(off.movements.summary.lineKinds, null);
+  const on = await produceReports({ snapshotDir: dir, identityRows: [], date: "2026-12-12", now, mapping });
+  assert.equal(on.movements.summary.lineKinds, "v1");
+  assert.deepEqual(on.movements.items[0].movements.map((m) => m.lineKind), ["sale", "payment"]);
+
+  const ev = await lineKindsEvidence({ snapshotDir: dir, now });
+  assert.equal(ev.lines, 2);
+  assert.deepEqual(ev.checks, { billKindMismatch: 0, billNoHead: 0 });
+  assert.deepEqual(Object.keys(ev.kinds), ["payment", "sale"]);
+  assert.equal(ev.accountsWithMaterialUnresolved, 0);
+  const text = JSON.stringify(ev);
+  assert.ok(!text.includes("زبون") && !text.includes("8201"), "no party names or account ids in the evidence");
+});
