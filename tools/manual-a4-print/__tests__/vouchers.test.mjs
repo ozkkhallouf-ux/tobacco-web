@@ -36,9 +36,11 @@ const ACCOUNTS = [
   { Seq: 300, Num: "1212099", Name1: "زبون حسابه بالليرة", Acur: 2, Tot1: 50, Tot2: 0 },
   { Seq: 86, Num: "1212014", Name1: "بسطة", Acur: 0, Tot1: 0, Tot2: 0 },
   { Seq: 394, Num: "4124", Name1: "مصاريف سيارة", Acur: 0, Tot1: 0, Tot2: 0 },
+  { Seq: 271, Num: "221003", Name1: "مورد وحدة السندات", Acur: 0, Tot1: 5610, Tot2: 0 },
 ];
 
 let seq = 1000;
+const UNIT = (billKind, billSeq, billNum) => ({ ForBill: 2, BillKind: billKind, BillSeq: billSeq, BillNum: billNum });
 const L = (o) => ({ Seq: ++seq, Num: 0, Date: "2026-12-10T00:00:00+03:00", Acc: 0, Two: 0, Dept: false, Am: 0, Equal: 1, Curr: 0, BillKind: 0, BillSeq: 0, BillNum: 0, Exp1: "", Remarks: "", UnPosted: false, DtCreated: "2026-12-10T15:42:00+03:00", DtModified: null, ...o });
 const pair = (num, box, party, receipt, am, { curr = 0, equal = 1, partyAm = am, partyCurr = 0, partyEqual = 1, ...o } = {}) => [
   L({ Num: num, Acc: box, Two: party, Dept: receipt, Am: am, Curr: curr, Equal: equal, ...o }),
@@ -76,15 +78,33 @@ function ledger() {
     ...pair(11393, 20, 216, true, 3, { Date: "2027-01-02T00:00:00+03:00", DtCreated: "2027-01-02T10:00:00+03:00" }),
     // سند بحسابين مقابلين.
     L({ Num: 11394, Acc: 20, Dept: true, Am: 30 }), L({ Num: 11394, Acc: 216, Dept: false, Am: 10 }), L({ Num: 11394, Acc: 199, Dept: false, Am: 20 }),
+    // ─── «وحدة السندات» في الإداري (ForBill 2): بشكل السند 11522 الحقيقي (R.V 155، BillKind 1، BillSeq بلا رأس) ───
+    ...pair(11522, 20, 216, true, 150, { ...UNIT(1, 32, 155), Exp1: "دفعة ", Remarks: "R.V 155", Date: "2026-12-13T00:00:00+03:00", DtCreated: "2026-12-13T19:20:40+03:00" }),
+    // قيد فاتورة رقم قيده 155 (ForBill 1، رأس في File15n): الرقم نفسه لمستند من نوع آخر.
+    L({ Num: 155, Acc: 394, Dept: true, Am: 7, ForBill: 1, BillKind: 4, BillSeq: 13, BillNum: 13 }),
+    // سند دفع من الوحدة (P.V 4) ثم سند دفع رقمه في الوحدة 155 أيضاً.
+    ...pair(11445, 88, 271, false, 5600, { ...UNIT(2, 25, 4), Exp1: "بيد مختار تسكير حساب", Remarks: "P.V 4", Date: "2026-12-12T00:00:00+03:00", DtCreated: "2026-12-12T20:00:00+03:00" }),
+    ...pair(11530, 20, 271, false, 10, { ...UNIT(2, 40, 155), Remarks: "P.V 155", Date: "2026-12-13T00:00:00+03:00", DtCreated: "2026-12-13T20:00:00+03:00" }),
+    // R.V بين صندوقين (مناقلة) ⇒ لا يُطبع، ونوعه قبض.
+    ...pair(11531, 20, 88, true, 40, { ...UNIT(1, 41, 157), Remarks: "R.V 157" }),
+    // R.V والصندوق دائن (يخالف نوعه) ⇒ رفض.
+    ...pair(11540, 20, 394, false, 12, { ...UNIT(1, 42, 160), Remarks: "R.V 160" }),
+    // أسطر وحدة سندات غير متسقة (رقمان مختلفان في الوحدة) ⇒ نوع غير معروف.
+    L({ Num: 11541, Acc: 20, Two: 216, Dept: true, Am: 5, ...UNIT(1, 43, 161) }), L({ Num: 11541, Acc: 216, Two: 20, Dept: false, Am: 5, ...UNIT(1, 43, 162) }),
+    // قيد فاتورة (ForBill 1) بشكل صندوق + طرف ⇒ يبقى قيد فاتورة.
+    ...pair(11542, 20, 216, true, 9, { ForBill: 1, BillKind: 4, BillSeq: 501, BillNum: 7300 }),
   ];
 }
 // الرصيد الرسمي للمورد 419 يجب أن يطابق أثر الدفعات: أُعدّ في ACCOUNTS (67090 − 100000 = −32910) ويشمل 11390 أيضاً.
 ACCOUNTS.find((a) => a.Seq === 419).Tot1 = 67090 + 100;
 ACCOUNTS.find((a) => a.Seq === 199).Tot2 = 514; // 1000 − 514 = 486 بعد القبض
+ACCOUNTS.find((a) => a.Seq === 216).Tot2 = 4650 + 150 + 5 + 9; // سند الوحدة 11522 (R.V 155) و11541 وقيد الفاتورة 11542 بعد 11360
 
 function snapFor(number) {
   const all = ledger();
-  return { voucher_lines_by_number: all.filter((r) => String(r.Num) === String(number)), ledger_raw: all, accounts_raw: ACCOUNTS };
+  // كاستعلام voucher_lines_by_number.sql: رقم القيد أو رقم السند في وحدة السندات (ForBill 2).
+  const hit = (r) => String(r.Num) === String(number) || (Number(r.ForBill) === 2 && String(r.BillNum) === String(number));
+  return { voucher_lines_by_number: all.filter(hit), ledger_raw: all, accounts_raw: ACCOUNTS };
 }
 const classify = (n, o = {}) => vs.classifyVouchers(snapFor(n), { number: n, cutoverAt: CUTOVER, fiscalYear: 2026, ...o });
 
@@ -163,6 +183,57 @@ test("قالب السند: العنوان والرقم والتاريخ والح
   assert.match(visible(buildVoucherHtml(cash.voucher, { found: false })), /غير متاح .* غير متاح/);
 });
 
+// ─── «وحدة السندات» في الإداري (السبب الجذري 2026-12-13: السند 11522 = R.V 155 رُفض «قيد فاتورة») ───
+test("وحدة السندات: R.V (BillKind 1) سند قبض وP.V (BillKind 2) سند دفع بنوعهما الحقيقي، لا «قيد فاتورة»", () => {
+  const [r] = classify(11522, { type: "receipt" });
+  assert.equal(r.printable, true, r.blockReason);
+  assert.deepEqual([r.kind, r.source, r.entryNumber, r.voucherNo, r.voucher.number, r.voucher.amount, r.voucher.currencyIso], ["receipt", "voucher_unit", 11522, 155, 11522, 150, "USD"]);
+  assert.equal(r.voucher.party.name, "زبون مدين تجريبي");
+  assert.equal(r.voucher.remarks, "دفعة — R.V 155", "بيان المستخدم ثم رقم السند في الوحدة");
+  const [p] = classify(11445, { type: "payment" });
+  assert.deepEqual([p.printable, p.kind, p.voucherNo, p.voucher.amount, p.voucher.party.code], [true, "payment", 4, 5600, "221003"]);
+  // بلا type (عامل الأرشفة): رقم القيد وحده، والحكم نفسه.
+  assert.equal(classify(11522)[0].kind, "receipt");
+  assert.equal(vs.docShape([{ ForBill: 2, BillKind: 1, BillSeq: 32, BillNum: 155 }]).source, "voucher_unit");
+  assert.equal(vs.docShape([{ ForBill: 1, BillKind: 4, BillSeq: 32, BillNum: 155 }]).source, "invoice");
+  assert.equal(vs.docShape([{ ForBill: 0, BillKind: 0 }]).source, "journal");
+  assert.equal(vs.docShape([{ ForBill: 2, BillKind: 4, BillSeq: 1, BillNum: 1 }]).source, "unknown", "BillKind غير 1/2 في الوحدة ⇒ غير معروف");
+  assert.equal(vs.docShape([{ ForBill: 2, BillKind: 1, BillSeq: 0, BillNum: 3 }]).source, "unknown", "بلا BillSeq ⇒ غير معروف");
+});
+
+test("وحدة السندات: ما يخالف نوعه أو بين صندوقين أو أسطره مختلطة لا يُطبع؛ وقيد الفاتورة (ForBill 1) يبقى مرفوضاً", () => {
+  const t = classify(11531, { type: "receipt" })[0];
+  assert.deepEqual([t.printable, t.kind], [false, "receipt"]); assert.match(t.blockReason, /مناقلة أو صرافة/);
+  const k = classify(11540, { type: "receipt" })[0];
+  assert.equal(k.printable, false); assert.match(k.blockReason, /يخالف جهة الصندوق/);
+  const u = classify(11541, { type: "receipt" })[0];
+  assert.equal(u.printable, false); assert.match(u.blockReason, /نوع المستند في الإداري غير معروف/);
+  const inv = classify(11542, { type: "receipt" })[0];
+  assert.deepEqual([inv.printable, inv.kind], [false, "invoice"]); assert.match(inv.blockReason, /قيد فاتورة/);
+  assert.equal(inv.partyName, "زبون مدين تجريبي", "اسم الحساب يظهر حتى مع الرفض");
+});
+
+test("الرقم نفسه لأنواع مختلفة: قيد 155 (فاتورة) وR.V 155 وP.V 155 ثلاثة مستندات منفصلة، والنوع المختار وحده من الوحدة", () => {
+  const rec = classify(155, { type: "receipt" });
+  assert.deepEqual(rec.map((x) => [x.entryNumber, x.kind, x.printable]), [[155, "invoice", false], [11522, "receipt", true]]);
+  const pay = classify(155, { type: "payment" });
+  assert.deepEqual(pay.map((x) => [x.entryNumber, x.kind, x.printable]), [[155, "invoice", false], [11530, "payment", true]]);
+  // بلا type: رقم القيد وحده (لا R.V ولا P.V).
+  assert.deepEqual(classify(155).map((x) => x.entryNumber), [155]);
+  // رقم قيد 11522 بحثاً كسند دفع: المستند نفسه بنوعه الحقيقي، لا يُطبع دفعاً.
+  assert.deepEqual(classify(11522, { type: "payment" }).map((x) => [x.entryNumber, x.kind]), [[11522, "receipt"]]);
+});
+
+test("رصيد سند الوحدة من دفتر الإداري: أسطر القيد نفسها (BillKind 1) لا تُهمل، والزبون والمورد", () => {
+  const s = snapFor(11522); const [it] = vs.classifyVouchers(s, { number: 11522, type: "receipt", cutoverAt: CUTOVER, fiscalYear: 2026 });
+  // 216: الرسمي الآن 9695 − 4814 = 4881؛ بعد 11522 (13/12) قيد واحد على الحساب زمنياً (11393، 2027، −3) ⇒ عند السند 4884،
+  // وقبله 4884 + 150 = 5034. القاعدة نفسها لسندات اليومية (invoiceBalanceProof).
+  assert.deepEqual(vs.voucherBalance(s, it), { found: true, previous: 5034, current: 4884, effect: -150, currencyIso: "USD" });
+  const sp = snapFor(11445); const [pv] = vs.classifyVouchers(sp, { number: 11445, type: "payment", cutoverAt: CUTOVER, fiscalYear: 2026 });
+  // 271: الرسمي الآن 5610 مدين؛ بعد 11445 سند P.V 155 (+10) ⇒ عند السند 5600، وقبله 0.
+  assert.deepEqual(vs.voucherBalance(sp, pv), { found: true, previous: 0, current: 5600, effect: 5600, currencyIso: "USD" });
+});
+
 // ─── عبر الخادم ───
 function makeApp({ source = { source: "edari", state: "ok", cutoverAt: CUTOVER }, voucherLookup, over = {} } = {}) {
   const dataDir = tmp();
@@ -180,7 +251,7 @@ function makeApp({ source = { source: "edari", state: "ok", cutoverAt: CUTOVER }
 }
 async function find(app, type, n) {
   const m = await app.voucherSearch(type, n);
-  for (const x of m) app.knownNumbers.set(x.guid, n);
+  for (const x of m) app.knownNumbers.set(x.guid, x.number); // كمسار /api/voucher/search: المعرّف برقم القيد
   return m;
 }
 
@@ -189,7 +260,9 @@ test("الخادم: بحث السند ومعاينته وطباعته عبر ح�
   const [m] = await find(app, "receipt", 11360);
   assert.equal(m.guid, "edari-voucher:receipt:11360");
   assert.equal(m.printable, true);
-  for (const k of ["voucher", "proofInput", "amount"]) assert.equal(k in m, false, `البحث لا يحمل ${k}`);
+  for (const k of ["voucher", "proofInput"]) assert.equal(k in m, false, `البحث لا يحمل ${k}`);
+  // المبلغ والعملة في نتيجة البحث (طلب المالك 2026-12-13)، ومصدر السند.
+  assert.deepEqual([m.amount, m.currencyIso, m.sourceLabel, m.voucherRef, m.customer], [4650, "USD", "قيد يومية", "", "زبون مدين تجريبي"]);
   const p = await app.preview(m.guid, "A4");
   assert.equal(p.mode, "voucher"); assert.equal(p.balance, "proven");
   assert.match(visible(box.html), /سند قبض .* 4,650\.00/);
@@ -253,6 +326,42 @@ test("حالة الكاشير 80mm: قراءة فقط من سجل الطباعة
   assert.equal(s.ageMinutes, 10);
   assert.deepEqual(s.recent.map((r) => r.number), ["7226", "7225"]);
   assert.equal(fs.readFileSync(file, "utf8"), before, "لا كتابة على السجل");
+});
+
+test("الخادم: سند قبض من وحدة السندات برقم قيده أو برقمه R.V، والمعرّف برقم القيد، والمعاينة بالسند الصحيح وحده", async () => {
+  const { app, box } = makeApp();
+  const [m] = await find(app, "receipt", 11522);
+  assert.deepEqual([m.guid, m.number, m.typeName, m.customer, m.voucherRef, m.sourceLabel, m.amount, m.currencyIso, m.printable],
+    ["edari-voucher:receipt:11522", 11522, "سند قبض (الإداري)", "زبون مدين تجريبي", "R.V 155", "وحدة السندات", 150, "USD", true]);
+  const p = await app.preview(m.guid, "A4");
+  assert.equal(p.balance, "proven");
+  assert.equal(p.invoice.voucherRef, "R.V 155");
+  const t = visible(box.html);
+  assert.match(t, /سند قبض/); assert.match(t, /11522/); assert.match(t, /زبون مدين تجريبي/); assert.match(t, /150\.00/); assert.match(t, /دفعة — R\.V 155/);
+  assert.match(t, /5,034\.00/); assert.match(t, /4,884\.00/);
+  // البحث بالرقم 155: قيد الفاتورة 155 مرفوضاً وR.V 155 قابلاً للطباعة، بمعرّفين مختلفين.
+  const both = await find(app, "receipt", 155);
+  assert.deepEqual(both.map((x) => [x.guid, x.printable, x.typeName]), [["edari-voucher:receipt:155", false, "قيد فاتورة (الإداري)"], ["edari-voucher:receipt:11522", true, "سند قبض (الإداري)"]]);
+  box.html = "";
+  await assert.rejects(app.preview(both[0].guid, "A4"), (e) => e.status === 409 && /قيد فاتورة/.test(e.message));
+  assert.equal(box.html, "", "قيد الفاتورة لا يُرسم سنداً");
+  const ok = await app.preview(both[1].guid, "A4");
+  assert.equal(ok.invoice.number, 11522);
+  // سند دفع P.V 155 لا يظهر في بحث القبض والعكس.
+  const pay = await find(app, "payment", 155);
+  assert.deepEqual(pay.map((x) => [x.guid, x.printable]), [["edari-voucher:payment:155", false], ["edari-voucher:payment:11530", true]]);
+  // رقم غير موجود ⇒ لا نتائج.
+  assert.deepEqual(await find(app, "receipt", 888888), []);
+});
+
+test("الواجهة: البحث بزر Enter (نموذج submit)، ورسائل بنوع السند لا «وُجدت فاتورة»، والمبلغ والعملة ورقم R.V", () => {
+  const html = fs.readFileSync(path.join(dir, "ui", "index.html"), "utf8");
+  assert.match(html, /<form id="searchForm"[^>]*>[\s\S]*<input id="num"[\s\S]*<button class="primary" id="searchBtn" type="submit">/);
+  assert.match(html, /\$\("searchForm"\)\.addEventListener\("submit"/);
+  assert.match(html, /تم العثور على \$\{esc\(doc\.noun\)\}/);
+  assert.match(html, /لا يوجد \$\{esc\(doc\.noun\)\} ولا قيد بالرقم/);
+  assert.match(html, /رقم السند في الإداري/);
+  assert.match(html, /money\(m\.amount, m\.currencyIso\)/);
 });
 
 test("HTTP: /api/voucher/search يحفظ الرقم ثم تُقبل المعاينة؛ /api/cashier/status متاح بالجلسة", async () => {
