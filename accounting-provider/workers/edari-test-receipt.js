@@ -10,7 +10,10 @@
 // لا يقيس الكشف ولا اللقطة ولا الدفتر؛ زمنه من بدء الإرسال حتى تأكيد الطابور فقط.
 //
 //   node accounting-provider/workers/edari-test-receipt.js --config <worker config.json> --confirm-physical-test
-//        [--count 1..11] [--gap-seconds 30..] [--state-dir <dir>]
+//        [--count 1..11] [--gap-seconds 30..] [--state-dir <dir>] [--stream]
+//   --stream: يمرّر الإيصالات في قناة ssh مقيمة واحدة (م2) داخل هذه العملية فقط، بلا أي تغيير في إعداد الإنتاج ولا عامل مقيم؛
+//   الإيصال الأول يدفع فتح القناة والتالي يقيس القناة الدافئة (لذلك --count 2 على الأقل للمقارنة). إن لم يُرسَل إيصال
+//   عبر القناة (رجع للمسار الفردي) يتوقف الاختبار فوراً لأن القياس لم يعد يخص م2.
 //   يرفض: بلا --confirm-physical-test، أو علم print-enabled.flag موجود (الطباعة الحقيقية مفتوحة)،
 //   أو الإعداد ليس dispatch=remote. أي فشل أو عدم تأكيد ⇒ يتوقف فوراً بلا إعادة.
 
@@ -19,6 +22,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { toReceiptModel } = require("../lib/receipt-model");
 const { createRemoteReceiptDispatch } = require("./edari-autoprint");
+const { createReceiptStream } = require("./receipt-stream-client");
 
 const FLAG_NAME = "print-enabled.flag";
 const MAX_COUNT = 11;
@@ -58,11 +62,16 @@ function summarize(runs) {
   for (const r of ok) for (const k of Object.keys(r.timing || {})) if (typeof r.timing[k] === "number") keys.add(k);
   const stages = {};
   for (const k of [...keys].sort()) stages[k] = stats(ok.map((r) => r.timing[k]));
-  return { sent: runs.length, printed: ok.length, totalMs: stats(ok.map((r) => r.totalMs)), stages };
+  // الأول (يدفع فتح القناة إن كانت م2) مقابل الباقي (القناة الدافئة): للمقارنة العادلة.
+  return {
+    sent: runs.length, printed: ok.length, totalMs: stats(ok.map((r) => r.totalMs)), stages,
+    first: ok.length ? ok[0].totalMs : null, rest: stats(ok.slice(1).map((r) => r.totalMs)),
+    viaStream: ok.filter((r) => r.viaStream).length,
+  };
 }
 
 // الدورة: واحدة تلو الأخرى؛ فاصل لا يقل عن gapSeconds بعد تأكيد السابقة؛ أول فشل أو عدم تأكيد يوقف كل شيء.
-async function runTest({ count, gapSeconds, dispatch, runId, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), outDir, log = () => {} }) {
+async function runTest({ count, gapSeconds, dispatch, runId, requireStream = false, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), outDir, log = () => {} }) {
   const runs = [];
   let stopped = null;
   fs.mkdirSync(outDir, { recursive: true });
@@ -80,6 +89,7 @@ async function runTest({ count, gapSeconds, dispatch, runId, now = () => Date.no
       entry.confirmation = job.confirmation || null;
       entry.requestId = job.requestId;
       entry.timing = job.timing || {};
+      entry.viaStream = Boolean(entry.timing.viaStream);
     } catch (e) {
       entry.ok = false;
       entry.totalMs = now() - t0;
@@ -95,6 +105,11 @@ async function runTest({ count, gapSeconds, dispatch, runId, now = () => Date.no
     }
     runs.push(entry);
     log(`printed ${i}/${count} in ${entry.totalMs} ms`);
+    if (requireStream && !entry.viaStream) {
+      stopped = { at: i, reason: "stream_not_used", inDoubt: false };
+      log(`STOP at ${i}: the receipt did not go through the resident stream (single-path fallback); measurement is no longer M2`);
+      break;
+    }
   }
   return { runId, count, gapSeconds, stopped, runs, summary: summarize(runs) };
 }
@@ -106,6 +121,7 @@ function parseArgs(argv) {
     count: arg("count") == null ? 1 : Number(arg("count")),
     gapSeconds: arg("gap-seconds") == null ? MIN_GAP_SECONDS : Number(arg("gap-seconds")),
     confirmed: argv.includes("--confirm-physical-test"),
+    stream: argv.includes("--stream"),
   };
 }
 
@@ -123,14 +139,28 @@ function preflight(opts, { exists = fs.existsSync, readFile = (f) => fs.readFile
   return { cfg, stateDir };
 }
 
+// القناة المقيمة لهذه العملية: إعداد أداة الكاشير نفسه الذي يقرؤه العامل المقيم (جذر الكاشير)، بلا أي ملف جديد.
+function streamFor(rcfg) {
+  const root = rcfg.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
+  return createReceiptStream(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8").replace(/^\uFEFF/, "")));
+}
+
 async function main(argv, { dispatchFactory = createRemoteReceiptDispatch, log = (m) => console.error(m) } = {}) {
   const opts = parseArgs(argv);
   const { cfg, stateDir } = preflight(opts);
-  // المسار الفردي دائماً (stream=false): القياس لـم3 وحدها لا للقناة المقيمة.
-  const dispatch = dispatchFactory({ ...cfg.receipt, stream: false });
+  // الافتراضي: المسار الفردي (stream=false) فيقيس م3 وحدها. مع --stream: قناة مقيمة تعيش داخل هذه العملية فقط (م2).
+  const dispatch = opts.stream
+    ? dispatchFactory({ ...cfg.receipt, stream: true }, undefined, () => streamFor(cfg.receipt))
+    : dispatchFactory({ ...cfg.receipt, stream: false });
   const runId = `${new Date().toISOString().replace(/[-:.]/g, "").slice(0, 15)}-${crypto.randomBytes(3).toString("hex")}`;
   const outDir = path.join(stateDir, "test-receipts");
-  const report = await runTest({ count: opts.count, gapSeconds: opts.gapSeconds, dispatch, runId, outDir, log });
+  let report;
+  try {
+    report = await runTest({ count: opts.count, gapSeconds: opts.gapSeconds, dispatch, runId, outDir, log, requireStream: opts.stream });
+  } finally {
+    if (typeof dispatch.close === "function") { try { dispatch.close(); } catch { /* إغلاق القناة فقط */ } }
+  }
+  report.mode = opts.stream ? "m2-stream" : "m3-single";
   const file = path.join(outDir, `run-${runId}.json`);
   fs.writeFileSync(file, JSON.stringify(report, null, 1), "utf8");
   report.reportFile = file;
