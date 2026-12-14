@@ -161,6 +161,26 @@ try {
     Assert "edari section errors are reported, not thrown" ((Read-CashierEdariConfig $rootBad).Error -ne "")
     Assert "renderer pin required" ($(try { Assert-CashierEdariRendererPinned (Read-CashierEdariConfig $rootEdari); $false } catch { $true }))
     Assert "argument quoting keeps paths with spaces whole" ((ConvertTo-CashierEdariArg "C:\a b\c.json") -eq '"C:\a b\c.json"' -and (ConvertTo-CashierEdariArg "--number") -eq "--number")
+
+    # ── جهاز المحاسب: الإداري عن بُعد عبر مستمع OZK2026 (edari.remoteUrl) ─────────────
+    $remoteSection = @{ remoteUrl = "https://192.168.1.200:47617"; remoteTokenFile = "C:\ProgramData\OZK\ManualA4Print\edari-remote.token"; remoteCertFile = "C:\ProgramData\OZK\ManualA4Print\edari-remote.cert.pem"; ledgerMode = "off" }
+    $rootRemote = New-EdariRoot $false $remoteSection
+    $remoteCfg = Read-CashierEdariConfig $rootRemote
+    Assert "remote: config reads without error" ($remoteCfg.Error -eq "")
+    Assert "remote: no modes file and still Edari (never Ameen)" ((Get-CashierReprintProvider $remoteCfg { param($e, $a) throw "node must not run for role" }) -eq "edari")
+    Assert "remote: default worker is the remote worker" ($remoteCfg.workerScript -like "*edari-reprint-remote.js")
+    Assert "remote: no local Edari snapshot is taken" ((New-CashierEdariSnapshot $remoteCfg $rootRemote) -eq "")
+    $remoteArgs = @(Get-CashierEdariNodeArgs $remoteCfg "resolve" "" 7294 "")
+    Assert "remote: node args carry url/token/cert/number, no --snap/--modes" (($remoteArgs -join " ") -eq "resolve --remote-url https://192.168.1.200:47617 --remote-token-file C:\ProgramData\OZK\ManualA4Print\edari-remote.token --remote-cert-file C:\ProgramData\OZK\ManualA4Print\edari-remote.cert.pem --number 7294")
+    $script:nodeCalls.Clear()
+    $remoteResolve = Get-CashierEdariResolveResult -Config $config -Route (Get-CashierReprintRoute $rootRemote) -Root $rootRemote -Number 42 `
+        -Snapshot { param($e, $r) New-CashierEdariSnapshot $e $r } -Node (New-FakeNode "edari" $resolveOk $prepareOk)
+    Assert "remote: resolve goes through the remote worker" ($remoteResolve.Status -eq "ok" -and $remoteResolve.Provider -eq "edari" -and $script:nodeCalls.Count -eq 1 -and $script:nodeCalls[0][1] -eq "--remote-url")
+    $rootRemoteBad = New-EdariRoot $false @{ remoteUrl = "http://192.168.1.200:47617"; remoteTokenFile = "t"; remoteCertFile = "c" }
+    $badRemote = Read-CashierEdariConfig $rootRemoteBad
+    Assert "remote: http url rejected, provider unknown (no Ameen fallback)" ($badRemote.Error -ne "" -and (Get-CashierReprintProvider $badRemote) -eq "unknown")
+    $rootRemoteNoToken = New-EdariRoot $false @{ remoteUrl = "https://192.168.1.200:47617" }
+    Assert "remote: token and cert files required" ((Read-CashierEdariConfig $rootRemoteNoToken).Error -ne "")
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

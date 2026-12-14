@@ -1116,6 +1116,7 @@ async function serveEdariRemote() {
   const log = createPrintLog(path.join(cfg.dataDir, "edari-remote-log.jsonl"));
   const handle = remote.createRemoteServeHandler({
     lookup, resolveSource,
+    resolveReprint: () => edariLib.resolveReprintRole(cfg.modesFile),
     voucherLookup: edariLib.createSnapshotLookup({
       script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort, profile: "voucher_by_number",
       outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs, retry,

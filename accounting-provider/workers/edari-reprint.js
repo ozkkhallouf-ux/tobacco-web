@@ -81,10 +81,8 @@ function readJson(file) {
 
 // opts: { snapDir, refDir?, number, date?, modesPath?, mapping?, noBalance?, now?, loaded?, snap?, ref? }
 function resolveReceipt(opts) {
-  const number = Number(opts.number);
-  if (!Number.isInteger(number) || number <= 0) return result("invalid_input", "أدخل رقم فاتورة صحيحاً.");
-  const date = s(opts.date);
-  if (date && !DAY.test(date)) return result("invalid_input", "صيغة التاريخ يجب أن تكون yyyy-MM-dd.");
+  const bad = invalidInput(opts);
+  if (bad) return bad;
   const loaded = opts.loaded || loadModes(opts.modesPath || DEFAULT_PATH, loadEdariAccess());
   if (reprintProvider(loaded) !== "edari") return result("not_active", "إعادة الطباعة ليست على الإداري الآن (ملف الأوضاع). لم يُطبع شيء.");
   const cutoverAt = (loaded.modes.domains.invoices && loaded.modes.domains.invoices.cutoverAt) || null;
@@ -96,6 +94,27 @@ function resolveReceipt(opts) {
   } catch (err) {
     return result("connection_failed", `تعذّرت قراءة لقطة الإداري (${s(err && err.message).slice(0, 80)}). لم يُطبع شيء.`);
   }
+  return resolveFromRaw({ ...opts, snap, ref, cutoverAt, now });
+}
+
+function invalidInput(opts) {
+  const number = Number(opts.number);
+  if (!Number.isInteger(number) || number <= 0) return result("invalid_input", "أدخل رقم فاتورة صحيحاً.");
+  const date = s(opts.date);
+  if (date && !DAY.test(date)) return result("invalid_input", "صيغة التاريخ يجب أن تكون yyyy-MM-dd.");
+  return null;
+}
+
+// الحسم من لقطة خام جاهزة ووقت تحويل معروف — مشترك بين اللقطة المحلية (OZK2026) ولقطة by_number عن بُعد
+// (جهاز المحاسب عبر مستمع OZK2026، edari-reprint-remote.js). كل قواعد الرفض أدناه واحدة للمسارين.
+// opts: { snap, ref, number, date?, cutoverAt, mapping?, now? }
+function resolveFromRaw(opts) {
+  const bad = invalidInput(opts);
+  if (bad) return bad;
+  const number = Number(opts.number);
+  const date = s(opts.date);
+  const { snap, ref, cutoverAt } = opts;
+  const now = opts.now || Date.now();
   let built;
   try {
     built = buildCanonicalInvoices(snap, ref, opts.mapping);
@@ -166,7 +185,8 @@ async function prepareReceipt(opts) {
   const ledgerMode = opts.ledgerMode || "off";
   if (!LEDGER_MODES.includes(ledgerMode)) return result("blocked", `وضع الدفتر غير معروف: ${ledgerMode}`);
   if (!opts.outFile) return result("blocked", "مسار ملف الإيصال مطلوب.");
-  const r = resolveReceipt(opts);
+  // resolver: حسم بديل (المسار البعيد يحسم من لقطة by_number جلبها مسبقاً). الافتراضي: اللقطة المحلية وملف الأوضاع.
+  const r = (opts.resolver || resolveReceipt)(opts);
   if (r.Status !== "ok") return r;
   const { item, itemName } = r;
   const c = item.canonical;
@@ -235,4 +255,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { reprintBalance, DOC_TYPE, damascusDate, reprintProvider, reprintDecision, resolveReceipt, prepareReceipt, authorize, asciiJson, main };
+module.exports = { reprintBalance, DOC_TYPE, damascusDate, reprintProvider, reprintDecision, resolveReceipt, resolveFromRaw, prepareReceipt, publicResult, readJson, authorize, asciiJson, main };
