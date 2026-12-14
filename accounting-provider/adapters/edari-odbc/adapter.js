@@ -124,6 +124,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       itemId: str(r.item_id),
       code: str(r.code),
       name: str(r.name),
+      groupName: str(r.group_name),
       units: [
         { unit: str(r.unit1_name) || "1", factor: 1 },
         ...(str(r.unit2_name) ? [{ unit: str(r.unit2_name), factor: num(r.unit2_factor, `items[${i}].unit2_factor`) }] : []),
