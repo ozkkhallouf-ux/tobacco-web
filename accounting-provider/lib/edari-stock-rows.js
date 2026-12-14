@@ -118,7 +118,8 @@ function buildEdariNativeStockRows({ edariItems, edariStock, ameenItems = [], ma
       item_name: (ameen && s(ameen.name)) || s(card.name) || `مادة الإداري ${id}`,
       item_guid: key,
       item_code: (ameen && s(ameen.itemCode)) || s(card.code),
-      group_name: (ameen && s(ameen.groupName)) || null,
+      // المجموعة من الإداري نفسه (المصدر الوحيد)، ثم مرجع الأمين احتياطاً؛ لا «أخرى» إلا بلا تصنيف في كليهما.
+      group_name: s(card.groupName) || (ameen && s(ameen.groupName)) || null,
       stock_qty: r3(a.net),
       stock_qty_net: r3(a.net),
       stock_qty_positive: r3(a.positive),
