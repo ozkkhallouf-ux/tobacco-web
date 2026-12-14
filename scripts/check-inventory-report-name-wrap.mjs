@@ -112,12 +112,12 @@ try {
 
 // حرّاس نصّيون: موضعا الاسم يستخدمان النسخة القابلة للالتفاف، وأعمدة التقرير الرئيسي
 // ثلاثة فقط (الاسم، الكمية، الحالة) بعروضها المقصودة — لا عمود رمز/رقم صنف فيه.
-const groupSrc = appJs.match(/const groupMarkup = \(group, part = 0, partCount = 1\) => `[\s\S]*?<\/table><\/div>`;/)?.[0] || "";
+const groupSrc = appJs.match(/const groupMarkup = \(group, start = 0, end = group\.items\.length, continued = false\) => `[\s\S]*?<\/table><\/div>`;/)?.[0] || "";
 check("groupMarkup مستخرج", Boolean(groupSrc));
 check("التقرير الرئيسي يثبّت العروض 48/29/23 بـcolgroup",
   groupSrc.includes('<colgroup><col style="width:48%"><col style="width:29%"><col style="width:23%"></colgroup>'));
 check("صف الصنف في التقرير الرئيسي ثلاث خلايا فقط",
-  (groupSrc.match(/group\.items\.map\(\(it\) => `<tr>([\s\S]*?)<\/tr>`/)?.[1].match(/<td/g) || []).length === 3);
+  (groupSrc.match(/group\.items\.slice\(start, end\)\.map\(\(it\) => `<tr>([\s\S]*?)<\/tr>`/)?.[1].match(/<td/g) || []).length === 3);
 check("لا رمز/رقم صنف في التقرير الرئيسي",
   !/itemNumber|itemCode|رقم الصنف|رمز المادة|الكود/.test(groupSrc));
 check("تقرير المخزون: خلية الاسم عبر pdfArWrap",

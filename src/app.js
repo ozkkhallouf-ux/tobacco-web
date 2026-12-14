@@ -8940,8 +8940,8 @@ const INV_STATUS_BADGE = {
   active: '<span style="color:#16794f;font-weight:700">متوفّر</span>'
 };
 
-// ترتيب تقرير المخزون يطابق ترتيب مجموعات نشرة الأسعار. لا ندمج المواد هنا:
-// كل صنف (وبالأخص أصناف المعسل) يبقى بسطر مستقل لإظهار كميته الحقيقية.
+// ترتيب مجموعات نشرة الأسعار. صار يخص صفحة «مستودع الامانة» وحدها (inventoryGroupInfo)؛
+// تقرير المخزون الرئيسي مرتب حسب حركة المبيعات منذ 2026-12-14 (inventorySalesOrder).
 const INVENTORY_GROUP_SEQUENCE = [
   ["غلواز", "جولواز", "gauloises"],
   ["ماستر", "master"],
@@ -8974,6 +8974,7 @@ const INVENTORY_GROUP_SEQUENCE = [
   ["سلفان"]
 ];
 
+// (منذ 2026-12-14 تخص ترتيب صفحة «مستودع الامانة» وحدها؛ التقرير الرئيسي بحركة المبيعات.)
 // مجموعات مثبّتة على الصفحة الأولى دائماً وبهذا الترتيب حرفياً (طلب المالك):
 // غلواز، ماستر، كابتن بلاك، اليغانس، كينغ دوم. تُطابَق بنفس منطق inventoryGroupInfo
 // (تسامح الهمزات والتاء المربوطة عبر normalizeItemName). ترتيبها هنا هو ترتيب
@@ -8992,16 +8993,6 @@ const PRIORITY_INVENTORY_GROUPS = [
   ["اليغانس", "اليجنس", "elegance"],
   ["كينغ", "كينغ دوم", "كينج دوم", "kingdom"]
 ];
-
-// هل تنتمي المجموعة (باسمها/label) لإحدى المجموعات الخمس المثبَّتة على الصفحة الأولى؟
-// يُستعمَل في ترتيب الرُّتب وفي حارس المعبِّئ كي لا يقفز أي مجموعة عادية أمام
-// مجموعة مثبَّتة لم تُوضَع بعد.
-function isPriorityInventoryGroup(label) {
-  const haystack = normalizeItemName(String(label || ""));
-  return PRIORITY_INVENTORY_GROUPS.some((aliases) =>
-    aliases.some((alias) => haystack.includes(normalizeItemName(alias)))
-  );
-}
 
 function inventoryGroupInfo(it) {
   const label = String(it?.groupName || "مواد بدون مجموعة").trim() || "مواد بدون مجموعة";
@@ -9074,30 +9065,29 @@ const INVENTORY_REPORT_STYLE = `<style>
 @media print{html,body,.ozk-rpt.inventory-rpt,.ozk-rpt.inventory-rpt .inventory-page{background:#fffdf8!important;color:#221808!important}.ozk-rpt.inventory-rpt{padding:0!important}}
 </style>`;
 
-// ===== توزيع مجموعات تقرير المخزون على صفحات A4 =====
+// ===== توزيع تقرير المخزون على صفحات A4 (تدفّق بالصفوف بترتيب المبيعات) =====
 //
-// العطل الذي عولج هنا: التوزيع السابق كان يقدّر «وزن» كل مجموعة بعدد أسطرها
-// (items.length + 1) ويقارنه بسعة ثابتة (48 سطراً). ثلاث علل مجتمعة كانت
-// تُفرّغ ربع الصفحة أو أكثر:
-//   1) السطر ليس وحدة قياس ثابتة: سطر رأس المجموعة أطول من سطر الصنف، والاسم
-//      الطويل يلتفّ سطرين داخل عمود بعرض ~356px، ولكل مجموعة margin-bottom.
-//   2) رأس الصفحة (.rhead) — وهو يتكرر بكل صفحة — وبطاقات الملخص (.cards) في
-//      الصفحة الأولى لم تُخصم من السعة إطلاقاً، فأي رقم ثابت يبقى خاطئاً لإحدى
-//      الحالتين حتماً.
-//   3) الأثقل أثراً: كان «يوازن ثم يفشل» — يضع كل مجموعة بالعمود الأقصر فيبقى
-//      العمودان متقاربَين، وحين لا تتّسع المجموعة التالية في أيٍّ منهما يفتح صفحة
-//      جديدة فيُهدر باقي **العمودين معاً** دفعة واحدة (حتى ~22 سطراً ≈ ربع صفحة).
-//      هذا بالضبط الشكل المُبلَّغ عنه: مجموعات قليلة بالأعلى ثم فراغ كبير.
+// منذ 2026-12-14 (طلب المالك): التقرير مرتب حسب حركة المبيعات، والمجموعات والأصناف
+// تُعرض بالترتيب المحسوب حرفياً. المحرّك القديم كان يضع كل مجموعة كاملة في عمود ويسحب
+// مجموعة لاحقة لملء أي فجوة (النظرة الأمامية)، وهذا يكسر ترتيب المبيعات ويترك فراغاً
+// أسفل الأعمدة. المحرّك الحالي يملأ العمود الأول ثم الثاني ثم صفحة جديدة صفاً صفاً:
+// حين لا تتّسع بقية المجموعة في العمود تُقسَم عند حدّ صف، ويبدأ الجزء التالي في العمود
+// أو الصفحة التالية بعنوان المجموعة نفسه مع شارة «متابعة».
 //
-// البديل: قياس الارتفاع الحقيقي لكل مجموعة من DOM بنفس CSS وبنفس عرض العمود
-// الفعلي، ثم تعبئة تسلسلية: العمود الأول حتى آخر مجموعة تدخل كاملة، ثم العمود
-// الثاني، ثم صفحة جديدة. لا تُقسَّم مجموعة بين عمودين أو صفحتين أبداً، ولا يتغيّر
-// ترتيب المجموعات. نفس المبدأ المعتمد أصلاً بنشرة الأسعار
-// (packGroupsIntoBalancedPages في src/price-list-template.js).
+// القياس حقيقي من DOM بنفس CSS وعرض العمود الفعلي: ارتفاع سطر عنوان المجموعة، وارتفاع
+// كل صف صنف (الاسم الطويل يلتفّ سطرين)، و«الزيادة» الثابتة للكتلة (حدود الجدول
+// وmargin-bottom). ارتفاع أي جزء = الزيادة + العنوان + مجموع صفوفه، فلا يفترق ما قِيس
+// عمّا طُبع. كل جزء يسع عموداً بطبيعته، فيبقى break-inside:avoid على الكتلة صحيحاً ولا
+// تخرج صفحة بيضاء.
+//
+// قواعد التقسيم: لا يبدأ جزء أسفل عمود بأقل من صفّين، ولا يُترك صف واحد وحده في الجزء
+// التالي (INVENTORY_MIN_FRAGMENT_ROWS)؛ المجموعة الأقصر من ذلك تنتقل كاملة. لا يُفقد صنف
+// ولا يتكرر، والترتيب لا يُخترق أبداً.
 
 // هامش أمان بالبكسل: لا نملأ العمود حتى آخر بكسل كي لا يدفع خطأ تقريب واحد
 // سطراً إلى صفحة إضافية شبه فارغة عند الطباعة.
 const INVENTORY_PACK_SAFETY_PX = 10;
+const INVENTORY_MIN_FRAGMENT_ROWS = 2;
 
 // هندسة صفحة A4 الفعلية لكل مسار تصدير، بنفس نظام الإحداثيات الذي يقيس به DOM:
 //  - print (اللابتوب): ورقة الطباعة الأصلية، @page{size:A4;margin:10mm} فتصير
@@ -9107,12 +9097,8 @@ const INVENTORY_PACK_SAFETY_PX = 10;
 //    `toContainer()` ينسخ المصدر داخل حاوية بعرض المنطقة الداخلية للصفحة نفسها:
 //    194mm (A4 ناقص هامش 8mm لكل جهة) بـ96dpi، أي floor(733.2) = 733px، ثم
 //    يقطع الـcanvas صفحاتٍ ارتفاعها floor(عرض × 281/194) ≈ 1061px. قيس فعلياً
-//    (pageSize.inner.px = {width:733,height:1062}). الافتراض القديم (794px و
-//    1138px) جعل كل صفحة مُعبَّأة أطول من ورقتها بنحو 75px وأعمدتها أعرض من
-//    الحقيقة (فالأسماء تلتفّ أكثر عند الرسم)، فيفيض ذيل كل صفحة إلى ورقة جديدة،
-//    ثم يدفع break-after:page الصفحة التالية لورقة أخرى: 4 صفحات مُعبَّأة كانت
-//    تخرج 8 أوراق نصفها شبه فارغ. حشوة .ozk-rpt (6px 10px) تبقى فعّالة لأن
-//    html2canvas يرسم ضمن media=screen لا print، فتُخصم من العرض والارتفاع معاً.
+//    (pageSize.inner.px = {width:733,height:1062}). حشوة .ozk-rpt (6px 10px) تبقى
+//    فعّالة لأن html2canvas يرسم ضمن media=screen لا print، فتُخصم من العرض والارتفاع.
 function inventoryPageGeometry(mode) {
   if (mode === "canvas") {
     const innerWidthMm = 210 - 8 * 2;
@@ -9127,30 +9113,20 @@ function inventoryPageGeometry(mode) {
   return { contentWidthPx: 190 * pxPerMm, pageHeightPx: 277 * pxPerMm };
 }
 
-// المحرّك الوحيد للتعبئة: يضع كل مجموعة **كاملة** في العمود الحالي إن اتّسعت،
-// وإلا ينتقل للعمود الثاني من نفس الصفحة، وإلا لصفحة جديدة. لا تقسيم إطلاقاً وكل
-// مجموعة تُوضَع مرة واحدة بالضبط. `sizeOf` يجعله صالحاً للقياس بالبكسل الحقيقي أو
-// بعدد الأسطر (المسار الاحتياطي حين لا يتوفر DOM).
-//
-// تعبئة «النظرة الأمامية» (first-fit): حين تبقى فجوة أسفل عمود غير فارغ ولا تتّسع
-// فيها المجموعة التالية بالترتيب، نبحث أماماً عن **أول** مجموعة لاحقة تدخل الفجوة
-// كاملةً فنسحبها (مثال المالك: «المليونير» تنزل في الفراغ). لا تُقسَّم مجموعة ولا
-// تُكرَّر، والترتيب يُخترَق فقط بمقدار سحب مجموعة لاحقة لملء فجوة.
-// حارس التثبيت: لا تُسحَب مجموعة مثبَّتة (isPriority) ولا تُتجاوَز مجموعة مثبَّتة لم
-// تُوضَع بعد، فتبقى المجموعات الخمس أولاً وعلى الصفحة الأولى.
-function inventoryPackPages(entries, options = {}) {
-  const list = Array.isArray(entries) ? entries : [];
-  const sizeOf = typeof options.sizeOf === "function"
-    ? options.sizeOf
-    : (entry) => Number(entry && entry.height) || 0;
-  const isPriority = typeof options.isPriority === "function"
-    ? options.isPriority
-    : () => false;
+// المحرّك الوحيد للتعبئة. `segments` بالترتيب النهائي:
+//   { group, headerPx, overheadPx, rowPx:[...], start?, end?, continued? }
+// والناتج صفحات { columns:[[جزء...],[جزء...]], sizes:[px,px] } وكل جزء
+//   { group, start, end, continued, height } — صفوف group.items من start حتى end (بلا end).
+// الميزانية: الصفحة الأولى firstPageBudget (بعد بطاقات الملخص) وبقية الصفحات fullBudget،
+// ناقص safetyPx، وناقص reservePx على الصفحة reserveIndex (سطر التذييل).
+function inventoryFlowPages(segments, options = {}) {
+  const list = Array.isArray(segments) ? segments : [];
   const fullBudget = Math.max(0, Number(options.fullBudget) || 0);
   const firstPageBudget = Math.max(0, Number(options.firstPageBudget ?? fullBudget) || 0);
   const safetyPx = Number.isFinite(options.safetyPx) ? Number(options.safetyPx) : 0;
   const reserveIndex = Number.isInteger(options.reserveIndex) ? options.reserveIndex : -1;
   const reservePx = Math.max(0, Number(options.reservePx) || 0);
+  const minRows = Math.max(1, Number(options.minRows) || INVENTORY_MIN_FRAGMENT_ROWS);
   const limitFor = (pageIndex) => Math.max(
     0,
     (pageIndex === 0 ? firstPageBudget : fullBudget)
@@ -9164,111 +9140,112 @@ function inventoryPackPages(entries, options = {}) {
     pages.push(page);
     return page;
   };
-  // جزء من مجموعة قُسِّمت لأنها أطول من عمود كامل (splitOversizedInventoryEntries):
-  // يحمل partCount ≥ 2 ويتشارك مع بقية أجزائه ترتيباً إلزامياً (1/3 ثم 2/3 ثم 3/3).
-  const isSplitPart = (entry) => Number(entry && entry.partCount) > 1;
-  const placed = new Array(list.length).fill(false);
-  let remaining = list.length;
   let page = pushPage();
   let column = 0;
-  let cursor = 0; // أول مجموعة لم تُوضَع بعد، بالترتيب الأصلي
-  const placeAt = (index) => {
-    page.columns[column].push(list[index]);
-    page.sizes[column] += sizeOf(list[index]);
-    placed[index] = true;
-    remaining -= 1;
-  };
-  while (remaining > 0) {
-    while (cursor < list.length && placed[cursor]) cursor += 1;
-    if (cursor >= list.length) break; // كل المجموعات وُضِعت (حارس؛ remaining يبلغ 0)
-    const limit = limitFor(pages.length - 1);
-    const nextSize = sizeOf(list[cursor]);
-    // العمود الفارغ يستقبل المجموعة مهما طالت — حارس أخير يمنع الدوران بلا نهاية
-    // فقط. لا يُعوَّل عليه للمجموعات الأطول من عمود كامل: هذه تُقسَّم مسبقاً في
-    // inventoryReportPages، لأن ترك المتصفح «يمدّها» مستحيل أصلاً (break-inside:
-    // avoid يمنعه) وكان يُخرج صفحات A4 بيضاء — راجع التعليق هناك.
-    if (page.sizes[column] + nextSize <= limit + 1e-6 || page.columns[column].length === 0) {
-      placeAt(cursor);
-      continue;
-    }
-    // المجموعة التالية بالترتيب لا تتّسع والعمود غير فارغ ⇒ فجوة. نملؤها بأول
-    // مجموعة لاحقة تدخل كاملةً — لكن فقط إن كانت التالية نفسها غير مثبَّتة، وبلا
-    // تجاوز أي مجموعة مثبَّتة لم تُوضَع (كي لا تُدفَع مثبَّتة خارج مكانها).
-    //
-    // حارسان يمنعان النظرة الأمامية من إفساد ترتيب أجزاء مجموعة مقسَّمة:
-    // (١) لا نُرقّي أي جزء من مجموعة مقسَّمة (partCount ≥ 2) — فترقية جزء لاحق
-    //     (3/3) أمام جزء أسبق لم يُوضَع (2/3) كانت تقلب ترتيب صفوف المجموعة نفسها.
-    // (٢) إن كانت المجموعة التالية بالترتيب نفسها جزءاً من مجموعة مقسَّمة (تسلسل
-    //     مفتوح)، نُلغي النظرة الأمامية كلياً لهذه الخطوة كي لا تُقحَم مجموعة أخرى
-    //     بين جزأين متتاليين — تُوضَع الأجزاء بتسلسلها الطبيعي (تنتقل للعمود/الصفحة
-    //     التالية إن لم تتّسع) فتبقى متلاصقة وبترتيبها.
-    let promoted = false;
-    if (!isPriority(list[cursor]) && !isSplitPart(list[cursor])) {
-      for (let j = cursor + 1; j < list.length; j += 1) {
-        if (placed[j]) continue;
-        if (isPriority(list[j])) break; // لا نتجاوز مجموعة مثبَّتة لم تُوضَع بعد
-        if (isSplitPart(list[j])) continue; // جزء مجموعة مقسَّمة: لا يُرقَّى ليبقى مع أجزائه بالترتيب
-        if (page.sizes[column] + sizeOf(list[j]) <= limit + 1e-6) {
-          placeAt(j);
-          promoted = true;
-          break;
-        }
-      }
-    }
-    if (promoted) continue;
-    // لا شيء يملأ الفجوة ⇒ انتقل للعمود التالي ثم لصفحة جديدة، ثم استأنف بالترتيب.
+  const advance = () => {
     if (column === 0) column = 1;
     else {
       page = pushPage();
       column = 0;
     }
+  };
+
+  for (const segment of list) {
+    const rowPx = Array.isArray(segment && segment.rowPx) ? segment.rowPx : [];
+    const end = Number.isInteger(segment.end) ? segment.end : rowPx.length;
+    let start = Number.isInteger(segment.start) ? segment.start : 0;
+    let continued = Boolean(segment.continued);
+    const head = (Number(segment.overheadPx) || 0) + (Number(segment.headerPx) || 0);
+    while (start < end) {
+      const free = limitFor(pages.length - 1) - page.sizes[column];
+      const empty = page.columns[column].length === 0;
+      const left = end - start;
+      let fit = 0;
+      let used = head;
+      while (fit < left && used + (Number(rowPx[start + fit]) || 0) <= free + 1e-6) {
+        used += Number(rowPx[start + fit]) || 0;
+        fit += 1;
+      }
+      let take = fit;
+      if (take < left) {
+        // تقسيم: صفّان على الأقل في كل طرف، وإلا تنتقل البقية كاملة للعمود التالي.
+        if (left - take < minRows) take = left - minRows;
+        if (take < minRows) take = 0;
+      }
+      let forced = false;
+      if (take === 0) {
+        if (!empty) {
+          advance();
+          continue;
+        }
+        // عمود فارغ لا يسع حتى صفّين: حارس أخير ضد الدوران (صف أطول من عمود كامل).
+        take = Math.max(1, Math.min(fit, left));
+        forced = true;
+      }
+      let height = head;
+      for (let i = start; i < start + take; i += 1) height += Number(rowPx[i]) || 0;
+      page.columns[column].push({ group: segment.group, start, end: start + take, continued, height, forced });
+      page.sizes[column] += height;
+      start += take;
+      continued = true;
+      if (start < end) advance();
+    }
   }
   return pages;
 }
 
-// الصفحة الأخيرة وحدها غير ممتلئة بطبيعتها؛ بالتعبئة التسلسلية تخرج عموداً
-// طويلاً بجانب عمود فارغ تماماً — أي نصف صفحة بيضاء، وهو نفس العطل المطلوب
-// إزالته. نعيد قطعها بنقطة واحدة تحافظ على الترتيب حرفياً: أول k مجموعة بالعمود
-// الأول والباقي بالثاني، فيبقى تسلسل القراءة (العمود الأول ثم الثاني) كما هو
-// تماماً ولا تنتقل أي مجموعة أمام أخرى. لا يُطبَّق إلا إن حسّن التوازن فعلاً
-// وبقي العمودان ضمن الحد بلا فيضان.
-function inventoryBalanceLastPage(page, limit) {
-  if (!page) return;
-  const all = [...page.columns[0], ...page.columns[1]];
-  if (all.length < 2) return;
-  const sizes = all.map((entry) => Number(entry && entry.height) || 0);
-  const total = sizes.reduce((sum, value) => sum + value, 0);
-  const currentDiff = Math.abs(page.sizes[0] - page.sizes[1]);
-  let best = null;
-  let head = 0;
-  for (let k = 1; k < all.length; k += 1) {
-    head += sizes[k - 1];
-    const tail = total - head;
-    if (head > limit + 1e-6 || tail > limit + 1e-6) continue;
-    const diff = Math.abs(head - tail);
-    if (!best || diff < best.diff) best = { k, diff, head, tail };
+// يعيد أجزاء صفحة إلى مقاطع متصلة (الجزءان المتتاليان من المجموعة نفسها يندمجان).
+function inventoryPageSegments(page, metricsOf) {
+  const segments = [];
+  for (const fragment of [...page.columns[0], ...page.columns[1]]) {
+    const last = segments[segments.length - 1];
+    if (last && last.group === fragment.group && last.end === fragment.start) {
+      last.end = fragment.end;
+      continue;
+    }
+    segments.push({ ...metricsOf(fragment.group), group: fragment.group, start: fragment.start, end: fragment.end, continued: fragment.continued });
   }
-  if (!best || best.diff >= currentDiff) return;
-  page.columns = [all.slice(0, best.k), all.slice(best.k)];
-  page.sizes = [best.head, best.tail];
+  return segments;
 }
 
-// المسار الاحتياطي (بلا DOM): نفس محرّك التعبئة التسلسلية لكن بوحدة «سطر» بدل
-// البكسل. يبقى موجوداً كي لا ينهار التقرير في أي بيئة بلا document، وهو أفضل
-// من التوزيع القديم لأنه لا يهدر العمودين معاً عند أول مجموعة لا تتّسع.
-function inventoryTwoColumnPages(entries, columnCapacity = 48) {
-  return inventoryPackPages(entries, {
-    fullBudget: columnCapacity,
-    firstPageBudget: columnCapacity,
-    sizeOf: (entry) => Number(entry && entry.rows) || 0,
-    isPriority: (entry) => isPriorityInventoryGroup(entry?.group?.label)
-  });
+// الصفحة الأخيرة وحدها غير ممتلئة بطبيعتها؛ بالتعبئة التسلسلية تخرج عموداً طويلاً
+// بجانب عمود قصير أو فارغ. نعيد تدفّق محتواها نفسه بسقف عمود أصغر ما يسعها في عمودين،
+// فيتوازن العمودان والترتيب كما هو حرفياً. لا يُطبَّق إلا إن قلّل أطول عمود فعلاً.
+function inventoryBalanceLastPage(pages, limit, metricsOf) {
+  const page = pages[pages.length - 1];
+  if (!page) return;
+  const current = Math.max(page.sizes[0], page.sizes[1]);
+  // محتوى قليل (أقل من ربع عمود) لا يستحق تقسيم مجموعة لأجل التوازن.
+  if (current < limit / 4) return;
+  const segments = inventoryPageSegments(page, metricsOf);
+  const total = page.sizes[0] + page.sizes[1];
+  for (let cap = Math.ceil(total / 2); cap < current - 1e-6 && cap <= limit + 1e-6; cap += 2) {
+    const trial = inventoryFlowPages(segments, { fullBudget: cap, firstPageBudget: cap, safetyPx: 0 });
+    const clean = trial.length === 1
+      && trial[0].columns.every((column) => column.every((fragment) => !fragment.forced));
+    if (clean) {
+      pages[pages.length - 1] = trial[0];
+      return;
+    }
+  }
 }
 
-// يقيس الارتفاع الحقيقي لكل مجموعة (رأسها + كل صفوفها + الحدود + margin-bottom
-// الذي لا يدخل ضمن getBoundingClientRect) داخل حاوية مخفية بنفس CSS التقرير
-// وبنفس عرض العمود الفعلي. يقيس معها رأس الصفحة وبطاقات الملخص وسطر التذييل كي
-// تُخصم من ميزانية الصفحات التي تظهر فيها فعلاً. يرجع null بلا DOM.
+// المسار الاحتياطي (بلا DOM): نفس المحرّك بوحدة «سطر» بدل البكسل. يبقى كي لا ينهار
+// التقرير في أي بيئة بلا document.
+function inventoryTwoColumnPages(groups, columnCapacity = 48) {
+  const segments = (Array.isArray(groups) ? groups : []).map((group) => ({
+    group,
+    headerPx: 1,
+    overheadPx: 0,
+    rowPx: (group.items || []).map(() => 1)
+  }));
+  return inventoryFlowPages(segments, { fullBudget: columnCapacity, firstPageBudget: columnCapacity });
+}
+
+// يقيس كل مجموعة كاملة داخل حاوية مخفية بنفس CSS التقرير وبنفس عرض العمود الفعلي:
+// سطر العنوان، وكل صف صنف، والزيادة الثابتة للكتلة (حدود الجدول + margin-bottom الذي
+// لا يدخل ضمن getBoundingClientRect). يقيس معها رأس الصفحة وبطاقات الملخص وسطر التذييل
+// كي تُخصم من ميزانية الصفحات التي تظهر فيها فعلاً. يرجع null بلا DOM.
 function measureInventoryReportBlocks(parts, geometry) {
   if (typeof document === "undefined" || !document.body) return null;
   const probe = document.createElement("div");
@@ -9283,7 +9260,7 @@ function measureInventoryReportBlocks(parts, geometry) {
         ${parts.headHtml}
         ${parts.cardsHtml}
         <div class="inventory-columns">
-          <div class="inventory-column" data-probe-groups>${parts.entries.map((entry) => entry.html).join("")}</div>
+          <div class="inventory-column" data-probe-groups>${parts.groups.map((group) => parts.renderFragment(group, 0, group.items.length, false)).join("")}</div>
           <div class="inventory-column"></div>
         </div>
         ${parts.footHtml}
@@ -9291,8 +9268,6 @@ function measureInventoryReportBlocks(parts, geometry) {
     </div>`;
   document.body.appendChild(probe);
   try {
-    // الهوامش الرأسية لا تدخل ضمن getBoundingClientRect ومع ذلك تستهلك من ارتفاع
-    // الصفحة فعلياً — إغفالها كان جزءاً من الخطأ التراكمي القديم.
     const outerHeight = (element) => {
       if (!element) return 0;
       const style = getComputedStyle(element);
@@ -9301,11 +9276,23 @@ function measureInventoryReportBlocks(parts, geometry) {
         + (parseFloat(style.marginBottom) || 0);
     };
     const column = probe.querySelector("[data-probe-groups]");
-    const heights = [...(column ? column.children : [])].map(outerHeight);
-    if (heights.length !== parts.entries.length) return null;
-    if (heights.some((height) => !Number.isFinite(height) || height <= 0)) return null;
+    const blocks = [...(column ? column.children : [])];
+    if (blocks.length !== parts.groups.length) return null;
+    const metrics = [];
+    for (let index = 0; index < blocks.length; index += 1) {
+      const block = blocks[index];
+      const header = block.querySelector("tr.inventory-group-row");
+      const rows = [...block.querySelectorAll("tbody tr:not(.inventory-group-row)")];
+      if (!header || rows.length !== parts.groups[index].items.length) return null;
+      const headerPx = header.getBoundingClientRect().height;
+      const rowPx = rows.map((row) => row.getBoundingClientRect().height);
+      const totalPx = outerHeight(block);
+      const overheadPx = totalPx - headerPx - rowPx.reduce((sum, value) => sum + value, 0);
+      if (![headerPx, totalPx, ...rowPx].every((value) => Number.isFinite(value) && value > 0)) return null;
+      metrics.push({ headerPx, overheadPx: Math.max(0, overheadPx), rowPx });
+    }
     return {
-      heights,
+      metrics,
       headPx: outerHeight(probe.querySelector(".rhead")),
       cardsPx: outerHeight(probe.querySelector(".cards")),
       footPx: outerHeight(probe.querySelector(".inventory-page > p.muted"))
@@ -9315,90 +9302,27 @@ function measureInventoryReportBlocks(parts, geometry) {
   }
 }
 
-// مجموعة أطول من عمود صفحة كاملة لا يمكن أن تُطبع كتلة واحدة مهما فعلنا. تقسيمها
-// إلى أجزاء يسع كلٌّ منها عموداً هو الحل الوحيد الذي يُبقي الطباعة صحيحة: كل جزء
-// يحمل رأس المجموعة ورقمه (2/3 مثلاً) ويبقى هو نفسه غير قابل للتقسيم، فلا تُكسر
-// قاعدة PR #156 لأي مجموعة تستطيع أن تسع صفحة أصلاً.
-function splitOversizedInventoryEntries(entries, heights, maxColumnPx, renderGroup) {
-  if (typeof renderGroup !== "function") return entries;
-  const out = [];
-  entries.forEach((entry, index) => {
-    const height = Number(heights[index]) || 0;
-    const items = entry && entry.group && Array.isArray(entry.group.items) ? entry.group.items : null;
-    if (height <= maxColumnPx + 1e-6 || !items || items.length < 2) {
-      out.push(entry);
-      return;
-    }
-    // كل جزء يُعيد طباعة سطر رأس المجموعة، فيرتفع مجموع الأجزاء عن ارتفاع الأصل —
-    // لذلك جزء إضافي فوق النسبة المجرّدة. القياس التالي يتحقق ويقسّم ثانيةً إن لزم.
-    const wanted = Math.min(items.length, Math.max(2, Math.ceil(height / maxColumnPx) + 1));
-    const perPart = Math.ceil(items.length / wanted);
-    const partCount = Math.ceil(items.length / perPart);
-    for (let part = 0; part < partCount; part += 1) {
-      const slice = items.slice(part * perPart, (part + 1) * perPart);
-      if (!slice.length) continue;
-      const group = { ...entry.group, items: slice };
-      out.push({
-        group,
-        part,
-        partCount,
-        html: renderGroup(group, part, partCount),
-        rows: slice.length + 1
-      });
-    }
-  });
-  return out;
-}
-
-// يبني صفحات التقرير النهائية: قياس حقيقي إن توفّر DOM، وإلا التقدير بعدد الأسطر.
+// يبني صفحات التقرير النهائية: `parts.groups` بالترتيب النهائي، و`parts.renderFragment`
+// (group, start, end, continued) يبني HTML الجزء. كل جزء في الناتج يحمل html جاهزاً.
 function inventoryReportPages(parts, mode) {
+  const groups = Array.isArray(parts.groups) ? parts.groups.filter((group) => group.items && group.items.length) : [];
+  const withHtml = (pages) => pages.map((page) => ({
+    ...page,
+    columns: page.columns.map((column) => column.map((fragment) => ({
+      ...fragment,
+      html: parts.renderFragment(fragment.group, fragment.start, fragment.end, fragment.continued)
+    })))
+  }));
   const geometry = inventoryPageGeometry(mode);
-  let measured = measureInventoryReportBlocks(parts, geometry);
-  if (!measured) return inventoryTwoColumnPages(parts.entries);
+  const measured = measureInventoryReportBlocks({ ...parts, groups }, geometry);
+  if (!measured) return withHtml(inventoryTwoColumnPages(groups));
 
-  // ===== قبل أي تعبئة: لا يجوز أن تبقى مجموعة أطول من عمود صفحة كاملة =====
-  // العطل الذي عولج هنا: PR #156 كان يضع المجموعة الطويلة في عمود فارغ ويترك
-  // «المتصفح يمدّها». هذا الافتراض خاطئ: CSS الخاص بنا يضع break-inside:avoid على
-  // .inventory-group، فيرفض كروم تمديدها ويدفعها كاملة إلى الصفحة التالية — فتبقى
-  // الصفحة الحالية بالرأس (وبطاقات الملخص بالأولى) وحدها: **صفحة A4 بيضاء فعلياً**،
-  // ثم يضيف break-after:page صفحةً أخرى. القياس بطباعة PDF حقيقية: مجموعة بـ70
-  // صنفاً أخرجت 4 أوراق مقابل صفحتين معروضتين، أولاهما بـ128 عملية نص والثانية بـ64
-  // (رأس فقط)، ومع مجموعتين طويلتين ظهرت صفحة بيضاء بينهما أيضاً.
-  const maxColumnPx = geometry.pageHeightPx - measured.headPx - INVENTORY_PACK_SAFETY_PX;
-  let sourceEntries = parts.entries;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!measured.heights.some((height) => height > maxColumnPx + 1e-6)) break;
-    const split = splitOversizedInventoryEntries(sourceEntries, measured.heights, maxColumnPx, parts.renderGroup);
-    if (split.length === sourceEntries.length) break; // تعذّر التقسيم (لا renderGroup أو صنف واحد)
-    sourceEntries = split;
-    const remeasured = measureInventoryReportBlocks({ ...parts, entries: sourceEntries }, geometry);
-    if (!remeasured) return inventoryTwoColumnPages(sourceEntries);
-    measured = remeasured;
-  }
-
-  const entries = sourceEntries.map((entry, index) => ({ ...entry, height: measured.heights[index] }));
+  const metricsByGroup = new Map(groups.map((group, index) => [group, measured.metrics[index]]));
+  const metricsOf = (group) => metricsByGroup.get(group);
+  const segments = groups.map((group) => ({ group, ...metricsOf(group) }));
   const fullBudget = geometry.pageHeightPx - measured.headPx;      // الرأس يتكرر بكل صفحة
   const firstPageBudget = fullBudget - measured.cardsPx;           // البطاقات بالصفحة الأولى وحدها
-  const isPriorityEntry = (entry) => isPriorityInventoryGroup(entry?.group?.label);
-  const base = { fullBudget, firstPageBudget, safetyPx: INVENTORY_PACK_SAFETY_PX, isPriority: isPriorityEntry };
-
-  // سطر التذييل يظهر بالصفحة الأخيرة وحدها، ولا نعرف رقمها قبل التوزيع. نبحث عن
-  // «نقطة ثبات»: توزيعٌ حُجز فيه ارتفاع التذييل على الصفحة التي صارت فعلاً أخيرته
-  // (pages.length - 1 === reserveIndex). بدون هذا الحجز كان سطر التذييل وحده يدفع
-  // مجموعة كاملة إلى صفحة إضافية شبه فارغة.
-  //
-  // ⚠️ إصلاح ملاحظة Codex P1 على PR #156: يُمنع الاكتفاء بعدد محاولات ثابت ثم
-  // الاحتفاظ بآخر ناتج. نقل الحجز إلى فهرس جديد يُعيد الصفحة السابقة إلى ميزانيتها
-  // الكاملة، فقد يهبط عدد الصفحات ثانيةً وتتناوب الحلقة بين N وN+1 بلا استقرار
-  // أبداً — فتخرج بتخطيط لم يُحجز فيه التذييل على صفحته الأخيرة، فيفيض المحتوى
-  // ويطبع الرأس رقم صفحات كاذباً. (قياس على 20000 حالة بالهندسة الحقيقية: 3.39%
-  // تتذبذب، وكلها كانت تُنتج فيضاناً.)
-  //
-  // لذلك نكتشف الدورة صراحةً عبر مجموعة الفهارس المُجرَّبة، ولا نخرج إلا بتخطيط
-  // «آمن للتذييل» فعلياً: أطول عمود في صفحته الأخيرة + التذييل يبقى ضمن حدّ تلك
-  // الصفحة. عند الدورة نضمن ذلك بتوزيع يحجز التذييل من **كل** الصفحات (فأياً كانت
-  // الأخيرة تحمل الحجز حتماً)، ونقبل مرشحاً أقل صفحاتٍ منه فقط إن كان آمناً بنفس
-  // المعيار. صفحة إضافية أهون من فيضان أو رقم صفحات كاذب.
+  const base = { fullBudget, firstPageBudget, safetyPx: INVENTORY_PACK_SAFETY_PX };
   const limitOfPage = (pageIndex) =>
     Math.max(0, (pageIndex === 0 ? firstPageBudget : fullBudget) - INVENTORY_PACK_SAFETY_PX);
   const footerFits = (layout) => {
@@ -9407,48 +9331,40 @@ function inventoryReportPages(parts, mode) {
     return tallest + measured.footPx <= limitOfPage(lastIndex) + 1e-6;
   };
 
-  let pages = null;
-  let candidate = inventoryPackPages(entries, base);
-  const candidates = [candidate];
-  const triedReserveIndexes = new Set();
-  for (;;) {
-    const reserveIndex = candidate.length - 1;
-    if (triedReserveIndexes.has(reserveIndex)) break; // دورة: هذا الفهرس جُرّب سابقاً
-    triedReserveIndexes.add(reserveIndex);
-    const next = inventoryPackPages(entries, { ...base, reserveIndex, reservePx: measured.footPx });
-    candidates.push(next);
-    if (next.length - 1 === reserveIndex && footerFits(next)) {
-      pages = next; // نقطة ثبات: الحجز مطبَّق على الصفحة الأخيرة الفعلية
-      break;
+  // سطر التذييل يظهر بالصفحة الأخيرة وحدها، ولا نعرف رقمها قبل التوزيع. نحجزه على
+  // الصفحة التي صارت فعلاً أخيرة؛ إن تغيّر عدد الصفحات بالحجز نعيد بالفهرس الجديد، وعند
+  // أي دورة نحجزه من كل الصفحات (صفحة إضافية أهون من فيضان أو رقم صفحات كاذب).
+  let pages = inventoryFlowPages(segments, base);
+  if (!footerFits(pages)) {
+    const candidates = [];
+    const tried = new Set();
+    for (;;) {
+      const reserveIndex = pages.length - 1;
+      if (tried.has(reserveIndex)) break;
+      tried.add(reserveIndex);
+      const next = inventoryFlowPages(segments, { ...base, reserveIndex, reservePx: measured.footPx });
+      candidates.push(next);
+      if (next.length - 1 === reserveIndex && footerFits(next)) break;
+      pages = next;
     }
-    candidate = next;
-  }
-
-  if (!pages) {
-    const reserveEveryPage = inventoryPackPages(entries, {
+    candidates.push(inventoryFlowPages(segments, {
       fullBudget: fullBudget - measured.footPx,
       firstPageBudget: firstPageBudget - measured.footPx,
-      safetyPx: INVENTORY_PACK_SAFETY_PX,
-      isPriority: isPriorityEntry
-    });
-    pages = [reserveEveryPage, ...candidates]
-      .filter(footerFits)
-      .sort((a, b) => a.length - b.length)[0] || reserveEveryPage;
+      safetyPx: INVENTORY_PACK_SAFETY_PX
+    }));
+    // أقل الصفحات بين التخطيطات التي يسع فيها التذييل صفحتها الأخيرة فعلاً؛ والحجز من كل
+    // الصفحات (آخر مرشح) يسعه حتماً.
+    pages = candidates.filter(footerFits).sort((a, b) => a.length - b.length)[0]
+      || candidates[candidates.length - 1];
   }
 
-  // قاعدة صريحة: لا تُخرَج صفحة تقرير بلا مجموعة واحدة على الأقل. المعبِّئ لا
-  // ينشئ صفحة فارغة أصلاً (العمود الفارغ يستقبل دائماً)، لكن هذا الحارس يجعل
-  // القاعدة مفروضة في الكود لا مستنتَجة من الخوارزمية.
+  // قاعدة صريحة: لا تُخرَج صفحة تقرير بلا جزء واحد على الأقل.
   const filled = pages.filter((page) => page.columns[0].length > 0 || page.columns[1].length > 0);
   pages = filled.length ? filled : pages.slice(0, 1);
 
   const lastIndex = pages.length - 1;
-  const lastLimit = Math.max(
-    0,
-    (lastIndex === 0 ? firstPageBudget : fullBudget) - INVENTORY_PACK_SAFETY_PX - measured.footPx
-  );
-  inventoryBalanceLastPage(pages[lastIndex], lastLimit);
-  return pages;
+  inventoryBalanceLastPage(pages, Math.max(0, limitOfPage(lastIndex) - measured.footPx), metricsOf);
+  return withHtml(pages);
 }
 
 // ===== صفحة «مستودع الامانة» المستقلة داخل تقرير المخزون =====
@@ -9580,7 +9496,61 @@ function amanatWarehousePageMarkup(result) {
   return `<section class="inventory-page amanat-page">${head}${body}</section>`;
 }
 
-function inventoryReportPdfMarkup(amanatResult = null) {
+// ===== ترتيب تقرير المخزون حسب حركة المبيعات (طلب المالك 2026-12-14) =====
+//
+// المصدر: تقرير ameen_item_sales الذي ينشره ناشر الإداري (edari-item-reports.js، منذ #534)
+// من كل فواتير البيع والمرتجع في آخر 30 يوماً، ومنها المفرق بلا زبون. صافي الصنف = saleQty − returnQty
+// بالوحدة الأساسية (كروز/علبة/قطعة)؛ الإداري يسجّل كل سطر بها، فالكميات قابلة للجمع والمقارنة بلا تحويل.
+// الربط بمعرّف الصنف (itemGuid) نفسه في تقرير المخزون، والاسم المطبّع احتياط لصنف بلا معرّف فقط.
+// المجموعات تنازلياً بصافي مبيع أصنافها، والأصناف داخل كل مجموعة كذلك؛ المجموعات بلا مبيع في
+// النهاية أبجدياً، و«مواد بدون مجموعة» (إن وُجدت) آخراً. الترتيب يُحسب عند كل إنشاء للتقرير.
+const INVENTORY_NO_GROUP_LABEL = "مواد بدون مجموعة";
+
+function inventoryNetSalesIndex(salesReport) {
+  const rows = salesReport && Array.isArray(salesReport.items) ? salesReport.items : null;
+  if (!rows) return null;
+  const byGuid = new Map();
+  const byName = new Map();
+  for (const row of rows) {
+    const net = (Number(row?.saleQty) || 0) - (Number(row?.returnQty) || 0);
+    if (!Number.isFinite(net)) continue;
+    const guid = String(row?.itemGuid || "").trim().toLowerCase();
+    if (guid) byGuid.set(guid, (byGuid.get(guid) || 0) + net);
+    const name = normalizeItemName(row?.name || "");
+    if (name) byName.set(name, (byName.get(name) || 0) + net);
+  }
+  return { byGuid, byName, summary: salesReport.summary || {}, createdAt: salesReport.created_at || "" };
+}
+
+function inventoryItemNetSales(it, index) {
+  if (!index) return 0;
+  const guid = String(it?.itemGuid || "").trim().toLowerCase();
+  if (guid) return index.byGuid.get(guid) || 0;
+  return index.byName.get(normalizeItemName(it?.name || "")) || 0;
+}
+
+// يرجع [{ label, net, items }] بالترتيب النهائي. لا يغيّر أي صنف ولا كميته — ترتيب فقط.
+function inventorySalesOrder(items, netOf) {
+  const byLabel = new Map();
+  for (const it of Array.isArray(items) ? items : []) {
+    const label = String(it?.groupName || "").trim() || INVENTORY_NO_GROUP_LABEL;
+    if (!byLabel.has(label)) byLabel.set(label, []);
+    byLabel.get(label).push({ it, net: Number(netOf(it)) || 0 });
+  }
+  const byName = (a, b) => String(a || "").localeCompare(String(b || ""), "ar");
+  const groups = [...byLabel].map(([label, rows]) => {
+    rows.sort((a, b) => (b.net - a.net) || byName(a.it?.name, b.it?.name));
+    return { label, net: rows.reduce((sum, row) => sum + row.net, 0), items: rows.map((row) => row.it) };
+  });
+  const tier = (group) => (group.label === INVENTORY_NO_GROUP_LABEL ? 2 : (group.net > 0 ? 0 : 1));
+  return groups.sort((a, b) =>
+    tier(a) - tier(b) ||
+    (tier(a) === 0 ? b.net - a.net : 0) ||
+    byName(a.label, b.label)
+  );
+}
+
+function inventoryReportPdfMarkup(amanatResult = null, itemSalesReport = null) {
   // كل كمية موجبة تظهر. الصنف النافد لا يظهر إلا إذا كان عليه مبيع حقيقي حديث؛
   // التسعير القديم وحده ليس دليلاً كافياً (مثل أصناف بلاتينوم القديمة).
   const allRaw = reportItems(latestStockReport());
@@ -9595,54 +9565,41 @@ function inventoryReportPdfMarkup(amanatResult = null) {
   const excludedCount = allRaw.length - all.length;
   const classified = all.map((it) => ({
     ...it,
-    reportStatus: inventoryReportStatus(it, sales, periodDays, hasSalesReport),
-    reportGroup: inventoryGroupInfo(it)
+    reportStatus: inventoryReportStatus(it, sales, periodDays, hasSalesReport)
   }));
   const low = classified.filter((i) => i.reportStatus === "low");
   const out = classified.filter((i) => i.reportStatus === "out");
   const review = classified.filter((i) => i.reportStatus === "review");
-  const list = classified.slice().sort((a, b) =>
-    a.reportGroup.rank - b.reportGroup.rank ||
-    String(a.reportGroup.label).localeCompare(String(b.reportGroup.label), "ar") ||
-    String(a.name || "").localeCompare(String(b.name || ""), "ar")
-  );
-  const grouped = [];
-  for (const it of list) {
-    let group = grouped[grouped.length - 1];
-    if (!group || group.label !== it.reportGroup.label) {
-      group = { label: it.reportGroup.label, items: [] };
-      grouped.push(group);
-    }
-    group.items.push(it);
-  }
+  const netIndex = inventoryNetSalesIndex(itemSalesReport);
+  const grouped = inventorySalesOrder(classified, (it) => inventoryItemNetSales(it, netIndex));
+  const ungroupedCount = grouped.filter((group) => group.label === INVENTORY_NO_GROUP_LABEL)
+    .reduce((sum, group) => sum + group.items.length, 0);
   const badgeOf = (it) => it.reportStatus === "low"
     ? '<span class="status-low">قريب من النفاد</span>'
     : (it.reportStatus === "active" ? '<span class="status-active">متوفّر</span>' : (INV_STATUS_BADGE[it.reportStatus] || INV_STATUS_BADGE.active));
-  // `part`/`partCount` تخصّان المجموعة الأطول من عمود كامل وحدها: تُقسَّم إلى أجزاء
-  // ويحمل كل جزء رأس المجموعة ورقمه (٢/٣) كي يبقى واضحاً أنه استكمال لا مجموعة
-  // جديدة، ويعرض عدد أصنافه هو لا عدد المجموعة كلها.
+  // جزء من مجموعة: صفوف group.items من start حتى end. الجزء الذي يكمل مجموعة بدأت في عمود
+  // أو صفحة سابقة يكرر عنوانها مع شارة «متابعة»، وشارة العدد تبقى عدد أصناف المجموعة كلها.
   // <colgroup> يثبّت العروض المقصودة 48/29/23: بلاه يأخذ table-layout:fixed عروضه من
   // أول صف، وهو صف المجموعة colspan=3، فتصير الأعمدة أثلاثاً متساوية (≈117px للاسم).
-  const groupMarkup = (group, part = 0, partCount = 1) => `<div class="inventory-group"><table><colgroup><col style="width:48%"><col style="width:29%"><col style="width:23%"></colgroup><tbody>
-    <tr class="inventory-group-row"><td colspan="3">${escapeHtml(pdfAr(group.label))}${partCount > 1 ? ` <span class="group-part">${escapeHtml(pdfAr(`${part + 1}/${partCount}`))}</span>` : ""}<span class="group-count">${escapeHtml(group.items.length)}</span></td></tr>
-    ${group.items.map((it) => `<tr><td style="width:48%">${pdfArWrap(it.name || "")}</td><td style="width:29%">${escapeHtml(pdfAr(formatQtyCartons(it)))}</td><td style="width:23%">${badgeOf(it)}</td></tr>`).join("")}
+  const groupMarkup = (group, start = 0, end = group.items.length, continued = false) => `<div class="inventory-group"><table><colgroup><col style="width:48%"><col style="width:29%"><col style="width:23%"></colgroup><tbody>
+    <tr class="inventory-group-row"><td colspan="3">${escapeHtml(pdfAr(group.label))}${continued ? ` <span class="group-part">${escapeHtml(pdfAr("متابعة"))}</span>` : ""}<span class="group-count">${escapeHtml(group.items.length)}</span></td></tr>
+    ${group.items.slice(start, end).map((it) => `<tr><td style="width:48%">${pdfArWrap(it.name || "")}</td><td style="width:29%">${escapeHtml(pdfAr(formatQtyCartons(it)))}</td><td style="width:23%">${badgeOf(it)}</td></tr>`).join("")}
   </tbody></table></div>`;
-  // كل مجموعة تُبنى مرة واحدة ثم تُقاس وتُرسم بنفس الـHTML حرفياً — فيستحيل أن
-  // يفترق ما قِيس عمّا طُبع. `rows` للمسار الاحتياطي بلا DOM فقط، و`group` يلزم
-  // لإعادة بناء الأجزاء إن كانت المجموعة أطول من عمود كامل.
-  const entries = grouped.map((group) => ({ group, html: groupMarkup(group), rows: group.items.length + 1 }));
   const headMarkup = (pageIndex, pageCount) => `<div class="rhead"><div class="brand">OZK TOBACCO<small>تقرير المخزون التشغيلي</small></div>
-      <div class="rtitle"><h2>المخزون — حسب ترتيب النشرة</h2><span>بتاريخ ${escapeHtml(todayIsoDate())} · صفحة ${escapeHtml(pageIndex + 1)} من ${escapeHtml(pageCount)}</span></div></div>`;
+      <div class="rtitle"><h2>المخزون — حسب حركة المبيعات</h2><span>بتاريخ ${escapeHtml(todayIsoDate())} · صفحة ${escapeHtml(pageIndex + 1)} من ${escapeHtml(pageCount)}</span></div></div>`;
   const cardsMarkup = `<div class="cards">
       <div class="rcard"><div class="v gold">${escapeHtml(classified.length)}</div><div class="l">أصناف فعلية ومتداولة</div></div>
       <div class="rcard"><div class="v red">${escapeHtml(low.length)}</div><div class="l">قريب من النفاد حسب حركة المبيع</div></div>
       <div class="rcard"><div class="v red">${escapeHtml(out.length)}</div><div class="l">نافد وله طلب حديث</div></div>
     </div>`;
-  const footMarkup = `<p class="muted" style="margin-top:6px">الحالة محسوبة على تغطية المبيع خلال ${escapeHtml(periodDays)} يوماً${hasSalesReport ? "" : " (لم تصل حركة المبيع؛ استُخدم تصنيف المزامنة مؤقتاً)"}. لا تُدمج أصناف المعسل.${review.length ? ` يوجد ${escapeHtml(review.length)} صنف يحتاج مراجعة جرد.` : ""}${excludedCount > 0 ? ` استُبعد ${escapeHtml(excludedCount)} صنفاً نافداً بلا مبيع حديث.` : ""}</p>`;
+  const salesWindow = netIndex
+    ? ` الترتيب حسب صافي المبيع (بيع ناقص مرتجع) بالوحدة الأساسية من ${escapeHtml(netIndex.summary.fromDate || "؟")} إلى ${escapeHtml(netIndex.summary.toDate || "؟")}.`
+    : " لم يصل تقرير المبيعات؛ رُتّبت المجموعات والأصناف أبجدياً.";
+  const footMarkup = `<p class="muted" style="margin-top:6px">الحالة محسوبة على تغطية المبيع خلال ${escapeHtml(periodDays)} يوماً${hasSalesReport ? "" : " (لم تصل حركة المبيع؛ استُخدم تصنيف المزامنة مؤقتاً)"}.${salesWindow} لا تُدمج أصناف المعسل.${review.length ? ` يوجد ${escapeHtml(review.length)} صنف يحتاج مراجعة جرد.` : ""}${excludedCount > 0 ? ` استُبعد ${escapeHtml(excludedCount)} صنفاً نافداً بلا مبيع حديث.` : ""}${ungroupedCount > 0 ? ` ${escapeHtml(ungroupedCount)} صنفاً بلا مجموعة في تقرير المخزون المنشور.` : ""}</p>`;
   // هندسة الصفحة تختلف بين ورقة الطباعة الأصلية (اللابتوب) وrasterization الهاتف،
   // فنقيس ونعبّئ بهندسة المسار الذي سيُصدَّر فعلاً — راجع inventoryPageGeometry.
   const pages = inventoryReportPages(
-    { entries, renderGroup: groupMarkup, headHtml: headMarkup(0, 1), cardsHtml: cardsMarkup, footHtml: footMarkup },
+    { groups: grouped, renderFragment: groupMarkup, headHtml: headMarkup(0, 1), cardsHtml: cardsMarkup, footHtml: footMarkup },
     isHandheldDevice() ? "canvas" : "print"
   );
   const pagesMarkup = pages.map((page, pageIndex) => `<section class="inventory-page">
@@ -9665,11 +9622,15 @@ async function exportInventoryReportPdf() {
     return;
   }
   const amanat = await loadAmanatWarehouseSheet(items);
+  // صافي مبيع 30 يوماً للترتيب؛ فشل الجلب لا يمنع التقرير (يُرتَّب أبجدياً ويقول ذلك).
+  const itemSales = dataStore.getLatestItemSalesReport
+    ? await dataStore.getLatestItemSalesReport().catch(() => null)
+    : null;
   // التقسيم إلى صفحات يقيس النص في مستند التطبيق: القياس بخط احتياطي ثم الطباعة
   // بـCairo يغيّر لفّ الأسماء فتنكسر الأعمدة.
   if (typeof OZK_FONT !== "undefined") await OZK_FONT.ready();
   const exported = await exportReportPdf(
-    inventoryReportPdfMarkup(amanat),
+    inventoryReportPdfMarkup(amanat, itemSales),
     { docType: "stock_report", meta: { date: todayIsoDate() } }
   );
   if (exported) setNotice("success", "تم تجهيز تقرير المخزون PDF.");

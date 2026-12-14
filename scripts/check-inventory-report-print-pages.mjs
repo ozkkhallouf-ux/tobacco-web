@@ -35,43 +35,37 @@ const ENGINE = [
   grab(/const REPORT_STYLE = `<style>[\s\S]*?<\/style>`;/, "REPORT_STYLE"),
   grab(/const INVENTORY_REPORT_STYLE = `<style>[\s\S]*?<\/style>`;/, "INVENTORY_REPORT_STYLE"),
   grab(/const INVENTORY_PACK_SAFETY_PX = \d+;/, "SAFETY"),
-  // النظرة الأمامية في المعبِّئ + تثبيت المجموعات الخمس تعتمد isPriorityInventoryGroup
-  // (وهي تستدعي normalizeItemName وتقرأ PRIORITY_INVENTORY_GROUPS) — بلا استخراجها
-  // ينهار المحرّك بـReferenceError داخل المتصفح.
-  grab(/function normalizeItemName\(value\) \{[\s\S]*?\n\}\n/, "normalizeItemName"),
-  grab(/const PRIORITY_INVENTORY_GROUPS = \[[\s\S]*?\n\];/, "PRIORITY_INVENTORY_GROUPS"),
-  grab(/function isPriorityInventoryGroup\(label\) \{[\s\S]*?\n\}\n/, "isPriorityInventoryGroup"),
+  grab(/const INVENTORY_MIN_FRAGMENT_ROWS = \d+;/, "INVENTORY_MIN_FRAGMENT_ROWS"),
   grab(/function inventoryPageGeometry\(mode\) \{[\s\S]*?\n\}\n/, "inventoryPageGeometry"),
-  grab(/function inventoryPackPages\(entries, options = \{\}\) \{[\s\S]*?\n\}\n/, "inventoryPackPages"),
-  grab(/function inventoryBalanceLastPage\(page, limit\) \{[\s\S]*?\n\}\n/, "inventoryBalanceLastPage"),
-  grab(/function inventoryTwoColumnPages\(entries, columnCapacity = 48\) \{[\s\S]*?\n\}\n/, "inventoryTwoColumnPages"),
-  grab(/function splitOversizedInventoryEntries\(entries, heights, maxColumnPx, renderGroup\) \{[\s\S]*?\n\}\n/, "splitOversizedInventoryEntries"),
+  grab(/function inventoryFlowPages\(segments, options = \{\}\) \{[\s\S]*?\n\}\n/, "inventoryFlowPages"),
+  grab(/function inventoryPageSegments\(page, metricsOf\) \{[\s\S]*?\n\}\n/, "inventoryPageSegments"),
+  grab(/function inventoryBalanceLastPage\(pages, limit, metricsOf\) \{[\s\S]*?\n\}\n/, "inventoryBalanceLastPage"),
+  grab(/function inventoryTwoColumnPages\(groups, columnCapacity = 48\) \{[\s\S]*?\n\}\n/, "inventoryTwoColumnPages"),
   grab(/function measureInventoryReportBlocks\(parts, geometry\) \{[\s\S]*?\n\}\n/, "measureInventoryReportBlocks"),
   grab(/function inventoryReportPages\(parts, mode\) \{[\s\S]*?\n\}\n/, "inventoryReportPages")
 ].join("\n");
 if (failed) process.exit(1);
 
-// نفس بنية groupMarkup في inventoryReportPdfMarkup حرفياً (بما فيها رقم الجزء).
+// نفس بنية groupMarkup في inventoryReportPdfMarkup حرفياً (بما فيها شارة «متابعة»).
 const BUILDER = `
 const esc=(v)=>String(v==null?"":v).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
-const renderGroup=(g,part=0,partCount=1)=>'<div class="inventory-group"><table><colgroup><col style="width:48%"><col style="width:29%"><col style="width:23%"></colgroup><tbody>'
+const renderFragment=(g,start=0,end=g.items.length,continued=false)=>'<div class="inventory-group"><table><colgroup><col style="width:48%"><col style="width:29%"><col style="width:23%"></colgroup><tbody>'
  +'<tr class="inventory-group-row"><td colspan="3">'+esc(g.label)
- +(partCount>1?' <span class="group-part">'+esc((part+1)+"/"+partCount)+'</span>':'')
+ +(continued?' <span class="group-part">متابعة</span>':'')
  +'<span class="group-count">'+g.items.length+'</span></td></tr>'
- +g.items.map(it=>'<tr><td style="width:48%">'+esc(it.name)+'</td><td style="width:29%">'+esc(it.qty)
+ +g.items.slice(start,end).map(it=>'<tr data-id="'+esc(it.id)+'"><td style="width:48%">'+esc(it.name)+'</td><td style="width:29%">'+esc(it.qty)
    +'</td><td style="width:23%"><span class="status-active">متوفّر</span></td></tr>').join("")
  +'</tbody></table></div>';
 const HEAD=(i,c)=>'<div class="rhead"><div class="brand">OZK TOBACCO<small>تقرير المخزون التشغيلي</small></div>'
- +'<div class="rtitle"><h2>المخزون — حسب ترتيب النشرة</h2><span>بتاريخ 2026-08-31 · صفحة '+(i+1)+' من '+c+'</span></div></div>';
+ +'<div class="rtitle"><h2>المخزون — حسب حركة المبيعات</h2><span>بتاريخ 2026-08-31 · صفحة '+(i+1)+' من '+c+'</span></div></div>';
 const CARDS='<div class="cards"><div class="rcard"><div class="v gold">120</div><div class="l">أصناف فعلية ومتداولة</div></div>'
  +'<div class="rcard"><div class="v red">14</div><div class="l">قريب من النفاد</div></div>'
  +'<div class="rcard"><div class="v red">3</div><div class="l">نافد وله طلب حديث</div></div></div>';
 const FOOT='<p class="muted" style="margin-top:6px">الحالة محسوبة على تغطية المبيع خلال 60 يوماً. لا تُدمج أصناف المعسل.</p>';
 function build(spec){
   const groups=spec.map((cnt,gi)=>({label:"مجموعة "+gi,
-    items:Array.from({length:cnt},(_,i)=>({name:(i%4===0?"صنف طويل الاسم نسبياً للمجموعة "+gi+" رقم "+i:"صنف "+gi+"-"+i),qty:(10+i)+" كرتونة"}))}));
-  const entries=groups.map(g=>({group:g,html:renderGroup(g),rows:g.items.length+1}));
-  const pages=inventoryReportPages({entries,renderGroup,headHtml:HEAD(0,1),cardsHtml:CARDS,footHtml:FOOT},"print");
+    items:Array.from({length:cnt},(_,i)=>({id:gi+"-"+i,name:(i%4===0?"صنف طويل الاسم نسبياً للمجموعة "+gi+" رقم "+i:"صنف "+gi+"-"+i),qty:(10+i)+" كرتونة"}))}));
+  const pages=inventoryReportPages({groups,renderFragment,headHtml:HEAD(0,1),cardsHtml:CARDS,footHtml:FOOT},"print");
   const markup=pages.map((pg,i)=>'<section class="inventory-page">'+HEAD(i,pages.length)+(i===0?CARDS:"")
     +'<div class="inventory-columns"><div class="inventory-column">'+pg.columns[0].map(e=>e.html).join("")
     +'</div><div class="inventory-column">'+pg.columns[1].map(e=>e.html).join("")+'</div></div>'
@@ -79,6 +73,10 @@ function build(spec){
   return {domPages:pages.length,
     pageGroupCounts:pages.map(pg=>pg.columns[0].length+pg.columns[1].length),
     totalItems:groups.reduce((s,g)=>s+g.items.length,0),
+    expectedOrder:groups.flatMap(g=>g.items.map(it=>it.id)),
+    fragments:pages.flatMap(pg=>[...pg.columns[0],...pg.columns[1]]).map(f=>({label:f.group.label,start:f.start,end:f.end,continued:f.continued,size:f.group.items.length})),
+    columnFill:pages.map(pg=>pg.sizes),
+    layout:pages.map(pg=>pg.columns.map(c=>c.map(f=>f.group.label.split(" ")[1]+":"+f.start+"-"+f.end).join(",")).join(" | ")).join(" ‖ "),
     body:REPORT_STYLE+INVENTORY_REPORT_STYLE+'<div class="ozk-rpt inventory-rpt">'+markup+'</div>'};
 }`;
 
@@ -125,12 +123,28 @@ try {
     await page.setContent('<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"></head><body></body></html>');
     const built = await page.evaluate(`(()=>{${ENGINE}\n${BUILDER}\nreturn build(${JSON.stringify(spec)});})()`);
 
+    // القياس بعرض ورقة الطباعة الفعلي (190mm ≈ 718px) ووسائط print، وإلا التفّت الأسماء
+    // بعرض نافذة الشاشة فظهر فراغ وهمي أسفل الأعمدة.
+    await page.setViewportSize({ width: 718, height: 1047 });
+    await page.emulateMedia({ media: "print" });
     await page.setContent(DOC(built.body), { waitUntil: "load" });
     const sections = await page.evaluate(() =>
-      [...document.querySelectorAll(".inventory-page")].map((s) => ({
-        height: s.getBoundingClientRect().height,
-        groups: s.querySelectorAll(".inventory-group").length
-      })));
+      [...document.querySelectorAll(".inventory-page")].map((s) => {
+        const used = ["rhead", "cards"].map((c) => s.querySelector(":scope > ." + c))
+          .reduce((t, el) => t + (el ? el.getBoundingClientRect().height + parseFloat(getComputedStyle(el).marginBottom || 0) : 0), 0);
+        return {
+          height: s.getBoundingClientRect().height,
+          groups: s.querySelectorAll(".inventory-group").length,
+          columnGaps: [...s.querySelectorAll(".inventory-column")].map((c) => {
+            const last = c.lastElementChild;
+            const bottom = last ? last.getBoundingClientRect().bottom + parseFloat(getComputedStyle(last).marginBottom || 0) : c.getBoundingClientRect().top;
+            return (s.getBoundingClientRect().top + 277 * 96 / 25.4) - bottom;
+          }),
+          continuedHeaders: [...s.querySelectorAll(".inventory-group-row .group-part")].length
+        };
+      }));
+    await page.emulateMedia({ media: "screen" });
+    await page.setViewportSize({ width: 1280, height: 720 });
     const pdf = await page.pdf({ format: "A4", printBackground: true, preferCSSPageSize: true });
     const ink = pdfTextOpsPerPage(pdf);
 
@@ -151,6 +165,26 @@ try {
     const rendered = await page.evaluate(() =>
       document.querySelectorAll(".inventory-group tbody tr:not(.inventory-group-row)").length);
     check(`${label}: كل الأصناف مطبوعة (${rendered}/${built.totalItems})`, rendered === built.totalItems);
+    // 6) الترتيب المحسوب يُطبع حرفياً: لا فقدان ولا تكرار ولا تبديل (العمود الأول ثم الثاني بكل صفحة)
+    const printedOrder = await page.evaluate(() =>
+      [...document.querySelectorAll(".inventory-group tbody tr[data-id]")].map((tr) => tr.dataset.id));
+    check(`${label}: ترتيب الأصناف المطبوع = الترتيب المحسوب، بلا تكرار`,
+      JSON.stringify(printedOrder) === JSON.stringify(built.expectedOrder));
+    // 7) كل جزء يكمل مجموعة يحمل «متابعة»، وأول جزء لا يحملها؛ ولا جزء بصف واحد من مجموعة تقبل صفّين
+    const frags = built.fragments;
+    const contOk = frags.every((f) => f.continued === (f.start > 0));
+    const minOk = frags.every((f) => f.end - f.start >= Math.min(2, f.size));
+    const headerCount = sections.reduce((t, s) => t + s.continuedHeaders, 0);
+    check(`${label}: شارة «متابعة» على كل جزء لاحق وحده (${headerCount}/${frags.filter((f) => f.continued).length})`,
+      contOk && headerCount === frags.filter((f) => f.continued).length);
+    check(`${label}: لا جزء بصف يتيم`, minOk);
+    // 8) استغلال الصفحة: كل عمود قبل العمود الأخير لا يترك فراغاً يتّسع لعنوان + صفّين
+    const gaps = sections.slice(0, -1).flatMap((s) => s.columnGaps);
+    const lastPageGap = sections.length ? sections[sections.length - 1].columnGaps : [];
+    const worst = Math.max(0, ...gaps);
+    check(`${label}: لا فراغ غير ضروري أسفل الأعمدة (أكبر فراغ ${worst.toFixed(0)}px)`, worst <= 80);
+    if (process.env.INV_DEBUG || worst > 80) console.log("  gaps:", JSON.stringify(sections.map((s) => s.columnGaps.map((g) => Math.round(g)))), "layout:", built.layout);
+    void lastPageGap;
   }
 
   // آخر صفحة يجب ألا تحمل فاصل صفحة بعدها، وإلا وُلدت ورقة زائدة. نبنيها بأنماط
@@ -168,16 +202,16 @@ try {
 }
 
 // حرّاس تراجعيون نصّيون
-check("المجموعة الأطول من عمود تُقسَّم مسبقاً لا تُترك للمتصفح",
-  appJs.includes("splitOversizedInventoryEntries") && /const maxColumnPx = geometry\.pageHeightPx - measured\.headPx - INVENTORY_PACK_SAFETY_PX;/.test(appJs));
-check("التقرير يمرّر renderGroup كي تُبنى الأجزاء بنفس القالب",
-  /renderGroup: groupMarkup/.test(appJs));
-check("حارس صريح ضد إخراج صفحة بلا مجموعات",
+check("التقرير يمرّر renderFragment كي تُبنى الأجزاء بنفس القالب",
+  /renderFragment: groupMarkup/.test(appJs));
+check("حارس صريح ضد إخراج صفحة بلا أجزاء",
   /pages\.filter\(\(page\) => page\.columns\[0\]\.length > 0 \|\| page\.columns\[1\]\.length > 0\)/.test(appJs));
-check("إصلاح التذبذب (PR #156) ما زال قائماً",
-  appJs.includes("triedReserveIndexes") && /next\.length - 1 === reserveIndex && footerFits\(next\)/.test(appJs));
-check("قاعدة عدم تقسيم المجموعة القابلة للاحتواء لم تُمسّ",
+check("حجز التذييل على الصفحة الأخيرة الفعلية مع كشف الدورة",
+  /next\.length - 1 === reserveIndex && footerFits\(next\)/.test(appJs) && appJs.includes("tried.has(reserveIndex)"));
+check("الكتلة نفسها لا تنقسم (كل جزء يسع عموداً)",
   appJs.includes(".inventory-group{margin:0 0 5px;break-inside:avoid;page-break-inside:avoid}"));
+check("عنوان التقرير «المخزون — حسب حركة المبيعات»",
+  appJs.includes("<h2>المخزون — حسب حركة المبيعات</h2>") && !appJs.includes("حسب ترتيب النشرة"));
 
 if (failed) {
   console.error("\ninventory report print-pages check FAILED");

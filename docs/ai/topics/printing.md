@@ -381,7 +381,7 @@ mutex. كل تصميم «اقرأ ثم قرّر ثم اكتب» يترك فجو�
 
 منطق الفاتورة وPDF في `src/app.js` وملفات الأنماط/التوليد ذات الصلة. الجسر المركزي خارج هذا المستودع ويجب التعامل معه كنطاق منفصل مع قفله وفحوصه الخاصة.
 
-توزيع تقرير المخزون على الصفحات: `inventoryPageGeometry` و`inventoryPackPages` و`inventoryBalanceLastPage` و`splitOversizedInventoryEntries` و`measureInventoryReportBlocks` و`inventoryReportPages` في `src/app.js`، وفحصاها `scripts/check-inventory-report-page-packing.mjs` (حسابي) و`scripts/check-inventory-report-print-pages.mjs` (طباعة PDF حقيقية عبر Chromium).
+تقرير المخزون المطبوع «المخزون — حسب حركة المبيعات» (منذ 2026-12-14): الترتيب `inventoryNetSalesIndex` و`inventorySalesOrder` من تقرير `ameen_item_sales` (صافي بيع − مرتجع 30 يوماً بالوحدة الأساسية، ناشر الإداري؛ `getLatestItemSalesReport`)، المجموعات ثم الأصناف تنازلياً، بلا مبيع آخراً و«مواد بدون مجموعة» آخر الكل. التوزيع تدفّق بالصفوف بلا تخطٍّ للترتيب: `inventoryPageGeometry` و`inventoryFlowPages` (تقسيم عند حد صف بصفّين على الأقل في كل طرف، والجزء اللاحق يكرر العنوان بشارة «متابعة») و`inventoryBalanceLastPage` و`measureInventoryReportBlocks` و`inventoryReportPages` في `src/app.js`. المجموعة نفسها من `groupName` في تقرير المخزون المنشور (مصدر نشرة الأسعار نفسه؛ من الإداري منذ #547)، وفحصاها `scripts/check-inventory-report-page-packing.mjs` (حسابي) و`scripts/check-inventory-report-print-pages.mjs` (طباعة PDF حقيقية عبر Chromium).
 
 ## قيود ثابتة
 
