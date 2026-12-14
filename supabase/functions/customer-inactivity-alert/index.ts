@@ -82,12 +82,12 @@ export default {
     };
     // مؤشر آخر مزامنة ناجحة لمجال الفواتير (الهجرة 41): الناشر لا يعيد نشر تقرير لم يتغيّر، فحالة المجال تشهد أن
     // التقرير ما زال مطابقاً للإداري حتى وقتها. تعذّر قراءتها لا يوقف الدالة: يبقى وقت التقرير نفسه.
-    const invoicesSyncStatus = async () => {
+    const syncStatusFor = async (domain: "invoices" | "receivables") => {
       try {
         const { data, error } = await admin
           .from("accounting_provider_status")
           .select("provider, connection, last_sync_at")
-          .eq("domain", "invoices")
+          .eq("domain", domain)
           .eq("provider", "edari")
           .maybeSingle();
         if (error || !data) return null;
@@ -96,6 +96,10 @@ export default {
         return null;
       }
     };
+    // الأرصدة والحركات على مجال receivables (الهجرة 47، READ_SYNC_DOMAIN_BY_SOURCE في src/supabase-client.js):
+    // الناشر لا يعيد نشرهما بلا تغيّر، فبلا حالة المجال تبدوان متقادمتين بعد 10/30 دقيقة هادئة ويتخطّى المحرك.
+    const confirmSync = (status: Promise<unknown>) => async (report: unknown) =>
+      engine.applyInvoicesSyncStatus ? engine.applyInvoicesSyncStatus(report, await status, new Date()) : report;
     const readState = async () => {
       const rows: Record<string, unknown>[] = [];
       for (let from = 0; ; from += STATE_PAGE) {
@@ -112,11 +116,11 @@ export default {
 
     let plan: AlertPlan;
     try {
+      const receivablesStatus = syncStatusFor("receivables");
       const [invoicesReport, balancesReport, movementsReport, alerted] = await Promise.all([
-        latestReport("ameen_customer_invoices").then(async (report) =>
-          engine.applyInvoicesSyncStatus ? engine.applyInvoicesSyncStatus(report, await invoicesSyncStatus(), new Date()) : report),
-        latestReport("ameen_customer_balances"),
-        latestReport("ameen_customer_movements"),
+        latestReport("ameen_customer_invoices").then(confirmSync(syncStatusFor("invoices"))),
+        latestReport("ameen_customer_balances").then(confirmSync(receivablesStatus)),
+        latestReport("ameen_customer_movements").then(confirmSync(receivablesStatus)),
         readState()
       ]);
       // الحدود القديمة لا تدخل الحساب (قرار المالك 2026-09-27)، فلا تُجلب.
