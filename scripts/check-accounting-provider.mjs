@@ -111,7 +111,8 @@ const ALLOWED_LAUNCHERS = {
   // أرشفة مستندات الإداري PDF إلى Drive وتيليغرام (2026-12-12): خامل ما لم يكن مجال الأرشفة على الإداري.
   "tools/edari-read/run-edari-archive.ps1": ["accounting-provider/workers/edari-archive.js"],
   // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.
-  "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js"],
+  // جهاز المحاسب (edari.remoteUrl): العامل البعيد يقرأ لقطة by_number من مستمع OZK2026، بلا خادم إداري محلي.
+  "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js", "accounting-provider/workers/edari-reprint-remote.js"],
   // مختبر المشغّلات (المرحلة A، مسودة): نسخة معزولة فقط، ملفات فقط، بلا Supabase ولا تيليغرام ولا طباعة.
   "tools/edari-lab/Invoke-EdariLab.ps1": ["accounting-provider/workers/edari-lab-business.js"],
 };
