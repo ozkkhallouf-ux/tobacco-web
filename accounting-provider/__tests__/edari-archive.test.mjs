@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -449,6 +450,126 @@ test("owner 2026-12-13: a real edit after activation to a voucher created before
   const v3 = t.store.jobs().find((j) => j.version === 3);
   assert.ok(v3 && v3.status === "notified" && v3.historicalEdit === true, JSON.stringify(t.store.jobs().map((j) => [j.version, j.status])));
   assert.equal(t.edgeFake.state.sent.length, 2);
+});
+
+// ─── «وحدة السندات» (ForBill=2) إلى الأرشفة وتيليغرام (قرار المالك 2026-12-14: الجديد فقط بلا لحاق) ─────────────
+// أسماء وهمية. سند الوحدة = أسطر قيد يحمل ForBill 2 ونوع السند (1 قبض، 2 دفع) ورقم السند في BillNum.
+const UV = (num, voucherNo, party, receipt, am, o = {}) => vPair(num, 20, party, receipt, am,
+  { ForBill: 2, BillKind: receipt ? 1 : 2, BillSeq: 9000 + voucherNo, BillNum: voucherNo, ...o });
+const UNIT_OLD = () => UV(11520, 150, 700, true, 40);
+const UNIT_NEW = () => UV(11560, 160, 700, true, 125);
+const UNIT_PAY = () => UV(11561, 31, 419, false, 60);
+const sentCount = (t) => t.edgeFake.state.sent.length;
+
+test("voucher unit off (default): unit receipts/payments are never detected; journal vouchers unchanged", async () => {
+  const t = await setup();
+  assert.equal(t.cfg.vouchersUnit, false);
+  t.baseline(vsnap([HIST], OLD_V()));
+  const snap = vsnap([HIST], [...OLD_V(), ...UNIT_NEW(), ...UNIT_PAY(), ...RECEIPT_V()]);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  assert.deepEqual(t.store.jobs().map((j) => j.number), ["11340"]);
+  assert.equal(sentCount(t), 1);
+  assert.ok(!("11560" in t.store.state.edari.vouchers.fingerprints));
+  assert.ok(!t.logs.some((e) => e.event === "edari_voucher_unit_baseline"));
+});
+
+test("voucher unit on: first cycle baselines existing unit vouchers without sending; then new/edited only, once each", async () => {
+  const t = await setup();
+  t.baseline(vsnap([HIST], OLD_V()));
+  await t.cycle(vsnap([HIST], [...OLD_V(), ...UNIT_OLD()]));
+  t.cfg.vouchersUnit = true; // التفعيل على عامل قائم (بعد خط أساسه الأصلي)
+  const before = vsnap([HIST], [...OLD_V(), ...UNIT_OLD()]);
+  await t.cycle(before);
+  t.advance(300);
+  await t.cycle(before);
+  assert.equal(t.store.jobs().length, 0, "no catch-up of existing unit vouchers");
+  assert.equal(sentCount(t), 0);
+  const ev = t.logs.filter((e) => e.event === "edari_voucher_unit_baseline");
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].historical, 1);
+  // جديد: قبض ودفع من الوحدة ⇒ مرة واحدة لكلٍّ بنوعه.
+  const newRows = [...UNIT_NEW(), ...UNIT_PAY()];
+  const snap = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...newRows]);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 0, "waits stableSeconds");
+  t.advance(300);
+  const r = await t.cycle(snap);
+  assert.equal(r.detect.created, 2);
+  const jobs = t.store.jobs().sort((a, b) => Number(a.number) - Number(b.number));
+  assert.deepEqual(jobs.map((j) => [j.number, j.docType, j.status, j.amount, j.version]), [
+    ["11560", "receipt", "notified", 125, 1], ["11561", "payment_voucher", "notified", 60, 1]]);
+  assert.equal(sentCount(t), 2);
+  // إعادة التشغيل وإعادة الحفظ بلا تغيير (أسطر بأرقام Seq جديدة) ⇒ لا شيء.
+  t.restart();
+  const resaved = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...UNIT_NEW(), ...UNIT_PAY()]);
+  await t.cycle(resaved);
+  t.advance(300);
+  await t.cycle(resaved);
+  assert.equal(t.store.jobs().length, 2);
+  assert.equal(sentCount(t), 2);
+  // تعديل فعلي ⇒ «سند معدّل» مرة واحدة.
+  const edited = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...UV(11560, 160, 700, true, 130), ...UNIT_PAY()]);
+  await t.cycle(edited);
+  t.advance(300);
+  await t.cycle(edited);
+  t.advance(300);
+  await t.cycle(edited);
+  const v2 = t.store.jobs().filter((j) => j.number === "11560" && j.version === 2);
+  assert.equal(v2.length, 1);
+  assert.deepEqual([v2[0].changeKind, v2[0].status, v2[0].amount], ["edited", "notified", 130]);
+  assert.equal(sentCount(t), 3);
+  assert.match(t.edgeFake.state.sent[2].caption.replace(/[⁦-⁩‏]/g, ""), /سند معدّل/);
+});
+
+test("voucher unit on: unposted and box-to-box unit entries are never sent", async () => {
+  const t = await setup({ cfgExtra: { vouchersUnit: true } });
+  t.baseline(vsnap([HIST], OLD_V()));
+  assert.ok(t.store.state.edari.vouchers.unitBaselinedAt, "baseline with unit on records the unit baseline");
+  const snap = vsnap([HIST], [...OLD_V(), ...UV(11570, 170, 700, true, 10, { UnPosted: true }), ...UV(11571, 171, 88, false, 20)]);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 0);
+  assert.equal(sentCount(t), 0);
+});
+
+test("voucher unit: disable then re-enable re-baselines without a burst of old unit vouchers", async () => {
+  const t = await setup({ cfgExtra: { vouchersUnit: true } });
+  t.baseline(vsnap([HIST], [...OLD_V(), ...UNIT_OLD()]));
+  t.cfg.vouchersUnit = false;
+  const off = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...UNIT_NEW()]);
+  await t.cycle(off);
+  t.advance(300);
+  await t.cycle(off);
+  assert.ok(t.logs.some((e) => e.event === "edari_voucher_unit_disabled"));
+  assert.equal(t.store.state.edari.vouchers.unitBaselinedAt, undefined);
+  t.cfg.vouchersUnit = true;
+  await t.cycle(off);
+  t.advance(300);
+  await t.cycle(off);
+  assert.equal(t.store.jobs().length, 0, "created while disabled ⇒ historical after re-enable");
+  assert.equal(sentCount(t), 0);
+  assert.equal(t.logs.filter((e) => e.event === "edari_voucher_unit_baseline").length, 1);
+  const snap = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...UNIT_NEW(), ...UNIT_PAY()]);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  assert.deepEqual(t.store.jobs().map((j) => j.number), ["11561"]);
+  assert.equal(sentCount(t), 1);
+});
+
+test("version hash: journal vouchers keep the pre-#540 hash (no false «سند معدّل»); unit vouchers hash the full object", () => {
+  const v = { kind: "receipt", number: "11340", amount: 250, voucherNo: null, source: "journal" };
+  const [first, second] = EA.voucherVersionHashes(v, { before: 1, after: 2 });
+  const { voucherNo, source, ...legacy } = v; // eslint-disable-line no-unused-vars
+  const sha = (x) => crypto.createHash("sha256").update(Buffer.from(JSON.stringify({ s: "edari-voucher-v1", v: x, b: { before: 1, after: 2 } }))).digest("hex");
+  assert.equal(first, sha(legacy), "stored hash = legacy shape");
+  assert.equal(second, sha(v));
+  assert.deepEqual(EA.voucherVersionHashes({ ...v, voucherNo: 160, source: "voucher_unit" }, null).length, 1);
 });
 
 test("content check: a PDF whose text misses an amount is never uploaded nor sent, and retries later", async () => {

@@ -87,6 +87,9 @@ const EDARI_DEFAULTS = Object.freeze({
   noBalancePartiesPath: "",
   lockPort: 47618,
   maxPendingDays: 7,
+  // سندات «وحدة السندات» (R.V/P.V، ForBill=2) في الأرشفة وتيليغرام (قرار المالك 2026-12-14: الجديد فقط، بلا لحاق).
+  // أول دورة بعد التفعيل خط أساس منفصل لها بلا إرسال؛ الإطفاء يمحو ذلك الأساس فيأخذ التفعيل التالي أساساً جديداً.
+  vouchersUnit: false,
   // كل نسخة معدّلة برسالة مستقلة مع ملفها (قرار المالك 2026-12-12): لا «تحديث جماعي» نصي بلا PDF كعامل الأمين.
   burstNotifyThreshold: 1000000,
 });
@@ -99,6 +102,16 @@ function derivedGuid(kind, id) {
   h[8] = (h[8] & 0x3f) | 0x80;
   const x = h.subarray(0, 16).toString("hex");
   return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20, 32)}`;
+}
+
+// بصمة نسخة السند. #540 أضاف إلى كائن السند الحقلين voucherNo وsource؛ قيد اليومية يُبصم بدونهما (كما قبل #540) فلا
+// تصير إعادة حفظ سند أُرسل قبله «سند معدّل» بلا تغيير. البصمة الكاملة مقبولة أيضاً «نفسها» لما أُرسل بين نشر #540
+// وهذا الإصلاح. سند الوحدة يُبصم كاملاً: رقم R.V/P.V جزء مما يُطبع.
+function voucherVersionHashes(v, balance) {
+  const h = (x) => sha256(Buffer.from(JSON.stringify({ s: VOUCHER_HASH_SCHEMA, v: x, b: balance })));
+  if (v.source === "voucher_unit") return [h(v)];
+  const { voucherNo, source, ...legacy } = v; // eslint-disable-line no-unused-vars
+  return [h(legacy), h(v)];
 }
 
 function validateEdariConfig(cfg) {
@@ -146,6 +159,25 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return s.edari;
   }
 
+  const vopt = () => ({ unit: cfg.vouchersUnit === true });
+  const vRows = (snap) => vouchers.voucherRows(snap, vopt());
+
+  // خط أساس سندات الوحدة وحدها (قرار المالك 2026-12-14: لا لحاق): كل سند وحدة موجود الآن تاريخي — تُدمج بصمته
+  // ومرجع محتواه في حالة السندات فلا يراه الفرق «جديداً»، ولا يُرسل شيء. بصمات قيود اليومية لا تُلمس.
+  function unitBaseline(snap, cur) {
+    const v = edState().vouchers;
+    const content = vouchers.contents(snap, { unit: true });
+    const nums = vouchers.unitNumbers(snap);
+    v.contentRef = v.contentRef || {};
+    for (const num of nums) {
+      v.fingerprints[num] = cur[num];
+      v.contentRef[num] = content[num];
+    }
+    v.unitBaselinedAt = new Date(now()).toISOString();
+    emit("edari_voucher_unit_baseline", { historical: nums.length });
+    return nums.length;
+  }
+
   // خط الأساس: قراءة فقط. لقطة كاملة إلزامية، ولا كتابة فوق خط أساس قائم (لا «أساس» يمحو ما ينتظر).
   // السندات معها: كل قيد يومية موجود الآن تاريخي.
   function baseline(snap) {
@@ -163,8 +195,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
 
   function voucherBaseline(snap) {
     const v = edState().vouchers;
-    v.fingerprints = vouchers.fingerprints(snap);
+    v.fingerprints = vouchers.fingerprints(snap, vopt());
     v.baselinedAt = new Date(now()).toISOString();
+    if (vopt().unit) v.unitBaselinedAt = v.baselinedAt;
     setVoucherContentRef(snap);
     return Object.keys(v.fingerprints).length;
   }
@@ -181,7 +214,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   }
   function setVoucherContentRef(snap) {
     const v = edState().vouchers;
-    v.contentRef = vouchers.contents(snap);
+    v.contentRef = vouchers.contents(snap, vopt());
     v.contentRefAt = new Date(now()).toISOString();
     return Object.keys(v.contentRef).length;
   }
@@ -349,9 +382,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const v = p.voucher;
     const docType = p.docType;
     const sourceGuid = derivedGuid("voucher", `${v.fiscalYear}:${num}`);
-    const versionHash = sha256(Buffer.from(JSON.stringify({ s: VOUCHER_HASH_SCHEMA, v, b: p.balance })));
+    const [versionHash, ...alsoSame] = voucherVersionHashes(v, p.balance);
     const latest = store.latestVersion(docType, sourceGuid);
-    if (latest && latest.versionHash === versionHash) return catchUp ? adoptForCatchUp(latest) : "same";
+    if (latest && [versionHash, ...alsoSame].includes(latest.versionHash)) return catchUp ? adoptForCatchUp(latest) : "same";
     const expected = voucherExpectations(v, p.balance);
     const version = versionFor(docType, sourceGuid, p);
     const jobId = jobIdFor(docType, sourceGuid, versionHash, version);
@@ -411,7 +444,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
 
   function settleVoucher(num, p, current) {
     if (!current || !current.snap) return "ready";
-    const r = vouchers.classify(current.snap, num, { cutoverAt: current.cutoverAt, mapping, noBalance, ignoreCreated: Boolean(p.historicalEdit) });
+    const r = vouchers.classify(current.snap, num, { cutoverAt: current.cutoverAt, mapping, noBalance, ignoreCreated: Boolean(p.historicalEdit), ...vopt() });
     if (!r.printable || !r.posted) return "unavailable";
     if (JSON.stringify([r.voucher, r.balance]) === JSON.stringify([p.voucher, p.balance])) return "ready";
     Object.assign(p, { voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt, observedAt: now() });
@@ -466,12 +499,12 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const hist = jobs.length ? jobs.some((j) => j.historicalEdit)
       : (kind === "changed" && !vs.pending[num]) || Boolean(vs.pending[num] && vs.pending[num].historicalEdit);
     const setPending = (p) => { vs.pending[num] = hist ? { ...p, historicalEdit: true } : p; };
-    if (hist && !jobs.length && vs.contentRef && vs.contentRef[num] === vouchers.voucherContent(vouchers.voucherRows(snap).get(String(num)) || [])) {
+    if (hist && !jobs.length && vs.contentRef && vs.contentRef[num] === vouchers.voucherContent(vRows(snap).get(String(num)) || [])) {
       delete vs.pending[num];
       emit("edari_voucher_historical_unchanged", { number: num });
       return "historical_unchanged";
     }
-    const r = vouchers.classify(snap, num, { cutoverAt, mapping, noBalance, ignoreCreated: hist });
+    const r = vouchers.classify(snap, num, { cutoverAt, mapping, noBalance, ignoreCreated: hist, ...vopt() });
     if (!r.printable) {
       delete vs.pending[num];
       if (["migrated", "before_cutover", "no_cutover", "unknown_created", "undated", "other_year"].includes(r.kind)) {
@@ -484,7 +517,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       return `not_voucher_${r.kind}`;
     }
     if (!r.posted) { setPending({ reason: "unposted", observedAt: now() }); return "unposted"; }
-    const rows = vouchers.voucherRows(snap).get(String(num)) || [];
+    const rows = vRows(snap).get(String(num)) || [];
     const updatedAt = rows.map((x) => x.DtModified || x.DtCreated).filter(Boolean).sort().pop() || null;
     setPending({ reason: null, observedAt: now(), voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt, updatedAt });
     return hist ? "pending_historical_edit" : "pending";
@@ -614,7 +647,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const vOutcomes = {};
     let vFingerprints = null;
     if (cfg.vouchers !== false) {
-      vFingerprints = vouchers.fingerprints(snap);
+      vFingerprints = vouchers.fingerprints(snap, vopt());
+      // الإطفاء بعد تفعيل: أساس الوحدة يسقط، فلا يُرسل عند إعادة التفعيل ما أُنشئ أثناء الإطفاء دفعة واحدة.
+      if (!vopt().unit && vs.unitBaselinedAt) { delete vs.unitBaselinedAt; emit("edari_voucher_unit_disabled", {}); }
       if (!vs.baselinedAt) {
         vs.fingerprints = vFingerprints;
         vs.baselinedAt = new Date(now()).toISOString();
@@ -623,6 +658,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
         vOutcomes.baseline = Object.keys(vFingerprints).length;
       } else {
         if (!vs.contentRefAt) emit("edari_voucher_content_ref_initialized", { vouchers: setVoucherContentRef(snap) });
+        if (vopt().unit && !vs.unitBaselinedAt) vOutcomes.unitBaseline = unitBaseline(snap, vFingerprints);
         const d = vouchers.diff(vs.fingerprints, vFingerprints);
         for (const [kind, nums] of [["added", d.added], ["changed", d.changed]]) {
           for (const num of nums) {
@@ -694,8 +730,8 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       invoicesOut.push({ number: String(r.number), docId: String(r.docId), book: r.book, date: date || null, createdAt: null, decision: "refused", reason: r.code || String(r.reason || "").slice(0, 120), alreadySent: false });
     }
     const vouchersOut = [];
-    for (const num of vouchers.voucherRows(snap).keys()) {
-      const r = vouchers.classify(snap, num, { cutoverAt: fromAt, mapping, noBalance });
+    for (const num of vRows(snap).keys()) {
+      const r = vouchers.classify(snap, num, { cutoverAt: fromAt, mapping, noBalance, ...vopt() });
       if (!r.printable && !["receipt", "payment"].includes(r.kind)) continue; // قبل «من» أو منقول أو ليس سنداً
       vouchersOut.push(r.printable
         ? { number: String(num), kind: r.kind, date: r.voucher.date, createdAt: r.createdAt, party: r.voucher.party.name, amount: r.voucher.amount, currency: r.voucher.currencyIso, decision: r.posted ? "emit" : "unposted" }
@@ -728,7 +764,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       if (key === String(c.number) && byNumber.get(key) > 1) { results.push({ kind: "invoice", number: key, result: "ambiguous_number" }); continue; }
       queue.push({ kind: "invoice", at: c.createdAt || c.date, number: String(c.number), docId: c.docId, item });
     }
-    const rowsByNum = vouchers.voucherRows(snap);
+    const rowsByNum = vRows(snap);
     for (const num of want.vouchers) {
       const rows = rowsByNum.get(num);
       if (!rows) continue;
@@ -752,7 +788,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return archiveInvoice(c.docId, { canonical: c, model: invoiceModel(q.item, itemName) }, { catchUp: true });
   }
   async function catchUpVoucher(q, snap, fromAt) {
-    const r = vouchers.classify(snap, q.number, { cutoverAt: fromAt, mapping, noBalance });
+    const r = vouchers.classify(snap, q.number, { cutoverAt: fromAt, mapping, noBalance, ...vopt() });
     if (!r.printable) return `refused_${r.kind}`;
     if (!r.posted) return "unposted";
     return archiveVoucher(q.number, { voucher: r.voucher, balance: r.balance, html: r.html, docType: r.docType, createdAt: r.createdAt }, { catchUp: true });
@@ -895,4 +931,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((r) => { console.log(JSON.stringify(r)); process.exit(0); }, (e) => { console.error(e && e.message); process.exit(1); });
 }
 
-module.exports = { DOC_TYPE, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, derivedGuid, edariConfig, effectiveMode, createEdariArchive, main };
+module.exports = { DOC_TYPE, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, derivedGuid, voucherVersionHashes, edariConfig, effectiveMode, createEdariArchive, main };
