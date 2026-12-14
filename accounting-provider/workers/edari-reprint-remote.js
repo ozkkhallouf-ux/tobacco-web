@@ -45,6 +45,8 @@ function createFetcher({ url, tokenFile, certFile, timeoutMs = 130_000, request 
       return { refusal: result("connection_failed", "تعذّرت القراءة من الإداري عبر جهاز OZK2026. تأكد أن OZK2026 يعمل ومتصل بالشبكة ثم أعد المحاولة. لم يُطبع شيء.", { Detail: `http ${r.status}` }) };
     }
     if (r.json.source !== "edari") return { refusal: result("not_active", "مصدر الطباعة على OZK2026 ليس الإداري الآن (ملف أوضاع المزوّد). لم يُطبع شيء.") };
+    // مجال reprint على OZK2026 هو المرجع، كما في العامل المحلي (reprintProvider). غيابه (مستمع أقدم) ⇒ رفض.
+    if (r.json.reprint !== "edari") return { refusal: result("not_active", "إعادة طباعة الكاشير ليست على الإداري الآن في ملف أوضاع OZK2026. لم يُطبع شيء.") };
     let snap;
     try {
       snap = fromByNumberSnapshot(r.json.snapshot);

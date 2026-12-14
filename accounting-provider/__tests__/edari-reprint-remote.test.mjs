@@ -30,7 +30,7 @@ function fakeRequest(reply) {
   const request = async (method, p, body) => { calls.push({ method, p, body }); if (reply instanceof Error) throw reply; return reply; };
   return { calls, request };
 }
-const ok = (snapshot = byNumber(), over = {}) => ({ status: 200, json: { schema: SCHEMA, source: "edari", cutoverAt: CUTOVER, noBalance: ["700"], snapshot, ...over } });
+const ok = (snapshot = byNumber(), over = {}) => ({ status: 200, json: { schema: SCHEMA, source: "edari", cutoverAt: CUTOVER, reprint: "edari", noBalance: ["700"], snapshot, ...over } });
 const opts = (request, over = {}) => ({ fetchByNumber: RR.createFetcher({ request }), number: 42, mapping: MAPPING, now: NOW, ...over });
 
 test("remote resolve: by_number from OZK2026 ⇒ the same Edari cashier summary, marked remote, number only on the wire", async () => {
@@ -85,6 +85,19 @@ test("remote prepare: writes one receipt JSON; balance hidden for OZK2026 no-bal
   assert.notEqual(receipt.BalanceFound, true);
   const again = RR.runPrepare({ ...opts(fakeRequest(ok()).request), requestId: RID, outFile: out, ledgerMode: "off" });
   await assert.rejects(again, /EEXIST/);
+});
+
+test("remote: reprint domain on OZK2026 not edari (off, ameen, or an older listener without it) ⇒ refused, nothing written", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-reprint-remote-"));
+  for (const over of [{ reprint: "off" }, { reprint: "ameen" }, { reprint: undefined }]) {
+    const r = await RR.runResolve(opts(fakeRequest(ok(byNumber(), over)).request));
+    assert.equal(r.Status, "not_active");
+    assert.match(r.Message, /إعادة طباعة الكاشير ليست على الإداري/);
+    const out = path.join(dir, `r-${String(over.reprint)}.json`);
+    const p = await RR.runPrepare({ ...opts(fakeRequest(ok(byNumber(), over)).request), requestId: RID, outFile: out, ledgerMode: "off" });
+    assert.equal(p.Status, "not_active");
+    assert.equal(fs.existsSync(out), false);
+  }
 });
 
 test("remote prepare: a refusal writes nothing", async () => {
