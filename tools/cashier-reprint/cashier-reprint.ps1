@@ -256,8 +256,15 @@ try {
                 $risks = @(Get-CashierPathWriteRisks (Get-CashierProtectedPaths $config $Root))
                 if ($risks.Count -eq 0) { $checks.ProtectedPaths = "ok" } else { $checks.ProtectedPaths = @($risks | Select-Object -First 10) }
             } catch { $checks.ProtectedPaths = @([string]$_.Exception.Message) }
-            $healthy = ($checks.Bridge -eq "ok" -and $checks.Printer -eq "ok" -and $checks.Sql -eq "ok")
-            if ($config.bridgeSqlSource -eq "tool-secret" -and $checks.BridgeSql -ne "ok") { $healthy = $false }
+            # مصدر إعادة الطباعة الفعلي (ameen | edari | off | unknown). على الإداري لا تُشترط قاعدة الأمين ولا جسرها:
+            # يبقيان معروضين للعلم فقط، لأن الأمين مجمّد ولا يُقرأ منه شيء في هذا المسار.
+            $route = Get-CashierReprintRoute $Root
+            $checks.ReprintProvider = $route.Provider
+            if ($route.Edari.remoteUrl) { $checks.EdariRemote = $route.Edari.remoteUrl }
+            $ameenRequired = ($route.Provider -eq "ameen")
+            $healthy = ($checks.Printer -eq "ok" -and @("ameen", "edari") -contains $route.Provider)
+            if ($ameenRequired -and ($checks.Bridge -ne "ok" -or $checks.Sql -ne "ok")) { $healthy = $false }
+            if ($ameenRequired -and $config.bridgeSqlSource -eq "tool-secret" -and $checks.BridgeSql -ne "ok") { $healthy = $false }
             if ($config.enforceProtectedPaths -and $checks.ProtectedPaths -ne "ok") { $healthy = $false }
             if ($config.expectedRendererSha256 -ne "" -and $checks.Renderer -ne "ok") { $healthy = $false }
             # مسار التسليم للطابعة: raw (ESC/POS مباشرة) أو driver (تعريف Windows)، ودعم الرسّام له.
