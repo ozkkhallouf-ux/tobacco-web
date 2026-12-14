@@ -82,6 +82,14 @@ if ($Watch) {
     $doApply = [bool]$Apply
     $nodeArgs = @($worker, '--watch', '--alias', $Alias, '--max', [string]$MaxBatch, '--state-dir', $StateDir,
         '--apply-flag', $applyFlag, '--watch-minutes', [string]$WatchMinutes, '--poll-ms', [string]$PollMs)
+    # Stop-ScheduledTask kills only the launcher: the worker exits when this script or its launcher is gone,
+    # so a stopped task really stops and the next trigger starts a fresh worker.
+    $parentPids = @($PID)
+    try {
+        $launcherPid = [int](Get-CimInstance Win32_Process -Filter ("ProcessId=" + $PID) -ErrorAction Stop).ParentProcessId
+        if ($launcherPid -gt 0) { $parentPids += $launcherPid }
+    } catch { Write-WorkerLog ('parent pid lookup failed: ' + $_.Exception.Message) }
+    $nodeArgs += @('--parent-pids', ($parentPids -join ','))
 } else {
     $nodeArgs = @($worker, '--alias', $Alias, '--max', [string]$MaxBatch, '--report', $report)
 }
