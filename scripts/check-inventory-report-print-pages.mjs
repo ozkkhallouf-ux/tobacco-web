@@ -180,11 +180,9 @@ try {
     check(`${label}: لا جزء بصف يتيم`, minOk);
     // 8) استغلال الصفحة: كل عمود قبل العمود الأخير لا يترك فراغاً يتّسع لعنوان + صفّين
     const gaps = sections.slice(0, -1).flatMap((s) => s.columnGaps);
-    const lastPageGap = sections.length ? sections[sections.length - 1].columnGaps : [];
     const worst = Math.max(0, ...gaps);
     check(`${label}: لا فراغ غير ضروري أسفل الأعمدة (أكبر فراغ ${worst.toFixed(0)}px)`, worst <= 80);
     if (process.env.INV_DEBUG || worst > 80) console.log("  gaps:", JSON.stringify(sections.map((s) => s.columnGaps.map((g) => Math.round(g)))), "layout:", built.layout);
-    void lastPageGap;
   }
 
   // آخر صفحة يجب ألا تحمل فاصل صفحة بعدها، وإلا وُلدت ورقة زائدة. نبنيها بأنماط

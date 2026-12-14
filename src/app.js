@@ -9151,7 +9151,8 @@ function inventoryFlowPages(segments, options = {}) {
   };
 
   for (const segment of list) {
-    const rowPx = Array.isArray(segment && segment.rowPx) ? segment.rowPx : [];
+    if (!segment) continue;
+    const rowPx = Array.isArray(segment.rowPx) ? segment.rowPx : [];
     const end = Number.isInteger(segment.end) ? segment.end : rowPx.length;
     let start = Number.isInteger(segment.start) ? segment.start : 0;
     let continued = Boolean(segment.continued);
