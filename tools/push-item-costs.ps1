@@ -1,8 +1,9 @@
-# ============================================================
+﻿# ============================================================
 # push-item-costs.ps1
 # يقرأ "متوسط التكلفة" (AvgPrice) لكل مادة من قاعدة الأمين
 # ويرفعها إلى Supabase (جدول item_costs المحمي — يقرأه المدير فقط).
 # يطابقها الموقع داخل بطاقة كل مادة في صفحة التسعير (للمدير فقط).
+# منذ تحويل مجال stock إلى الإداري يخمل (بوابة المجالات أدناه) وتأتي التكلفة من عامل الإداري.
 # ============================================================
 # تجربة بدون رفع:  .\tools\push-item-costs.ps1 -DryRun
 # تشغيل فعلي:      .\tools\push-item-costs.ps1
@@ -37,6 +38,11 @@ function Write-Log($msg) {
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
 }
+
+# الإداري المصدر الوحيد للتكلفة (قرار المالك 2026-12-14): حين يكون مجال stock على الإداري ينشر عامل الإداري متوسط
+# التكلفة بنفسه (حمولة item_costs، الهجرة 51)، فلا يكتب هذا السكربت AvgPrice الأمين المجمّد فوقه. -DryRun قراءة فقط فيبقى متاحاً.
+. "$PSScriptRoot\lib\accounting-domain-gate.ps1"
+if (-not $DryRun -and -not (Test-OzkAmeenDomainActive -Domain "stock" -LogPath $LogFile)) { exit 0 }
 
 $connStr = Get-Setting "AMEEN_SQL_CONNECTION_STRING"
 $supabaseUrl = Get-Setting "TOBACCO_SUPABASE_URL"

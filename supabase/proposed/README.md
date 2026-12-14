@@ -510,3 +510,14 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 الحالة في صفحة الأسعار)، ومهمة cron `edari-price-sync-watch` كل 5 دقائق (تنبيه تيليغرام إن بقي سعر معلّقاً > 10 دقائق).
 لا تمس الأسعار نفسها ولا سياسات الجدول ولا الأوضاع. الفحص: `scripts/check-edari-price-sync-queue-sql.mjs`.
 المستهلك: `edari-price-live.js --watch` (عبر `run-edari-price-worker.ps1 -Watch`). المرجع: `docs/ai/topics/edari-price-sync.md`.
+
+## Migration 51 — متوسط تكلفة المواد من الإداري إلى `item_costs` (2026-12-14، طلب المالك)
+
+`51-edari-item-costs.sql` (النسخة `20261214120000`) والتراجع `51-edari-item-costs-rollback.sql`. **مقترح، غير مطبَّق.**
+`tools/push-item-costs.ps1` كان يكتب AvgPrice الأمين المجمّد فوق `item_costs` كل 15 دقيقة. الهجرة تضيف إلى
+`accounting_edari_publish_report` نوعاً واحداً `item_costs` على مجال stock: فرع مبكر يفحص الحمولة (`edari_item_costs`،
+payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأمين بأحرف كبيرة أو `edari-item:<Seq>`، اسم، تكلفة ≥ 0) ثم upsert بمفتاح
+`match_key`، فيُحدَّث الصف القائم نفسه بلا تكرار. لا حذف: صفوف مواد الأمين بلا مادة إداري تبقى. وتغيّر نص إشعار التكلفة
+إلى «تحدّثت تكاليف المواد» بلا «من الأمين». المواضع تُطبَّق على الجسم الحي (md5 `797dc2d2…`، محفوظ حرفياً في
+`scripts/fixtures/edari-publish-report-prosrc-797dc2d2.txt`). الفحص: `scripts/check-edari-item-costs-sql.mjs`.
+**الترتيب: 51 قبل إصدار Windows الذي يحمل الناشر الجديد** (وإلا يُرفض النوع بـunknown_kind فيُسجَّل مجال stock خطأً).
