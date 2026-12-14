@@ -3870,7 +3870,7 @@ function isMazaya100g(item) {
 }
 
 // دمج أصناف متشابهة في النشرة بسطر واحد (طلب الإدارة) — أضف الاسم القانوني هنا لدمج أي صنف يبدأ به
-const BULLETIN_MERGE_NAMES = ["ماستر طويل ورق", "ماستر قصير أزرق", "اليغانس طويل فضي"];
+const BULLETIN_MERGE_NAMES = ["ماستر طويل ورق", "ماستر قصير أزرق"];
 
 function mergeBulletinNamedGroups(items, mode) {
   // القائمة إدارية وصريحة: الاسم الأساسي وما يبدأ به aliases لصنف واحد حتى لو
