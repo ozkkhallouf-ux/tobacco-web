@@ -410,6 +410,18 @@ function acquireWatchLock(file, { pid = process.pid, alive = (p) => { try { proc
   }
 }
 
+// إيقاف المهمة (Stop-ScheduledTask) يقتل المشغّل وحده ويترك العامل حياً بلا مهمة تراه: العامل يراقب أبويه
+// (--parent-pids) ويخرج إن مات أحدهما، فتعيده المهمة في موعدها التالي. EPERM = حي (عملية لحساب آخر).
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err && err.code === "EPERM"; }
+}
+function parentGone(pids, alive = pidAlive) {
+  return pids.some((p) => !alive(p));
+}
+function parsePids(text) {
+  return String(text || "").split(",").map((v) => Number(v.trim())).filter((n) => Number.isInteger(n) && n > 0);
+}
+
 async function watchMain(argv, arg) {
   const stateDir = arg("state-dir");
   if (!stateDir) throw new Error("--watch needs --state-dir");
@@ -429,8 +441,9 @@ async function watchMain(argv, arg) {
   // بوابة النشر ترفع deploying.flag وتنتظر خمول المهام: العامل يخرج قبل الدورة التالية، والمهمة تعيده بعد النشر.
   const deployFlag = arg("deploy-flag", path.join(process.env.ProgramData || "C:\\ProgramData", "OZK-TOBACCO", "DeployGate", "deploying.flag"));
   let stopping = false;
+  const parents = parsePids(arg("parent-pids"));
   for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK"]) process.on(sig, () => { stopping = true; });
-  logLine({ event: "watch_start", pid: process.pid, wantApply });
+  logLine({ event: "watch_start", pid: process.pid, wantApply, parents });
   try {
     const out = await watchLoop({
       getRpc,
@@ -441,7 +454,7 @@ async function watchMain(argv, arg) {
       pollMs: Math.max(1000, Number(arg("poll-ms", 3000))),
       maxRunMs: Math.max(1, Number(arg("watch-minutes", 1440))) * 60 * 1000,
       maxBatch,
-      stop: () => stopping || fs.existsSync(deployFlag),
+      stop: () => stopping || fs.existsSync(deployFlag) || (parents.length > 0 && parentGone(parents)),
     });
     logLine({ event: "watch_end", ...out });
     return out;
@@ -481,4 +494,4 @@ async function main(argv) {
 if (require.main === module) {
   main(process.argv.slice(2)).then((s) => console.log(JSON.stringify(s)), (e) => { console.error(e.message); process.exit(2); });
 }
-module.exports = { PS_READ_TIMEOUT_MS, PS_WRITE_TIMEOUT_MS, CHUNK_ITEMS, createLivePsIo, prepareRows, runCycle, shadowEvidenceCycle, primedIo, itemOutcomes, syncQueueCycle, watchLoop, createResidentRpc, acquireWatchLock, main, supabaseRpcFromEnv };
+module.exports = { PS_READ_TIMEOUT_MS, PS_WRITE_TIMEOUT_MS, CHUNK_ITEMS, createLivePsIo, prepareRows, runCycle, shadowEvidenceCycle, primedIo, itemOutcomes, syncQueueCycle, watchLoop, createResidentRpc, acquireWatchLock, parentGone, parsePids, main, supabaseRpcFromEnv };
