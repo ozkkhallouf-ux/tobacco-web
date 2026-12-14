@@ -1,4 +1,4 @@
-// فحص انحدار لمسار **الهاتف** في تقرير «المخزون — حسب ترتيب النشرة»: يصدّر التقرير
+// فحص انحدار لمسار **الهاتف** في تقرير «المخزون — حسب حركة المبيعات»: يصدّر التقرير
 // بنفس سلسلة الإنتاج حرفياً (inventoryReportPages بهندسة "canvas" ثم
 // createPortablePdfBlob عبر html2pdf الحقيقي من public/vendor) ويعدّ أوراق PDF.
 //
@@ -37,10 +37,10 @@ const ENGINE = [
   grab(/const INVENTORY_REPORT_STYLE = `<style>[\s\S]*?<\/style>`;/, "INVENTORY_REPORT_STYLE"),
   grab(/const INVENTORY_PACK_SAFETY_PX = \d+;/, "INVENTORY_PACK_SAFETY_PX"),
   grab(/const BULLETIN_PAGE_WIDTH_PX = \d+;/, "BULLETIN_PAGE_WIDTH_PX"),
-  grab(/const PRIORITY_INVENTORY_GROUPS = \[[\s\S]*?\n\];/, "PRIORITY_INVENTORY_GROUPS"),
-  ...["normalizeItemName", "isPriorityInventoryGroup", "inventoryPageGeometry", "inventoryPackPages",
+  grab(/const INVENTORY_MIN_FRAGMENT_ROWS = \d+;/, "INVENTORY_MIN_FRAGMENT_ROWS"),
+  ...["inventoryPageGeometry", "inventoryFlowPages", "inventoryPageSegments",
     "inventoryBalanceLastPage", "inventoryTwoColumnPages", "measureInventoryReportBlocks",
-    "splitOversizedInventoryEntries", "inventoryReportPages", "canvasInkRatio",
+    "inventoryReportPages", "canvasInkRatio",
     "trimTrailingPortablePdfDecorations", "portablePdfSpacerRanges", "pinArabicSpacesForCanvas", "createPortablePdfBlob"].map(fn)
 ].join("\n");
 if (failed) process.exit(1);
@@ -48,15 +48,15 @@ if (failed) process.exit(1);
 // نفس بنية groupMarkup/headMarkup في inventoryReportPdfMarkup.
 const BUILDER = `
 const esc=(v)=>String(v==null?"":v).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
-const renderGroup=(g,part=0,partCount=1)=>'<div class="inventory-group"><table><colgroup><col style="width:48%"><col style="width:29%"><col style="width:23%"></colgroup><tbody>'
+const renderFragment=(g,start=0,end=g.items.length,continued=false)=>'<div class="inventory-group"><table><colgroup><col style="width:48%"><col style="width:29%"><col style="width:23%"></colgroup><tbody>'
  +'<tr class="inventory-group-row"><td colspan="3">'+esc(g.label)
- +(partCount>1?' <span class="group-part">'+esc((part+1)+"/"+partCount)+'</span>':'')
+ +(continued?' <span class="group-part">متابعة</span>':'')
  +'<span class="group-count">'+g.items.length+'</span></td></tr>'
- +g.items.map(it=>'<tr><td style="width:48%">'+esc(it.name)+'</td><td style="width:29%">'+esc(it.qty)
+ +g.items.slice(start,end).map(it=>'<tr><td style="width:48%">'+esc(it.name)+'</td><td style="width:29%">'+esc(it.qty)
    +'</td><td style="width:23%"><span class="status-active">متوفّر</span></td></tr>').join("")
  +'</tbody></table></div>';
 const HEAD=(i,c)=>'<div class="rhead"><div class="brand">OZK TOBACCO<small>تقرير المخزون التشغيلي</small></div>'
- +'<div class="rtitle"><h2>المخزون — حسب ترتيب النشرة</h2><span>بتاريخ 2026-10-22 · صفحة '+(i+1)+' من '+c+'</span></div></div>';
+ +'<div class="rtitle"><h2>المخزون — حسب حركة المبيعات</h2><span>بتاريخ 2026-10-22 · صفحة '+(i+1)+' من '+c+'</span></div></div>';
 const CARDS='<div class="cards"><div class="rcard"><div class="v gold">412</div><div class="l">أصناف فعلية ومتداولة</div></div>'
  +'<div class="rcard"><div class="v red">37</div><div class="l">قريب من النفاد حسب حركة المبيع</div></div>'
  +'<div class="rcard"><div class="v red">6</div><div class="l">نافد وله طلب حديث</div></div></div>';
@@ -71,8 +71,7 @@ function groupsOf(sizes){
       qty:(1+Math.floor(rnd()*90))+" كرتونة + "+Math.floor(rnd()*10)+" كروز"}))};});
 }
 async function exportPhone(sizes){
-  const entries=groupsOf(sizes).map(g=>({group:g,html:renderGroup(g),rows:g.items.length+1}));
-  const pages=inventoryReportPages({entries,renderGroup,headHtml:HEAD(0,1),cardsHtml:CARDS,footHtml:FOOT},"canvas");
+  const pages=inventoryReportPages({groups:groupsOf(sizes),renderFragment,headHtml:HEAD(0,1),cardsHtml:CARDS,footHtml:FOOT},"canvas");
   const body=REPORT_STYLE+INVENTORY_REPORT_STYLE+'<div class="ozk-rpt inventory-rpt">'+pages.map((pg,i)=>
     '<section class="inventory-page">'+HEAD(i,pages.length)+(i===0?CARDS:"")
     +'<div class="inventory-columns"><div class="inventory-column">'+pg.columns[0].map(e=>e.html).join("")

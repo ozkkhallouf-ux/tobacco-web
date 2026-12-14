@@ -944,6 +944,23 @@
       return withReadSyncStatus(data || null, "stock");
     },
 
+    // صافي مبيع كل صنف في آخر 30 يوماً (ameen_item_sales: ناشر الإداري منذ #534) لترتيب تقرير المخزون
+    // المطبوع حسب حركة المبيعات. جلب مستقل لنفس سبب getLatestItemDetailsReport.
+    async getLatestItemSalesReport() {
+      if (!client) return null;
+      const session = await getSupabaseSession();
+      if (!session) return null;
+      const { data, error } = await client
+        .from(inventoryReportsTable)
+        .select("summary, items, created_at")
+        .eq("source", "ameen_item_sales")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) return null; // ترتيب فقط — لا يُفشل التقرير
+      return data || null;
+    },
+
     async listInventoryReports() {
       if (!client) {
         return readJson(INVENTORY_REPORTS_KEY, []).filter((report) => !["ameen_customer_balances", "ameen_customer_movements", "ameen_customer_invoices", "ameen_expenses"].includes(report.source));
