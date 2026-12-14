@@ -130,8 +130,6 @@ try {
     await page.setContent(DOC(built.body), { waitUntil: "load" });
     const sections = await page.evaluate(() =>
       [...document.querySelectorAll(".inventory-page")].map((s) => {
-        const used = ["rhead", "cards"].map((c) => s.querySelector(":scope > ." + c))
-          .reduce((t, el) => t + (el ? el.getBoundingClientRect().height + parseFloat(getComputedStyle(el).marginBottom || 0) : 0), 0);
         return {
           height: s.getBoundingClientRect().height,
           groups: s.querySelectorAll(".inventory-group").length,
