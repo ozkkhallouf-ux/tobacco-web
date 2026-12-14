@@ -7,6 +7,9 @@
 //   • مناقلة بين صندوقين، صرافة، قيد بلا صندوق، قيد بعدة حسابات مقابلة، قيد فاتورة ⇒ ليس سنداً ولا يُرسل.
 //   • منقول من الأمين (AMN-… أو وسم «أمين») أو قبل وقت التحويل ⇒ لا يُرسل أبداً.
 //
+// سندات «وحدة السندات» (ForBill=2، BillKind 1=قبض R.V و2=دفع P.V، منذ #540) تدخل الرصد فقط بالخيار unit (مفتاح
+// العامل vouchersUnit، افتراضياً مطفأ): بلا الخيار تبقى المجموعة قيود اليومية وحدها حرفياً كما كانت.
+//
 // الرصد بالبصمة كالفواتير (edari-sync-state.js): رؤوس القيود بلا «وقت تعديل» موثوق، والحذف لا يترك أثراً. بصمة كل
 // رقم قيد = أسطره كما خُزّنت (بلا طوابع الوقت المتحركة). أول دورة = خط أساس فقط: كل القيود الموجودة تاريخية.
 
@@ -20,12 +23,17 @@ const { buildVoucherHtml } = require(path.join(A4, "voucher-html"));
 const DOC_TYPE_BY_KIND = Object.freeze({ receipt: "receipt", payment: "payment_voucher" });
 const str = (v) => (v == null ? "" : String(v).trim());
 
-// أسطر قيود اليومية التي ليست من فاتورة، مجمّعة برقم القيد (File12n.Num).
-function voucherRows(snap) {
+// سطر من «وحدة السندات»: ForBill=2 ونوع سند قبض أو دفع. الشكل الكامل (نوع واحد، رقم سند واحد...) يحسمه التصنيف.
+function isUnitRow(r) {
+  return Number(r.ForBill || 0) === 2 && [1, 2].includes(Number(r.BillKind || 0));
+}
+
+// أسطر قيود اليومية التي ليست من فاتورة (ومع unit: أسطر وحدة السندات)، مجمّعة برقم القيد (File12n.Num).
+function voucherRows(snap, { unit = false } = {}) {
   if (!Array.isArray(snap && snap.ledger_raw)) throw new Error("edari archive vouchers: ledger_raw missing (full snapshot required)");
   const byNum = new Map();
   for (const r of snap.ledger_raw) {
-    if (Number(r.BillKind || 0) !== 0) continue;
+    if (Number(r.BillKind || 0) !== 0 && !(unit && isUnitRow(r))) continue;
     const num = str(r.Num);
     if (!/^[0-9]{1,9}$/.test(num) || num === "0") continue;
     if (!byNum.has(num)) byNum.set(num, []);
@@ -47,16 +55,22 @@ function voucherContent(rows) {
   const norm = rows.map((r) => JSON.stringify([str(r.Acc), str(r.Two), str(r.Dept), str(r.Am), str(r.Curr), str(r.Equal), str(r.Date), str(r.UnPosted), str(r.Exp1), str(r.Remarks)])).sort();
   return crypto.createHash("sha256").update(JSON.stringify(norm)).digest("hex");
 }
-function contents(snap) {
+function contents(snap, opts = {}) {
   const out = {};
-  for (const [num, rows] of voucherRows(snap)) out[num] = voucherContent(rows);
+  for (const [num, rows] of voucherRows(snap, opts)) out[num] = voucherContent(rows);
   return out;
 }
 
-function fingerprints(snap) {
+function fingerprints(snap, opts = {}) {
   const out = {};
-  for (const [num, rows] of voucherRows(snap)) out[num] = voucherFingerprint(rows);
+  for (const [num, rows] of voucherRows(snap, opts)) out[num] = voucherFingerprint(rows);
   return out;
+}
+
+// قيود وحدة السندات وحدها (لخط أساسها المنفصل): كل رقم قيد كل أسطره من الوحدة.
+function unitNumbers(snap) {
+  const all = voucherRows(snap, { unit: true });
+  return [...all.keys()].filter((num) => all.get(num).every(isUnitRow));
 }
 
 // الفرق مع آخر دورة: جديد، ومعدّل، ومحذوف (بالأرقام).
@@ -81,7 +95,7 @@ function createdBefore(rows, cutoverAt) {
   return Math.min(...t) < Date.parse(cutoverAt) ? "before_cutover" : null;
 }
 // ignoreCreated: تعديل فعلي لسند سابق لخط الأساس (قرار المالك 2026-12-13) — لا شرط وقت إنشاء؛ بقية البوابات كما هي.
-function classify(snap, num, { cutoverAt, mapping, noBalance, ignoreCreated = false }) {
+function classify(snap, num, { cutoverAt, mapping, noBalance, ignoreCreated = false, unit = false }) {
   if (!cutoverAt || !Number.isFinite(Date.parse(cutoverAt))) return { printable: false, kind: "no_cutover", blockReason: "no_cutover" };
   const items = voucherLib.classifyVouchers({ ...snap, voucher_lines_by_number: snap.ledger_raw }, { number: num, cutoverAt: OPEN_BOUND, mapping });
   if (!items.length) return { printable: false, kind: "missing", blockReason: "not_found" };
@@ -89,12 +103,13 @@ function classify(snap, num, { cutoverAt, mapping, noBalance, ignoreCreated = fa
   if (item.kind === "migrated" || item.kind === "undated" || item.kind === "other_year" || item.kind === "invoice") {
     return { printable: false, kind: item.kind, posted: item.isPosted, blockReason: item.blockReason };
   }
-  const early = ignoreCreated ? null : createdBefore(voucherRows(snap).get(str(num)) || [], cutoverAt);
+  if (!unit && item.source === "voucher_unit") return { printable: false, kind: "unit_disabled", blockReason: "unit_disabled" };
+  const early = ignoreCreated ? null : createdBefore(voucherRows(snap, { unit }).get(str(num)) || [], cutoverAt);
   if (early) return { printable: false, kind: early, posted: item.isPosted, blockReason: early };
   if (!item.printable) return { printable: false, kind: item.kind, posted: item.isPosted, blockReason: item.blockReason };
   const balance = voucherLib.voucherBalance(snap, item, { noBalance, includesUnposted: true });
   const v = item.voucher;
-  const rows = voucherRows(snap).get(str(num)) || [];
+  const rows = voucherRows(snap, { unit }).get(str(num)) || [];
   const created = rows.map((r) => r.DtCreated).filter(Boolean).sort()[0] || null;
   return {
     printable: true, kind: v.kind, posted: v.posted, voucher: v, balance, createdAt: created,
@@ -102,4 +117,4 @@ function classify(snap, num, { cutoverAt, mapping, noBalance, ignoreCreated = fa
   };
 }
 
-module.exports = { DOC_TYPE_BY_KIND, voucherRows, voucherFingerprint, voucherContent, contents, fingerprints, diff, classify };
+module.exports = { DOC_TYPE_BY_KIND, isUnitRow, unitNumbers, voucherRows, voucherFingerprint, voucherContent, contents, fingerprints, diff, classify };
