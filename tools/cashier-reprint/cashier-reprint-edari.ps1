@@ -12,6 +12,7 @@
 # متوافق مع Windows PowerShell 5.1.
 
 $script:CashierEdariWorkerDefault = Join-Path $PSScriptRoot "..\..\accounting-provider\workers\edari-reprint.js"
+$script:CashierEdariRemoteWorkerDefault = Join-Path $PSScriptRoot "..\..\accounting-provider\workers\edari-reprint-remote.js"
 $script:CashierEdariSnapshotDefault = Join-Path $PSScriptRoot "..\edari-read\edari-snapshot.ps1"
 $script:CashierEdariQueries = @("lines_watermark", "invoice_heads_changed", "invoice_lines_changed", "items_raw", "accounts_raw")
 
@@ -36,6 +37,9 @@ function Read-CashierEdariConfig([string]$Root) {
         logoPath = ""
         ledgerMode = "off"
         rendererHost = "persistent"
+        remoteUrl = ""
+        remoteTokenFile = ""
+        remoteCertFile = ""
         nodeTimeoutSeconds = 120
         printTimeoutSeconds = 120
         Error = ""
@@ -48,19 +52,26 @@ function Read-CashierEdariConfig([string]$Root) {
             if ($null -ne $raw.PSObject.Properties["edari"]) { $section = $raw.edari }
         }
         if ($null -ne $section) {
-            foreach ($name in @("modesPath", "nodePath", "workerScript", "snapshotScript", "alias", "mappingPath", "noBalancePartiesPath", "rendererPath", "expectedRendererSha256", "logoPath", "ledgerMode", "rendererHost")) {
+            foreach ($name in @("modesPath", "nodePath", "workerScript", "snapshotScript", "alias", "mappingPath", "noBalancePartiesPath", "rendererPath", "expectedRendererSha256", "logoPath", "ledgerMode", "rendererHost", "remoteUrl", "remoteTokenFile", "remoteCertFile")) {
                 if ($null -ne $section.PSObject.Properties[$name]) { $cfg[$name] = [Environment]::ExpandEnvironmentVariables(([string]$section.$name).Trim()) }
             }
             foreach ($name in @("port", "lookbackDays", "nodeTimeoutSeconds", "printTimeoutSeconds")) {
                 if ($null -ne $section.PSObject.Properties[$name]) { $cfg[$name] = [int]$section.$name }
             }
         }
+        # جهاز المحاسب بلا workerScript صريح ⇒ العامل البعيد (by_number عبر OZK2026) لا عامل اللقطة المحلية.
+        if ($cfg.remoteUrl -and ($null -eq $section -or $null -eq $section.PSObject.Properties["workerScript"])) { $cfg.workerScript = $script:CashierEdariRemoteWorkerDefault }
         $cfg.ledgerMode = $cfg.ledgerMode.ToLowerInvariant()
         $cfg.rendererHost = $cfg.rendererHost.ToLowerInvariant()
         if (@("persistent", "process") -notcontains $cfg.rendererHost) { throw "edari.rendererHost يجب أن يكون persistent أو process." }
         $cfg.expectedRendererSha256 = $cfg.expectedRendererSha256.ToLowerInvariant()
         if (@("off", "observe", "enforce") -notcontains $cfg.ledgerMode) { throw "edari.ledgerMode يجب أن يكون off أو observe أو enforce." }
         if ($cfg.alias -notmatch '^[A-Za-z0-9_]{1,64}$') { throw "edari.alias غير صالح." }
+        if ($cfg.remoteUrl) {
+            # جهاز المحاسب: الإداري عبر مستمع OZK2026 وحده (https بعنوان ومنفذ فقط)، وملفا الرمز والشهادة مطلوبان.
+            if ($cfg.remoteUrl -notmatch '^https://[A-Za-z0-9.\-]+:\d{1,5}/?$') { throw "edari.remoteUrl يجب أن يكون https://<عنوان>:<منفذ> فقط." }
+            if (-not $cfg.remoteTokenFile -or -not $cfg.remoteCertFile) { throw "edari.remoteTokenFile وedari.remoteCertFile مطلوبان مع edari.remoteUrl." }
+        }
         if ($cfg.lookbackDays -lt 1 -or $cfg.lookbackDays -gt 31) { throw "edari.lookbackDays خارج المدى 1–31." }
         if ($cfg.nodeTimeoutSeconds -lt 10 -or $cfg.nodeTimeoutSeconds -gt 600) { throw "edari.nodeTimeoutSeconds خارج المدى 10–600." }
         if ($cfg.printTimeoutSeconds -lt 30 -or $cfg.printTimeoutSeconds -gt 600) { throw "edari.printTimeoutSeconds خارج المدى 30–600." }
@@ -99,7 +110,13 @@ function Invoke-CashierEdariNode($EdariConfig, [string[]]$Arguments) {
 }
 
 # مصدر إعادة الطباعة: ameen | edari | off | unknown. لا ملف أوضاع ⇒ ameen فوراً بلا تشغيل أي شيء.
+# edari.remoteUrl مضبوط (جهاز المحاسب) ⇒ الإداري عن بُعد دائماً، بلا ملف أوضاع محلي وبلا أي رجوع إلى الأمين:
+# ملف أوضاع OZK2026 هو المرجع، ويفرضه المستمع هناك مع كل قراءة (مصدر غير الإداري ⇒ رفض، لا طباعة).
 function Get-CashierReprintProvider($EdariConfig, [scriptblock]$Node = { param($e, $a) Invoke-CashierEdariNode $e $a }) {
+    if ($EdariConfig.remoteUrl) {
+        if ($EdariConfig.Error) { return "unknown" }
+        return "edari"
+    }
     if (-not (Test-Path -LiteralPath $EdariConfig.modesPath -PathType Leaf)) { return "ameen" }
     if ($EdariConfig.Error) { return "unknown" }
     try { $r = & $Node $EdariConfig @("role", "--modes", $EdariConfig.modesPath) } catch { return "unknown" }
@@ -126,6 +143,8 @@ function Get-CashierRouteRefusal($Route) {
 
 # لقطة موجّهة: الفواتير التي تغيّرت أسطرها خلال lookbackDays + المواد والحسابات. قراءة فقط، استعلامات قائمة وحدها.
 function New-CashierEdariSnapshot($EdariConfig, [string]$Root) {
+    # عن بُعد: العامل يجلب لقطة by_number من OZK2026 بنفسه، فلا لقطة محلية (لا خادم إداري على هذا الجهاز).
+    if ($EdariConfig.remoteUrl) { return "" }
     if (-not (Test-Path -LiteralPath $EdariConfig.snapshotScript -PathType Leaf)) { throw "أداة لقطة الإداري غير موجودة: $($EdariConfig.snapshotScript)" }
     $outRoot = Join-Path $Root "edari\snapshots"
     if (Test-Path -LiteralPath $outRoot -PathType Container) {
@@ -141,7 +160,11 @@ function New-CashierEdariSnapshot($EdariConfig, [string]$Root) {
 }
 
 function Get-CashierEdariNodeArgs($EdariConfig, [string]$Verb, [string]$SnapshotDir, [int]$Number, [string]$Date) {
-    $list = @($Verb, "--snap", $SnapshotDir, "--number", [string]$Number, "--modes", $EdariConfig.modesPath)
+    if ($EdariConfig.remoteUrl) {
+        $list = @($Verb, "--remote-url", $EdariConfig.remoteUrl, "--remote-token-file", $EdariConfig.remoteTokenFile, "--remote-cert-file", $EdariConfig.remoteCertFile, "--number", [string]$Number)
+    } else {
+        $list = @($Verb, "--snap", $SnapshotDir, "--number", [string]$Number, "--modes", $EdariConfig.modesPath)
+    }
     if ($Date) { $list += @("--date", $Date) }
     if ($EdariConfig.mappingPath) { $list += @("--mapping", $EdariConfig.mappingPath) }
     if ($EdariConfig.noBalancePartiesPath) { $list += @("--no-balance-parties", $EdariConfig.noBalancePartiesPath) }
