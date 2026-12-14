@@ -28,7 +28,14 @@ param(
     [string]$StateDir = 'C:\ProgramData\OZK-TOBACCO\EdariPriceWorker',
     [string]$NodeExe = 'node.exe',
     [int]$MaxBatch = 200,
-    [switch]$Apply
+    [switch]$Apply,
+    # Resident mode (owner order 2026-12-13 19:14Z): one long-lived node process polls the
+    # Supabase price queue (migration 50) every -PollMs and writes only the changed items,
+    # with a full compare at start and every 30 minutes. apply-enabled.flag is re-checked
+    # by the worker before every cycle, so deleting it turns writes off within seconds.
+    [switch]$Watch,
+    [ValidateRange(1, 1440)][int]$WatchMinutes = 1440,
+    [ValidateRange(1000, 60000)][int]$PollMs = 3000
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,8 +77,24 @@ foreach ($k in $allowed) {
 $applyFlag = Join-Path $StateDir 'apply-enabled.flag'
 $doApply = [bool]($Apply -and (Test-Path -LiteralPath $applyFlag -PathType Leaf))
 $report = Join-Path $StateDir 'last-report.json'
-$nodeArgs = @($worker, '--alias', $Alias, '--max', [string]$MaxBatch, '--report', $report)
+if ($Watch) {
+    # The flag is checked by the worker itself before each cycle; -Apply only allows it.
+    $doApply = [bool]$Apply
+    $nodeArgs = @($worker, '--watch', '--alias', $Alias, '--max', [string]$MaxBatch, '--state-dir', $StateDir,
+        '--apply-flag', $applyFlag, '--watch-minutes', [string]$WatchMinutes, '--poll-ms', [string]$PollMs)
+    # Stop-ScheduledTask kills only the launcher: the worker exits when this script or its launcher is gone,
+    # so a stopped task really stops and the next trigger starts a fresh worker.
+    $parentPids = @($PID)
+    try {
+        $launcherPid = [int](Get-CimInstance Win32_Process -Filter ("ProcessId=" + $PID) -ErrorAction Stop).ParentProcessId
+        if ($launcherPid -gt 0) { $parentPids += $launcherPid }
+    } catch { Write-WorkerLog ('parent pid lookup failed: ' + $_.Exception.Message) }
+    $nodeArgs += @('--parent-pids', ($parentPids -join ','))
+} else {
+    $nodeArgs = @($worker, '--alias', $Alias, '--max', [string]$MaxBatch, '--report', $report)
+}
 if ($doApply) { $nodeArgs += '--apply' }
+Write-WorkerLog ('start watch={0} apply={1}' -f [bool]$Watch, $doApply)
 
 $global:LASTEXITCODE = 0
 $out = @(& $NodeExe @nodeArgs 2>&1 | ForEach-Object { [string]$_ })

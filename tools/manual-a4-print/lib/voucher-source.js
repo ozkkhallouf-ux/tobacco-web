@@ -1,14 +1,24 @@
 "use strict";
 // سندات القبض والدفع من الإداري لأداة A4 اليدوية (طلب المالك 2026-12-10) — قراءة فقط، طباعة يدوية وحدها.
 //
-// حقيقة مثبتة بقراءة على OZK2026 (2026-12-10، C:\OZK-MIG\a4-tool-20261210\probe): الإداري لا يحفظ «نوع سند»؛ السند
-// قيد يومية في File12n بلا فاتورة (BillKind = 0)، رقمه File12n.Num من تسلسل القيود العام نفسه (قيود الفواتير تأخذ
-// أرقاماً من التسلسل ذاته، فلا يتكرر رقم بين قيدين في سنة واحدة). RecType وNumKind وSanadRNum صفر في كل الأسطر.
-// لذلك يُستنتج النوع من جهة الصندوق، بقاعدة مغلقة لا تخمين فيها:
-//   • سند قبض: حساب صندوق/مصرف واحد مدين، وحساب واحد آخر دائن.
-//   • سند دفع: حساب صندوق/مصرف واحد دائن، وحساب واحد آخر مدين.
-//   • غير ذلك (مناقلة بين صندوقين، صرافة، قيد بلا صندوق، قيد متعدد الحسابات، قيد فاتورة) ⇒ لا يُطبع سنداً.
-// والطباعة لا تتم إلا إذا طابق النوع المستنتج النوع الذي اختاره المستخدم، فلا يُطبع سند دفع باسم سند قبض.
+// نوع المستند في الإداري يُقرأ من أسطر القيد نفسها (File12n)، لا من الرقم ولا من عدد الأسطر. مثبت بقراءة دفتر الإداري
+// كاملاً على OZK2026 في 2026-12-13 (23,900 سطر، C:\OZK-MIG\a4-voucher-fix-20261213):
+//   • ForBill = 1: قيد فاتورة. BillSeq رأس في File15n دائماً (22,926 سطراً، كلها برأس).
+//   • ForBill = 2: سند من «وحدة السندات» في الإداري. BillKind 1 = سند قبض (البيان الآلي «R.V n»، 58 سطراً)،
+//     BillKind 2 = سند دفع («P.V n»، 8 أسطر). BillNum = رقم السند في الوحدة (تسلسل مستقل لكل نوع)، BillSeq بلا رأس
+//     فاتورة. رقم القيد File12n.Num من التسلسل العام. السند 11522 = R.V 155 (BillKind 1، ForBill 2).
+//   • ForBill = 0 وBillKind = 0: قيد يومية يدوي (908 أسطر). لا يحمل نوعاً، فيُستنتج من جهة الصندوق كما في #492.
+// قبل 2026-12-13 كانت الأداة تعدّ كل سطر BillKind ≠ 0 «قيد فاتورة»، فرفضت كل سندات وحدة السندات (30 سنداً منذ 10/12).
+//
+// القاعدة بعد الإصلاح (مغلقة، بلا تخمين):
+//   • سند من وحدة السندات: كل الأسطر ForBill 2 وBillKind واحد (1/2) وBillSeq وBillNum واحدان. نوعه من BillKind،
+//     ويجب أن تطابقه جهة الصندوق (قبض = صندوق مدين، دفع = صندوق دائن) وإلا رُفض. مناقلة بين صندوقين ⇒ رفض.
+//   • قيد يومية (ForBill 0 وBillKind 0): يُطبع سنداً فقط بشكل صندوق واحد + حساب واحد مقابل (قاعدة #492).
+//   • قيد فاتورة (ForBill 1) ⇒ رفض. أي شكل آخر أو مختلط ⇒ رفض.
+// والطباعة لا تتم إلا إذا طابق النوع النوع الذي اختاره المستخدم، فلا يُطبع سند دفع باسم سند قبض.
+//
+// البحث: برقم القيد (File12n.Num) دائماً، وبرقم السند في وحدة السندات (BillNum) للنوع المختار وحده (R.V للقبض، P.V
+// للدفع). تكرار الرقم بين قيد وسند قبض وسند دفع ⇒ كل مستند نتيجة مستقلة بمعرّف رقم قيده، لا خلط.
 //
 // الرصيد السابق والجديد: من دفتر الإداري نفسه عند السند (قاعدة invoiceBalanceProof في ledger-running.js): الرصيد الرسمي
 // الآن (Tot1 − Tot2، بالدولار، يشمل غير المرحّل كما في ميزان الإداري) ناقص أثر ما بعد السند، ثم ناقص أثر السند نفسه.
@@ -29,6 +39,8 @@ const r2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 const MSG = Object.freeze({
   notFound: "لا يوجد قيد بهذا الرقم في الإداري.",
   invoiceEntry: "هذا الرقم قيد فاتورة في الإداري، وليس سنداً — لا يُطبع من هنا.",
+  unknownDoc: "نوع المستند في الإداري غير معروف (أسطر مختلطة أو ناقصة) — لا طباعة.",
+  kindMismatch: "نوع السند في الإداري يخالف جهة الصندوق في أسطره — لا طباعة.",
   migrated: "سند تاريخي منقول من الأمين — المستندات المنقولة لا تُطبع ولا تُرسل (قاعدة المالك).",
   noCutover: "لم يُحدَّد وقت التحويل إلى الإداري — لا طباعة.",
   beforeCutover: "سند قبل وقت التحويل إلى الإداري — لا يُطبع من الإداري.",
@@ -64,9 +76,31 @@ function damascusDay(iso) {
 const isMigrationRow = (r) => /^\s*AMN-/i.test(str(r.Remarks)) || /^\s*AMN-/i.test(str(r.Exp1))
   || Boolean(parseAmeenMigrationTag(r.Remarks) || parseAmeenMigrationTag(r.Exp1));
 
-// بوابات الرأس بالترتيب: قيد فاتورة، منقول من الأمين، بلا تاريخ، سنة أخرى، قبل التحويل. القيد المرفوض ⇒ [النوع، السبب].
-function headerGate(own, lines, base, { cutoverAt, fiscalYear }) {
-  if (lines.some((l) => l.bill_kind !== 0)) return ["invoice", MSG.invoiceEntry];
+// نوع المستند الحقيقي في الإداري من أسطر قيد واحد (رقم قيد واحد). ForBill الغائب = 0 (لقطات قديمة بلا العمود).
+const UNIT_KIND = Object.freeze({ 1: "receipt", 2: "payment" });
+const forBillOf = (r) => (r.ForBill == null || r.ForBill === "" ? 0 : Number(r.ForBill));
+function docShape(own) {
+  const fb = new Set(own.map(forBillOf));
+  const bk = new Set(own.map((r) => Number(r.BillKind || 0)));
+  if (fb.size === 1 && fb.has(2)) {
+    const seqs = new Set(own.map((r) => str(r.BillSeq)));
+    const nums = new Set(own.map((r) => str(r.BillNum)));
+    const kind = bk.size === 1 ? UNIT_KIND[[...bk][0]] : null;
+    const voucherNo = [...nums][0];
+    if (!kind || seqs.size !== 1 || nums.size !== 1 || !/^[0-9]{1,9}$/.test(voucherNo) || voucherNo === "0" || ![...seqs][0] || [...seqs][0] === "0") {
+      return { source: "unknown" };
+    }
+    return { source: "voucher_unit", declared: kind, voucherNo: Number(voucherNo) };
+  }
+  if (fb.size === 1 && fb.has(0) && bk.size === 1 && bk.has(0)) return { source: "journal" };
+  if ([...fb].every((x) => x === 1) || (fb.has(0) && bk.size === 1 && !bk.has(0) && !fb.has(2))) return { source: "invoice" };
+  return { source: "unknown" };
+}
+
+// بوابات الرأس بالترتيب: نوع المستند، منقول من الأمين، بلا تاريخ، سنة أخرى، قبل التحويل. القيد المرفوض ⇒ [النوع، السبب].
+function headerGate(own, lines, base, { cutoverAt, fiscalYear, shape }) {
+  if (shape.source === "invoice") return ["invoice", MSG.invoiceEntry];
+  if (shape.source === "unknown") return ["unknown", MSG.unknownDoc];
   // وسم النقل: بيان يبدأ بـ«AMN-» (سندات الأمين المعاد إدخالها ليلة التحويل) أو وسم «أمين <النوع> <رقم>».
   if (own.some(isMigrationRow)) return ["migrated", MSG.migrated];
   if (lines.some((l) => !l.date)) return ["undated", MSG.undated];
@@ -111,59 +145,102 @@ const accountCurrency = (a) => {
   return c === 0 ? "USD" : null;
 };
 
-// لقطة voucher_by_number ⇒ قرار لكل قيد بهذا الرقم (قيد واحد في السنة، لكن الكود لا يفترض ذلك).
-// opts: { number, cutoverAt, fiscalYear, mapping, ledgerIncludesUnposted }
-function classifyVouchers(snap, { number, cutoverAt = null, fiscalYear = null, mapping = COMMITTED_MAPPING } = {}) {
+// لقطة voucher_by_number ⇒ قرار لكل مستند مطابق، مستند لكل رقم قيد:
+//   • القيد الذي رقمه number (File12n.Num، رقم واحد في السنة، لكن الكود لا يفترض ذلك).
+//   • و(مع type) سند وحدة السندات من النوع المختار الذي رقمه في الوحدة number (R.V/P.V)، إن كان قيده رقماً آخر.
+// opts: { number, type, cutoverAt, fiscalYear, mapping }. بلا type ⇒ رقم القيد وحده (عامل الأرشفة).
+function classifyVouchers(snap, { number, type = null, cutoverAt = null, fiscalYear = null, mapping = COMMITTED_MAPPING } = {}) {
   for (const k of ["voucher_lines_by_number", "ledger_raw", "accounts_raw"]) {
     if (!Array.isArray(snap && snap[k])) throw new Error(`edari voucher lookup: ${k} missing`);
   }
-  const own = snap.voucher_lines_by_number.filter((r) => str(r.Num) === String(number));
-  if (!own.length) return [];
-  const accounts = new Map(snap.accounts_raw.map((a) => [str(a.Seq), a]));
-  const cash = cashCodes(mapping);
+  if (type != null && !VOUCHER_TYPES[type]) throw new Error("edari voucher lookup: unknown voucher type");
+  const wantedKind = type ? Number(Object.keys(UNIT_KIND).find((k) => UNIT_KIND[k] === type)) : null;
+  const byEntry = new Map();
+  for (const r of snap.voucher_lines_by_number) {
+    const num = str(r.Num);
+    const byOwnNumber = num === String(number);
+    const byUnitNumber = wantedKind != null && forBillOf(r) === 2 && Number(r.BillKind || 0) === wantedKind && str(r.BillNum) === String(number);
+    if (!byOwnNumber && !byUnitNumber) continue;
+    if (!byEntry.has(num)) byEntry.set(num, []);
+    byEntry.get(num).push(r);
+  }
+  // لكل رقم قيد كل أسطره (لا أسطر النوع المطابق وحدها): سند صالح لا يُبنى من نصف قيد.
+  for (const num of byEntry.keys()) byEntry.set(num, snap.voucher_lines_by_number.filter((r) => str(r.Num) === num));
+  const ctx = { accounts: new Map(snap.accounts_raw.map((a) => [str(a.Seq), a])), cash: cashCodes(mapping), cutoverAt, fiscalYear };
+  return [...byEntry.entries()]
+    .sort((x, y) => (x[0] === String(number) ? -1 : y[0] === String(number) ? 1 : Number(x[0]) - Number(y[0])))
+    .map(([num, own]) => classifyEntry(num, own, ctx));
+}
+
+// اسم الحساب المقابل (غير الصندوق) لعرضه حتى مع الرفض: الزبون أو الحساب الذي يخصّه القيد، بلا تخمين.
+function partyLabel(own, { accounts, cash }) {
+  const names = [...new Set(own.map((r) => accounts.get(str(r.Acc))).filter((a) => a && !cash.has(str(a.Num))).map((a) => str(a.Name1)).filter(Boolean))];
+  return names.length > 2 ? `${names.slice(0, 2).join("، ")} …` : names.join("، ");
+}
+
+function classifyEntry(num, own, ctx) {
+  const { accounts, cash, cutoverAt, fiscalYear } = ctx;
+  const shape = docShape(own);
   const lines = normalizeLedger({ ledger_raw: own });
   const raws = new Map(own.map((r) => [str(r.Seq), r]));
-  const remarksOf = (l) => str((raws.get(l.entry_id) || {}).Remarks) || str((raws.get(l.entry_id) || {}).Exp1);
+  // البيان: سند وحدة السندات ⇒ ما كتبه المستخدم (Exp1) وحده؛ بيان الإداري الآلي («R.V 155») هو رقم السند المطبوع رقماً
+  // رئيسياً فلا يُكرَّر. قيد اليومية ⇒ كما كان منذ #492 (Remarks وإلا Exp1)، فلا يتغيّر نص أي سند يومية سبق طبعه أو أرشفته.
+  const remarksOf = (l) => {
+    const r = raws.get(l.entry_id) || {};
+    if (shape.source === "voucher_unit") return [str(r.Exp1)].filter(Boolean);
+    return [str(r.Remarks) || str(r.Exp1)].filter(Boolean);
+  };
+  const amountOf = (list) => round6(sumOf(list, (l) => l.amount));
   const base = {
-    number: Number(number),
+    number: Number(num),
+    entryNumber: Number(num),
+    voucherNo: shape.source === "voucher_unit" ? shape.voucherNo : null,
+    source: shape.source,
+    declaredKind: shape.declared || null,
     date: str(lines[0].date).slice(0, 10),
     isPosted: lines.every((l) => l.posted),
     lineCount: lines.length,
+    partyName: partyLabel(own, ctx),
   };
-  const refuse = (kind, reason) => [{ ...base, kind, printable: false, blockReason: reason }];
-  const gate = headerGate(own, lines, base, { cutoverAt, fiscalYear });
-  if (gate) return refuse(gate[0], gate[1]);
+  const refuse = (kind, reason) => ({ ...base, kind, printable: false, blockReason: reason });
+  const gate = headerGate(own, lines, base, { cutoverAt, fiscalYear, shape });
+  if (gate) return refuse(shape.declared && gate[0] !== "invoice" ? shape.declared : gate[0], gate[1]);
   const acc = (l) => accounts.get(str(l.account_id));
   const sides = voucherSides(lines, acc, cash);
-  if (sides.reason) return refuse(sides.kind, sides.reason);
+  if (sides.reason) return refuse(shape.declared || sides.kind, sides.reason);
+  if (shape.declared && shape.declared !== sides.kind) return refuse(shape.declared, MSG.kindMismatch);
 
   const { kind, boxLines, partyLines } = sides;
   const box = acc(boxLines[0]);
   const party = acc(partyLines[0]);
-  return [{
+  return {
     ...base,
     kind,
     printable: true,
     blockReason: "",
+    amount: amountOf(boxLines),
+    currencyIso: sides.currencyIso,
     voucher: {
       kind,
       title: VOUCHER_TYPES[kind],
-      number: Number(number),
+      number: Number(num),
+      voucherNo: base.voucherNo,
+      source: shape.source,
       date: base.date,
       fiscalYear: base.date.slice(0, 4),
       posted: base.isPosted,
-      amount: round6(sumOf(boxLines, (l) => l.amount)),
+      amount: amountOf(boxLines),
       currencyIso: sides.currencyIso,
-      partyAmount: round6(sumOf(partyLines, (l) => l.amount)),
+      partyAmount: amountOf(partyLines),
       partyCurrencyIso: sides.partyCurrencyIso,
       amountUsd: round6(sides.partyUsd),
       box: { seq: str(box.Seq), code: str(box.Num), name: str(box.Name1) },
       party: { seq: str(party.Seq), code: str(party.Num), name: str(party.Name1), currency: accountCurrency(party) },
-      remarks: [...new Set(lines.map(remarksOf).filter(Boolean))].join(" — "),
+      remarks: [...new Set(lines.flatMap(remarksOf))].join(" — "),
     },
-    // للخادم وحده: لا يصل الواجهة.
-    proofInput: { partySeq: str(party.Seq), officialBase: Number(party.Tot1 || 0) - Number(party.Tot2 || 0), number: String(number) },
-  }];
+    // للخادم وحده: لا يصل الواجهة. entryIds = أسطر القيد نفسها (File12n.Seq) لإثبات الرصيد بلا مطابقة بالرقم.
+    proofInput: { partySeq: str(party.Seq), officialBase: Number(party.Tot1 || 0) - Number(party.Tot2 || 0), number: String(num), entryIds: own.map((r) => str(r.Seq)) },
+  };
 }
 
 // رصيد الحساب المقابل قبل السند وبعده، بالدولار، من دفتر الإداري (fail closed).
@@ -173,7 +250,10 @@ function voucherBalance(snap, item, { noBalance = null, includesUnposted = true 
   if (v.party.currency !== "USD") return { found: false, reason: "party_account_not_usd" };
   const list = ledgerByAccount(snap.ledger_raw, { includesUnposted }).get(v.party.seq) || [];
   if (list.some((e) => !e.date)) return { found: false, reason: "undated_ledger_line" };
-  const mine = (e) => e.bill_kind === 0 && str(e.voucher_no) === String(v.number);
+  // أسطر القيد نفسها (File12n.Seq) — تشمل سند وحدة السندات (BillKind 1/2) وقيد اليومية (BillKind 0) بلا خلط مع غيرهما.
+  const ids = new Set(((item.proofInput && item.proofInput.entryIds) || []).map(str));
+  if (!ids.size) return { found: false, reason: "voucher_not_in_ledger" };
+  const mine = (e) => ids.has(str(e.entry_id)) && str(e.voucher_no) === String(v.number);
   const first = list.findIndex(mine);
   if (first < 0) return { found: false, reason: "voucher_not_in_ledger" };
   let last = first;
@@ -189,4 +269,4 @@ function voucherBalance(snap, item, { noBalance = null, includesUnposted = true 
   return { found: true, previous: r2(current - ownSum), current: r2(current), effect: r2(ownSum), currencyIso: "USD" };
 }
 
-module.exports = { VOUCHER_TYPES, VOUCHER_ID_RE, MSG, cashCodes, classifyVouchers, voucherBalance, damascusDay };
+module.exports = { VOUCHER_TYPES, VOUCHER_ID_RE, MSG, cashCodes, classifyVouchers, voucherBalance, damascusDay, docShape };

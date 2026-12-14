@@ -490,6 +490,38 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 
 `44-emitter-claim-begin.sql` يضيف `accounting_emitter_claim_begin` (تستدعي `accounting_emitter_claim` ثم `accounting_emitter_begin_effect` القائمتين في معاملة واحدة، بلا نسخ منطق) ومسارها في حارس العامل (سطر واحد في الجسم الحي). لا يمسّ جدولاً ولا وضعاً. العميل لا يستعملها إلا بـ`ledgerMergedClaim: true`، وبغيابها يعود للطلبين. التراجع: `44-emitter-claim-begin-rollback.sql`. الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**
 
-## Migration 45 — قراءة مؤشر المزامنة لدور الخادم (مقترح، غير مطبَّق)
+## Migration 45 — قراءة مؤشر المزامنة لدور الخادم (مطبَّقة على الإنتاج بالرقم `20261213100000`)
 
-`45-service-role-read-provider-status.sql` يمنح `service_role` صلاحية SELECT على `accounting_provider_status` وحده (قرار المالك 2026-12-13). السبب: `customer-inactivity-alert` و`customer-credit-snapshot` تقرآن مؤشر آخر مزامنة ناجحة للفواتير بمفتاح الخادم، والهجرة 32 تسحب كل صلاحيات `accounting_*` من `service_role`، فاعتُمد وقت التقرير وحده وصدر بلاغ تقادم كاذب في 13/12 07:00Z. لا كتابة، ولا جدول أو دالة أخرى، ولا إعادة نشر للدوال. التراجع: `45-service-role-read-provider-status-rollback.sql`. الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**
+`45-service-role-read-provider-status.sql` يمنح `service_role` صلاحية SELECT على `accounting_provider_status` وحده (قرار المالك 2026-12-13). السبب: `customer-inactivity-alert` و`customer-credit-snapshot` تقرآن مؤشر آخر مزامنة ناجحة للفواتير بمفتاح الخادم، والهجرة 32 تسحب كل صلاحيات `accounting_*` من `service_role`، فاعتُمد وقت التقرير وحده وصدر بلاغ تقادم كاذب في 13/12 07:00Z. لا كتابة، ولا جدول أو دالة أخرى، ولا إعادة نشر للدوال. التراجع: `45-service-role-read-provider-status-rollback.sql`. الاختبار: `scripts/check-accounting-provider-sql.mjs`. طُبّقت بموافقة المالك.
+
+## Migration 46 — تبديل مصدر مجال قراءة بقرار المالك بلا مطابقة مع الأمين (مقترح، غير مطبَّق)
+
+قرار المالك 2026-12-13 10:17Z: الإداري المصدر الوحيد لبيانات الموقع، ولم تعد المطابقة مع الأمين مطلوبة. شرط 38 (ظل بلا أي
+فرق) يقيس المطابقة نفسها فلا يُستوفى بعد اليوم. `46-owner-source-cutover.sql` يضيف عموداً اختيارياً `owner_waiver` لطلبات
+التبديل، ودالة للمالك وحده `accounting_provider_request_owner_cutover(domain, to_primary, cutover_at, reason)` لمجالات القراءة
+الستة فقط (لا كتابة، لا مُصدِرات، لا invoices)، بسبب مكتوب. ويعدّل الحسم بأربعة أسطر من نصه الحي (38): طلب بتنازل يتخطى شرط
+الظل عند الانتقال إلى الإداري، وشرط دليل التراجع المحاسبي عند الرجوع اليدوي إلى الأمين. باقٍ كما هو: الحسم من العامل لا من
+الطالب، قراءة الإداري الموثّقة، موعد التحويل، لا قفل كتابة ولا دفعة معلّقة ولا إصدار جارٍ، وسجل `accounting_provider_modes_audit`.
+الطلبات العادية بلا أي تغيير. التراجع: `46-owner-source-cutover-rollback.sql` (نص 38 حرفياً؛ يرفض مع طلب بتنازل معلّق).
+ملف اللصق بعده: `owner-cutover-read-domains.sql` (stock وreceivables وsupabase_sync وreports_profit؛ الرجوع اليدوي بالملف نفسه
+مع `v_to = 'ameen'`). الاختبار: `scripts/check-accounting-provider-sql.mjs`. **لا يُطبَّق إلا بموافقة المالك.**
+
+## Migration 50 — طابور مزامنة الأسعار الفورية إلى الإداري (2026-12-13، أمر المالك 19:14Z)
+
+`50-edari-price-sync-queue.sql` (النسخة `20261213190000`) والتراجع `50-edari-price-sync-queue-rollback.sql`.
+مشغّل على `approved_price_items` يُدخل سطراً في `edari_price_sync_queue` عند تغيّر سعر فعلاً (لا عند تحديث المخزون)،
+ودوال العامل `edari_price_sync_pending/report/heartbeat` (حساب العامل وحده)، و`edari_price_sync_status` للموظفين (شارة
+الحالة في صفحة الأسعار)، ومهمة cron `edari-price-sync-watch` كل 5 دقائق (تنبيه تيليغرام إن بقي سعر معلّقاً > 10 دقائق).
+لا تمس الأسعار نفسها ولا سياسات الجدول ولا الأوضاع. الفحص: `scripts/check-edari-price-sync-queue-sql.mjs`.
+المستهلك: `edari-price-live.js --watch` (عبر `run-edari-price-worker.ps1 -Watch`). المرجع: `docs/ai/topics/edari-price-sync.md`.
+
+## Migration 51 — متوسط تكلفة المواد من الإداري إلى `item_costs` (2026-12-14، طلب المالك)
+
+`51-edari-item-costs.sql` (النسخة `20261214120000`) والتراجع `51-edari-item-costs-rollback.sql`. **مقترح، غير مطبَّق.**
+`tools/push-item-costs.ps1` كان يكتب AvgPrice الأمين المجمّد فوق `item_costs` كل 15 دقيقة. الهجرة تضيف إلى
+`accounting_edari_publish_report` نوعاً واحداً `item_costs` على مجال stock: فرع مبكر يفحص الحمولة (`edari_item_costs`،
+payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأمين بأحرف كبيرة أو `edari-item:<Seq>`، اسم، تكلفة ≥ 0) ثم upsert بمفتاح
+`match_key`، فيُحدَّث الصف القائم نفسه بلا تكرار. لا حذف: صفوف مواد الأمين بلا مادة إداري تبقى. وتغيّر نص إشعار التكلفة
+إلى «تحدّثت تكاليف المواد» بلا «من الأمين». المواضع تُطبَّق على الجسم الحي (md5 `797dc2d2…`، محفوظ حرفياً في
+`scripts/fixtures/edari-publish-report-prosrc-797dc2d2.txt`). الفحص: `scripts/check-edari-item-costs-sql.mjs`.
+**الترتيب: 51 قبل إصدار Windows الذي يحمل الناشر الجديد** (وإلا يُرفض النوع بـunknown_kind فيُسجَّل مجال stock خطأً).

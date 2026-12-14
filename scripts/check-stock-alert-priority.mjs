@@ -508,7 +508,7 @@ await test("pg_cron: نسخة الخادم من المحرك تطابق src/stoc
   assert.match(fn, /buildStockAlerts\(/, "الخطة من المحرك لا من حساب ثانٍ");
   assert.match(fn, /sameToken\(req\.headers\.get\("x-ozk-stock-alert-token"\)/);
   assert.doesNotMatch(fn, /AmnDb00|AMEEN_SQL|mssql|tedious|sqlcmd|ameen_warehouse_stock_reports/i, "لا وصول للأمين ولا لتقارير المستودعات");
-  assert.doesNotMatch(fn, /from\("(?!app_secrets|inventory_reports|bot_config)/, "لا جداول أخرى");
+  assert.doesNotMatch(fn, /from\("(?!app_secrets|inventory_reports|bot_config|accounting_provider_status)/, "لا جداول أخرى (حالة الإداري قراءة فقط لحداثة المخزون، الهجرة 45)");
   assert.doesNotMatch(fn, /\.(insert|update|upsert|delete)\(/, "لا كتابة غير notify_telegram");
 });
 

@@ -2028,7 +2028,8 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   // 77) Codex P1 / قرار المالك (2026-09-27) — نوع الدائن من `lineKind` الموسوم وحده.
   //     تحت summary.lineKinds = "v1": sale_payment (الاسم القانوني لدفعة البيع) و
   //     payment/receipt (توافق) دفعة زبون تدخل التغطية والجودة والانتظام وFIFO واختبار
-  //     التعثّر. discount/debt_transfer/adjustment تُنقص الدين (FIFO) ولا تُعدّ دفعة.
+  //     التعثّر. discount/adjustment تُنقص الدين (FIFO) ولا تُعدّ دفعة. debt_transfer الدائن سداد
+  //     (سياسة المالك 2026-12-13: تحويل الدين إلى حساب آخر يُخفّض مديونية الزبون فعلياً).
   //     purchase/purchase_payment/unknown لا دفعة ولا تسوية. return مرتجع لا دفعة.
   //     بلا العلامة يُتجاهل الحقل ويبقى السلوك الحالي (الدائن دفعة) — لا نافذة انتقال.
   const portfolio77 = [82, 83, 84, 85, 86, 87].map((id) => ({
@@ -2061,7 +2062,7 @@ if (!process.env.OZK_CI_TZ_CHILD) {
     { id: 91, kind: "discount", ...SETTLE },      // 4) يُنقص الفاتورة، ليس دفعة
     { id: 92, kind: "purchase", ...NONE },        // 5) مشترياتنا ليست سداداً
     { id: 93, kind: "purchase_payment", ...NONE },// 6) ليس دفعة زبون
-    { id: 94, kind: "debt_transfer", ...SETTLE }, // 7) نقل الدين ليس دفعة
+    { id: 94, kind: "debt_transfer", ...PAY },    // 7) نقل الدين الدائن سداد (سياسة المالك 2026-12-13)
     { id: 96, kind: "adjustment", ...SETTLE },
     { id: 97, kind: "return", ...SETTLE },
     { id: 99, kind: "purchase_return", ...NONE }  //    جانب الشراء: لا دفعة ولا تسوية
@@ -3300,9 +3301,10 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   const ownHistory = [{ customer_guid: guid(1), snapshot_date: d(7), auto_status: "normal", credit_status: "normal",
     limit_base: 100, credit_limit_display: 100, credit_currency: "USD", risk_score: 40, factors: {} }];
 
-  async function runFunction({ header = "tok-108", stored = "tok-108", now = NOW, method = "POST" } = {}) {
+  async function runFunction({ header = "tok-108", stored = "tok-108", now = NOW, method = "POST", provider = null, statuses = null } = {}) {
     const calls = { upserts: [], ranges: [], historyFilters: [], tables: [] };
     const reports = reportsFor();
+    if (provider) for (const report of Object.values(reports)) report.summary = { ...report.summary, provider };
     const history = [...ownHistory, ...filler];
     const from = (table) => {
       calls.tables.push(table);
@@ -3310,6 +3312,7 @@ if (!process.env.OZK_CI_TZ_CHILD) {
       const result = () => {
         if (table === "app_secrets") return { data: stored === null ? null : { value: stored }, error: null };
         if (table === "inventory_reports") return { data: [reports[state.filters.source]].filter(Boolean), error: null };
+        if (table === "accounting_provider_status") return { data: statuses?.[state.filters.domain] ?? null, error: null };
         if (table === "customer_credit_history") {
           const [start, end] = state.range;
           calls.ranges.push([start, end]);
@@ -3394,6 +3397,19 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   assert.equal(stale.status, 200);
   assert.equal(stale.body.skipped, "stale_sources", "test 108: مصادر قديمة ⇒ تخطٍّ صريح");
   assert.equal(stale.calls.upserts.length, 0, "test 108: لا كتابة من بيانات قديمة");
+
+  // ناشر الإداري لا يعيد نشر تقرير لم يتغيّر: بعد 40 دقيقة هادئة الأرصدة (10د) والحركات (30د) تبدو متقادمة.
+  // حالة مجال receivables (ok، أحدث من التقرير) تشهد لهما كما تشهد حالة invoices للفواتير؛ بلاها يبقى التخطّي.
+  const quietNow = new Date(NOW.getTime() + 40 * 60000);
+  const okStatus = { provider: "edari", connection: "ok", last_sync_at: new Date(quietNow.getTime() - 60000).toISOString() };
+  const quietStale = await runFunction({ now: quietNow, provider: "edari", statuses: { invoices: okStatus } });
+  assert.equal(quietStale.body.skipped, "stale_sources", "test 108: بلا حالة receivables ⇒ الأرصدة/الحركات متقادمة");
+  const quietErr = await runFunction({ now: quietNow, provider: "edari", statuses: { invoices: okStatus, receivables: { ...okStatus, connection: "error" } } });
+  assert.equal(quietErr.body.skipped, "stale_sources", "test 108: حالة receivables بخطأ لا تشهد لشيء");
+  const quietOk = await runFunction({ now: quietNow, provider: "edari", statuses: { invoices: okStatus, receivables: okStatus } });
+  assert.equal(quietOk.status, 200, `test 108: ${JSON.stringify(quietOk.body)}`);
+  assert.equal(quietOk.body.written, accountsList.length, "test 108: حالة receivables حديثة ⇒ اللقطة تُكتب");
+  assert.equal(quietOk.calls.tables.filter((t) => t === "accounting_provider_status").length, 2, "test 108: قراءتان للحالة (invoices وreceivables مرة واحدة)");
 }
 
 // ---------------------------------------------------------------------------
@@ -3884,8 +3900,11 @@ const keyRow = (n) => keyResult.customers.find((row) => row.customerGuid === kGu
 // الدالتان الطرفيتان تقرآن حالة المجال وتمرّرانها للمحرك نفسه.
 for (const fnName of ["customer-credit-snapshot", "customer-inactivity-alert"]) {
   const fn = readFileSync(new URL(`../supabase/functions/${fnName}/index.ts`, import.meta.url), "utf8");
-  assert.match(fn, /\.from\("accounting_provider_status"\)[\s\S]*?\.eq\("domain", "invoices"\)[\s\S]*?\.eq\("provider", "edari"\)/, `test 128: ${fnName} تقرأ حالة مجال الفواتير`);
-  assert.match(fn, /engine\.applyInvoicesSyncStatus\(report, await invoicesSyncStatus\(\), new Date\(\)\)/, `test 128: ${fnName} تطبّقها على تقرير الفواتير`);
+  assert.match(fn, /\.from\("accounting_provider_status"\)[\s\S]*?\.eq\("domain", domain\)[\s\S]*?\.eq\("provider", "edari"\)/, `test 128: ${fnName} تقرأ حالة المجال من الإداري`);
+  assert.match(fn, /engine\.applyInvoicesSyncStatus\(report, await status, new Date\(\)\)/, `test 128: ${fnName} تطبّقها بالمحرك نفسه`);
+  assert.match(fn, /latestReport\("ameen_customer_invoices"\)\.then\(confirmSync\(syncStatusFor\("invoices"\)\)\)/, `test 128: ${fnName} الفواتير بحالة invoices`);
+  assert.match(fn, /latestReport\("ameen_customer_balances"\)\.then\(confirmSync\(receivablesStatus\)\)/, `test 128: ${fnName} الأرصدة بحالة receivables`);
+  assert.match(fn, /latestReport\("ameen_customer_movements"\)\.then\(confirmSync\(receivablesStatus\)\)/, `test 128: ${fnName} الحركات بحالة receivables`);
 }
 
 console.log(`ذكاء الزبائن: 128 عقداً محسوماً — ${result.customers.length} سجل زبون، ${result.summary.vipCount} VIP، ${result.summary.decliningCount} متراجع، ${result.summary.inactiveCount} متوقف.`);

@@ -215,15 +215,14 @@
       const r = doc.voucher
         ? await api(`/api/voucher/search?type=${encodeURIComponent(docType)}&number=${encodeURIComponent(n)}`)
         : await api("/api/search?number=" + encodeURIComponent(n));
-      if (!r.matches.length) return msg("searchMsg", "warn", doc.voucher ? `لا يوجد قيد بالرقم ${esc(n)} في الإداري.` : `لا توجد فاتورة بالرقم ${esc(n)}.`);
+      if (!r.matches.length) return msg("searchMsg", "warn", doc.voucher ? `لا يوجد ${esc(doc.noun)} ولا قيد بالرقم ${esc(n)} في الإداري.` : `لا توجد فاتورة بالرقم ${esc(n)}.`);
       const printable = r.matches.filter((m) => m.printable);
-      msg("searchMsg", r.matches.length > 1 ? "warn" : "ok",
-        r.matches.length > 1 ? `الرقم ${esc(n)} موجود في ${r.matches.length} سجلات — اختر السجل الصحيح حسب النوع والتاريخ والزبون.` : "وُجدت فاتورة واحدة.");
-      $("matches").innerHTML = r.matches.map((m, i) => `
+      msg("searchMsg", r.matches.length > 1 || (doc.voucher && !printable.length) ? "warn" : "ok", searchSummary(doc, n, r.matches, printable));
+      $("matches").innerHTML = r.matches.map((m, i) => doc.voucher ? voucherMatch(m, i) : `
         <div class="match ${m.printable ? "" : "blocked"}" data-i="${i}">
           <div class="t">${esc(m.typeName)} · رقم ${esc(m.number)}</div>
           <div class="m">التاريخ: ${esc(m.date)} · الزبون: ${esc(m.customer || "—")}</div>
-          <div class="m">${doc.voucher ? "أسطر القيد" : "الأصناف"}: ${esc(m.lineCount)}${m.isPosted ? "" : " · <b>غير مرحّلة</b>"}</div>
+          <div class="m">الأصناف: ${esc(m.lineCount)}${m.isPosted ? "" : " · <b>غير مرحّلة</b>"}</div>
           ${m.printable ? "" : `<div class="m" style="color:var(--red)">${esc(m.blockReason)}</div>`}
         </div>`).join("");
       document.querySelectorAll(".match").forEach((el) => el.addEventListener("click", () => {
@@ -239,10 +238,36 @@
     } finally { $("searchBtn").disabled = false; }
   });
 
+  // ملخص نتيجة البحث بنوع المستند المختار (طلب المالك 2026-12-13: لا «وُجدت فاتورة» لسند).
+  function searchSummary(doc, n, matches, printable) {
+    if (matches.length > 1) return `الرقم ${esc(n)} يطابق ${matches.length} مستندات في ${doc.voucher ? "الإداري" : "السجلات"} — اختر المستند الصحيح حسب النوع والتاريخ و${doc.voucher ? "الحساب" : "الزبون"}.`;
+    if (!doc.voucher) return "وُجدت فاتورة واحدة.";
+    return printable.length ? `تم العثور على ${esc(doc.noun)}.` : `وُجد مستند بالرقم ${esc(n)} في الإداري، لكنه لا يُطبع ${esc(doc.noun)} — السبب أدناه.`;
+  }
+  function money(amount, iso) {
+    if (amount == null || !Number.isFinite(Number(amount))) return "—";
+    const t = Number(amount).toLocaleString("en-US", { maximumFractionDigits: 2 });
+    return iso === "SYP" ? `${t} ل.س` : iso === "USD" ? `${t} $` : `${t} ${iso || ""}`.trim();
+  }
+  function voucherMatch(m, i) {
+    // رقم السند الرسمي R.V/P.V رئيسياً ورقم القيد ثانوياً (قرار المالك 2026-12-13)؛ قيد اليومية برقم القيد وحده.
+    const head = m.voucherRef ? `رقم السند <span dir="ltr">${esc(m.voucherRef)}</span> · رقم القيد المحاسبي ${esc(m.number)}` : `رقم القيد ${esc(m.number)}`;
+    return `
+        <div class="match ${m.printable ? "" : "blocked"}" data-i="${i}">
+          <div class="t">${esc(m.typeName)} · ${head}</div>
+          <div class="m">التاريخ: ${esc(m.date)} · الحساب: ${esc(m.customer || "—")}</div>
+          <div class="m">المبلغ: ${m.amount == null ? "—" : `<b>${esc(money(m.amount, m.currencyIso))}</b>`}${m.sourceLabel ? ` · المصدر: ${esc(m.sourceLabel)}` : ""} · أسطر القيد: ${esc(m.lineCount)}${m.isPosted ? "" : " · <b>غير مرحّلة</b>"}</div>
+          ${m.printable ? "" : `<div class="m" style="color:var(--red)">${esc(m.blockReason)}</div>`}
+        </div>`;
+  }
+
   async function selectInvoice(m) {
     selected = m;
     $("printBox").style.display = "";
-    $("invInfo").innerHTML = `<div class="msg ok"><b>${esc(m.typeName)} رقم ${esc(m.number)}</b><br>${esc(m.customer || "—")} · ${esc(m.date)}</div>`;
+    const isV = DOCS[docType].voucher;
+    const no = isV && m.voucherRef ? `<span dir="ltr">${esc(m.voucherRef)}</span> (قيد ${esc(m.number)})` : esc(m.number);
+    const extra = isV ? ` · ${esc(money(m.amount, m.currencyIso))}` : "";
+    $("invInfo").innerHTML = `<div class="msg ok"><b>${esc(m.typeName)} رقم ${no}</b><br>${esc(m.customer || "—")} · ${esc(m.date)}${extra}</div>`;
     await loadPreview();
   }
 

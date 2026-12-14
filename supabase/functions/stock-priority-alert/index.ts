@@ -68,10 +68,30 @@ async function latestReport(admin: Admin, source: string) {
   return (data && data[0]) || null;
 }
 
+// تقرير مخزون من الإداري لا يُعاد نشره ما دام لم يتغيّر (قرار المالك 2026-12-12)، فوقت صلاحيته = آخر مزامنة ناجحة
+// لمجال stock من حالة الإداري (service_role يقرؤها منذ الهجرة 45). الشروط نفسها في الموقع (الهجرة 47 وapplyInvoicesSyncStatus):
+// تقرير من الإداري، حالة الإداري ok، أحدث من التقرير وليست في المستقبل. أي خطأ ⇒ التقرير كما هو (لا يُخفي تقادماً حقيقياً).
+async function withStockSyncStatus(admin: Admin, report: Record<string, unknown> | null) {
+  const summary = (report?.summary || {}) as Record<string, unknown>;
+  if (!report || String(summary.provider || "").toLowerCase() !== "edari") return report;
+  const { data, error } = await admin
+    .from("accounting_provider_status")
+    .select("connection, last_sync_at")
+    .eq("domain", "stock")
+    .eq("provider", "edari")
+    .maybeSingle();
+  if (error || !data || data.connection !== "ok" || !data.last_sync_at) return report;
+  const lastMs = Date.parse(String(data.last_sync_at));
+  const reportMs = Date.parse(String(summary.syncedAt || report.created_at || ""));
+  if (!Number.isFinite(lastMs) || lastMs > Date.now() + 60000 || (Number.isFinite(reportMs) && lastMs <= reportMs)) return report;
+  return { ...report, summary: { ...summary, syncedAt: new Date(lastMs).toISOString(), reportSyncedAt: summary.syncedAt ?? null, syncConfirmedBy: "provider_status" } };
+}
+
 async function buildResult(admin: Admin, engine: Engine) {
   const [stockReport, salesReport, thresholdRow] = await Promise.all([
-    latestReport(admin, engine.CONFIG.stockSource),
-    latestReport(admin, engine.CONFIG.salesSource),
+    latestReport(admin, engine.CONFIG.stockSource).then((r) => withStockSyncStatus(admin, r)),
+    // مبيعات الأصناف من الإداري تُنشر عند التغيّر وحده على مجال stock (الهجرة 49): القاعدة نفسها.
+    latestReport(admin, engine.CONFIG.salesSource).then((r) => withStockSyncStatus(admin, r)),
     admin.from("bot_config").select("value").eq("key", "low_stock_threshold").maybeSingle()
   ]);
   if (thresholdRow.error) throw new Error("threshold_failed");

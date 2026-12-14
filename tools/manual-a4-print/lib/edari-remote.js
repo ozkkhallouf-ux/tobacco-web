@@ -68,7 +68,7 @@ function ipMatcher(list) {
 // ─── OZK2026: المستمع ───────────────────────────────────────────────────────
 // lookup(number) ⇒ لقطة by_number خام (createSnapshotLookup). resolveSource() ⇒ resolvePrintSource.
 // noBalance() ⇒ Set أرقام Seq أو null. allowFrom: عناوين أو شبكات IPv4 (ipMatcher؛ لا قائمة فارغة).
-function createRemoteServeHandler({ lookup, voucherLookup = null, resolveSource, token, allowFrom, noBalance = () => null, log = () => {}, maxPerMinute = 30, now = Date.now }) {
+function createRemoteServeHandler({ lookup, voucherLookup = null, resolveSource, resolveReprint = () => "off", token, allowFrom, noBalance = () => null, log = () => {}, maxPerMinute = 30, now = Date.now }) {
   if (!TOKEN_RE.test(String(token || ""))) throw new Error("edari remote: token غير صالح");
   const allowed = ipMatcher(allowFrom);
   let busy = Promise.resolve();
@@ -90,7 +90,10 @@ function createRemoteServeHandler({ lookup, voucherLookup = null, resolveSource,
   }
   function sourceNow() {
     const s = resolveSource() || {};
-    return { source: s.source === "edari" ? "edari" : "off", cutoverAt: s.source === "edari" ? s.cutoverAt || null : null };
+    let reprint = "off";
+    try { reprint = resolveReprint() === "edari" ? "edari" : "off"; } catch { /* off */ }
+    // reprint: مجال إعادة طباعة الكاشير هنا؛ عامل جهاز المحاسب يرفض أي إعادة ما لم يكن "edari" (print_manual لا يكفي).
+    return { source: s.source === "edari" ? "edari" : "off", cutoverAt: s.source === "edari" ? s.cutoverAt || null : null, reprint };
   }
 
   // البوابة قبل أي قراءة: العنوان، ثم الرمز، ثم حدّ الدقيقة. يرجع [status, body] للرفض أو null للمرور.

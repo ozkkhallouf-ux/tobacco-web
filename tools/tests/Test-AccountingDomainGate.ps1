@@ -84,7 +84,8 @@ try {
     @('tools\push-customer-invoices.ps1', 'invoices'),
     @('tools\push-daily-movement.ps1', 'supabase_sync'),
     @('tools\push-daily-profit.ps1', 'reports_profit'),
-    @('tools\recompute-daily-profit.ps1', 'reports_profit')
+    @('tools\recompute-daily-profit.ps1', 'reports_profit'),
+    @('tools\push-item-costs.ps1', 'stock')
   )
   foreach ($w in $wiring) {
     $text = [IO.File]::ReadAllText((Join-Path $repoRoot $w[0]), [Text.Encoding]::UTF8)

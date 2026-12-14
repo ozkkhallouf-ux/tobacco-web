@@ -39,6 +39,8 @@ const shadowDays = readFileSync(new URL("../supabase/proposed/38-shadow-evidence
 const shadowDaysRollback = readFileSync(new URL("../supabase/proposed/38-shadow-evidence-rollback.sql", import.meta.url), "utf8");
 const invoicesDomain = readFileSync(new URL("../supabase/proposed/39-customer-invoices-domain.sql", import.meta.url), "utf8");
 const invoicesDomainRollback = readFileSync(new URL("../supabase/proposed/39-customer-invoices-domain-rollback.sql", import.meta.url), "utf8");
+const ownerCutover = readFileSync(new URL("../supabase/proposed/46-owner-source-cutover.sql", import.meta.url), "utf8");
+const ownerCutoverRollback = readFileSync(new URL("../supabase/proposed/46-owner-source-cutover-rollback.sql", import.meta.url), "utf8");
 const claimBegin = readFileSync(new URL("../supabase/proposed/44-emitter-claim-begin.sql", import.meta.url), "utf8");
 const claimBeginRollback = readFileSync(new URL("../supabase/proposed/44-emitter-claim-begin-rollback.sql", import.meta.url), "utf8");
 const providerStatusRead = readFileSync(new URL("../supabase/proposed/45-service-role-read-provider-status.sql", import.meta.url), "utf8");
@@ -49,6 +51,7 @@ const createdTimeRollback = readFileSync(new URL("../supabase/proposed/43-edari-
 const shadowStart = readFileSync(new URL("../supabase/proposed/shadow-start-read-domains.sql", import.meta.url), "utf8");
 const pricesWriteSwitch = readFileSync(new URL("../supabase/proposed/prices-write-shadow-then-cutover.sql", import.meta.url), "utf8");
 const shadowStop = readFileSync(new URL("../supabase/proposed/shadow-stop-read-domains.sql", import.meta.url), "utf8");
+const ownerCutoverPaste = readFileSync(new URL("../supabase/proposed/owner-cutover-read-domains.sql", import.meta.url), "utf8");
 const shadowReadiness = readFileSync(new URL("../supabase/proposed/shadow-readiness-check.sql", import.meta.url), "utf8");
 // ظل مجالات القطع (invoices، supabase_sync، reports_profit): نسخة حرفية من ملفي القراءة بقائمة مختلفة.
 const cutStart = readFileSync(new URL("../supabase/proposed/shadow-start-cutover-domains.sql", import.meta.url), "utf8");
@@ -1490,6 +1493,120 @@ async function runDbTests() {
       assert.equal(r.stock.switch_criterion_met, false);
       assert.ok(r.stock.not_met_reasons.includes("no_clean_run_in_last_60_minutes"));
       asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
+    });
+    // ---- الهجرة 46: تبديل مجال قراءة بقرار المالك بلا مطابقة مع الأمين (قرار المالك 2026-12-13) ----
+    const v46 = () => sql("select count(*) from supabase_migrations.schema_migrations where version = '20261213120000';");
+    const ownerReq = (args) => asOwner(`select accounting_provider_request_owner_cutover(${args});`);
+    const ownerReqErr = (args) => asOwnerErr(`select accounting_provider_request_owner_cutover(${args});`);
+    const REASON = "'قرار المالك: الإداري المصدر الوحيد للموقع'";
+    let def38 = null;
+    test("الهجرة 46: تشترط 38، وتضيف أربعة أسطر للحسم وحدها، والصلاحيات كما هي", () => {
+      def38 = rsDef();
+      const acl = () => sql("select coalesce(proacl::text, '') || '|' || proowner::regrole::text || '|' || prosecdef::text from pg_proc where oid = 'public.accounting_provider_resolve_switch(bigint)'::regprocedure;");
+      const acl38 = acl();
+      const leaks = `${relLeak("anon")}|${relLeak("service_role")}`;
+      sql(ownerCutover);
+      assert.equal(v46(), "1");
+      const after = rsDef();
+      assert.equal(after.split("\n").length, def38.split("\n").length + 4);
+      assert.equal(after.split("r.owner_waiver is").length - 1, 2);
+      assert.equal(acl(), acl38);
+      assert.equal(`${relLeak("anon")}|${relLeak("service_role")}`, leaks, "لا صلاحية جديدة لـanon أو service_role");
+      const fn = "'public.accounting_provider_request_owner_cutover(text,text,timestamptz,text)'";
+      assert.equal(sql(`select has_function_privilege('anon', ${fn}, 'execute')::text || has_function_privilege('authenticated', ${fn}, 'execute')::text || has_function_privilege('service_role', ${fn}, 'execute')::text;`), "falsetruefalse");
+      assert.ok(ownerCutover.indexOf("insert into supabase_migrations.schema_migrations") < ownerCutover.indexOf("commit;"), "تسجيل الإصدار داخل المعاملة");
+      assert.match(sqlError(ownerCutover) || "", /already registered|already exists/, "التطبيق الثاني يرفض");
+    });
+    test("الهجرة 46: الطلب للمالك وحده، لمجالات القراءة الستة، بسبب مكتوب وموعد صالح", () => {
+      assert.match(asWorkerErr(`select accounting_provider_request_owner_cutover('stock','edari', now() + interval '1 hour', ${REASON});`) || "", /not_allowed|not_owner/);
+      assert.match(asStaffErr(`select accounting_provider_request_owner_cutover('stock','edari', now() + interval '1 hour', ${REASON});`) || "", /not_allowed|not_owner/);
+      for (const d of ["prices_write", "print_auto", "archive", "telegram", "invoices"]) {
+        assert.match(ownerReqErr(`'${d}','edari', now() + interval '1 hour', ${REASON}`) || "", /owner_cutover_domain_not_allowed/, d);
+      }
+      assert.match(ownerReqErr("'stock','edari', now() + interval '1 hour', 'قصير'") || "", /owner_cutover_reason_required/);
+      assert.match(ownerReqErr(`'stock','edari', null, ${REASON}`) || "", /cutover_required/);
+      assert.match(ownerReqErr(`'stock','edari', now() - interval '1 hour', ${REASON}`) || "", /cutover_required/);
+      assert.match(ownerReqErr(`'stock','ameen', null, ${REASON}`) || "", /owner_cutover_not_on_edari/);
+      assert.match(ownerReqErr(`'stock','off', null, ${REASON}`) || "", /owner_cutover_target_invalid/);
+      assert.equal(sql("select count(*) from accounting_provider_switch_requests where owner_waiver is not null;"), "0");
+    });
+    test("الهجرة 46: طلب المالك يتخطى شرط المطابقة وحده؛ الحسم بالعامل والأقفال وقراءة الإداري الموثّقة باقية", () => {
+      stockShadow("2 hours", [{ ago: "90 minutes", diffs: 254 }]);
+      assert.match(tryStock(), /unexplained_diffs/, "الطلب العادي ما زال يشترط المطابقة");
+      sql("update accounting_provider_edari_access set read_verified = false;");
+      let id = ownerReq(`'stock','edari', now() + interval '1 hour', ${REASON}`);
+      assert.match(resolve(id), /edari_read_unverified/, "قراءة الإداري غير الموثّقة ترفض حتى بطلب المالك");
+      sql("update accounting_provider_edari_access set read_verified = true;");
+      id = ownerReq(`'stock','edari', now() + interval '1 hour', ${REASON}`);
+      assert.match(asOwnerErr(`select accounting_provider_resolve_switch(${id});`) || "", /not_a_worker/, "المالك لا يحسم");
+      assert.match(resolve(id), /cutover_not_reached/, "لا مطابقة مطلوبة: ينتظر الموعد فقط");
+      assert.equal(mode("stock"), "ameen/edari", "لا تغيير قبل الموعد");
+      ripen(id);
+      sql("insert into accounting_write_leases (domain, holder, token, fence, acquired_at, renewed_at, expires_at) values ('stock', 'ameen', 'token-lease-46', nextval('accounting_write_fence_seq'), now(), now(), now() + interval '5 minutes');");
+      assert.match(resolve(id), /write_lease_active/, "لا تبديل أثناء قفل كتابة");
+      sql("delete from accounting_write_leases where token = 'token-lease-46';");
+      id = ownerReq(`'stock','edari', now() + interval '1 hour', ${REASON}`);
+      ripen(id);
+      const done = resolve(id);
+      assert.match(done, /"status": "applied"/, done);
+      assert.equal(mode("stock"), "edari/-");
+      assert.equal(sql("select (cutover_at is not null and approved_by_email is not null)::text from accounting_provider_modes where domain = 'stock';"), "true");
+      assert.equal(sql(`select count(*) from accounting_provider_modes_audit where request_id = ${id} and domain = 'stock';`), "1", "سجل التدقيق");
+      assert.match(sql(`select note from accounting_provider_switch_requests where id = ${id};`), /owner cutover without parity/);
+      // الرجوع إلى الأمين بقرار المالك: بلا دليل تراجع، والطلب العادي ما زال يطلبه.
+      const plain = resolve(request("'stock','ameen'"));
+      assert.match(plain, /rollback_evidence_missing/, "الرجوع العادي يشترط دليل التراجع");
+      const back = resolve(ownerReq(`'stock','ameen', null, ${REASON}`));
+      assert.match(back, /"status": "applied"/, back);
+      assert.equal(sql("select primary_provider || '|' || (cutover_at is null)::text from accounting_provider_modes where domain = 'stock';"), "ameen|true");
+      // site بلا ظل أصلاً ينتقل بطلب المالك.
+      const site = ownerReq(`'site','edari', now() + interval '1 hour', ${REASON}`);
+      ripen(site);
+      assert.match(resolve(site), /"status": "applied"/);
+      assert.equal(mode("site"), "edari/-");
+      sql("update accounting_provider_modes set primary_provider = 'ameen', cutover_at = null, approved_by_email = null, approved_at = null where domain = 'site';");
+    });
+    test("ملف لصق نقل المجالات الأربعة: طلبات بحساب المالك، يحسمها العامل؛ والملف نفسه يعيدها للأمين يدوياً", () => {
+      const paste = ownerCutoverPaste.split(OWNER_EMAIL_IN_FILES).join("owner@test.invalid");
+      assert.equal(paste.split("owner@test.invalid").length - 1, 1, "بريد المالك مرة واحدة في الملف");
+      const FOUR = "('stock','receivables','supabase_sync','reports_profit')";
+      const four = () => sql(`select string_agg(domain || '=' || primary_provider, ',' order by domain) from accounting_provider_modes where domain in ${FOUR};`);
+      assert.equal(four(), "receivables=ameen,reports_profit=ameen,stock=ameen,supabase_sync=ameen");
+      const other = request("'receivables','off'");
+      assert.match(sqlError(paste) || "", /already pending/);
+      asOwner(`select accounting_provider_cancel_switch(${other});`);
+      sql(paste);
+      const ids = sql(`select string_agg(id::text, ',' order by id) from accounting_provider_switch_requests where status = 'pending' and owner_waiver is not null and domain in ${FOUR};`).split(",");
+      assert.equal(ids.length, 4);
+      assert.equal(four(), "receivables=ameen,reports_profit=ameen,stock=ameen,supabase_sync=ameen", "اللصق لا يبدّل بنفسه");
+      for (const id of ids) { ripen(id); assert.match(resolve(id), /"status": "applied"/); }
+      assert.equal(four(), "receivables=edari,reports_profit=edari,stock=edari,supabase_sync=edari");
+      assert.match(sqlError(paste) || "", /primary is edari \(expected ameen\)/, "لا نقل مكرر");
+      const back = paste.replace("v_to constant text := 'edari';", "v_to constant text := 'ameen';");
+      assert.notEqual(back, paste);
+      sql(back);
+      for (const id of sql("select string_agg(id::text, ',' order by id) from accounting_provider_switch_requests where status = 'pending' and owner_waiver is not null;").split(",")) {
+        assert.match(resolve(id), /"status": "applied"/);
+      }
+      assert.equal(four(), "receivables=ameen,reports_profit=ameen,stock=ameen,supabase_sync=ameen");
+    });
+    test("الهجرة 46: التراجع يرفض مع طلب معلّق، ثم يعيد نص 38 حرفياً ويحذف العمود والدالة، ورفض الجلسة المشتركة", () => {
+      const pending = ownerReq(`'stock','edari', now() + interval '1 hour', ${REASON}`);
+      assert.match(sqlError(ownerCutoverRollback) || "", /owner cutover request is still pending/);
+      asOwner(`select accounting_provider_cancel_switch(${pending});`);
+      assert.match(sqlError(ownerCutover + "\n" + ownerCutoverRollback) || "", /already registered|already exists/);
+      const requests = sql("select count(*) from accounting_provider_switch_requests;");
+      sql(ownerCutoverRollback);
+      assert.equal(v46(), "0");
+      assert.equal(rsDef(), def38, "نص 38 حرفياً");
+      assert.equal(sql("select count(*) from information_schema.columns where table_name = 'accounting_provider_switch_requests' and column_name = 'owner_waiver';"), "0");
+      assert.equal(sql("select count(*) from pg_proc where proname = 'accounting_provider_request_owner_cutover';"), "0");
+      assert.equal(sql("select count(*) from accounting_provider_switch_requests;"), requests, "لا يُحذف أي طلب");
+      assert.match(sqlError(ownerCutoverRollback) || "", /migration 46 is not applied/);
+      assert.match(sqlError(ownerCutoverRollback + "\n" + ownerCutover) || "", /not applied|rollback ran in this same session/);
+      assert.equal(v46(), "0");
+      asOwner("select accounting_provider_cancel_switch(id) from accounting_provider_switch_requests where status = 'pending';");
+      sql("delete from accounting_shadow_compare_runs where domain = 'stock'; update accounting_provider_modes set shadow_provider = null, shadow_since = null where domain = 'stock';");
     });
     test("الهجرة 38: التراجع يعيد نص 32 حرفاً بحرف وشرط 7 أيام، ولا يمسّ الأوضاع ولا النتائج", () => {
       const def38 = rsDef();

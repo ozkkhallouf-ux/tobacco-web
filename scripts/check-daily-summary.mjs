@@ -105,6 +105,34 @@ const mixed = lib.liquidityModel({
 assert.deepEqual(mixed.totals, [{ currency: "USD", closing: 10, incomplete: true }, { currency: "SYP", closing: 5000, incomplete: false }],
   "لا جمع بين الدولار والليرة، والرصيد غير المقروء لا يُحسب صفراً");
 
+// حمولة الإداري المصحّحة (2026-12-13): السوري بمعادل رصيده بالليرة على السعر المعتمد (liquidityClosingUsd)، وكل
+// صندوق مرة واحدة، والقيمة الدفترية والرصيد بالليرة محفوظان للعرض؛ والسعر وعدم المطابقة يصلان للواجهة.
+const fixed = lib.liquidityModel({
+  cashboxes: [
+    { ...box("136", 400), liquidityClosingUsd: 400 },
+    { ...box("134", 1749.4, "SYP"), native: { currency: "SYP", closing: 15481000.42 }, valuation: { basis: "syp_at_rate" }, liquidityClosingUsd: 986.05 },
+    { ...box("135", 4086.62, "SYP"), native: { currency: "SYP", closing: 63911000 }, valuation: { basis: "syp_at_rate" }, liquidityClosingUsd: 4070.76 },
+  ],
+  cashboxGroups: [{ key: "usd", label: "$", codes: ["136"] }, { key: "syp", label: "ل.س", codes: ["134", "135", "134"] }],
+  liquidity: { excludedCodes: ["4113"], sypRate: { sypPerUsd: 15700, from: "2026-12-13" } },
+  bookMismatches: [{ code: "136", field: "usd", diff: 1 }],
+});
+assert.deepEqual(fixed.totals, [{ currency: "USD", closing: 400 + 986.05 + 4070.76, incomplete: false }], "إجمالي واحد بالدولار، كل صندوق مرة واحدة");
+const b134 = fixed.groups[1].boxes[0];
+assert.deepEqual([b134.native, b134.bookClosing, b134.closing], [{ currency: "SYP", closing: 15481000.42 }, 1749.4, 986.05]);
+assert.deepEqual(fixed.sypRate, { sypPerUsd: 15700, from: "2026-12-13" });
+assert.equal(fixed.mismatches.length, 1);
+const liqUi = between("function liquidityBoxAmountMarkup(", "async function loadLiquidity(");
+assert.match(liqUi, /سعر الصرف المعتمد في الإداري/, "السعر ووقت التحديث ظاهران");
+assert.match(liqUi, /لا يطابق بطاقة الحساب في الإداري/, "عدم المطابقة لا يمرّ صامتاً");
+
+// أسماء أنواع الفواتير بالعربية، لا المفاتيح البرمجية، وفواتير اليوم لكل زبون.
+const details = between("function dailyMovementDetailsSection(", "// ── السيولة الحالية");
+assert.match(details, /"sale:retail": "مبيعات المفرق \(مبيعات المركز\)"/);
+assert.match(details, /"sale:wholesale": "مبيعات الجملة"/);
+assert.match(details, /\$\{dailyInvoicesByCustomerMarkup\(p\)\}/);
+assert.doesNotMatch(details, /<td>\$\{escapeHtml\(ty\)\}<\/td>/, "لا يُعرض مفتاح النوع البرمجي");
+
 // حمولة الأمين الحالية (بلا cashboxGroups ولا صندوقي عمر) لا تُصنَّف بالتخمين.
 assert.equal(lib.liquidityModel({ cashboxes: [box("133", 1)], cashTotals: [] }), null);
 assert.equal(lib.liquidityModel(null), null);

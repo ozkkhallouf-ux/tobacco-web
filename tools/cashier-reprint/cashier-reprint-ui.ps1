@@ -128,7 +128,7 @@ $printButton.Add_Click({
             if ($null -eq $dateBox.SelectedItem) { Set-Status "اختر تاريخ الفاتورة أولاً." "warn"; return }
             $date = [string]$dateBox.SelectedItem
         }
-        Set-Status "جارٍ البحث عن الفاتورة في الأمين…" "info"
+        Set-Status "جارٍ البحث عن الفاتورة…" "info"
         $form.Refresh()
         $resolveArgs = @("-Mode", "Resolve", "-InvoiceNumber", [string]$number)
         if ($date) { $resolveArgs += @("-InvoiceDate", $date) }
@@ -148,8 +148,12 @@ $printButton.Add_Click({
         }
 
         $inv = $found.Invoice
+        # مصدر البيانات الفعلي كما أعلنه سطر الأوامر: الإداري (Provider=edari) أو الأمين (المسار القديم بلا ملف أوضاع).
+        $sourceName = "الأمين"
+        if ([string]$found.Provider -eq "edari") { $sourceName = "الإداري" }
         $lines = New-Object System.Collections.Generic.List[string]
         $lines.Add("فاتورة كاشير رقم $($inv.Number)")
+        $lines.Add("المصدر: $sourceName")
         $lines.Add("التاريخ: $($inv.Date)")
         if ($null -ne $inv.Total) { $lines.Add("الإجمالي: $($inv.Total)") }
         if ($inv.Customer) { $lines.Add("الزبون: $($inv.Customer)") }
@@ -161,12 +165,12 @@ $printButton.Add_Click({
             $lines.Add("")
             $lines.Add("أُعيدت طباعتها يدوياً من قبل (طلب من $($found.LastReprintFrom)): $($found.LastReprintAt)")
         }
-        # الأرشيف الثابت: الطباعة الآن من بيانات الأمين الحالية دائماً، لا من أي نسخة سابقة.
+        # الأرشيف الثابت (مسار الأمين وحده): الطباعة الآن من بيانات المصدر الحالية دائماً، لا من أي نسخة سابقة.
         $archive = $found.Archive
         if ($null -ne $archive -and -not $archive.Unavailable) {
             if ($archive.ChangedSincePrint -eq $true) {
                 $lines.Add("")
-                $lines.Add("⚠️ هذه الفاتورة عُدّلت في الأمين بعد آخر طباعة ($($archive.LastPrintedAt)). الإيصال القديم لا يطابقها؛ ستُطبع نسختها الحالية.")
+                $lines.Add("⚠️ هذه الفاتورة عُدّلت في $sourceName بعد آخر طباعة ($($archive.LastPrintedAt)). الإيصال القديم لا يطابقها؛ ستُطبع نسختها الحالية.")
             }
             if ($archive.ArchiveIntegrityFailed) {
                 $lines.Add("")

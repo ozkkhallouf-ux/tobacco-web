@@ -33,11 +33,27 @@ function stores(raw) {
   return need(raw, "masters_raw").filter((r) => Number(r.Type) === MASTER_TYPE.store).map((r) => ({ storeSeq: str(r.Seq), num: str(r.Num), name: str(r.Name) }));
 }
 
+// مجموعة المادة: File13n.Group1 = FileAGrp.G_seq، والاسم FileAGrp.G_name (قراءة OZK2026 2026-12-14: 52 مجموعة،
+// كل المواد الـ450 لها Group1 يقابل مجموعة، بلا تسلسل هرمي؛ الأسماء مطابقة حرفياً لمجموعات الأمين).
+// لقطة بلا item_groups_raw (لقطات قديمة أو ملفات تشكيل أخرى) ⇒ group_name "" بلا تخمين، ويبقى احتياط المرجع.
+function groupNames(raw) {
+  const rows = raw.item_groups_raw;
+  if (!Array.isArray(rows)) return null;
+  const m = new Map();
+  for (const g of rows) {
+    const seq = str(g.G_seq);
+    if (seq) m.set(seq, str(g.G_name));
+  }
+  return m;
+}
+
 function items(raw) {
+  const groups = groupNames(raw);
   return need(raw, "items_raw").map((r) => ({
     item_id: str(r.Seq), code: str(r.Num), name: str(r.Name1),
     unit1_name: str(r.Unt1), unit2_name: str(r.Unt2), unit2_factor: numOr(r.UFactor2, null),
     unit3_name: "", unit3_factor: null,
+    group_id: str(r.Group1), group_name: groups ? groups.get(str(r.Group1)) || "" : "",
   }));
 }
 
@@ -84,9 +100,18 @@ function accounts(raw) {
     while (cur && cur !== "0" && !out.includes(cur) && out.length < 32) { out.push(cur); cur = parentOf.get(cur); }
     return out;
   };
+  const has = (r, f) => r[f] !== undefined && r[f] !== null && r[f] !== "";
   return all.filter((r) => Number(r.SubCount) === 0).map((r) => ({
     account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1), master: str(r.Master), ancestors: chain(str(r.Seq)),
     currency: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] || null,
+    // الرصيد الافتتاحي في بطاقة الحساب (Bal، وCBal بعملة الحساب) ليس قيداً في File12n، ورصيد الإداري الرسمي
+    // Tot1 − Tot2 = مجموع كل أسطر File12n (المؤرَّخة وغير المؤرَّخة) − Bal: مثبت على OZK2026 2026-12-13 في 394/394
+    // حساباً، و51/51 بعملة الحساب (CTot1 − CTot2 = أسطر العملة − CBal). فالسالب مدين: الافتتاحي = −Bal.
+    // حقل غائب ⇒ null (لقطة قديمة أو اختبار) فلا يُخترع رصيد.
+    opening_balance: has(r, "Bal") ? -numOr(r.Bal, 0) : null,
+    opening_balance_native: has(r, "CBal") ? -numOr(r.CBal, 0) : null,
+    book_balance: has(r, "Tot1") || has(r, "Tot2") ? Math.round((numOr(r.Tot1, 0) - numOr(r.Tot2, 0)) * 1e6) / 1e6 : null,
+    book_balance_native: has(r, "CTot1") || has(r, "CTot2") ? Math.round((numOr(r.CTot1, 0) - numOr(r.CTot2, 0)) * 1e4) / 1e4 : null,
   }));
 }
 function parties(raw) {
@@ -221,6 +246,8 @@ function runQueryFromRaw(raw) {
       case "parties": return parties(raw);
       case "accounts": return accounts(raw);
       case "ledger": return (led ||= ledger(raw));
+      // File17n كما هو (Curr، Date، Equal = دولار لكل وحدة): سعر الليرة المعتمد في الإداري. لقطة بلا الجدول ⇒ [].
+      case "currency_rates": return Array.isArray(raw.currency_rates) ? raw.currency_rates : [];
       default: throw new Error(`no normalized query ${name}`);
     }
   };

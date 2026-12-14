@@ -69,7 +69,7 @@ const adapter = () => createEdariOdbcAdapter({ runQuery, mapping: MAP });
 test("normalize: leaf accounts with master and currency; parties are customers and suppliers only", () => {
   const acc = N.accounts(RAW);
   assert.equal(acc.length, 6);
-  assert.deepEqual(acc.find((a) => a.account_id === "702"), { account_id: "702", code: "702", name: "صندوق ليرة", master: "7", ancestors: ["7"], currency: "SYP" });
+  assert.deepEqual(acc.find((a) => a.account_id === "702"), { account_id: "702", code: "702", name: "صندوق ليرة", master: "7", ancestors: ["7"], currency: "SYP", opening_balance: null, opening_balance_native: null, book_balance: null, book_balance_native: null });
   const p = N.parties(RAW);
   assert.deepEqual(p.map((x) => [x.account_id, x.kind]), [["8201", "customer"], ["8301", "customer"], ["3101", "supplier"]]);
 });
@@ -122,7 +122,8 @@ test("cash movement: opening, in/out, transfers split, totals per currency, paym
   const usd = m.cashboxes.find((b) => b.code === "701");
   assert.deepEqual(
     { o: usd.opening, i: usd.incoming, out: usd.outgoing, c: usd.closing, ei: usd.externalIncoming, eo: usd.externalOutgoing, ti: usd.transferIn, to: usd.transferOut },
-    { o: 500, i: 100, out: 70, c: 530, ei: 100, eo: 20, ti: 0, to: 50 },
+    // الافتتاحي يشمل السطر غير المؤرَّخ (1 دولار، Seq 12) كما يحتسبه رصيد الإداري الرسمي.
+    { o: 501, i: 100, out: 70, c: 531, ei: 100, eo: 20, ti: 0, to: 50 },
   );
   assert.equal(usd.rateToUsd, 1);
   const syp = m.cashboxes.find((b) => b.code === "702");
@@ -216,7 +217,7 @@ test("ledgerIncludesUnposted: unposted lines counted once in ledger, receipts, c
   assert.equal(items[2].cashboxId, "701");
   const m = await a.getCashMovement("2026-12-02");
   const usd = m.cashboxes.find((b) => b.code === "701");
-  assert.deepEqual({ i: usd.incoming, c: usd.closing }, { i: 1099, c: 1529 });
+  assert.deepEqual({ i: usd.incoming, c: usd.closing }, { i: 1099, c: 1530 });
   assert.deepEqual(m.paymentSummary.byCurrency, { 1: { count: 2, amount: 1099 } });
   assert.equal(m.paymentSummary.totalUsd, 1099);
 });

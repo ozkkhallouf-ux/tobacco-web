@@ -136,6 +136,56 @@
           global: { fetch: observedFetch }
         })
       : null;
+  // مؤشر آخر مزامنة ناجحة لمجالات القراءة (getReadSyncStatus): كاش قصير مشترك بين الشاشات.
+  const readSyncCache = { value: null, at: 0, pending: null };
+  // مجال القراءة لكل مصدر تقرير ينشره الإداري (الهجرة 47).
+  const READ_SYNC_DOMAIN_BY_SOURCE = Object.freeze({
+    ameen_sql_agent: "stock",
+    ameen_customer_balances: "receivables",
+    ameen_customer_movements: "receivables",
+    ameen_daily_profit: "reports_profit"
+  });
+
+  // آخر مزامنة ناجحة لمجالات القراءة المحوّلة إلى الإداري (الهجرة 47، للموظفين وحدهم). ناشر الإداري يعمل كل
+  // دقيقة ولا يكتب تقريراً لم يتغيّر، فهذا المؤشر وحده يقول إن التقرير ما زال مطابقاً للإداري. مخزَّن 30 ثانية
+  // لأن عدة شاشات تطلبه معاً. غياب الدالة (قبل 47) أو أي خطأ ⇒ null بصمت، فيبقى وقت التقرير نفسه كما اليوم.
+  async function readSyncStatus() {
+    if (!client) return null;
+    if (readSyncCache.value && Date.now() - readSyncCache.at < 30000) return readSyncCache.value;
+    if (readSyncCache.pending) return readSyncCache.pending;
+    readSyncCache.pending = (async () => {
+      try {
+        const session = await getSupabaseSession();
+        if (!session) return null;
+        const { data, error } = await client.rpc("accounting_read_sync_status");
+        if (error || !data || typeof data !== "object") return null;
+        readSyncCache.value = data;
+        readSyncCache.at = Date.now();
+        return data;
+      } catch {
+        return null;
+      } finally {
+        readSyncCache.pending = null;
+      }
+    })();
+    return readSyncCache.pending;
+  }
+
+  // تقرير الإداري الذي لم يتغيّر منذ نشره: وقت صلاحيته = آخر مزامنة ناجحة لمجاله، بالشروط الصارمة نفسها التي
+  // تحكم مجال الفواتير (applyInvoicesSyncStatus): تقرير من الإداري، حالة الإداري نفسه ok، أحدث من التقرير وليست
+  // في المستقبل. وإلا يُرجع التقرير كما هو. لا يرمي أبداً: المؤشر ميزة عرض لا تُفشل تحميل التقرير.
+  async function withReadSyncStatus(report, domain) {
+    const engine = typeof window !== "undefined" ? window.ozkCustomerIntelligence : null;
+    if (!report || !domain || !engine?.applyInvoicesSyncStatus) return report;
+    try {
+      const statuses = await readSyncStatus();
+      const status = statuses && typeof statuses === "object" ? statuses[domain] : null;
+      return status ? engine.applyInvoicesSyncStatus(report, status, new Date()) : report;
+    } catch {
+      return report;
+    }
+  }
+
   const initialRecoveryUrl = String(window.location?.href || "");
   // لا تعتبر query string وحدها جلسة استعادة. جلسة الرابط الضمني تحتاج access token فعلياً،
   // أما مسار الرمز اليدوي فيُفعّل فقط بعد نجاح verifyOtp.
@@ -890,7 +940,8 @@
         .limit(1)
         .maybeSingle();
       if (error) return null; // ميزة عرض فقط — لا تُفشل تحميل الصفحة
-      return data || null;
+      // تقرير الإداري يُنشر عند التغيّر وحده: وقته آخر مزامنة ناجحة لمجال stock (القاعدة نفسها في تقرير المخزون).
+      return withReadSyncStatus(data || null, "stock");
     },
 
     async listInventoryReports() {
@@ -909,7 +960,20 @@
         .limit(12);
 
       if (error) throw new Error(translateDbError(error.message));
-      return data || [];
+      const reports = data || [];
+      // ناشر الإداري لا يكتب تقرير مخزون لم يتغيّر، والتقارير الأخرى (سلاسل الفواتير كل 5 دقائق...) تتراكم فوقه،
+      // فقد يخرج أحدث تقرير مخزون من آخر 12 صفاً ويختفي المخزون من الموقع. يُجلب وحده ويُضاف إن غاب.
+      if (!reports.some((r) => r?.source === "ameen_sql_agent")) {
+        const stock = await client
+          .from(inventoryReportsTable)
+          .select("id, report_date, source, summary, items, created_at")
+          .eq("source", "ameen_sql_agent")
+          .order("created_at", { ascending: false })
+          .limit(1);
+        if (stock.error) throw new Error(translateDbError(stock.error.message));
+        if (stock.data && stock.data[0]) reports.push(stock.data[0]);
+      }
+      return Promise.all(reports.map((r) => withReadSyncStatus(r, READ_SYNC_DOMAIN_BY_SOURCE[r?.source])));
     },
 
     async listItemCosts() {
@@ -1044,7 +1108,7 @@
         .limit(1);
 
       if (error) throw new Error(translateDbError(error.message));
-      return (data && data[0]) || null;
+      return withReadSyncStatus((data && data[0]) || null, "receivables");
     },
 
     async getCustomerInvoicesReport() {
@@ -1090,6 +1154,10 @@
       } catch {
         return null;
       }
+    },
+
+    getReadSyncStatus() {
+      return readSyncStatus();
     },
 
     async listLiveAmeenInvoices(sinceIso) {
@@ -1156,7 +1224,8 @@
         .limit(1);
 
       if (error) throw new Error(translateDbError(error.message));
-      return (data && data[0]) || null;
+      // تقرير الإداري يُنشر عند التغيّر فقط؛ آخر مزامنة ناجحة لمجال الفواتير تشهد أنه ما زال مطابقاً (الهجرة 47).
+      return withReadSyncStatus((data && data[0]) || null, "invoices");
     },
 
     async getDailyMovementReport(date) {
@@ -1175,7 +1244,13 @@
 
       const { data, error } = await query;
       if (error) throw new Error(translateDbError(error.message));
-      return (data && data[0]) || null;
+      const rep = (data && data[0]) || null;
+      // أحدث تقرير على الإطلاق (السيولة الحالية): الإداري لا يعيد نشر تقرير لم يتغيّر، فآخر مزامنة ناجحة لمجال
+      // supabase_sync تشهد أنه ما زال مطابقاً. تُحفظ في sync_confirmed_at ولا يُمسّ created_at. يوم محدد ⇒ بلا تغيير.
+      if (date || !rep || String(rep.payload?.provider || "").toLowerCase() !== "edari") return rep;
+      const confirmed = await withReadSyncStatus({ summary: { provider: "edari" }, created_at: rep.created_at }, "supabase_sync");
+      const at = confirmed?.summary?.syncConfirmedBy ? confirmed.summary.syncedAt : null;
+      return at ? { ...rep, sync_confirmed_at: at } : rep;
     },
 
     async getDailySalesSeries(fromDate, toDate) {
@@ -1216,7 +1291,7 @@
         .limit(1);
 
       if (error) throw new Error(translateDbError(error.message));
-      return data || [];
+      return Promise.all((data || []).map((r) => withReadSyncStatus(r, "receivables")));
     },
 
     async listCustomerWhatsapp() {
@@ -1482,6 +1557,21 @@
       const saved = Number(data?.[0]?.syp_per_usd ?? value);
       writeJson(SYRIA_EXCHANGE_RATE_CACHE_KEY, saved);
       return saved;
+    },
+
+    // حالة مزامنة الأسعار إلى الإداري لكل مادة (الهجرة 50، للموظفين): آخر حالة خلال 30 يوماً.
+    // غياب الدالة (قبل 50) أو أي خطأ أو بلا جلسة ⇒ null بصمت، فلا تظهر شارة ولا يتغيّر شيء.
+    async listEdariPriceSyncStatus() {
+      if (!client) return null;
+      try {
+        const session = await getSupabaseSession();
+        if (!session) return null;
+        const { data, error } = await client.rpc("edari_price_sync_status");
+        if (error || !Array.isArray(data)) return null;
+        return data;
+      } catch {
+        return null;
+      }
     },
 
     async listApprovedPriceItems() {

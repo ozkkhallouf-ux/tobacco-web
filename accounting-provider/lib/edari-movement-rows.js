@@ -21,14 +21,17 @@
 //     الموقع لا يربط فاتورة بقيدها إلا إن ساوى مبلغ القيد قيمة الفاتورة، فربط خاطئ يُرفض هناك.
 //   * docPrev/docNew: رصيد قبل وبعد المستند كاملاً (أسطر الفاتورة أو السند نفسه على الحساب) إن تتالت أسطره؛ وإلا
 //     رصيد السطر وحده، كحارس الأمين للقيود بلا سند.
-//   * lineKind فارغ، والعلامتان billLinks وlineKinds = null: الإداري لا يثبت بعد ربط المرتجع بفاتورته ولا نوع السطر،
-//     والموقع بلا العلامتين لا يصنّف (src/app.js: RETURN_LINK_MARKER) بدل تصنيف كاذب.
+//   * lineKind: من lib/edari-line-kinds.js حين يمرّر المنتِج المصنِّف (classify) — وهو لا يمرّره إلا بعد دليل قراءة
+//     معتمد (mapping.lineKinds.verified)؛ عندها العلامة lineKinds = "v1". بلا مصنِّف: lineKind فارغ والعلامة null.
+//     billLinks = null دائماً: الإداري لا يثبت بعد ربط المرتجع بفاتورته، والموقع بلا العلامة لا يربط
+//     (src/app.js: RETURN_LINK_MARKER) بدل ربط كاذب.
 //
 // fail closed، لا تقرير ناقص: زبون أمين بلا ربط معتمد، حساب إداري مدمج من عدة أطراف، رصيد رسمي غائب، سطر بلا تاريخ
 // على حساب زبون، أو حساب إداري برصيد أو حركة في الفترة لا يعود لزبون أمين ⇒ الحمولة كلها مرفوضة.
 
 const { resolve, reverse } = require("./identity-map");
 const { MONEY_TOLERANCE } = require("./comparator");
+const { ameenPartyGuidOf, PARTY_NS } = require("./edari-balance-rows");
 
 const s = (v) => String(v == null ? "" : v).trim();
 const r3 = (x) => Math.round(Number(x) * 1000) / 1000;
@@ -46,7 +49,7 @@ function periodStart(now, days = PERIOD_DAYS) {
 }
 
 // أسطر حساب واحد مرتبة زمنياً + رصيده الرسمي ⇒ حركات بشكل الأمين ورصيد أول الفترة.
-function accountMovements(lines, official, from) {
+function accountMovements(lines, official, from, classify = null) {
   const all = [...lines].sort(chrono);
   // الرصيد بعد كل سطر، رجوعاً من الرسمي.
   const after = new Array(all.length);
@@ -65,6 +68,23 @@ function accountMovements(lines, official, from) {
     const v = span.get(docKey(e));
     const contiguous = v.last - v.first + 1 === v.count;
     const amount = r3(e.amountUsd);
+    const parts = classify && classify.partsOf ? classify.partsOf(e) : null;
+    if (parts) {
+      // سطر مقسوم: حركة لكل جزء بالترتيب، والرصيد يتدرّج حتى رصيد السطر الكامل نفسه.
+      let bal = after[i] - effect(e);
+      parts.forEach((p, n) => {
+        const pa = r3(p.amountUsd);
+        bal = n === parts.length - 1 ? after[i] : bal + (e.debit ? 1 : -1) * pa;
+        movements.push({
+          date: e.date, debit: e.debit ? pa : 0, credit: e.debit ? 0 : pa, notes: s(e.remarks).slice(0, NOTES_MAX),
+          billGuid: "", balance: r3(bal), balanceChrono: r3(bal),
+          docNew: r3(contiguous ? after[v.last] : after[i]),
+          docPrev: r3(contiguous ? after[v.first] - effect(all[v.first]) : after[i] - effect(e)),
+          lineKind: p.kind,
+        });
+      });
+      continue;
+    }
     movements.push({
       date: e.date,
       debit: e.debit ? amount : 0,
@@ -75,13 +95,13 @@ function accountMovements(lines, official, from) {
       balanceChrono: r3(after[i]),
       docNew: r3(contiguous ? after[v.last] : after[i]),
       docPrev: r3(contiguous ? after[v.first] - effect(all[v.first]) : after[i] - effect(e)),
-      lineKind: "",
+      lineKind: classify ? classify(e) : "",
     });
   }
   return { opening, movements };
 }
 
-function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapResult, now = Date.now(), periodDays = PERIOD_DAYS, maxPerCustomer = MAX_PER_CUSTOMER } = {}) {
+function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapResult, now = Date.now(), periodDays = PERIOD_DAYS, maxPerCustomer = MAX_PER_CUSTOMER, native = false, excludedPartyIds = [], classify = null } = {}) {
   if (!mapResult || !mapResult.ok) return { ok: false, items: [], problems: [{ kind: "MAP_INVALID", errors: (mapResult && mapResult.errors) || [] }] };
   const partyById = new Map((parties || []).map((p) => [s(p.partyId), p]));
   const balById = new Map((balances || []).map((b) => [s(b.accountId), Number(b.balance)]));
@@ -97,6 +117,7 @@ function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapRe
   const from = periodStart(now, periodDays);
   const items = [];
   const used = new Set();
+  if (native) return buildNative();
 
   for (const ap of ameenParties || []) {
     const guid = s(ap.customerGuid).toLowerCase();
@@ -118,38 +139,68 @@ function buildEdariMovementRows({ parties, balances, ledger, ameenParties, mapRe
     if (!p) { problems.push({ kind: "EDARI_PARTY_MISSING", customerGuid: guid, edariId: id }); continue; }
     if (!balById.has(id) || !Number.isFinite(balById.get(id))) { problems.push({ kind: "EDARI_BALANCE_MISSING", edariId: id }); continue; }
     used.add(id);
+    const item = itemFor(id, s(ap.name) || s(p.name), guid);
+    if (item) items.push(item);
+  }
+  return finish();
+
+  function itemFor(id, name, guid) {
     const official = balById.get(id);
-    const { opening, movements } = accountMovements(byAccount.get(id) || [], official, from);
-    if (Math.abs(opening) <= MONEY_TOLERANCE && !movements.length) continue;
+    const { opening, movements } = accountMovements(byAccount.get(id) || [], official, from, classify);
+    if (Math.abs(opening) <= MONEY_TOLERANCE && !movements.length) return null;
     const truncated = movements.length > maxPerCustomer;
     const shown = truncated ? movements.slice(-maxPerCustomer) : movements;
-    items.push({
-      name: s(ap.name) || s(p.name),
+    return {
+      name,
       customerGuid: guid,
       // كالأمين: الافتتاحي = رصيد ما قبل أول حركة معروضة، فيصحّ بعد الاقتطاع أيضاً.
       openingBalance: r3(shown.length ? shown[0].balance - (shown[0].debit - shown[0].credit) : opening),
       closingBalance: r3(official),
       movements: shown,
       truncated,
-    });
+    };
   }
-  for (const [id] of partyById) {
-    if (used.has(id)) continue;
-    const b = balById.get(id);
-    const inPeriod = (byAccount.get(id) || []).some((e) => e.date >= from);
-    if ((Number.isFinite(b) && Math.abs(b) > MONEY_TOLERANCE) || inPeriod) problems.push({ kind: "EDARI_ACCOUNT_UNCLAIMED", edariId: id, balance: Number.isFinite(b) ? r3(b) : null });
+
+  // الإداري المصدر الوحيد (قرار المالك 2026-12-13): كل حساب زبون/مورد في الإداري، بمفتاح الأمين إن كان له ربط
+  // معتمد واحد وإلا "edari-party:<id>" — المفتاح نفسه الذي يعطيه تقرير الأرصدة الأصلي لنفس الحساب.
+  function buildNative() {
+    const warnings = [];
+    const usedGuids = new Set();
+    const excluded = new Set((excludedPartyIds || []).map(s));
+    for (const [id, p] of partyById) {
+      if (excluded.has(id)) continue; // صندوق مسجّل كطرف (قرار المالك)، ليس زبوناً
+      if (!balById.has(id) || !Number.isFinite(balById.get(id))) { warnings.push({ kind: "EDARI_BALANCE_MISSING", edariId: id }); continue; }
+      let guid = ameenPartyGuidOf(mapResult, id);
+      if (guid && usedGuids.has(guid)) guid = "";
+      const key = guid || PARTY_NS + id;
+      usedGuids.add(key);
+      used.add(id);
+      const item = itemFor(id, s(p.name) || `حساب الإداري ${id}`, key);
+      if (item) items.push(item);
+    }
+    return finish({ warnings });
   }
-  if (!items.length && !problems.length) problems.push({ kind: "NO_PARTIES" });
-  if (problems.length) return { ok: false, items: [], problems };
-  return {
-    ok: true,
-    problems: [],
-    summary: {
-      periodDays, fromDate: from, customers: items.length, maxPerCustomer, syncedAt: new Date(now).toISOString(),
-      billLinks: null, lineKinds: null,
-    },
-    items,
-  };
+
+  function finish(extra = {}) {
+    if (!native) for (const [id] of partyById) {
+      if (used.has(id)) continue;
+      const b = balById.get(id);
+      const inPeriod = (byAccount.get(id) || []).some((e) => e.date >= from);
+      if ((Number.isFinite(b) && Math.abs(b) > MONEY_TOLERANCE) || inPeriod) problems.push({ kind: "EDARI_ACCOUNT_UNCLAIMED", edariId: id, balance: Number.isFinite(b) ? r3(b) : null });
+    }
+    if (!items.length && !problems.length) problems.push({ kind: "NO_PARTIES" });
+    if (problems.length) return { ok: false, items: [], problems, ...extra };
+    return {
+      ok: true,
+      problems: [],
+      ...extra,
+      summary: {
+        periodDays, fromDate: from, customers: items.length, maxPerCustomer, syncedAt: new Date(now).toISOString(),
+        billLinks: null, lineKinds: classify ? "v1" : null,
+      },
+      items,
+    };
+  }
 }
 
 module.exports = { buildEdariMovementRows, accountMovements, periodStart, PERIOD_DAYS, MAX_PER_CUSTOMER };

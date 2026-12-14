@@ -11,6 +11,8 @@
 //   customer-movements.json ← receivables   ← inventory_reports / ameen_customer_movements (كشف الحساب)
 //   daily-movement.json    ← supabase_sync  ← daily_movement_reports
 //   daily-profit.json      ← reports_profit ← inventory_reports / ameen_daily_profit
+//   invoice-series.json    ← invoices       ← inventory_reports / ameen_invoice_series (الهجرة 48؛ رقم الفاتورة التالي)
+//   item-costs.json        ← stock          ← item_costs (الهجرة 51؛ upsert بمفتاح match_key، متوسط التكلفة من الإداري)
 // stock-report.json وbalance-report.json يبنيهما المشغّل (run-edari-report-publisher.ps1) من صفوف المنتِج
 // بدالتي الأمين نفسيهما Build-InventoryReport وBuild-CustomerBalanceReport، فلا تنجرف قاعدة «قارب النفاد»
 // ولا شكل البطاقة عن الأمين.
@@ -59,6 +61,10 @@ const PAYLOADS = Object.freeze([
   { kind: "customer_movements", domain: "receivables", summaryKey: "customerMovements", file: "customer-movements.json" },
   { kind: "daily_movement", domain: "supabase_sync", summaryKey: "dailyMovement", file: "daily-movement.json" },
   { kind: "daily_profit", domain: "reports_profit", summaryKey: "dailyProfit", file: "daily-profit.json" },
+  { kind: "invoice_series", domain: "invoices", summaryKey: "invoiceSeries", file: "invoice-series.json" },
+  { kind: "item_sales", domain: "stock", summaryKey: "itemSales", file: "item-sales.json" },
+  { kind: "item_details", domain: "stock", summaryKey: "itemDetails", file: "item-details.json" },
+  { kind: "item_costs", domain: "stock", summaryKey: "itemCosts", file: "item-costs.json" },
 ]);
 
 class PayloadError extends Error {}
@@ -92,6 +98,37 @@ function buildArgs(kind, body, { date, nowIso }) {
     // الحقول التي يضيفها New-DailyProfitSummary للأمين (sync_mode، synced_at، complete) كي يقرأها البوت كما هي.
     const complete = Number(p.missing_cost_lines || 0) === 0 && Number(p.undated_sale_bills || 0) === 0;
     payload = { report_date: p.report_date, summary: { ...p, complete, sync_mode: "today", synced_at: nowIso }, items: [] };
+  } else if (kind === "invoice_series") {
+    need(Array.isArray(body.items) && body.items.length > 0, "items required");
+    for (const x of body.items) {
+      need(isObj(x) && /^edari-book:\d+:\d+$/.test(String(x.typeGuid || "")) && Number.isInteger(x.lastNo) && x.nextNo === x.lastNo + 1, "items need typeGuid edari-book:<kind>:<book>, lastNo and nextNo = lastNo + 1");
+    }
+    payload = { report_date: date, summary: { ...(isObj(body.summary) ? body.summary : {}), seriesCount: body.items.length }, items: body.items };
+  } else if (kind === "item_sales") {
+    const sm = body.summary;
+    need(isObj(sm) && sm.payloadVersion === 1 && sm.toDate === date && Number.isInteger(sm.windowDays) && sm.windowDays > 0 && DAY.test(String(sm.fromDate || "")), "summary {payloadVersion 1, windowDays, fromDate, toDate = date} required");
+    need(Array.isArray(body.items), "items must be an array");
+    for (const x of body.items) {
+      need(isObj(x) && String(x.itemGuid || "") !== "" && [x.saleQty, x.returnQty].every((n) => typeof n === "number" && n >= 0) && Number.isInteger(x.saleInvoiceCount) && x.saleInvoiceCount >= 0, "items need itemGuid, saleQty >= 0, returnQty >= 0 and saleInvoiceCount");
+    }
+    payload = { report_date: date, summary: sm, items: body.items };
+  } else if (kind === "item_details") {
+    need(isObj(body.summary) && body.summary.source === "ameen_item_details", "summary.source must be ameen_item_details");
+    need(Array.isArray(body.items) && body.items.length > 0, "items required");
+    for (const x of body.items) need(isObj(x) && String(x.name || "") !== "" && Array.isArray(x.stores), "items need name and stores[]");
+    payload = { report_date: date, summary: body.summary, items: body.items };
+  } else if (kind === "item_costs") {
+    const sm = body.summary;
+    need(isObj(sm) && sm.source === "edari_item_costs" && sm.payloadVersion === 1 && sm.currency === "$", "summary {source edari_item_costs, payloadVersion 1, currency $} required");
+    need(Array.isArray(body.items) && body.items.length > 0, "items required");
+    const keys = new Set();
+    for (const x of body.items) {
+      const g = String((x && x.itemGuid) || "");
+      need(isObj(x) && (/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(g) || /^edari-item:\d+$/.test(g)) && String(x.name || "") !== ""
+        && typeof x.avgCost === "number" && Number.isFinite(x.avgCost) && x.avgCost >= 0 && !keys.has(g), "items need unique itemGuid (upper-case Ameen GUID or edari-item:<Seq>), name and avgCost >= 0");
+      keys.add(g);
+    }
+    payload = { report_date: date, summary: sm, items: body.items };
   } else {
     throw new PayloadError(`unknown kind ${kind}`);
   }

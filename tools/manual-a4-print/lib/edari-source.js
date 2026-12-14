@@ -52,6 +52,17 @@ function resolvePrintSource(modesFile = DEFAULT_MODES_PATH, { edariAccess = load
   return { source: "off", state: loaded.state, warning: null };
 }
 
+// مجال إعادة طباعة الكاشير (reprint) في ملف الأوضاع نفسه: "edari" | "ameen" | "off". يعلنه مستمع OZK2026 لجهاز
+// المحاسب كي لا تُطبع إعادةٌ عن بُعد ومجال reprint موقوف هنا (print_manual وحده لا يكفي). أي تعذّر ⇒ "off".
+function resolveReprintRole(modesFile = DEFAULT_MODES_PATH, { edariAccess = loadEdariAccess(), load = loadModes } = {}) {
+  try {
+    const loaded = load(modesFile, edariAccess);
+    if (roleFor("reprint", "edari", loaded).role === "produce") return "edari";
+    if (roleFor("reprint", "ameen", loaded).role === "produce") return "ameen";
+  } catch { /* ملف تالف أو غير مقروء ⇒ off */ }
+  return "off";
+}
+
 // ─── اللقطة الموجّهة ─────────────────────────────────────────────────────────
 function readSnapshotDir(dir) {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8").replace(/^﻿/, ""));
@@ -371,7 +382,7 @@ function createEdariFlow({ lookup, voucherLookup = null, mapping = COMMITTED_MAP
 
 module.exports = {
   DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
-  resolvePrintSource, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
+  resolvePrintSource, resolveReprintRole, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
   buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties,
   negativeDiscountAsExtra,
 };

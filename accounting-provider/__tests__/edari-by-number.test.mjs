@@ -42,7 +42,9 @@ test("by_number: الملف الشخصي في edari-snapshot.ps1 يقرأ الر
   // voucher_by_number (سندات أداة A4): قيد واحد بالرقم + الدفتر + الحسابات، و? مربوط بـ-Number مثل by_number.
   assert.match(snapshotPs, /voucher_by_number = @\('voucher_lines_by_number', 'ledger_raw', 'accounts_raw'\)/);
   assert.match(snapshotPs, /\$numberProfile = \$Profile -in @\('by_number', 'voucher_by_number'\)/);
-  assert.equal(fs.readFileSync(new URL("../../tools/edari-read/queries/voucher_lines_by_number.sql", import.meta.url), "utf8").trim(), "SELECT * FROM File12n WHERE Num = ?");
+  // رقم القيد أو رقم السند في «وحدة السندات» (ForBill 2، BillNum = R.V/P.V) — 2026-12-13: السند 11522 = R.V 155.
+  // كلا الـ? مربوطان بالرقم نفسه؛ التصنيف يأخذ رقم الوحدة للنوع المختار وحده (voucher-source.js).
+  assert.equal(fs.readFileSync(new URL("../../tools/edari-read/queries/voucher_lines_by_number.sql", import.meta.url), "utf8").trim(), "SELECT * FROM File12n WHERE Num = ? OR (ForBill = 2 AND BillNum = ?)");
   assert.match(snapshotPs, /\$bind = if \(\$numberProfile\) \{ \[int\]\$Number \} else \{ \$sinceSafe \}/);
   assert.match(snapshotPs, /by_number needs -Number between 1 and 999999999/);
   assert.match(snapshotPs, /Assert-EdariReadOnlySelect -Sql \$sql/, "الحارس قبل الإرسال لم يُمسّ");

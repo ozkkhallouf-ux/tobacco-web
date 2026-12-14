@@ -123,6 +123,21 @@ function modesWith(printManual) {
   return { version: 2, domains };
 }
 
+test("مجال إعادة الطباعة (reprint): edari فقط حين يقوله ملف صالح؛ print_manual وحده لا يكفي؛ غائب أو تالف ⇒ ليس edari", () => {
+  const d = tmp();
+  const f = path.join(d, "modes.json");
+  assert.notEqual(edariLib.resolveReprintRole(f, { edariAccess: ACCESS }), "edari");
+  fs.writeFileSync(f, JSON.stringify(modesWith("edari")));
+  assert.equal(edariLib.resolvePrintSource(f, { edariAccess: ACCESS }).source, "edari");
+  assert.equal(edariLib.resolveReprintRole(f, { edariAccess: ACCESS }), "off");
+  const m = modesWith("edari");
+  m.domains.reprint = m.domains.print_manual;
+  fs.writeFileSync(f, JSON.stringify(m));
+  assert.equal(edariLib.resolveReprintRole(f, { edariAccess: ACCESS }), "edari");
+  fs.writeFileSync(f, "{bad");
+  assert.notEqual(edariLib.resolveReprintRole(f, { edariAccess: ACCESS }), "edari");
+});
+
 test("مصدر الطباعة: ملف صالح ⇒ الإداري بوقت التحويل؛ off ⇒ متوقفة؛ غائب أو تالف ⇒ off في الأداة بلا رجوع للأمين؛ القراءة عن بُعد ⇒ الإداري", () => {
   const d = tmp();
   const f = path.join(d, "modes.json");
@@ -611,6 +626,17 @@ test("القراءة عن بُعد: المستمع يرفض العنوان غي�
     assert.equal(r.status, 409);
     assert.equal(calls.length, 0);
     assert.equal((await rawCall(url, "GET", "/edari/ping")).json.source, "off");
+  });
+  // مجال reprint: يُعلَن كما هو من ملف أوضاع OZK2026؛ الافتراضي وأي خطأ ⇒ off (إعادة طباعة الكاشير عن بُعد ترفض).
+  await withRemoteServer({}, async ({ url }) => {
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } })).json.reprint, "off");
+  });
+  await withRemoteServer({ resolveReprint: () => "edari" }, async ({ url }) => {
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } })).json.reprint, "edari");
+    assert.equal((await rawCall(url, "GET", "/edari/ping")).json.reprint, "edari");
+  });
+  await withRemoteServer({ resolveReprint: () => { throw new Error("x"); } }, async ({ url }) => {
+    assert.equal((await rawCall(url, "POST", "/edari/by-number", { body: { number: 500 } })).json.reprint, "off");
   });
   // حدّ الطلبات بالدقيقة.
   await withRemoteServer({ maxPerMinute: 2 }, async ({ url }) => {

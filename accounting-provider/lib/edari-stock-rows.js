@@ -13,7 +13,7 @@
 // لا تقرير ناقص: أي مادة أمين بلا ربط معتمد، أو بطاقة إداري برصيد غير صفري لا تعود لمادة أمين، توقف
 // البناء كله (ok=false بلا صفوف). تقرير ناقص كان سيُظهر مواد متوفرة على أنها نافدة ويطلق تنبيهات خاطئة.
 
-const { resolve } = require("./identity-map");
+const { resolve, reverse } = require("./identity-map");
 const { QTY_TOLERANCE } = require("./comparator");
 
 const s = (v) => String(v == null ? "" : v).trim();
@@ -74,4 +74,63 @@ function buildEdariStockRows({ edariStock, ameenItems, mapResult, excludedStores
   return problems.length ? { ok: false, rows: [], problems } : { ok: true, rows, problems: [] };
 }
 
-module.exports = { buildEdariStockRows, edariNetByItem };
+const ITEM_NS = "edari-item:";
+
+// معرّف الأمين للمادة إن كان لها ربط معتمد واحد، وإلا "" (UNMAPPED أو ربط مدموج). أي خطأ آخر يُرمى.
+function ameenItemGuidOf(mapResult, edariId) {
+  try {
+    return s(reverse(mapResult, "item", edariId)).toLowerCase();
+  } catch (err) {
+    if (err.code === "UNMAPPED" || err.code === "AMBIGUOUS_REVERSE") return "";
+    throw err;
+  }
+}
+
+// الإداري المصدر الوحيد (قرار المالك 2026-12-13): المواد هي بطاقات الإداري كلها كما هي، بلا شرط ربط مع الأمين.
+//   * مادة لها ربط معتمد واحد ⇒ تبقى على item_guid الأمين واسمه ومجموعته ووحداته، فلا ينقطع أي رابط قائم على الموقع
+//     (النشرة، التنبيهات، السجل). الكمية من الإداري وحده.
+//   * غير ذلك ⇒ item_guid = "edari-item:<Seq>" باسم الإداري ورمزه ووحدته الثانية، كما في تقرير الفواتير (edari-party).
+//   * معرّف أمين واحد لا يُعطى لمادتين: الثانية تأخذ معرّف الإداري، فلا يتكرر مفتاح.
+//   * مادة أمين بلا مادة إداري تقابلها لا تُنشر (الإداري المصدر)، وتُذكر في warnings وحدها.
+// لا رفض إلا لبيانات الإداري نفسها (كمية غير رقمية، أو لقطة بلا مواد ولا مخزون).
+function buildEdariNativeStockRows({ edariItems, edariStock, ameenItems = [], mapResult, excludedStores } = {}) {
+  const perItem = edariNetByItem(edariStock, excludedStores);
+  if (!mapResult || !mapResult.ok) return { ok: false, rows: [], problems: [{ kind: "MAP_INVALID", errors: (mapResult && mapResult.errors) || [] }], warnings: [] };
+  const ameenByGuid = new Map((ameenItems || []).map((it) => [s(it.itemGuid).toLowerCase(), it]));
+  const cards = new Map((edariItems || []).map((it) => [s(it.itemId).toLowerCase(), it]));
+  for (const id of perItem.keys()) if (!cards.has(id)) cards.set(id, { itemId: id, code: "", name: "", units: [] });
+  const rows = [];
+  const warnings = [];
+  const usedGuids = new Set();
+  // معرّف الصف المنشور لكل مادة إداري: تقارير المواد الأخرى (مبيعات الأصناف، تفاصيل المستودعات) تأخذ المفتاح نفسه.
+  const keyByItemId = {};
+  for (const [id, card] of cards) {
+    let guid = ameenItemGuidOf(mapResult, id);
+    if (guid && usedGuids.has(guid)) { warnings.push({ kind: "AMEEN_GUID_SHARED", edariItemId: id, itemGuid: guid }); guid = ""; }
+    const ameen = guid ? ameenByGuid.get(guid) : null;
+    const a = perItem.get(id) || { net: 0, positive: 0 };
+    const u2 = (card.units || [])[1];
+    const native = !guid;
+    const key = native ? ITEM_NS + id : guid;
+    usedGuids.add(key);
+    keyByItemId[id] = key;
+    rows.push({
+      item_name: (ameen && s(ameen.name)) || s(card.name) || `مادة الإداري ${id}`,
+      item_guid: key,
+      item_code: (ameen && s(ameen.itemCode)) || s(card.code),
+      // المجموعة من الإداري نفسه (المصدر الوحيد)، ثم مرجع الأمين احتياطاً؛ لا «أخرى» إلا بلا تصنيف في كليهما.
+      group_name: s(card.groupName) || (ameen && s(ameen.groupName)) || null,
+      stock_qty: r3(a.net),
+      stock_qty_net: r3(a.net),
+      stock_qty_positive: r3(a.positive),
+      unit1_name: (ameen && s(ameen.unit1Name)) || s((card.units || [])[0] && card.units[0].unit) || null,
+      unit2_name: (ameen && s(ameen.unit2Name)) || (u2 ? s(u2.unit) : null) || null,
+      unit2_factor: ameen && Number(ameen.unit2Factor) > 0 ? r3(ameen.unit2Factor) : u2 && Number(u2.factor) > 0 ? r3(u2.factor) : 1,
+    });
+  }
+  for (const [guid, it] of ameenByGuid) if (guid && !usedGuids.has(guid)) warnings.push({ kind: "AMEEN_ONLY_ITEM", itemGuid: guid, name: s(it.name) });
+  if (!rows.length) return { ok: false, rows: [], problems: [{ kind: "NO_ITEMS" }], warnings };
+  return { ok: true, rows, problems: [], warnings, keyByItemId, native: { items: rows.length, nativeKeys: rows.filter((r) => r.item_guid.startsWith(ITEM_NS)).length } };
+}
+
+module.exports = { buildEdariStockRows, buildEdariNativeStockRows, edariNetByItem, ITEM_NS };

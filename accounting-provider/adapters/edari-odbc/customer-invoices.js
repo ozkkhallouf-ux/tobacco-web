@@ -232,4 +232,4 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
   return { ok: true, items, summary, problems };
 }
 
-module.exports = { buildEdariCustomerInvoices, PARTY_NS };
+module.exports = { buildEdariCustomerInvoices, nonCustomerParties, PARTY_NS };

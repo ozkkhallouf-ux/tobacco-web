@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -60,6 +61,8 @@ function fakeLedger({ m43 = false } = {}) {
       // كالخادم: تاريخ محاسبي قبل يوم التحويل (دمشق) ⇒ رفض حتى لو أُنشئ المستند بعده.
       // بعد الهجرة 43: الأرشيف وتيليغرام بوقت الإنشاء وحده (الطباعة على شرط التاريخ).
       if (!(m43 && ["archive", "telegram"].includes(a.p_emitter)) && a.p_doc_date < "2026-12-05") return { emit: false, reason: "suppress_historical_date" };
+      // كالخادم: وقت إنشاء قبل التحويل ⇒ رفض (coalesce(telegram, invoices) = CUTOVER هنا).
+      if (a.p_created_at && Date.parse(a.p_created_at) < Date.parse(CUTOVER)) return { emit: false, reason: "suppress_before_cutover" };
       const r = rows.get(key(a));
       if (!r) { rows.set(key(a), { token: a.p_token, confirmed: false, started: false, docKey: a.p_doc_key }); return { emit: true, reason: "claimed" }; }
       return { emit: false, reason: r.confirmed ? "already_emitted" : "in_progress" };
@@ -163,23 +166,67 @@ test("retry after a crash before the sync state was saved: no duplicate file, me
   assert.equal(t.ledger.calls.filter(([n]) => n === "accounting_emitter_claim").length, 2);
 });
 
-test("edited invoice ⇒ V2 beside V1 (as the Ameen archive does); edits to historical invoices are ignored", async () => {
+test("edited invoice ⇒ V2 beside V1 (as the Ameen archive does)", async () => {
   const t = await setup();
   t.baseline(full([HIST]));
   await t.cycle(full([HIST, W]));
   t.advance(300);
   await t.cycle(full([HIST, W]));
   const W2 = { h: head(2, { Total: 930 }), l: [line(2, { Quant: 3, DtCreated: "2026-12-05T14:59:00+03:00" })] };
-  const HIST2 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 930 }), l: [line(1, { Quant: 3, DtCreated: "2026-12-05T14:59:00+03:00" })] };
-  await t.cycle(full([HIST2, W2]));
+  await t.cycle(full([HIST, W2]));
   t.advance(300);
-  const r = await t.cycle(full([HIST2, W2]));
+  const r = await t.cycle(full([HIST, W2]));
   assert.equal(r.detect.created, 1);
   const versions = t.store.jobs().sort((a, b) => a.version - b.version);
   assert.deepEqual(versions.map((j) => [j.edariDocId, j.version, j.changeKind, j.status]), [["2", 1, "new", "notified"], ["2", 2, "edited", "notified"]]);
   assert.equal(t.drive.pdfFiles().length, 2);
   const v2Claims = t.ledger.calls.filter(([n, a]) => n === "accounting_emitter_claim" && a.p_doc_id === "2:v2");
   assert.deepEqual(v2Claims.map(([, a]) => a.p_doc_key), ["sale:wholesale:102:2026-12-05:v2", "sale:wholesale:102:2026-12-05:v2"]);
+});
+
+test("owner 2026-12-13: a real edit after activation to an invoice created before 10/12 ⇒ «فاتورة معدّلة» V2 once; a no-op re-save never; migrated never", async () => {
+  const t = await setup({ ledger: fakeLedger({ m43: true }) });
+  const MIG = { h: head(4, { Date: "2026-11-21T00:00:00+03:00", remarks: "أمين مبيعات 9001" }), l: [line(4, { DtCreated: "2026-11-21T10:00:00+03:00" })] };
+  t.baseline(full([HIST, MIG]));
+  // إعادة حفظ بلا تغيير في المحتوى (رقم إصدار الأسطر فقط) ⇒ لا شيء.
+  const HIST_RESAVED = { h: HIST.h, l: [line(1, { DtCreated: "2026-11-20T10:00:00+03:00", Version: 2 })] };
+  await t.cycle(full([HIST_RESAVED, MIG]));
+  t.advance(300);
+  const r0 = await t.cycle(full([HIST_RESAVED, MIG]));
+  assert.equal(r0.detect.created, 0);
+  assert.equal(t.store.jobs().length, 0, "unchanged historical invoice is never resent");
+  assert.ok(t.logs.some((e) => e.event === "edari_historical_unchanged"));
+  // تعديل فعلي: كمية وإجمالي ⇒ V2 «معدّلة» بتاريخها المحاسبي الأصلي ووقت التعديل.
+  const HIST2 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 930 }), l: [line(1, { Quant: 3, DtCreated: "2026-11-20T10:00:00+03:00", DtModified: "2026-12-05T15:05:30+03:00", Version: 3 })] };
+  const MIG2 = { h: head(4, { Date: "2026-11-21T00:00:00+03:00", remarks: "أمين مبيعات 9001", Total: 930 }), l: [line(4, { Quant: 3, DtCreated: "2026-11-21T10:00:00+03:00" })] };
+  t.advance(60);
+  await t.cycle(full([HIST2, MIG2]));
+  t.advance(300);
+  const r = await t.cycle(full([HIST2, MIG2]));
+  assert.equal(r.detect.created, 1);
+  const [job] = t.store.jobs();
+  assert.deepEqual([job.edariDocId, job.version, job.changeKind, job.status, job.historicalEdit, job.date], ["1", 2, "edited", "notified", true, "2026-11-20"]);
+  assert.equal(job.editedAt, "2026-12-05T12:05:30.000Z");
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  const cap = t.edgeFake.state.sent[0].caption.replace(/[\u2066-\u2069\u200f]/g, "");
+  assert.match(cap, /فاتورة معدّلة/);
+  assert.match(cap, /رقم 101/);
+  const claims = t.ledger.calls.filter(([n, a]) => n === "accounting_emitter_claim" && a.p_doc_id === "1:v2");
+  assert.equal(claims.length, 2);
+  assert.ok(claims.every(([, a]) => Date.parse(a.p_created_at) >= Date.parse("2026-12-05T12:00:00Z")), "ledger sees the edit moment, not the original creation");
+  assert.equal(t.store.state.edari.skipped["4"].decision, "suppress_migrated", "migrated from Ameen stays suppressed");
+  // لا تكرار في الدورات اللاحقة ولا بعد إعادة التشغيل.
+  t.restart();
+  t.advance(300);
+  await t.cycle(full([HIST2, MIG2]));
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  // تعديل ثانٍ ⇒ V3 عبر المسار العادي.
+  const HIST3 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 1240 }), l: [line(1, { Quant: 4, DtCreated: "2026-11-20T10:00:00+03:00", Version: 4 })] };
+  await t.cycle(full([HIST3, MIG2]));
+  t.advance(300);
+  await t.cycle(full([HIST3, MIG2]));
+  assert.deepEqual(t.store.jobs().map((j) => [j.version, j.status, j.historicalEdit]).sort(), [[2, "notified", true], [3, "notified", true]]);
+  assert.equal(t.edgeFake.state.sent.length, 2);
 });
 
 test("flag file absent ⇒ dry run: local PDF only, no Drive, no Telegram, no ledger", async () => {
@@ -372,6 +419,159 @@ test("Edari vouchers: receipt and payment archived and sent once with their own 
   assert.equal(t.edgeFake.state.sent.length, 2);
 });
 
+test("owner 2026-12-13: a real edit after activation to a voucher created before 10/12 ⇒ «سند معدّل» V2 once; re-saved rows (new Seq) never", async () => {
+  const t = await setup({ ledger: fakeLedger({ m43: true }) });
+  t.baseline(vsnap([HIST], OLD_V()));
+  // OLD_V() يعيد الأسطر بأرقام Seq جديدة: إعادة حفظ بلا تغيير ⇒ لا شيء.
+  await t.cycle(vsnap([HIST], OLD_V()));
+  t.advance(300);
+  await t.cycle(vsnap([HIST], OLD_V()));
+  assert.equal(t.store.jobs().length, 0);
+  assert.ok(t.logs.some((e) => e.event === "edari_voucher_historical_unchanged"));
+  const editedRows = vPair(11300, 20, 700, true, 9, { Date: "2026-11-20T00:00:00+03:00", DtCreated: "2026-11-20T10:00:00+03:00" });
+  const EDITED = () => editedRows;
+  await t.cycle(vsnap([HIST], EDITED()));
+  t.advance(300);
+  const r = await t.cycle(vsnap([HIST], EDITED()));
+  assert.equal(r.detect.created, 1);
+  const [job] = t.store.jobs();
+  assert.deepEqual([job.number, job.docType, job.version, job.changeKind, job.status, job.historicalEdit, job.amount], ["11300", "receipt", 2, "edited", "notified", true, 9]);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  assert.match(t.edgeFake.state.sent[0].caption.replace(/[\u2066-\u2069\u200f]/g, ""), /سند معدّل/);
+  t.restart();
+  t.advance(300);
+  await t.cycle(vsnap([HIST], EDITED()));
+  assert.equal(t.edgeFake.state.sent.length, 1, "no resend");
+  // تعديل ثانٍ ⇒ V3 يبقى «تاريخياً»: لا يرفضه شرط وقت الإنشاء ولا الدفتر (Codex P1 على 1913b970).
+  const edited3 = vPair(11300, 20, 700, true, 12, { Date: "2026-11-20T00:00:00+03:00", DtCreated: "2026-11-20T10:00:00+03:00" });
+  await t.cycle(vsnap([HIST], edited3));
+  t.advance(300);
+  await t.cycle(vsnap([HIST], edited3));
+  const v3 = t.store.jobs().find((j) => j.version === 3);
+  assert.ok(v3 && v3.status === "notified" && v3.historicalEdit === true, JSON.stringify(t.store.jobs().map((j) => [j.version, j.status])));
+  assert.equal(t.edgeFake.state.sent.length, 2);
+});
+
+// ─── «وحدة السندات» (ForBill=2) إلى الأرشفة وتيليغرام (قرار المالك 2026-12-14: الجديد فقط بلا لحاق) ─────────────
+// أسماء وهمية. سند الوحدة = أسطر قيد يحمل ForBill 2 ونوع السند (1 قبض، 2 دفع) ورقم السند في BillNum.
+const UV = (num, voucherNo, party, receipt, am, o = {}) => vPair(num, 20, party, receipt, am,
+  { ForBill: 2, BillKind: receipt ? 1 : 2, BillSeq: 9000 + voucherNo, BillNum: voucherNo, ...o });
+const UNIT_OLD = () => UV(11520, 150, 700, true, 40);
+const UNIT_NEW = () => UV(11560, 160, 700, true, 125);
+const UNIT_PAY = () => UV(11561, 31, 419, false, 60);
+const sentCount = (t) => t.edgeFake.state.sent.length;
+
+test("voucher unit off (default): unit receipts/payments are never detected; journal vouchers unchanged", async () => {
+  const t = await setup();
+  assert.equal(t.cfg.vouchersUnit, false);
+  t.baseline(vsnap([HIST], OLD_V()));
+  const snap = vsnap([HIST], [...OLD_V(), ...UNIT_NEW(), ...UNIT_PAY(), ...RECEIPT_V()]);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  assert.deepEqual(t.store.jobs().map((j) => j.number), ["11340"]);
+  assert.equal(sentCount(t), 1);
+  assert.ok(!("11560" in t.store.state.edari.vouchers.fingerprints));
+  assert.ok(!t.logs.some((e) => e.event === "edari_voucher_unit_baseline"));
+});
+
+test("voucher unit on: first cycle baselines existing unit vouchers without sending; then new/edited only, once each", async () => {
+  const t = await setup();
+  t.baseline(vsnap([HIST], OLD_V()));
+  await t.cycle(vsnap([HIST], [...OLD_V(), ...UNIT_OLD()]));
+  t.cfg.vouchersUnit = true; // التفعيل على عامل قائم (بعد خط أساسه الأصلي)
+  const before = vsnap([HIST], [...OLD_V(), ...UNIT_OLD()]);
+  await t.cycle(before);
+  t.advance(300);
+  await t.cycle(before);
+  assert.equal(t.store.jobs().length, 0, "no catch-up of existing unit vouchers");
+  assert.equal(sentCount(t), 0);
+  const ev = t.logs.filter((e) => e.event === "edari_voucher_unit_baseline");
+  assert.equal(ev.length, 1);
+  assert.equal(ev[0].historical, 1);
+  // جديد: قبض ودفع من الوحدة ⇒ مرة واحدة لكلٍّ بنوعه.
+  const newRows = [...UNIT_NEW(), ...UNIT_PAY()];
+  const snap = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...newRows]);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 0, "waits stableSeconds");
+  t.advance(300);
+  const r = await t.cycle(snap);
+  assert.equal(r.detect.created, 2);
+  const jobs = t.store.jobs().sort((a, b) => Number(a.number) - Number(b.number));
+  assert.deepEqual(jobs.map((j) => [j.number, j.docType, j.status, j.amount, j.version]), [
+    ["11560", "receipt", "notified", 125, 1], ["11561", "payment_voucher", "notified", 60, 1]]);
+  assert.equal(sentCount(t), 2);
+  // إعادة التشغيل وإعادة الحفظ بلا تغيير (أسطر بأرقام Seq جديدة) ⇒ لا شيء.
+  t.restart();
+  const resaved = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...UNIT_NEW(), ...UNIT_PAY()]);
+  await t.cycle(resaved);
+  t.advance(300);
+  await t.cycle(resaved);
+  assert.equal(t.store.jobs().length, 2);
+  assert.equal(sentCount(t), 2);
+  // تعديل فعلي ⇒ «سند معدّل» مرة واحدة.
+  const edited = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...UV(11560, 160, 700, true, 130), ...UNIT_PAY()]);
+  await t.cycle(edited);
+  t.advance(300);
+  await t.cycle(edited);
+  t.advance(300);
+  await t.cycle(edited);
+  const v2 = t.store.jobs().filter((j) => j.number === "11560" && j.version === 2);
+  assert.equal(v2.length, 1);
+  assert.deepEqual([v2[0].changeKind, v2[0].status, v2[0].amount], ["edited", "notified", 130]);
+  assert.equal(sentCount(t), 3);
+  assert.match(t.edgeFake.state.sent[2].caption.replace(/[⁦-⁩‏]/g, ""), /سند معدّل/);
+});
+
+test("voucher unit on: unposted and box-to-box unit entries are never sent", async () => {
+  const t = await setup({ cfgExtra: { vouchersUnit: true } });
+  t.baseline(vsnap([HIST], OLD_V()));
+  assert.ok(t.store.state.edari.vouchers.unitBaselinedAt, "baseline with unit on records the unit baseline");
+  const snap = vsnap([HIST], [...OLD_V(), ...UV(11570, 170, 700, true, 10, { UnPosted: true }), ...UV(11571, 171, 88, false, 20)]);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 0);
+  assert.equal(sentCount(t), 0);
+});
+
+test("voucher unit: disable then re-enable re-baselines without a burst of old unit vouchers", async () => {
+  const t = await setup({ cfgExtra: { vouchersUnit: true } });
+  t.baseline(vsnap([HIST], [...OLD_V(), ...UNIT_OLD()]));
+  t.cfg.vouchersUnit = false;
+  const off = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...UNIT_NEW()]);
+  await t.cycle(off);
+  t.advance(300);
+  await t.cycle(off);
+  assert.ok(t.logs.some((e) => e.event === "edari_voucher_unit_disabled"));
+  assert.equal(t.store.state.edari.vouchers.unitBaselinedAt, undefined);
+  t.cfg.vouchersUnit = true;
+  await t.cycle(off);
+  t.advance(300);
+  await t.cycle(off);
+  assert.equal(t.store.jobs().length, 0, "created while disabled ⇒ historical after re-enable");
+  assert.equal(sentCount(t), 0);
+  assert.equal(t.logs.filter((e) => e.event === "edari_voucher_unit_baseline").length, 1);
+  const snap = vsnap([HIST], [...OLD_V(), ...UNIT_OLD(), ...UNIT_NEW(), ...UNIT_PAY()]);
+  await t.cycle(snap);
+  t.advance(300);
+  await t.cycle(snap);
+  assert.deepEqual(t.store.jobs().map((j) => j.number), ["11561"]);
+  assert.equal(sentCount(t), 1);
+});
+
+test("version hash: journal vouchers keep the pre-#540 hash (no false «سند معدّل»); unit vouchers hash the full object", () => {
+  const v = { kind: "receipt", number: "11340", amount: 250, voucherNo: null, source: "journal" };
+  const [first, second] = EA.voucherVersionHashes(v, { before: 1, after: 2 });
+  const { voucherNo, source, ...legacy } = v; // eslint-disable-line no-unused-vars
+  const sha = (x) => crypto.createHash("sha256").update(Buffer.from(JSON.stringify({ s: "edari-voucher-v1", v: x, b: { before: 1, after: 2 } }))).digest("hex");
+  assert.equal(first, sha(legacy), "stored hash = legacy shape");
+  assert.equal(second, sha(v));
+  assert.deepEqual(EA.voucherVersionHashes({ ...v, voucherNo: 160, source: "voucher_unit" }, null).length, 1);
+});
+
 test("content check: a PDF whose text misses an amount is never uploaded nor sent, and retries later", async () => {
   const base = fakes.createFakeRenderer();
   let broken = true;
@@ -445,6 +645,30 @@ test("historical documents are never sent automatically; the owner's explicit ca
   const retailTry = await t.catchUp(all, { schema: EA.CATCH_UP_SCHEMA, from: "2026-12-04", invoices: ["3"], vouchers: [] });
   assert.deepEqual(retailTry.catchUp.missing, [{ kind: "invoice", number: "3" }]);
   assert.equal(t.edgeFake.state.sent.length, 4);
+});
+
+test("13/12 C2: an edit after activation to a document sent by the owner's catch-up list ⇒ «فاتورة معدّلة» V2 once (ledger sees the edit moment)", async () => {
+  const t = await setup({ ledger: fakeLedger({ m43: true }) });
+  t.baseline(full([HIST]));
+  const list = t.listSince(full([HIST]), "2026-11-19");
+  const r = await t.catchUp(full([HIST]), list.suggested);
+  assert.deepEqual(r.catchUp.results.map((x) => x.result), ["created"]);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  // تعديل فعلي بعد التفعيل لمستند أُرسل باللحاق (أُنشئ قبل وقت تحويل تيليغرام).
+  const HIST2 = { h: head(1, { Date: "2026-11-20T00:00:00+03:00", Total: 930 }), l: [line(1, { Quant: 3, DtCreated: "2026-11-20T10:00:00+03:00", DtModified: "2026-12-05T15:05:30+03:00", Version: 3 })] };
+  t.advance(60);
+  const c1 = await t.cycle(full([HIST2]));
+  t.advance(600);
+  const c2 = await t.cycle(full([HIST2]));
+  const v2 = t.store.jobs().find((j) => j.version === 2);
+  assert.ok(v2, "V2 created " + JSON.stringify([c1, c2]));
+  assert.equal(v2.status, "notified", JSON.stringify({ status: v2.status, ledger: v2.ledger, err: v2.lastError }));
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  assert.match(t.edgeFake.state.sent[1].caption.replace(/[\u2066-\u2069\u200f]/g, ""), /فاتورة معدّلة/);
+  t.restart();
+  t.advance(300);
+  await t.cycle(full([HIST2]));
+  assert.equal(t.edgeFake.state.sent.length, 2, "no repeat");
 });
 
 test("catch-up refuses a foreign list schema and reports numbers that are not in Edari", async () => {
@@ -691,4 +915,117 @@ test("official A4 template (usdDetail): unit price and line total columns are in
   assert.match(text, /620\.00/, "line total with two decimals (usdDetail)");
   assert.deepEqual(EA.INVOICE_HTML_OPTIONS, { usdDetail: true, flowPages: true });
   assert.equal(EA.HOST_SUFFIX, "-EDARI");
+});
+
+test("B1 2026-12-13: CLI baseline without the flag works with config ledgerMode=enforce (no sign-in, ledger fails closed)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const pd = fs.mkdtempSync(path.join(os.tmpdir(), "edari-cli-"));
+  const dir = path.join(pd, "OZK-TOBACCO", "EdariArchive");
+  fs.mkdirSync(dir, { recursive: true });
+  const noBal = path.join(pd, "no-balance.json");
+  fs.writeFileSync(noBal, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: [] }));
+  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ mode: "live", ledgerMode: "enforce", stableSeconds: 90, expectedAccountEmail: "ozkkhallouf@gmail.com", edgeUrl: "https://example.invalid/notify", noBalancePartiesPath: noBal, lockPort: 47990 + Math.floor(Math.random() * 9) }));
+  const snapDir = path.join(pd, "snap");
+  fs.mkdirSync(snapDir);
+  const raw = full([HIST]);
+  for (const [k, v] of Object.entries(raw)) fs.writeFileSync(path.join(snapDir, `${k}.json`), JSON.stringify(v));
+  fs.writeFileSync(path.join(snapDir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", finishedAt: new Date().toISOString(), queries: Object.fromEntries(Object.keys(raw).map((k) => [k, {}])) }));
+  const env = { ...process.env, ProgramData: pd, PROGRAMDATA: pd, OZK_EDARI_ARCHIVE_CONFIG: "" };
+  delete env.ACCOUNTING_WORKER_PASSWORD;
+  const out = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--baseline", "--snap", snapDir], { env, encoding: "utf8" });
+  assert.equal(JSON.parse(out.trim().split("\n").pop()).status, "baseline");
+  assert.ok(fs.existsSync(path.join(dir, "data", "edari-sync-state.json")));
+  // C1 2026-12-13: قائمة اللحاق بالإعداد نفسه (enforce، بلا اتصال) تعمل للقراءة فقط.
+  const listFile = path.join(pd, "list.json");
+  const lo = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--list-since", "2026-12-04", "--snap", snapDir, "--out", listFile], { env, encoding: "utf8" });
+  assert.equal(JSON.parse(lo.trim().split("\n").pop()).status, "ok");
+  assert.equal(JSON.parse(fs.readFileSync(listFile, "utf8")).schema, "ozk.edari-archive-catchup-list.v1");
+});
+
+// حادثة 7211 (2026-12-13): لقطة الرصد قرأت بطاقة الطرف قبل أن يضيف الإداري أثر الفاتورة، والدفتر بعده، فطُبع رصيد
+// جديد ناقص الفاتورة (والسابق متسق معه). الرصيد «عند الفاتورة» لا يتغير بحركة لاحقة، فاختلافه بين لقطة الرصد ولقطة
+// الأرشفة يعني لقطة غير متسقة: يُعاد بناء النموذج ويُنتظر الثبات، ويُرسل الرصيد الصحيح مرة واحدة فقط.
+test("13/12 7211: a balance read mid-save is never archived; the settled balance from a later snapshot is sent once", async () => {
+  const texts = [];
+  const base = fakes.createFakeRenderer();
+  const renderer = { ...base, async render(html, paper, out) { const r = await base.render(html, paper, out); texts.push(r.text); return r; } };
+  const t = await setup({ renderer });
+  const L = (o) => ({ Num: 1, Date: "2026-12-05T00:00:00+03:00", Acc: 700, Two: 4100, Dept: true, Equal: 1, Curr: 0, BillKind: 4, UnPosted: false, DtCreated: "2026-12-05T10:00:00+03:00", ...o });
+  const earlier = L({ Seq: 1, Date: "2026-12-01T00:00:00+03:00", Am: 2000, BillSeq: 1, BillNum: 101 });
+  const own = L({ Seq: 2, Am: 620, BillSeq: 2, BillNum: 102 });
+  const snapWith = (tot1, ledger) => ({ ...full([HIST, W], ledger), accounts_raw: [{ ...REF.accounts_raw[0], Tot1: tot1, Tot2: 0 }] });
+  t.baseline({ ...full([HIST], [earlier]), accounts_raw: [{ ...REF.accounts_raw[0], Tot1: 2000, Tot2: 0 }] });
+  const stale = snapWith(2000, [earlier, own]); // البطاقة بلا الفاتورة، والدفتر بها
+  const settled = snapWith(2620, [earlier, own]);
+  await t.cycle(stale);
+  t.advance(300);
+  const r1 = await t.cycle(settled);
+  assert.equal(r1.detect.created, 0, "balance differs from the first sighting ⇒ wait, nothing sent");
+  assert.equal(t.store.jobs().length, 0);
+  assert.ok(t.logs.some((e) => e.event === "edari_balance_unsettled" && e.docId === "2"));
+  t.advance(30);
+  assert.equal((await t.cycle(settled)).detect.created, 0, "a fresh stable window is required");
+  t.advance(300);
+  const r2 = await t.cycle(settled);
+  assert.equal(r2.detect.created, 1);
+  assert.equal(t.store.jobs().length, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  const text = texts.at(-1);
+  assert.match(text, /2,620/, "new balance includes the invoice");
+  assert.match(text, /2,000/, "previous balance");
+  assert.doesNotMatch(text, /1,380/, "never the mid-save balance");
+  t.advance(300);
+  assert.equal((await t.cycle(settled)).detect.created, 0, "no resend");
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+// الحماية نفسها على السندات (طلب المالك 13/12): رصيد سند قُرئ أثناء الحفظ لا يُرسل أبداً.
+test("13/12 7211 vouchers: a receipt whose balance was read mid-save waits and is sent once with the settled balance", async () => {
+  const texts = [];
+  const base = fakes.createFakeRenderer();
+  const renderer = { ...base, async render(html, paper, out) { const r = await base.render(html, paper, out); texts.push(r.text); return r; } };
+  const t = await setup({ renderer });
+  const withParty = (tot2, ledger) => ({ ...full([HIST], ledger), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Acur: 0, Tot1: 1500, Tot2: tot2 } : a)) });
+  t.baseline(withParty(1000, OLD_V()));
+  const rows = [...OLD_V(), ...RECEIPT_V()];
+  await t.cycle(withParty(1000, rows)); // البطاقة بلا القبض، والدفتر به
+  t.advance(300);
+  const rr = await t.cycle(withParty(1250, rows));
+  assert.equal(rr.detect.created, 0, "balance moved ⇒ wait");
+  assert.ok(t.logs.some((e) => e.event === "edari_balance_unsettled" && e.voucher === "11340"));
+  t.advance(300);
+  assert.equal((await t.cycle(withParty(1250, rows))).detect.created, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  assert.match(texts.at(-1), /الرصيد الجديد بعد السند \$ 500\.00 عليه \(مدين\) \$ 250\.00 \$ 250\.00 عليه/, "previous 500, new 250");
+  assert.doesNotMatch(texts.at(-1), /750\.00/, "never the mid-save balance (previous 750)");
+  t.advance(300);
+  assert.equal((await t.cycle(withParty(1250, rows))).detect.created, 0, "no resend");
+});
+
+// دفعة لاحقة للزبون ليست تعديلاً على الفاتورة (طلب المالك 13/12): الرصيد «عند الفاتورة» يطرح أثرها، فلا انتظار
+// إضافي ولا نسخة «معدّلة»، والسند الجديد يُرسل وحده.
+test("13/12: a later payment by the same customer neither delays the pending invoice nor makes it «معدّلة»", async () => {
+  const texts = [];
+  const base = fakes.createFakeRenderer();
+  const renderer = { ...base, async render(html, paper, out) { const r = await base.render(html, paper, out); texts.push(r.text); return r; } };
+  const t = await setup({ renderer });
+  const L = (o) => ({ Num: 1, Date: "2026-12-05T00:00:00+03:00", Acc: 700, Two: 4100, Dept: true, Equal: 1, Curr: 0, BillKind: 4, UnPosted: false, DtCreated: "2026-12-05T10:00:00+03:00", ...o });
+  const earlier = L({ Seq: 1, Date: "2026-12-01T00:00:00+03:00", Am: 2000, BillSeq: 1, BillNum: 101 });
+  const own = L({ Seq: 2, Am: 620, BillSeq: 2, BillNum: 102 });
+  const pay = vPair(11350, 20, 700, true, 500);
+  const snapOf = (docs, tot2, ledger) => ({ ...full(docs, ledger), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Tot1: 2620, Tot2: tot2 } : a)) });
+  t.baseline({ ...snapOf([HIST], 0, [earlier]), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Tot1: 2000, Tot2: 0 } : a)) });
+  await t.cycle(snapOf([HIST, W], 0, [earlier, own]));
+  t.advance(300);
+  const r = await t.cycle(snapOf([HIST, W], 500, [earlier, own, ...pay])); // دفعة بعد الرصد وقبل الأرشفة
+  assert.equal(r.detect.created, 1, "the invoice is not delayed by the payment");
+  assert.ok(!t.logs.some((e) => e.event === "edari_balance_unsettled" && e.docId === "2"));
+  const inv = t.store.jobs().find((j) => j.docType === "wholesale_invoice");
+  assert.equal(inv.version, 1);
+  assert.match(texts[0], /2,620/);
+  t.advance(300);
+  await t.cycle(snapOf([HIST, W], 500, [earlier, own, ...pay]));
+  const invoices = t.store.jobs().filter((j) => j.docType === "wholesale_invoice");
+  assert.equal(invoices.length, 1, "no «فاتورة معدّلة» for a later payment");
+  assert.equal(t.store.jobs().filter((j) => j.docType === "receipt").length, 1, "the payment is its own receipt, once");
 });
