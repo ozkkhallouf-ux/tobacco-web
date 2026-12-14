@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const modesLib = require("../lib/domain-modes.js");
-const { syncQueueCycle, watchLoop, primedIo, acquireWatchLock, CHUNK_ITEMS } = require("../workers/edari-price-live.js");
+const { syncQueueCycle, watchLoop, primedIo, acquireWatchLock, parentGone, parsePids, CHUNK_ITEMS } = require("../workers/edari-price-live.js");
 
 const FAKE_RW = { read: { verified: true, method: "test-only", evidence: "fixture" }, write: { verified: true, method: "test-only", evidence: "fixture", domains: ["prices_write"] } };
 const modesFor = (primary) => {
@@ -329,4 +329,25 @@ test("watch lock: a second live process is refused, a stale lock is taken over",
   assert.equal(acquireWatchLock(f, { pid: 200, alive: (p) => p === 100 }), false);
   assert.equal(acquireWatchLock(f, { pid: 300, alive: () => false }), true);
   assert.equal(fs.readFileSync(f, "utf8"), "300");
+});
+
+test("parent watch: a stopped task (launcher killed) makes the resident worker exit; EPERM counts as alive", async () => {
+  assert.deepEqual(parsePids("12, 34,x,-1,0"), [12, 34]);
+  assert.deepEqual(parsePids(null), []);
+  assert.equal(parentGone([process.pid]), false);
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},50)"]);
+  const pid = child.pid;
+  assert.equal(parentGone([process.pid, pid]), false);
+  await new Promise((r) => child.on("exit", r));
+  assert.equal(parentGone([process.pid, pid]), true);
+  assert.equal(parentGone([1, 2], (p) => p !== 2), true);
+  // watch loop stops at the next 1 s slice once a parent is gone
+  const db = fakeDb({ feed: FEED });
+  const io = fakeIo(CARDS);
+  let t = 0, gone = false;
+  const out = await watchLoop({ getRpc: async () => db.rpc, makeIo: () => io, loadModesNow: () => modesFor("edari"), applyAllowed: () => true,
+    sleep: async (ms) => { t += ms; if (t > 5000) gone = true; }, now: () => t, stop: () => gone });
+  assert.ok(t < 10000, "exits within a few seconds of the parent dying");
+  assert.ok(out);
 });
