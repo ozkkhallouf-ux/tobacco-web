@@ -12,6 +12,7 @@
 //   invoice-series.json    حمولة push-invoice-series.ps1 (ameen_invoice_series، رقم الفاتورة التالي لكل دفتر)
 //   item-sales.json        حمولة push-item-sales.ps1 (ameen_item_sales، ترتيب تنبيه النفاد حسب المبيعات)
 //   item-details.json      حمولة push-item-details.ps1 (ameen_item_details، توزيع المستودعات في شاشة البيع)
+//   item-costs.json        متوسط تكلفة كل مادة من الإداري ← جدول item_costs (كان push-item-costs.ps1 من الأمين)
 //   summary.json           لكل حمولة: ok أو سبب الرفض، ودور العامل لو شُغّل الآن (produce/idle)
 //
 // الوضع الافتراضي native (قرار المالك 2026-12-13): الإداري المصدر الوحيد، كل مادة وزبون بمعرّفه الأصلي إن لم يُربط
@@ -34,6 +35,7 @@ const { buildEdariCustomerInvoices, nonCustomerParties } = require("../adapters/
 const { buildEdariDailyMovement } = require("../adapters/edari-odbc/daily-movement");
 const { buildEdariStockRows, buildEdariNativeStockRows } = require("../lib/edari-stock-rows");
 const { buildEdariItemSales, buildEdariItemDetails } = require("../lib/edari-item-reports");
+const { buildEdariItemCosts } = require("../lib/edari-item-costs");
 const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows");
 const { createLineKindClassifier, resolveLineKinds } = require("../lib/edari-line-kinds");
@@ -165,6 +167,8 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
   const itemDetails = await attempt(async () => buildEdariItemDetails({
     edariStock: await adapter.getStock(), stock, storeNames: mapping.stores || {}, excludedStores: mapping.stockExcludedStores, now: now || Date.now(),
   }));
+  // متوسط التكلفة من بطاقات المواد في اللقطة نفسها، بمفاتيح تقرير المخزون (native وحده).
+  const itemCosts = await attempt(async () => buildEdariItemCosts({ itemsRaw: raw.items_raw, stock, now: now || Date.now() }));
 
   const brief = (r, n) => ({
     ok: !!r.ok, count: r.ok ? n : 0, problems: (r.problems || []).length, firstProblems: (r.problems || []).slice(0, 10),
@@ -184,13 +188,14 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
     invoiceSeries: brief(series, (series.items || []).length),
     itemSales: brief(itemSales, (itemSales.items || []).length),
     itemDetails: brief(itemDetails, (itemDetails.items || []).length),
+    itemCosts: brief(itemCosts, (itemCosts.items || []).length),
     dailyMovement: brief(movement, 1),
     dailyProfit: brief(profit, 1),
     invoicesFrom: invoicesFrom || invoiceWindowFrom(date),
     sent: false,
     note: "files only: nothing was sent to Supabase; sending needs approved identities and the owner's domain switch",
   };
-  return { summary, stock, balances, invoices, movements, movement, profit, series, itemSales, itemDetails };
+  return { summary, stock, balances, invoices, movements, movement, profit, series, itemSales, itemDetails, itemCosts };
 }
 
 async function main(argv) {
@@ -218,6 +223,7 @@ async function main(argv) {
   w("invoice-series.json", res.series);
   w("item-sales.json", res.itemSales);
   w("item-details.json", res.itemDetails);
+  w("item-costs.json", res.itemCosts);
   w("summary.json", res.summary);
   process.stdout.write(JSON.stringify(res.summary) + "\n");
 }

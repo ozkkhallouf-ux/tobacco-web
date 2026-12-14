@@ -46,6 +46,7 @@ const EXECUTED_UNDER_PS51 = [
   "tools/auto-sync-price-lists.ps1",
   "tools/ameen-sync-agent.ps1",
   "tools/push-item-sales.ps1",
+  "tools/push-item-costs.ps1",
   "tools/register-item-sales-task.ps1",
   "tools/backup/ozk-ameen-backup.ps1",
   "tools/backup/register-ozk-ameen-backup-task.ps1",
