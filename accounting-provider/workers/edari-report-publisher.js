@@ -12,6 +12,7 @@
 //   daily-movement.json    ← supabase_sync  ← daily_movement_reports
 //   daily-profit.json      ← reports_profit ← inventory_reports / ameen_daily_profit
 //   invoice-series.json    ← invoices       ← inventory_reports / ameen_invoice_series (الهجرة 48؛ رقم الفاتورة التالي)
+//   item-costs.json        ← stock          ← item_costs (الهجرة 51؛ upsert بمفتاح match_key، متوسط التكلفة من الإداري)
 // stock-report.json وbalance-report.json يبنيهما المشغّل (run-edari-report-publisher.ps1) من صفوف المنتِج
 // بدالتي الأمين نفسيهما Build-InventoryReport وBuild-CustomerBalanceReport، فلا تنجرف قاعدة «قارب النفاد»
 // ولا شكل البطاقة عن الأمين.
@@ -63,6 +64,7 @@ const PAYLOADS = Object.freeze([
   { kind: "invoice_series", domain: "invoices", summaryKey: "invoiceSeries", file: "invoice-series.json" },
   { kind: "item_sales", domain: "stock", summaryKey: "itemSales", file: "item-sales.json" },
   { kind: "item_details", domain: "stock", summaryKey: "itemDetails", file: "item-details.json" },
+  { kind: "item_costs", domain: "stock", summaryKey: "itemCosts", file: "item-costs.json" },
 ]);
 
 class PayloadError extends Error {}
@@ -115,6 +117,18 @@ function buildArgs(kind, body, { date, nowIso }) {
     need(Array.isArray(body.items) && body.items.length > 0, "items required");
     for (const x of body.items) need(isObj(x) && String(x.name || "") !== "" && Array.isArray(x.stores), "items need name and stores[]");
     payload = { report_date: date, summary: body.summary, items: body.items };
+  } else if (kind === "item_costs") {
+    const sm = body.summary;
+    need(isObj(sm) && sm.source === "edari_item_costs" && sm.payloadVersion === 1 && sm.currency === "$", "summary {source edari_item_costs, payloadVersion 1, currency $} required");
+    need(Array.isArray(body.items) && body.items.length > 0, "items required");
+    const keys = new Set();
+    for (const x of body.items) {
+      const g = String((x && x.itemGuid) || "");
+      need(isObj(x) && (/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(g) || /^edari-item:\d+$/.test(g)) && String(x.name || "") !== ""
+        && typeof x.avgCost === "number" && Number.isFinite(x.avgCost) && x.avgCost >= 0 && !keys.has(g), "items need unique itemGuid (upper-case Ameen GUID or edari-item:<Seq>), name and avgCost >= 0");
+      keys.add(g);
+    }
+    payload = { report_date: date, summary: sm, items: body.items };
   } else {
     throw new PayloadError(`unknown kind ${kind}`);
   }
