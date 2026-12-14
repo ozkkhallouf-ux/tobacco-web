@@ -67,10 +67,10 @@ if ($Profile -eq 'autoprint') {
 }
 
 $profiles = @{
-  full        = @('lines_watermark', 'items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed', 'ledger_raw', 'currency_rates')
+  full        = @('lines_watermark', 'items_raw', 'item_groups_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'invoice_heads_raw', 'invoice_fingerprint', 'invoice_lines_changed', 'ledger_raw', 'currency_rates')
   incremental = @('lines_watermark', 'invoice_heads_changed', 'invoice_lines_changed')
   fingerprint = @('lines_watermark', 'invoice_heads_raw', 'invoice_fingerprint')
-  balances    = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
+  balances    = @('items_raw', 'item_groups_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
   # Owner 2026-12-10: Ameen frozen at the cutover; the shadow compares Edari as of that date.
   # -Since = the freeze date (local midnight); stock_by_store_asof binds it as "Date" < ?.
   freeze      = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'stock_by_store_asof', 'ledger_raw')

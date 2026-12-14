@@ -32,6 +32,36 @@ test("native stock: mapped item keeps the Ameen key; unmapped item gets edari-it
   assert.ok(r.warnings.some((w) => w.kind === "AMEEN_ONLY_ITEM"));
 });
 
+test("native stock: group from Edari (Group1 → FileAGrp), Ameen reference group only as fallback", () => {
+  const { items } = require("../adapters/edari-odbc/normalize.js");
+  const raw = {
+    items_raw: [
+      { Seq: 10, Num: "23000", Name1: "اليغانس طويل فضي", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50, Group1: 3 },
+      { Seq: 11, Num: "15005", Name1: "بارسا", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50, Group1: 7 },
+      { Seq: 12, Num: "9999", Name1: "بلا مجموعة معروفة", Unt1: "كروز", Unt2: "", UFactor2: 0, Group1: 99 },
+    ],
+    item_groups_raw: [{ G_seq: 3, G_name: "اليغانس", G_cnt: 0 }, { G_seq: 7, G_name: "بارسا", G_cnt: 0 }],
+  };
+  const norm = items(raw);
+  assert.deepEqual(norm.map((x) => x.group_name), ["اليغانس", "بارسا", ""]);
+  assert.deepEqual(items({ items_raw: raw.items_raw }).map((x) => x.group_name), ["", "", ""], "لقطة بلا FileAGrp: لا تخمين");
+  const map = validateMap([approved("item", "g-23000", "10"), approved("item", "g-15005", "11"), approved("item", "g-9999", "12")]);
+  const r = buildEdariNativeStockRows({
+    edariItems: norm.map((x) => ({ itemId: x.item_id, code: x.code, name: x.name, groupName: x.group_name, units: [{ unit: x.unit1_name, factor: 1 }] })),
+    edariStock: [],
+    ameenItems: [
+      { itemGuid: "g-23000", name: "اليغانس طويل فضي", groupName: "قديمة" },
+      { itemGuid: "g-15005", name: "بارسا", groupName: "وطني" },
+      { itemGuid: "g-9999", name: "بلا مجموعة معروفة", groupName: "من الأمين" },
+    ],
+    mapResult: map,
+    excludedStores: [],
+  });
+  assert.equal(r.ok, true, JSON.stringify(r.problems));
+  assert.deepEqual(Object.fromEntries(r.rows.map((x) => [x.item_guid, x.group_name])),
+    { "g-23000": "اليغانس", "g-15005": "بارسا", "g-9999": "من الأمين" }, "الإداري أولاً، ثم المرجع حين لا يعرف الإداري المجموعة");
+});
+
 const parties = [
   { partyId: "8201", name: "زبون مربوط", kind: "customer" },
   { partyId: "8202", name: "زبون جديد", kind: "customer" },

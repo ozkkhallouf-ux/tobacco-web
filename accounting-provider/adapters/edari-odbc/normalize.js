@@ -33,11 +33,27 @@ function stores(raw) {
   return need(raw, "masters_raw").filter((r) => Number(r.Type) === MASTER_TYPE.store).map((r) => ({ storeSeq: str(r.Seq), num: str(r.Num), name: str(r.Name) }));
 }
 
+// مجموعة المادة: File13n.Group1 = FileAGrp.G_seq، والاسم FileAGrp.G_name (قراءة OZK2026 2026-12-14: 52 مجموعة،
+// كل المواد الـ450 لها Group1 يقابل مجموعة، بلا تسلسل هرمي؛ الأسماء مطابقة حرفياً لمجموعات الأمين).
+// لقطة بلا item_groups_raw (لقطات قديمة أو ملفات تشكيل أخرى) ⇒ group_name "" بلا تخمين، ويبقى احتياط المرجع.
+function groupNames(raw) {
+  const rows = raw.item_groups_raw;
+  if (!Array.isArray(rows)) return null;
+  const m = new Map();
+  for (const g of rows) {
+    const seq = str(g.G_seq);
+    if (seq) m.set(seq, str(g.G_name));
+  }
+  return m;
+}
+
 function items(raw) {
+  const groups = groupNames(raw);
   return need(raw, "items_raw").map((r) => ({
     item_id: str(r.Seq), code: str(r.Num), name: str(r.Name1),
     unit1_name: str(r.Unt1), unit2_name: str(r.Unt2), unit2_factor: numOr(r.UFactor2, null),
     unit3_name: "", unit3_factor: null,
+    group_id: str(r.Group1), group_name: groups ? groups.get(str(r.Group1)) || "" : "",
   }));
 }
 
