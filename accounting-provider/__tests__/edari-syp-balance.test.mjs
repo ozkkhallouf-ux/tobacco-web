@@ -265,4 +265,6 @@ test("USD accounts and invoice totals are unaffected by SYP accounts' rules", ()
   assert.deepEqual(bal(receiptOf(item)), [true, 1600000, 1920000]);
   const b = invoiceBalanceAt(item, CASH);
   assert.equal(b.accountCurrency, "USD");
+  // عملة حساب غير معروفة ⇒ لا رصيد مخترع.
+  assert.equal(invoiceBalanceProofNative([], { docId: "1", accountCurrency: "EUR", officialNative: 0 }).reason, "account_currency_unknown");
 });
