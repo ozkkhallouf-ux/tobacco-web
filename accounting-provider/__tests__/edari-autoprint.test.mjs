@@ -25,7 +25,7 @@ const MAPPING = { books: mappingFile.books, print: PRINT };
 const CUTOVER = "2026-12-05T06:00:00Z";
 const REF = {
   items_raw: [{ Seq: 10, Num: "0005", Name1: "صنف تجريبي", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 }],
-  accounts_raw: [{ Seq: 700, Num: "1", Name1: "زبون وهمي", Tot1: 100, Tot2: 0 }],
+  accounts_raw: [{ Seq: 700, Num: "1", Name1: "زبون وهمي", Acur: 0, Tot1: 100, Tot2: 0 }],
 };
 const head = (o) => ({ Seq: 1, Num: 101, Kind: 4, Book: 1, Date: "2026-12-05T00:00:00+03:00", Two: 700, curr: 0, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 20, UnPosted: false, remarks: "", ...o });
 const line = (o) => ({ Seq: 1, BillSeq: 1, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 10, OUnt: 0, OCurAvrg: 8, DtCreated: "2026-12-05T10:00:00+03:00", DtModified: null, Version: 1, ...o });
@@ -397,7 +397,13 @@ test("autoprint: retail prints on 80mm; migrated retail without a rate is suppre
   const receipt = JSON.parse(fs.readFileSync(path.join(h.stateDir, "out", "2026-12-05", "receipt", "retail-102-2.json"), "utf8"));
   assert.equal(receipt.CurrencyIso, "SYP");
   assert.equal(receipt.NetTotal, 300000);
-  assert.equal(receipt.Description, "-");
+  // لقطة بلا دفتر ⇒ رصيد الزبون الفعلي غير مثبت: لا رقم، وعبارة صريحة على الإيصال وتنبيه للمالك (طلب عمر 2026-12-15).
+  assert.equal(receipt.BalanceFound, false);
+  assert.equal(receipt.Description, "تعذّر التحقق من الرصيد");
+  assert.equal(r.balanceUnverified.length, 1);
+  assert.equal(r.balanceUnverified[0].reason, "balance_unproven_no_ledger");
+  const queued = fs.readFileSync(path.join(h.stateDir, "balance-alerts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(queued.map((a) => [a.number, a.partySeq, a.reason]), [["102", "700", "balance_unproven_no_ledger"]]);
 });
 
 test("print source: migrated retail without a rate is suppressed (not refused); a new one stays refused", () => {

@@ -35,6 +35,15 @@ const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-m
 const { createWorkerGate, loadEdariAccess } = require("../lib/worker-gate");
 const { loadState, saveState, advance } = require("./edari-sync-state");
 const { renderDocuments, readNoBalanceParties } = require("./edari-print-preview");
+const { unverifiedAlert } = require("../lib/invoice-balance");
+const { loadSypBaseline } = require("../lib/syp-balance-baseline");
+
+// صفّ تنبيهات «تعذّر التحقق من الرصيد» للمالك: سطر JSON لكل تنبيه، يرسله غلاف PowerShell بعد الدورة
+// (send-telegram-notification.ps1، تكرار مكبوح لكل حساب) ثم يحذف الملف. فشل الكتابة لا يوقف الطباعة.
+const BALANCE_ALERTS_FILE = "balance-alerts.jsonl";
+function queueBalanceAlert(stateDir, alert) {
+  try { fs.appendFileSync(path.join(stateDir, BALANCE_ALERTS_FILE), `${JSON.stringify(alert)}\n`, "utf8"); } catch { /* السجل يحمل السبب */ }
+}
 
 const REPO = path.join(__dirname, "..", "..");
 const DEFAULT_STATE_DIR = path.join(process.env.ProgramData || "C:\\ProgramData", "OZK-TOBACCO", "EdariAutoPrint");
@@ -218,10 +227,10 @@ function staleSave(c, at, { windowStart = null, maxMinutes = DEFAULT_MAX_SAVE_AG
 async function runCycle(deps) {
   const {
     startup = null, rpcLog = [], mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", ledgerMergedClaim = false, rpc = null,
-    dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
+    dispatch = {}, noBalance = null, sypBaseline = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
     now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null,
   } = deps;
-  const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], stale: [], numberReuse: [], retried: 0, skipped: {} };
+  const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], stale: [], numberReuse: [], balanceUnverified: [], retried: 0, skipped: {} };
 
   try { assertPrintMapping(mapping); } catch (err) {
     if (err.code !== "PRINT_UNMAPPED") throw err;
@@ -431,7 +440,15 @@ async function runCycle(deps) {
         const target = targets[c.channel] || "none";
         if (target === "none") { bump(report.skipped, `no_target_${c.channel}`); continue; }
         if (printLog.entries[c.key]) { report.duplicate++; continue; }
-        const docs = renderDocuments(item, { itemName, noBalance, requireProof: true });
+        const docs = renderDocuments(item, { itemName, noBalance, sypBaseline, requireProof: true });
+        // زبون فعلي تعذّر إثبات رصيده (طلب عمر 2026-12-15، البند 9): الإيصال يحمل عبارة «تعذّر التحقق» بلا رقم،
+        // ويُسجَّل السبب ويُصفّ تنبيه للمالك (balance-alerts.jsonl يرسله run-edari-autoprint.ps1 بعد الدورة).
+        if (docs.balance && docs.balance.unverified) {
+          const alert = unverifiedAlert(item, docs.balance, { path: "autoprint" });
+          report.balanceUnverified.push(alert);
+          log(`balance unverified: invoice ${c.number} party ${alert.partySeq} reason ${alert.reason}`);
+          if (printEnabled) queueBalanceAlert(stateDir, alert);
+        }
         fs.mkdirSync(path.join(outDir, target), { recursive: true });
         const artifact = target === "a4" ? path.join(outDir, "a4", `${docs.fileBase}.html`) : path.join(outDir, "receipt", `${docs.fileBase}.json`);
         fs.writeFileSync(artifact, target === "a4" ? docs.a4Html : JSON.stringify(docs.receipt, null, 1));
@@ -816,6 +833,8 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
   // قبل أي شيء آخر: بلا قسم print مثبت لا قفل ولا لقطة ولا اتصال.
   try { assertPrintMapping(mapping); } catch (err) { if (err.code === "PRINT_UNMAPPED") return { status: "refused_print_unmapped", missing: err.missing }; throw err; }
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesFile || null);
+  // خط أساس أرصدة الليرة المعتمد (اختياري): بلا ملف، كل حساب ليرة بتاريخ منقول يُطبع «تعذّر التحقق» بلا رقم.
+  const sypBaseline = loadSypBaseline(cfg.sypBalanceBaselineFile || null, { sha256: cfg.sypBalanceBaselineSha256, log: (m) => console.error(m) });
   // --plan: خطة القراءة فقط (لا قفل، لا كتابة، لا اتصال)، كي يقرأ مراقب -Watch اللقطة باتصاله المفتوح قبل الدورة.
   // read=false ⇒ الدورة خاملة أو خط أساس، فلا قراءة مسبقة (الخمول لا يتصل بالإداري).
   if (argv.includes("--plan")) return planOnly({ cfg, stateDir, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print"), windowStart: arg("window-start") });
@@ -843,7 +862,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
         alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
         preTakenDir: arg("snapshot-dir"), log: (m) => console.error(m),
       }),
-      noBalance, detectedAt: arg("detected-at"), windowStart: arg("window-start"),
+      noBalance, sypBaseline, detectedAt: arg("detected-at"), windowStart: arg("window-start"),
       retailSypRateFallback: cfg.retailSypRateFallback || null,
       targets: cfg.targets, fullPassMinutes: cfg.fullPassMinutes || 10, maxSaveAgeMinutes: cfg.maxSaveAgeMinutes,
       log: (m) => console.error(typeof m === "string" ? m : JSON.stringify(m)),
@@ -858,7 +877,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
 
 function summary(r) {
   if (r.status === "plan") return r.plan;
-  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, stale: (r.stale || []).length, numberReuse: reuseSummary(r.numberReuse), missing: r.missing,
+  return { status: r.status, printMode: r.printMode, dryRunReasons: r.dryRunReasons, added: r.added, printed: (r.printed || []).length, dryRun: (r.dryRun || []).length, changed: (r.changed || []).length, deleted: (r.deleted || []).length, suppressed: r.suppressed, refused: r.refused, deferred: (r.deferred || []).length, failed: (r.failed || []).length, balanceUnverified: (r.balanceUnverified || []).length || undefined, inDoubt: (r.inDoubt || []).length, abandoned: (r.abandoned || []).length, stale: (r.stale || []).length, numberReuse: reuseSummary(r.numberReuse), missing: r.missing,
     snapshotMs: r.timings ? r.timings.snapshotMs : undefined, snapshotSource: r.timings ? r.timings.snapshotSource : undefined,
     timings: (r.printed || []).length ? r.printed.map((p) => ({ number: p.number, ...p.timings })) : undefined };
 }
@@ -879,4 +898,4 @@ if (require.main === module && process.argv.includes("--serve")) {
 }
 
 module.exports = {
-  createResidentRpc, serve, receiptPhases, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+  createResidentRpc, serve, receiptPhases, queueBalanceAlert, BALANCE_ALERTS_FILE, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };

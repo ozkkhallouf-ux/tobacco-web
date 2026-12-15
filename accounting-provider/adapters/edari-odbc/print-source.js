@@ -12,7 +12,8 @@ const { toCanonical } = require("../../lib/canonical-invoice");
 const { invoices } = require("./normalize");
 const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
 const fs = require("fs");
-const { ledgerByAccount, invoiceBalanceProof } = require("./ledger-running");
+const { ledgerByAccount, invoiceBalanceProof, invoiceBalanceProofNative } = require("./ledger-running");
+const { ACCOUNT_CURRENCY } = require("./normalize");
 const { fileSypPerUsd } = require("../../lib/edari-syp-rate");
 
 // retailSypRate: { pattern, min, max } أو false صراحةً — لا قيمة ضمنية لعملة إيصال المفرق.
@@ -92,6 +93,8 @@ function ameenMigration(remarks) {
 // suppressed: فاتورة منقولة من الأمين لا يمكن بناؤها للطباعة (مفرق بلا سعر ليرة في البيان) — لا تُطبع أصلاً
 // (suppress_migrated)، فتُعدّ «مكتومة» لا «مرفوضة» (على OZK2026: 321 فاتورة مفرق منقولة ظهرت مرفوضة).
 // opts.retailSypRateFallback: انظر resolveRetailSypRateFallback (مطفأ افتراضياً).
+// partyAccount.atInvoiceNative: الرصيد عند الفاتورة بعملة الحساب (ledger-running.js). حساب ليرة بتاريخ منقول بأسطر
+// دولار يحمل needsBaseline، فلا يُطبع رقمه إلا بخط الأساس المعتمد (lib/invoice-balance.js + lib/syp-balance-baseline.js).
 function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   const p = assertPrintMapping(mapping);
   let fallback = null; // يُقرأ مرة واحدة وعند الحاجة فقط، فملف تالف لا يمسّ فواتير الجملة.
@@ -204,13 +207,26 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);
-      let atInvoice = null;
+      // عملة الحساب (File11n.Acur) ورصيده الرسمي بها: الليرة من CTot1 − CTot2 لا من الدولار × سعر اليوم (طلب عمر 2026-12-15).
+      const accountCurrency = str(party.Acur) === "" ? null : ACCOUNT_CURRENCY[Number(party.Acur)] || null;
+      const nativeCols = party.CTot1 !== undefined || party.CTot2 !== undefined;
+      const balanceNative = accountCurrency === "USD" ? balance : accountCurrency === "SYP" && nativeCols ? num(party.CTot1) - num(party.CTot2) : NaN;
+      let atInvoice = null, atInvoiceNative = null;
       if (ledger) {
         const effect = (canonical.total - canonical.discount + canonical.extra - canonical.paid) * (canonical.kind === "sale_return" ? -1 : 1);
-        const effectUsd = String(canonical.currency).toUpperCase() === "USD" ? effect : canonical.rate > 0 ? effect / canonical.rate : NaN;
-        atInvoice = invoiceBalanceProof(ledger.get(str(party.Seq)), { docId: h.doc_id, effectUsd, officialBase: balance });
+        const invCcy = String(canonical.currency).toUpperCase();
+        const effectUsd = invCcy === "USD" ? effect : canonical.rate > 0 ? effect / canonical.rate : NaN;
+        const lines = ledger.get(str(party.Seq));
+        atInvoice = invoiceBalanceProof(lines, { docId: h.doc_id, effectUsd, officialBase: balance });
+        const effectNative = accountCurrency === invCcy ? effect : accountCurrency === "USD" ? effectUsd : NaN;
+        atInvoiceNative = invoiceBalanceProofNative(lines, {
+          docId: h.doc_id, accountCurrency, currencyByCurr: p.currencyByCurr, effectNative, officialNative: balanceNative,
+        });
       }
-      printable.push({ canonical, partyAccount: { key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance, ...(atInvoice ? { atInvoice } : {}) }, review: migration.review, ...(sypRate ? { sypRate } : {}) });
+      printable.push({ canonical, partyAccount: {
+        key: str(rh.Two), seq: str(party.Seq), name: str(party.Name1), phone: cardPhone(party.Address), balanceBase: balance,
+        currency: accountCurrency, balanceNative, ...(atInvoice ? { atInvoice } : {}), ...(atInvoiceNative ? { atInvoiceNative } : {}),
+      }, review: migration.review, ...(sypRate ? { sypRate } : {}) });
     } catch (err) {
       refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: err.message, ...(err.refusalCode ? { code: err.refusalCode } : {}) });
     }

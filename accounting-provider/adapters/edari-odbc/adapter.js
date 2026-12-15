@@ -160,7 +160,10 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
   }
 
   async function getBalances() {
-    return (await q("balances")).map((r, i) => ({ accountId: str(r.account_id), code: str(r.code), name: str(r.name), balance: num(r.balance, `balances[${i}].balance`), currency: str(r.currency) || null }));
+    return (await q("balances")).map((r, i) => ({
+      accountId: str(r.account_id), code: str(r.code), name: str(r.name), balance: num(r.balance, `balances[${i}].balance`), currency: str(r.currency) || null,
+      accountCurrency: str(r.account_currency) || null, balanceNative: r.balance_native == null ? null : Number(r.balance_native),
+    }));
   }
 
   function bookOf(code) {

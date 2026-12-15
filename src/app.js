@@ -5979,6 +5979,15 @@ function customerBalance(item) {
   return Number(item?.balance || 0);
 }
 
+// نص رصيد الزبون للعرض بعملة حسابه الأصلية (طلب عمر 2026-12-15): حساب الليرة يُعرض بالليرة من تقرير الذمم
+// (الرصيد بعملة الحساب عبر receivablesNativeBalance، من الإداري CTot1 − CTot2)، لا بالدولار وحده. `balance` (الدولار) لا يتغيّر،
+// ومنه تبقى الحالة والحد والإجماليات الدولارية؛ حساب بلا رصيد بعملته معروف يبقى بالدولار كما كان.
+function customerBalanceDisplay(item) {
+  const own = receivablesNativeBalance(item);
+  if (own && own.currency !== "$") return receivablesMoney(own.amount, own.currency);
+  return formatMoney(customerBalance(item));
+}
+
 function customerKey(item) {
   return String(item?.key || normalizeItemName(item?.name || "")).trim();
 }
@@ -7138,7 +7147,7 @@ function customerBalanceRow(item) {
       <div class="customer-row-title">
         <button class="customer-name-btn" type="button" data-customer-details="${escapeHtml(key)}">${escapeHtml(item.name)}</button>
       </div>
-      <span>الرصيد: ${escapeHtml(formatMoney(customerBalance(item)))} / الحد: ${escapeHtml(limit > 0 ? formatMoney(limit) : "غير محدد")}</span>
+      <span>الرصيد: ${escapeHtml(customerBalanceDisplay(item))} / الحد: ${escapeHtml(limit > 0 ? formatMoney(limit) : "غير محدد")}</span>
       <span>المتبقي من الحد: ${escapeHtml(limit > 0 ? formatMoney(remaining) : "غير محدد")} / الحالة: ${escapeHtml(customerStatusLabel(item.status))} / المصدر: ${escapeHtml(customerLimitSourceLabel(item.limitSource))}</span>
       <span>آخر دفعة: ${escapeHtml(customerLastPaymentAmount(item) > 0 ? formatMoney(customerLastPaymentAmount(item)) : "غير متوفر")} / التاريخ: ${escapeHtml(customerLastPaymentDate(item) ? formatDate(customerLastPaymentDate(item)) : "غير متوفر")}</span>
       ${customerLastActivityRow(item)}
@@ -9821,7 +9830,7 @@ function customerDetailsPanel(item) {
       </div>
 
       <div class="inventory-metrics customer-detail-metrics">
-        ${inventoryMetric(cardBalanceLabel(), formatMoney(customerBalance(item)), customerStatusLabel(item.status))}
+        ${inventoryMetric(cardBalanceLabel(), customerBalanceDisplay(item), customerStatusLabel(item.status))}
         ${inventoryMetric("الحد المسموح", customerLimit(item) > 0 ? formatMoney(customerLimit(item)) : "غير محدد", customerLimitSourceLabel(item.limitSource))}
         ${inventoryMetric("المتبقي من الحد", customerLimit(item) > 0 ? formatMoney(customerRemainingLimit(item)) : "غير محدد", "من الحد الفعال")}
         ${inventoryMetric("آخر دفعة", customerLastPaymentAmount(item) > 0 ? formatMoney(customerLastPaymentAmount(item)) : "غير متوفر", customerLastPaymentDate(item) ? formatDate(customerLastPaymentDate(item)) : "لا يوجد تاريخ")}

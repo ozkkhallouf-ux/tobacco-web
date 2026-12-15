@@ -21,6 +21,7 @@ const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source"
 const { emissionDecision, printDecision, consistencyIssues } = require("../lib/canonical-invoice");
 const { toPrintModel } = require("../lib/print-model");
 const { toReceiptModel } = require("../lib/receipt-model");
+const { invoiceBalanceAt, previewBalanceNow, balanceForPrint, withUnverifiedNotice } = require("../lib/invoice-balance");
 const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html");
 
 function readSnapshot(dir) {
@@ -34,41 +35,33 @@ function readSnapshot(dir) {
   return raw;
 }
 
-// الرصيد بعملة الفاتورة: الحساب بالدولار (عملة الإداري الأساسية)؛ «الحالي» = رصيد الحساب الآن،
-// و«السابق» = الحالي − أثر هذه الفاتورة. صحيح للفاتورة الأحدث فقط؛ المعاينة تذكر ذلك.
-// noBalance: مجموعة أرقام Seq لحسابات الزبون النقدي (مثل «زبون سوري»): حسابها مجمّع لكل البيع النقدي فلا يُطبع
-// رصيده على فاتورة أحد (طلب عمر 2026-12-03، الفاتورة 7005). القائمة ملف محلي على الجهاز، لا في Git.
-// requireProof (العامل الآلي والأرشفة): الرصيد «عند الفاتورة» من دفتر الإداري وحده (partyAccount.atInvoice، انظر
-// adapters/edari-odbc/ledger-running.js)؛ غير مثبت ⇒ غير متاح (BalanceFound=false، لا سطر رصيد) بدل رصيد «الآن» الذي يخطئ
-// حين تتبع الفاتورة حركة أخرى للحساب نفسه (مراجعة Codex على f135f85f). المعاينة والأداة اليدوية بلا requireProof.
-function balanceFor(item, noBalance = null, { requireProof = false } = {}) {
-  if (noBalance && noBalance.has(String(item.partyAccount.seq).trim())) return { found: false, hidden: true };
-  const c = item.canonical;
-  const toInv = (usd) => (String(c.currency).toUpperCase() === "USD" ? usd : usd * c.rate);
-  const proof = item.partyAccount.atInvoice;
-  if (requireProof) {
-    if (!proof || !proof.proven) return { found: false, reason: (proof && proof.reason) || "balance_unproven_no_ledger" };
-    const current = toInv(proof.currentBase);
-    return { found: true, value: current, current, previous: toInv(proof.previousBase), source: "ledger" };
-  }
-  const current = toInv(item.partyAccount.balanceBase);
-  const effect = (c.total - c.discount + c.extra - c.paid) * (c.kind === "sale_return" ? -1 : 1);
-  return { found: true, value: current, current, previous: current - effect };
+// noBalance: مجموعة أرقام Seq لحسابات الكاش العامة (زبون سوري 219، زبون نقدي 222، زبون دولار 147، بسطة 86): حسابها
+// مجمّع لكل البيع النقدي فلا يُطبع رصيده (طلب عمر 2026-12-03 و2026-12-15). القائمة ملف محلي على الجهاز، لا في Git.
+// requireProof (العامل الآلي والأرشفة وإعادة الطباعة): الرصيد «عند الفاتورة» من دفتر الإداري بعملة الحساب
+// (partyAccount.atInvoiceNative)؛ تعذّر الإثبات ⇒ BalanceFound=false مع unverified وعبارة «تعذّر التحقق» على الإيصال.
+// المعاينة بلا requireProof: رصيد «الآن» بعملة الحساب.
+function balanceFor(item, noBalance = null, { requireProof = false, sypBaseline = null } = {}) {
+  // مصدر واحد للرصيد بعملة الحساب الأصلية (lib/invoice-balance.js، طلب عمر 2026-12-15): الإثبات من الدفتر للورق،
+  // ورصيد «الآن» بعملة الحساب للمعاينة وحدها. لا دولار × سعر اليوم لحساب الليرة في أي مسار.
+  return requireProof ? invoiceBalanceAt(item, noBalance, sypBaseline) : previewBalanceNow(item, noBalance, sypBaseline);
 }
 
 // رسم المستندين من فاتورة موحّدة واحدة، مشترك بين المعاينة والعامل الآلي (edari-autoprint.js) كي يخرج
 // الورق الآلي حرفياً كما في المعاينة: A4 بقالب invoice-html.js، وإيصال 80mm (للبيع وحده) بحقول الرسّام الحي.
 // سعر ليرة من المصدر الاحتياطي (لا من البيان) يُذكر في «البيان:» على الإيصال، فلا يُخفى مصدره عن الزبون والمراجع.
-function renderDocuments(item, { itemName, noBalance = null, requireProof = false } = {}) {
+function renderDocuments(item, { itemName, noBalance = null, requireProof = false, sypBaseline = null } = {}) {
   const c = item.canonical;
-  const bal = balanceFor(item, noBalance, { requireProof });
-  const a4Html = buildInvoiceHtml(toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal }));
+  const bal = balanceFor(item, noBalance, { requireProof, sypBaseline });
+  const shown = balanceForPrint(bal, c); // تقريب الليرة للورق وحده، bal يبقى بدقته للسجل والتنبيه
+  const a4Html = buildInvoiceHtml(toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: shown }));
   let receipt = null;
   if (c.kind === "sale") {
-    receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: bal });
+    receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: shown });
     if (item.sypRate && item.sypRate.source === "fallback") receipt.Description = `سعر الليرة ${item.sypRate.value} من الملف الاحتياطي`;
+    // زبون فعلي تعذّر إثبات رصيده: لا رقم، بل عبارة صريحة في «البيان:» بدل الإخفاء الصامت (طلب عمر 2026-12-15، البند 9).
+    if (bal.unverified) receipt.Description = withUnverifiedNotice(receipt.Description);
   }
-  return { a4Html, receipt, fileBase: `${c.channel}-${c.number}-${c.docId}` };
+  return { a4Html, receipt, balance: bal, fileBase: `${c.channel}-${c.number}-${c.docId}` };
 }
 
 const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";

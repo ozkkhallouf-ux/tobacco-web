@@ -93,3 +93,21 @@ test("balance rows: a receipt from Edari's voucher unit (BillKind 1/2, no invoic
   assert.equal(mv.find((m) => m.credit === 90).type, 0);
   assert.equal(mv.find((m) => m.credit === 30).type, 1);
 });
+
+// طلب عمر 2026-12-15: رصيد حساب الليرة على الموقع بعملته (CTot1 − CTot2 من الإداري) لا بالدولار وحده.
+test("balance rows: account-currency columns — SYP account in SYP («ل.س.»), USD account is base, unknown stays null", () => {
+  const withNative = [
+    { accountId: "8201", balance: 450, accountCurrency: "SYP", balanceNative: 7200000.4 },
+    { accountId: "3101", balance: -200, accountCurrency: "USD", balanceNative: -200 },
+    { accountId: "8202", balance: 0 },
+  ];
+  const r = buildEdariBalanceRows({ ...base(), balances: withNative });
+  assert.equal(r.ok, true, JSON.stringify(r.problems));
+  const a = r.rows.find((x) => x.customer_guid === "g-a");
+  assert.deepEqual([a.balance, a.account_currency, a.account_currency_is_base, a.balance_account_ccy], [450, "ل.س.", 0, 7200000.4]);
+  const sup = r.rows.find((x) => x.customer_guid === "g-s");
+  assert.deepEqual([sup.account_currency, sup.account_currency_is_base, sup.balance_account_ccy], ["$", 1, -200]);
+  // ليرة بلا رصيد بعملتها ⇒ لا رقم مخترع.
+  const missing = buildEdariBalanceRows({ ...base(), balances: [{ ...withNative[0], balanceNative: null }, withNative[1], withNative[2]] });
+  assert.deepEqual([missing.rows[0].account_currency, missing.rows[0].balance_account_ccy], [null, null]);
+});

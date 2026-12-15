@@ -45,6 +45,8 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
     || (!!heads && (e.billKind === 1 || e.billKind === 2) && !!s(e.billSeq) && !heads.has(s(e.billSeq)));
   const partyById = new Map((parties || []).map((p) => [s(p.partyId), p]));
   const balById = new Map((balances || []).map((b) => [s(b.accountId), Number(b.balance)]));
+  // الرصيد بعملة الحساب (getBalances: accountCurrency + balanceNative). غائب ⇒ الأعمدة null كما كانت.
+  const nativeById = new Map((balances || []).map((b) => [s(b.accountId), { ccy: s(b.accountCurrency).toUpperCase(), value: b.balanceNative == null ? NaN : Number(b.balanceNative) }]));
   const byAccount = new Map();
   for (const e of ledger || []) {
     const k = s(e.accountId);
@@ -115,10 +117,10 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
       account_code: s(p.code),
       is_supplier: supplier ? 1 : 0,
       account_class: supplier ? "supplier" : "customer",
-      // بعملة الحساب: غير مثبت للإداري بعد ⇒ null («غير معروف») فيرجع المستهلك إلى balance، لا صفر.
-      account_currency: null,
-      account_currency_is_base: null,
-      balance_account_ccy: null,
+      // بعملة الحساب الأصلية (طلب عمر 2026-12-15): حساب الليرة برصيده بالليرة من الإداري (CTot1 − CTot2) بالرمز نفسه
+      // الذي كان يرسله الأمين («ل.س.»)، فيعرضه الموقع ويجمعه مع حسابات عملته وحدها. balance (دولار) لا يتغيّر.
+      // عملة أو رصيد غير معروفين ⇒ null فيرجع المستهلك إلى balance، لا صفر.
+      ...accountCurrencyColumns(nativeById.get(id), balance),
       last_sale_invoice_date: inv ? inv.lastSale || null : null,
       last_purchase_invoice_date: inv ? inv.lastPurchase || null : null,
       last_receipt_date: (cashLines.find((e) => !e.debit) || {}).date || null,
@@ -172,6 +174,15 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
 }
 
 const PARTY_NS = "edari-party:";
+// رموز عملة الحساب كما في تقرير الأمين (my000.Code)، كي لا يتغيّر تجميع الموقع لكل عملة.
+const ACCOUNT_CCY_CODE = Object.freeze({ USD: "$", SYP: "ل.س." });
+
+function accountCurrencyColumns(native, balanceUsd) {
+  const ccy = native && native.ccy;
+  if (ccy === "USD") return { account_currency: ACCOUNT_CCY_CODE.USD, account_currency_is_base: 1, balance_account_ccy: r3(balanceUsd) };
+  if (ccy === "SYP" && Number.isFinite(native.value)) return { account_currency: ACCOUNT_CCY_CODE.SYP, account_currency_is_base: 0, balance_account_ccy: r3(native.value) };
+  return { account_currency: null, account_currency_is_base: null, balance_account_ccy: null };
+}
 
 // معرّف الأمين للحساب إن كان له ربط معتمد واحد، وإلا "" (UNMAPPED أو ربط مدموج). أي خطأ آخر يُرمى.
 function ameenPartyGuidOf(mapResult, edariId) {

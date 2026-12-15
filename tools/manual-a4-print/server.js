@@ -59,6 +59,23 @@ const PRINT_MODES = Object.freeze({ original: "فاتورة بالدولار", s
 // دفتر هواتف الزبائن من بطاقات الإداري (عامل المزوّد edari-phone-book.js): ملف محلي
 // { schema, phones: { <cu000.GUID>: "09…" } }. غيابه أو تلفه ⇒ لا سطر هاتف، والطباعة تستمر.
 const PHONE_BOOK_SCHEMA = "ozk.customer-phone-book.v1";
+// خط أساس أرصدة الليرة (مكتبة خط الأساس عبر edari-source): { doc (الوثيقة كما هي للمستمع), map }.
+// غائب ⇒ { doc: null, map: null }، فحساب الليرة ذو التاريخ المنقول بلا رقم رصيد. موجود لكن تالف أو غير معتمد أو
+// بصمته لا تطابق المثبّتة (sypBalanceBaselineSha256، حماية من التعديل غير المصرح به) ⇒ لا وثيقة، وخريطة «مرفوضة»
+// فيظهر السبب syp_baseline_file_rejected بدل رقم.
+function readSypBaselineDoc(file, sha256 = null) {
+  if (!file || !fs.existsSync(file)) return { doc: null, map: null };
+  const rejected = (why) => { const m = new Map(); m.rejected = why; return { doc: null, map: m }; };
+  // المحلّل من وحدة الإداري (edari-source تعيد تصدير مكتبة خط الأساس)؛ وحدة غير محمّلة ⇒ لا خط أساس.
+  if (!edariLib || typeof edariLib.checkSypBaselineBytes !== "function") return { doc: null, map: null };
+  try {
+    const doc = edariLib.checkSypBaselineBytes(fs.readFileSync(file), sha256);
+    return { doc, map: edariLib.parseSypBaseline(doc) };
+  } catch (err) {
+    return rejected(err.message);
+  }
+}
+
 function customerPhoneFrom(file, customerGuid) {
   if (!file || !customerGuid) return null;
   try {
@@ -112,6 +129,10 @@ const DEFAULTS = {
   // حسابات نقدية بلا سطر رصيد في فاتورة الدولار والسندات (ozk.no-balance-parties.v1، أرقام Seq في الإداري)، الملف نفسه
   // لعامل الطباعة التلقائية. ملف غائب أو تالف ⇒ رفض فاتورة الدولار والسند (لا رصيد لحساب نقدي بالخطأ). null ⇒ لا استثناء.
   noBalancePartiesFile: path.join(process.env.ProgramData || os.homedir(), "OZK-TOBACCO", "EdariAutoPrint", "no-balance-parties.json"),
+  // خط أساس أرصدة حسابات الليرة المعتمد من المالك (ozk.syp-balance-baseline.v1، الملف نفسه لعامل الطباعة التلقائية).
+  // ملف غائب أو غير معتمد ⇒ لا خط أساس: حساب ليرة بتاريخ منقول بأسطر دولار يُطبع رصيده «غير متاح» لا رقماً خاطئاً.
+  sypBalanceBaselineFile: path.join(process.env.ProgramData || os.homedir(), "OZK-TOBACCO", "EdariAutoPrint", "syp-balance-baseline.json"),
+  sypBalanceBaselineSha256: null,
   // السنة المحاسبية للسندات: سند بتاريخ خارجها يُرفض. null ⇒ من آخر أربعة أرقام في اسم قاعدة الإداري (edari2026 ⇒ 2026).
   edariFiscalYear: null,
   // مجلد الطباعة التلقائية لفواتير المفرق 80mm (قراءة فقط لعرض حالتها في قسم الكاشير). "" ⇒ القسم بلا حالة.
@@ -613,13 +634,18 @@ function createApp(deps) {
   function edariInvoiceFor(header, modeName) {
     if (modeName !== "original") return roadInvoice(() => edari.roadInvoice(header), { roadMark: false });
     try {
-      const inv = edari.originalInvoice(header, { noBalance: noBalanceParties() });
+      const inv = edari.originalInvoice(header, { noBalance: noBalanceParties(), sypBaseline: edari.remote ? undefined : sypBaselineMap() });
       // القالب الرسمي نفسه بتفصيل الدولار: أعمدة سعر الوحدة والإجمالي، ومبالغ بمنزلتين، وصفوف الرصيد السابق والجديد.
       return { inv, html: buildInvoiceHtml(inv, { usdDetail: true, flowPages: true }) };
     } catch (err) {
       if (err && err.code === "PRINT_REFUSED") throw httpError(409, err.message);
       throw err;
     }
+  }
+
+  // خط أساس الليرة على هذا الجهاز (يُقرأ عند كل معاينة). غائب أو تالف ⇒ null، فيُطبع «غير متاح» لحساب الليرة المنقول.
+  function sypBaselineMap() {
+    return readSypBaselineDoc(cfg.sypBalanceBaselineFile, cfg.sypBalanceBaselineSha256).map;
   }
 
   // يُقرأ عند كل معاينة كي يتبع تعديل الملف بلا إعادة تشغيل. ملف مُعدّ لا يُقرأ ⇒ رفض (لا رصيد لحساب نقدي بالخطأ).
@@ -1122,6 +1148,7 @@ async function serveEdariRemote() {
       outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs, retry,
     }), token: remote.readTokenFile(s.tokenFile), allowFrom: s.allowFrom,
     noBalance: () => (cfg.noBalancePartiesFile ? edariLib.readNoBalanceParties(cfg.noBalancePartiesFile) : null),
+    sypBaseline: () => readSypBaselineDoc(cfg.sypBalanceBaselineFile, cfg.sypBalanceBaselineSha256).doc,
     log: (e) => log.append(e),
   });
   const port = Number(s.port) || 47617;

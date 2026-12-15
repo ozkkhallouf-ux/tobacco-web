@@ -18,6 +18,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 
 const edariLib = require("./edari-source");
+const { parseSypBaseline } = edariLib;
 
 const SCHEMA = "ozk.edari-remote.v1";
 const MAX_BODY = 1024;
@@ -68,7 +69,9 @@ function ipMatcher(list) {
 // ─── OZK2026: المستمع ───────────────────────────────────────────────────────
 // lookup(number) ⇒ لقطة by_number خام (createSnapshotLookup). resolveSource() ⇒ resolvePrintSource.
 // noBalance() ⇒ Set أرقام Seq أو null. allowFrom: عناوين أو شبكات IPv4 (ipMatcher؛ لا قائمة فارغة).
-function createRemoteServeHandler({ lookup, voucherLookup = null, resolveSource, resolveReprint = () => "off", token, allowFrom, noBalance = () => null, log = () => {}, maxPerMinute = 30, now = Date.now }) {
+// sypBaseline() ⇒ وثيقة خط أساس أرصدة الليرة المعتمدة (ozk.syp-balance-baseline.v1) كما هي، أو null؛ تُرسل مع كل قراءة
+// كي يحسم جهاز المحاسب رصيد الليرة بالقاعدة نفسها التي تطبع بها الطباعة الآلية (طلب عمر 2026-12-15).
+function createRemoteServeHandler({ lookup, voucherLookup = null, resolveSource, resolveReprint = () => "off", token, allowFrom, noBalance = () => null, sypBaseline = () => null, log = () => {}, maxPerMinute = 30, now = Date.now }) {
   if (!TOKEN_RE.test(String(token || ""))) throw new Error("edari remote: token غير صالح");
   const allowed = ipMatcher(allowFrom);
   let busy = Promise.resolve();
@@ -119,8 +122,9 @@ function createRemoteServeHandler({ lookup, voucherLookup = null, resolveSource,
     busy = run.catch(() => {});
     const snapshot = await run;
     const nb = noBalance();
+    const sb = sypBaseline();
     log({ event: "remote_lookup", ip, number, what });
-    return [200, { schema: SCHEMA, ...src, noBalance: nb ? [...nb] : null, snapshot }];
+    return [200, { schema: SCHEMA, ...src, noBalance: nb ? [...nb] : null, sypBaseline: sb || null, snapshot }];
   }
 
   async function route(req, ip, key) {
@@ -207,6 +211,7 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
   const flowFor = (lookup) => edariLib.createEdariFlow(mapping ? { lookup, mapping } : { lookup });
   const local = flowFor(null);
   let lastNoBalance = null;
+  let lastSypBaseline = null;
   let lastCutoverAt = null;
 
   function refusalFor(r) {
@@ -227,6 +232,8 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
     if (r.status !== 200 || !r.json || r.json.schema !== SCHEMA || !r.json.snapshot) throw refusalFor(r);
     if (r.json.source !== "edari") throw new RemoteRefusal("REMOTE_OFF", "الطباعة اليدوية متوقفة في ملف أوضاع المزوّد على OZK2026.");
     lastNoBalance = Array.isArray(r.json.noBalance) ? new Set(r.json.noBalance.map((x) => String(x))) : null;
+    // خط أساس غير صالح ⇒ لا خط أساس (حسابات الليرة بتاريخ منقول «تعذّر التحقق»)، لا رفض للقراءة كلها.
+    try { lastSypBaseline = r.json.sypBaseline ? parseSypBaseline(r.json.sypBaseline) : null; } catch { lastSypBaseline = null; }
     lastCutoverAt = r.json.cutoverAt || null;
     return r;
   }
@@ -250,7 +257,8 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
     noBalance: () => lastNoBalance,
     roadInvoice: local.roadInvoice,
     // الحسابات النقدية بلا رصيد: ملف هذا الجهاز إن وُجد، وإلا قائمة OZK2026 مع آخر قراءة.
-    originalInvoice: (header, opts = {}) => local.originalInvoice(header, { ...opts, noBalance: opts.noBalance || lastNoBalance }),
+    sypBaseline: () => lastSypBaseline,
+    originalInvoice: (header, opts = {}) => local.originalInvoice(header, { ...opts, noBalance: opts.noBalance || lastNoBalance, sypBaseline: opts.sypBaseline || lastSypBaseline }),
   };
 }
 

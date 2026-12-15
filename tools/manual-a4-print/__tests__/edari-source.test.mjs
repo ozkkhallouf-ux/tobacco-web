@@ -30,7 +30,7 @@ const ITEMS = [
   { Seq: 10, Num: "0005", Name1: "دخان تجريبي أزرق", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 },
   { Seq: 11, Num: "0004", Name1: "دخان تجريبي أحمر", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 },
 ];
-const ACCOUNTS = [{ Seq: 700, Num: "2210258", Name1: "زبون تجريبي", SubCount: 0, Tot1: 1500, Tot2: 1000, Address: "0944 123 456" }];
+const ACCOUNTS = [{ Seq: 700, Num: "2210258", Name1: "زبون تجريبي", SubCount: 0, Acur: 0, Tot1: 1500, Tot2: 1000, Address: "0944 123 456" }];
 const head = (o) => ({ Seq: 11, Num: 500, Kind: 4, Book: 1, Date: "2026-12-05T00:00:00+03:00", Two: 700, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 682, UnPosted: false, remarks: "", ...o });
 const line = (o) => ({ Seq: 1, BillSeq: 11, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 310, OUnt: 1, OCurAvrg: 290, DtCreated: "2026-12-05T09:15:00+03:00", DtModified: null, Version: 1, ...o });
 

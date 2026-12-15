@@ -82,6 +82,11 @@ function balances(raw) {
   return need(raw, "accounts_raw").filter((r) => Number(r.SubCount) === 0).map((r) => ({
     account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1),
     balance: Math.round((numOr(r.Tot1, 0) - numOr(r.Tot2, 0)) * 1e6) / 1e6, currency: "USD",
+    // بعملة الحساب (طلب عمر 2026-12-15): حساب الليرة CTot1 − CTot2 كما في كشفه بالإداري، والدولار = balance.
+    // عملة أو حقول غائبة ⇒ null (لا يُخترع رصيد، ويبقى المستهلك على balance).
+    account_currency: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] || null,
+    balance_native: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] === "USD" ? Math.round((numOr(r.Tot1, 0) - numOr(r.Tot2, 0)) * 1e6) / 1e6
+      : ACCOUNT_CURRENCY[numOr(r.Acur, -1)] === "SYP" && (r.CTot1 != null || r.CTot2 != null) ? Math.round((numOr(r.CTot1, 0) - numOr(r.CTot2, 0)) * 1e4) / 1e4 : null,
   }));
 }
 
