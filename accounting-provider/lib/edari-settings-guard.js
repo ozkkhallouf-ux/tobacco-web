@@ -26,7 +26,7 @@ const sypPerUsd = (equal) => (Number(equal) > 0 ? 1 / Number(equal) : null);
 const dayOf = (d) => (d ? String(d).slice(0, 10) : null);
 
 function resolveConfig(cfg) {
-  const c = { ...DEFAULTS, ...(cfg || {}) };
+  const c = { ...DEFAULTS, ...cfg };
   for (const k of Object.keys(DEFAULTS)) {
     if (!Number.isFinite(Number(c[k]))) throw new Error(`settings guard: bad config ${k}`);
     c[k] = Number(c[k]);
