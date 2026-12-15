@@ -110,6 +110,8 @@ const ALLOWED_LAUNCHERS = {
   "tools/edari-read/run-edari-shadow.ps1": ["accounting-provider/workers/edari-shadow-run.js"],
   // أرشفة مستندات الإداري PDF إلى Drive وتيليغرام (2026-12-12): خامل ما لم يكن مجال الأرشفة على الإداري.
   "tools/edari-read/run-edari-archive.ps1": ["accounting-provider/workers/edari-archive.js"],
+  // مراقب إعدادات الإداري (2026-12-15): قراءة فقط، تنبيه تيليغرام عند تغيّر السعر الأساسي أو سعر يومي غير منطقي أو «آخر سعر».
+  "tools/edari-read/run-edari-settings-guard.ps1": ["accounting-provider/workers/edari-settings-guard.js"],
   // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.
   // جهاز المحاسب (edari.remoteUrl): العامل البعيد يقرأ لقطة by_number من مستمع OZK2026، بلا خادم إداري محلي.
   "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js", "accounting-provider/workers/edari-reprint-remote.js"],
