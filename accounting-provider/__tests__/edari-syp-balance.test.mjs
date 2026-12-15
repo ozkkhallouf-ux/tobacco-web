@@ -37,7 +37,7 @@ const cashAccount = { Seq: 219, Num: "1210001", Name1: "حساب كاش تجري
 // فاتورة مفرق بالليرة (curr=2) كما تُحفظ بعد التحويل.
 const head = (o) => ({ Seq: 1, Num: 9101, Kind: 4, Book: 0, Date: "2026-12-12T00:00:00+03:00", Two: 500, curr: 2, Equa: 1 / RATE, DisCnt: 0, Discnt2: 0, Total: 300000, UnPosted: false, remarks: "", ...o });
 const line = (o) => ({ Seq: 10, BillSeq: 1, Kind: 4, Book: 0, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 150000, OUnt: 0, OCurAvrg: 8, DtCreated: "2026-12-12T10:00:00+03:00", DtModified: null, Version: 1, ...o });
-const sale = (seq, num, party, total, o = {}) => [head({ Seq: seq, Num: num, Two: party, Total: total, ...o }), [line({ Seq: seq * 10, BillSeq: seq, Price: total / 2, ...(o.line || {}) })]];
+const sale = (seq, num, party, total, o = {}) => [head({ Seq: seq, Num: num, Two: party, Total: total, ...o }), [line({ Seq: seq * 10, BillSeq: seq, Price: total / 2, ...o.line })]];
 
 let entry = 1000;
 // سطر دفتر: Curr 2 = ليرة (Am بالليرة، Equal = دولار لكل ليرة)، Curr 0 = دولار.
