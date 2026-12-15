@@ -28,6 +28,7 @@ const { buildCanonicalInvoices, assertPrintMapping } = require("../../../account
 const { invoices } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
 const { emissionDecision, consistencyIssues } = require("../../../accounting-provider/lib/canonical-invoice");
 const { toPrintModel } = require("../../../accounting-provider/lib/print-model");
+const { invoiceBalanceAt, balanceForPrint } = require("../../../accounting-provider/lib/invoice-balance");
 const { parseAmeenMigrationTag } = require("../../../accounting-provider/lib/ameen-migration-tag");
 const COMMITTED_MAPPING = require("../../../accounting-provider/config/edari-odbc.mapping.json");
 
@@ -303,12 +304,9 @@ function edariRoadInvoice(header) {
 // accounting-provider/workers/edari-print-preview.js)، وإلا «غير متاح» بدل رصيد «الآن»؛ الحسابات النقدية (noBalance)
 // بلا سطر رصيد. لا سعر صرف هنا: فاتورة الدولار بالدولار، وفاتورة الليرة بالليرة وسعرها في رأسها.
 function provenBalance(canonical, partyAccount, noBalance) {
-  if (noBalance && noBalance.has(str(partyAccount && partyAccount.seq))) return { found: false, hidden: true };
-  const proof = partyAccount && partyAccount.atInvoice;
-  if (!proof || !proof.proven) return { found: false, reason: (proof && proof.reason) || "balance_unproven_no_ledger" };
-  const toInv = (usd) => (str(canonical.currency).toUpperCase() === "USD" ? usd : usd * canonical.rate);
-  const current = toInv(proof.currentBase);
-  return { found: true, value: current, current, previous: toInv(proof.previousBase), source: "ledger" };
+  // المصدر الموحّد نفسه للطباعة الآلية وإعادة الطباعة (طلب عمر 2026-12-15): رصيد الإداري الأصلي بعملة الحساب.
+  // تقريب الليرة للعرض والطباعة وحدهما (قرار عمر 2026-12-15)؛ الإثبات نفسه بكامل الدقة.
+  return balanceForPrint(invoiceBalanceAt({ canonical, partyAccount: partyAccount || {} }, noBalance), canonical);
 }
 
 const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";

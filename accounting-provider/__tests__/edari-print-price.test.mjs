@@ -105,7 +105,7 @@ const REF = {
     { Seq: 10, Num: "0005", Name1: "ماستر سليم أزرق", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 },
     { Seq: 11, Num: "0004", Name1: "ماستر سليم فضي", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 },
   ],
-  accounts_raw: [{ Seq: 700, Num: "2210258", Name1: "زبون تجريبي", SubCount: 0, Tot1: 1500, Tot2: 1000 }],
+  accounts_raw: [{ Seq: 700, Num: "2210258", Name1: "زبون تجريبي", SubCount: 0, Acur: 0, Tot1: 1500, Tot2: 1000 }],
 };
 const head = (o) => ({ Seq: 1, Num: 42, Kind: 4, Book: 1, Date: "2026-12-02T00:00:00+03:00", Two: 700, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 620, UnPosted: false, remarks: "", ...o });
 const line = (o) => ({ Seq: 1, BillSeq: 1, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 310, OUnt: 1, OCurAvrg: 290, DtCreated: "2026-12-02T09:15:00+03:00", DtModified: null, Version: 1, ...o });

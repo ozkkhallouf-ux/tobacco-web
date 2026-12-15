@@ -59,7 +59,7 @@ const SNAP = {
   ],
   invoice_lines_by_number: [1, 2].map((b) => ({ Seq: b, BillSeq: b, Kind: 4, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: 310, OUnt: 1, OCurAvrg: 1, DtCreated: "2026-12-05T09:00:00+03:00", DtModified: null, Version: 1 })),
   items_raw: [{ Seq: 10, Name1: "صنف", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 }],
-  accounts_raw: [{ Seq: 700, Name1: "زبون", Tot1: 0, Tot2: 0 }],
+  accounts_raw: [{ Seq: 700, Name1: "زبون", Acur: 0, Tot1: 0, Tot2: 0 }],
 };
 
 test("by_number: اللقطة تُقرأ بأسماء normalize، والمنقولة من الأمين لا تُصدَر أبداً بعد التحويل", () => {

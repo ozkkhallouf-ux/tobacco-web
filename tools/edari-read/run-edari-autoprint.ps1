@@ -291,6 +291,31 @@ function Invoke-AutoPrintCycle {
     return [int]$code
 }
 
+# Owner alerts (owner 2026-12-15, item 9): a real customer's balance could not be verified, so the
+# receipt printed the "balance could not be verified" notice and no number. The worker queues one JSON
+# line per invoice in $StateDir\balance-alerts.jsonl; this sends each line through
+# tools\send-telegram-notification.ps1 (best-effort, once per invoice) and removes the file.
+# Never fatal and never a print decision: a failure is logged and the lines stay for the next cycle.
+function Send-BalanceAlerts {
+    $file = Join-Path $StateDir 'balance-alerts.jsonl'
+    $sending = $file + '.sending'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf) -and -not (Test-Path -LiteralPath $sending -PathType Leaf)) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $sending -PathType Leaf)) { Move-Item -LiteralPath $file -Destination $sending -Force }
+        $notify = Join-Path (Join-Path $repoRoot 'tools') 'send-telegram-notification.ps1'
+        foreach ($line in [IO.File]::ReadAllLines($sending, [Text.Encoding]::UTF8)) {
+            if (-not $line.Trim()) { continue }
+            $a = ConvertFrom-Json $line
+            $key = 'edari-balance-unverified-' + [string]$a.partySeq + '-' + [string]$a.number
+            & $notify -Message ([string]$a.message) -EventType 'edari_balance_unverified' -DedupeKey $key -DedupeMinutes 1440 *> $null
+            Write-WorkerLog ('BALANCE-ALERT invoice={0} party={1} reason={2}' -f $a.number, $a.partySeq, $a.reason)
+        }
+        Remove-Item -LiteralPath $sending -Force
+    } catch {
+        Write-WorkerLog ('BALANCE-ALERT send skipped: ' + [string]$_.Exception.Message)
+    }
+}
+
 # The worker's read plan for the next cycle (no lock, nothing written, no Edari connection), or $null.
 function Get-AutoPrintPlan {
     $planArgs = $baseArgs + @('--plan')
@@ -391,6 +416,7 @@ if ($Watch) {
                         if ($snapDir -and (Test-Path -LiteralPath $snapDir)) { Remove-Item -LiteralPath $snapDir -Recurse -Force -ErrorAction SilentlyContinue }
                     }
                     $results | Select-Object -SkipLast 1 | ForEach-Object { Write-Output $_ }
+                    Send-BalanceAlerts
                     if ($changed) { Write-WorkerLog ('WATCH trigger={0} probe={1} detectedAt={2} preReadMs={3} cycleMs={4} exit={5}' -f $why, $value, $detectedAt, $preMs, $sw.ElapsedMilliseconds, $results[-1]) }
                     $lastCycle.Restart()
                 }
@@ -421,6 +447,7 @@ do {
     $cycleStart = $started.Elapsed.TotalSeconds
     $results = @(Invoke-AutoPrintCycle)
     $code = [int]$results[-1]
+    Send-BalanceAlerts
     $results | Select-Object -SkipLast 1 | ForEach-Object { Write-Output $_ }
     if ($LoopSeconds -le 0 -or $code -ne 0) { break }
     $next = $cycleStart + $LoopSeconds

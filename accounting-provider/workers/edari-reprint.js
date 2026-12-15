@@ -23,7 +23,8 @@ const { loadEdariAccess } = require("../lib/worker-gate");
 const { emissionDecision } = require("../lib/canonical-invoice");
 const { toReceiptModel } = require("../lib/receipt-model");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
-const { balanceFor, readNoBalanceParties } = require("./edari-print-preview");
+const { readNoBalanceParties } = require("./edari-print-preview");
+const { invoiceBalanceAt, balanceForPrint, unverifiedAlert, withUnverifiedNotice } = require("../lib/invoice-balance");
 const { loadSnapshot } = require("./edari-shadow-sync");
 
 const DOC_TYPE = "retail_invoice";
@@ -52,14 +53,11 @@ function reprintDecision(c, cutoverAt) {
   return "emit";
 }
 
-// رصيد إعادة الطباعة: balanceFor يأخذ رصيد الحساب «الآن» ويطرح أثر هذه الفاتورة وحدها، وهذا صحيح للفاتورة
-// الأحدث فقط. إعادة الطباعة تكون غالباً بعد حركات لاحقة (فاتورة أو دفعة)، واللقطة الموجّهة لا تحمل دفتر الحركات
-// لإثبات الرصيد عند الفاتورة. فالرصيد غير متاح (BalanceFound=false ⇒ الرسّام لا يطبع سطري الرصيد) بدل رقم خاطئ
-// على إيصال يُسلَّم للزبون (مراجعة Codex على 4077e044). الحسابات النقدية تبقى مخفية كما هي.
+// رصيد إعادة الطباعة = رصيد الطباعة الآلية نفسه (طلب عمر 2026-12-15، البند 2): من دفتر الإداري عند الفاتورة بعملة
+// الحساب (lib/invoice-balance.js)، فتعطي الفاتورة الرصيدين نفسيهما مهما تأخرت إعادة طباعتها ومهما تلتها حركات. لقطة
+// by_number تحمل الدفتر كاملاً (ledger_raw). تعذّر الإثبات ⇒ لا رقم، وعبارة «تعذّر التحقق» على الإيصال. الكاش مخفي.
 function reprintBalance(item, noBalance) {
-  const b = balanceFor(item, noBalance);
-  if (b.hidden) return b;
-  return { found: false, reason: "reprint_balance_unproven" };
+  return invoiceBalanceAt(item, noBalance);
 }
 
 const REFUSAL = Object.freeze({
@@ -209,15 +207,19 @@ async function prepareReceipt(opts) {
     if (mapped) return result(mapped[0], mapped[1](r.Invoice.Number), base);
     return result("authorization_refused", `رفض دفتر المُصدِرات إعادة الطباعة (${auth.reason}). لم يُطبع شيء.`, base);
   }
-  let receipt;
+  let receipt, balance;
   try {
-    receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: reprintBalance(item, opts.noBalance || null) });
+    balance = reprintBalance(item, opts.noBalance || null);
+    receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: balanceForPrint(balance, c) });
+    if (balance.unverified) receipt.Description = withUnverifiedNotice(receipt.Description);
   } catch (err) {
     return result("refused_invoice", `تعذّر بناء الإيصال من فاتورة الإداري (${s(err && err.message).slice(0, 120)}). لم يُطبع شيء.`, base);
   }
   fs.mkdirSync(path.dirname(path.resolve(opts.outFile)), { recursive: true });
   fs.writeFileSync(opts.outFile, JSON.stringify(receipt), { encoding: "utf8", flag: "wx" });
-  return result("ready", "", { ...base, ReceiptPath: path.resolve(opts.outFile) });
+  // زبون فعلي تعذّر إثبات رصيده: يُطبع الإيصال بالعبارة الصريحة، ويُعاد السبب للواجهة وسجلّها (لا وصول للمالك من هنا).
+  const extra = balance.unverified ? { BalanceUnverified: unverifiedAlert(item, balance, { path: "reprint" }) } : {};
+  return result("ready", "", { ...base, ...extra, ReceiptPath: path.resolve(opts.outFile) });
 }
 
 function asciiJson(obj) {

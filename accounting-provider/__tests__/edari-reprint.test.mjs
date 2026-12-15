@@ -154,6 +154,7 @@ test("CLI output is ASCII-only JSON (Windows PowerShell 5.1 reads it without cod
 
 test("reprint balance: unproven ⇒ not printed; cash parties stay hidden", () => {
   const item = { partyAccount: { seq: 219, balanceBase: 120 }, canonical: { currency: "USD", rate: 1, total: 20, discount: 0, extra: 0, paid: 0, kind: "sale" } };
-  assert.deepEqual(ER.reprintBalance(item, null), { found: false, reason: "reprint_balance_unproven" });
+  // بلا إثبات من الدفتر ⇒ لا رقم، ومعلَّم unverified كي تُطبع عبارة «تعذّر التحقق» بدل الإخفاء الصامت.
+  assert.deepEqual(ER.reprintBalance(item, null), { found: false, unverified: true, reason: "balance_unproven_no_ledger", accountCurrency: null });
   assert.deepEqual(ER.reprintBalance(item, new Set(["219"])), { found: false, hidden: true });
 });

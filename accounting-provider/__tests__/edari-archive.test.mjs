@@ -35,7 +35,7 @@ function modes({ archive = "edari", telegram = "edari" } = {}) {
 
 const REF = {
   items_raw: [{ Seq: 10, Num: "0005", Name1: "ماستر سليم أزرق", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 }],
-  accounts_raw: [{ Seq: 700, Num: "2210258", Name1: "محل تجريبي", Address: "0991000000", SubCount: 0, Tot1: 1500, Tot2: 1000 }],
+  accounts_raw: [{ Seq: 700, Num: "2210258", Name1: "محل تجريبي", Address: "0991000000", SubCount: 0, Acur: 0, Tot1: 1500, Tot2: 1000 }],
 };
 // Book 1 = دفتر الجملة («مبيعات»)، Book 0 = دفتر المفرق («مبيعات مركز»، الكاشير).
 const head = (seq, o = {}) => ({ Seq: seq, Num: 100 + seq, Kind: 4, Book: 1, Date: "2026-12-05T00:00:00+03:00", Two: 700, curr: 1, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 620, UnPosted: false, remarks: "", ...o });
@@ -367,8 +367,10 @@ test("config: approved Google account only, live needs edgeUrl, unknown ledger m
 
 // ─── السندات واللحاق وفحص المحتوى (2026-12-12) ───────────────────────────────
 // دليل مصغّر: صندوق الدولار 132 (cashboxGroups) وصندوق الليرة 134 والصندوق 136، والزبون 700 ومورد.
+// الزبون 700 هنا بلا عملة حساب كما كان قبل 2026-12-15 (رصيد السند غير متاح)، كي تبقى اختبارات السندات كما هي؛
+// اختبار رصيد السند يضبط Acur صراحةً.
 const V_ACCOUNTS = [
-  ...REF.accounts_raw,
+  ...REF.accounts_raw.map(({ Acur, ...a }) => a), // eslint-disable-line no-unused-vars
   { Seq: 20, Num: "132", Name1: "صندوق عمر $", Acur: 0, Tot1: 0, Tot2: 0, SubCount: 0 },
   { Seq: 88, Num: "136", Name1: "صندوق مبيعات المركز $", Acur: 0, Tot1: 0, Tot2: 0, SubCount: 0 },
   { Seq: 419, Num: "2211064", Name1: "مورد تجريبي", Acur: 0, Tot1: 500, Tot2: 900, SubCount: 0 },
@@ -1013,8 +1015,8 @@ test("13/12: a later payment by the same customer neither delays the pending inv
   const earlier = L({ Seq: 1, Date: "2026-12-01T00:00:00+03:00", Am: 2000, BillSeq: 1, BillNum: 101 });
   const own = L({ Seq: 2, Am: 620, BillSeq: 2, BillNum: 102 });
   const pay = vPair(11350, 20, 700, true, 500);
-  const snapOf = (docs, tot2, ledger) => ({ ...full(docs, ledger), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Tot1: 2620, Tot2: tot2 } : a)) });
-  t.baseline({ ...snapOf([HIST], 0, [earlier]), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Tot1: 2000, Tot2: 0 } : a)) });
+  const snapOf = (docs, tot2, ledger) => ({ ...full(docs, ledger), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Acur: 0, Tot1: 2620, Tot2: tot2 } : a)) });
+  t.baseline({ ...snapOf([HIST], 0, [earlier]), accounts_raw: V_ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Acur: 0, Tot1: 2000, Tot2: 0 } : a)) });
   await t.cycle(snapOf([HIST, W], 0, [earlier, own]));
   t.advance(300);
   const r = await t.cycle(snapOf([HIST, W], 500, [earlier, own, ...pay])); // دفعة بعد الرصد وقبل الأرشفة
