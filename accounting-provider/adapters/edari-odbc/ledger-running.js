@@ -54,13 +54,12 @@ function invoiceBalanceProof(lines, { docId, effectUsd, officialBase }) {
 // ─── الرصيد بعملة الحساب الأصلية (طلب عمر 2026-12-15، تحقيق رصيد حساب ليرة) ──────────────────────────────
 // حساب الليرة في الإداري: رصيده الرسمي بعملته CTot1 − CTot2، وكل سطر بعملة الليرة أثره Am نفسه. أما Tot1 − Tot2
 // فدولار، وضربه بسعر الفاتورة يعطي رقماً لا يطابق كشف الليرة (فرق بمئات آلاف الليرات على حساب حقيقي).
-// سطر بعملة أخرى على حساب ليرة لا أثر مثبتاً له بالليرة (الإداري يقيّمه بسعر ثابت في CTot)، فوجوده:
-//   * داخل كتلة الفاتورة أو بعدها ⇒ الرصيد غير مثبت؛
-//   * قبلها (تاريخ الحساب المنقول بأسطر دولار) ⇒ الرصيد الرسمي نفسه غير موثوق إلا بخط أساس معتمد من المالك
-//     (رصيد الأمين بعملة الحساب عند التجميد) يطابقه بعد طرح حركات ما بعد التحويل بالليرة.
+// الرصيد الرسمي بعملة الحساب (CTot1 − CTot2) هو المصدر المعتمد كما هو، بلا ضرب بأي سعر (قرار عمر 2026-12-15 مساءً).
+// الإداري لا يعيد تقييم أسطر الليرة (كل سطر يحفظ مبلغه وسعر يومه)؛ أسطر التاريخ المنقولة بالدولار يقيّمها بالسعر الأساسي
+// الثابت (15,500)، ومطابقة النقل مع الأمين تُراقب بتقرير مستقل لا كشرط لإظهار الرصيد.
+// سطر بعملة أخرى داخل كتلة الفاتورة أو بعدها لا أثر مثبتاً له بالليرة ⇒ الرصيد عند الفاتورة غير مثبت.
 // حساب الدولار: كما كان تماماً (invoiceBalanceProof بالدولار).
 const EFFECT_TOLERANCE_SYP = 1;
-const { verifySypBaseline, BASELINE_TOLERANCE_SYP } = require("../../lib/syp-balance-baseline");
 const NATIVE = Object.freeze(["USD", "SYP"]);
 const lineCcy = (e, currencyByCurr) => {
   const c = (currencyByCurr || {})[s(e.currency) || "0"];
@@ -71,8 +70,6 @@ const nativeEffectOf = (e) => (e.debit ? 1 : -1) * Number(e.amount);
 // lines: أسطر الحساب المحتسبة المرتبة (ledgerByAccount). accountCurrency: "USD"|"SYP" (File11n.Acur).
 // effectNative: أثر الفاتورة بعملة الحساب. officialNative: الرصيد الرسمي بعملة الحساب الآن.
 // يرجع { proven, currency, current, previous, reason? } — current/previous بعملة الحساب.
-// تاريخ بعملة أخرى على حساب الليرة ⇒ proven مع needsBaseline: الرقم لا يُطبع إلا بعد verifySypBaseline بخط الأساس
-// المعتمد (lib/invoice-balance.js يتحقق لحظة الطباعة، حيث يُمرَّر خط الأساس مع قائمة الكاش).
 function invoiceBalanceProofNative(lines, { docId, accountCurrency, currencyByCurr, effectNative, officialNative }) {
   const ccy = String(accountCurrency || "").toUpperCase();
   if (!NATIVE.includes(ccy)) return { proven: false, reason: "account_currency_unknown" };
@@ -97,16 +94,10 @@ function invoiceBalanceProofNative(lines, { docId, accountCurrency, currencyByCu
   const ownSum = block.reduce((a, e) => a + nativeEffectOf(e), 0);
   if (!Number.isFinite(effectNative) || Math.abs(ownSum - effectNative) > EFFECT_TOLERANCE_SYP) return no("ledger_effect_mismatch");
   const current = Number(officialNative) - after.reduce((a, e) => a + nativeEffectOf(e), 0);
-  const proof = { proven: true, currency: "SYP", current, previous: current - ownSum };
-  // تاريخ بأسطر بعملة أخرى ⇒ الرسمي بالليرة يحتاج خط أساس معتمداً يطابقه؛ حساب بأسطر ليرة وحدها رسميُّه مثبت بذاته.
-  if (list.some((e) => lineCcy(e, currencyByCurr) !== "SYP")) {
-    Object.defineProperty(proof, "history", { value: { lines: list, currencyByCurr, officialNative: Number(officialNative) }, enumerable: false });
-    proof.needsBaseline = true;
-  }
-  return proof;
+  return { proven: true, currency: "SYP", current, previous: current - ownSum };
 }
 
 module.exports = {
-  ledgerByAccount, invoiceBalanceProof, invoiceBalanceProofNative, verifySypBaseline, effectOf, nativeEffectOf, chrono,
-  EFFECT_TOLERANCE_USD, EFFECT_TOLERANCE_SYP, BASELINE_TOLERANCE_SYP,
+  ledgerByAccount, invoiceBalanceProof, invoiceBalanceProofNative, effectOf, nativeEffectOf, chrono,
+  EFFECT_TOLERANCE_USD, EFFECT_TOLERANCE_SYP,
 };

@@ -40,18 +40,18 @@ function readSnapshot(dir) {
 // requireProof (العامل الآلي والأرشفة وإعادة الطباعة): الرصيد «عند الفاتورة» من دفتر الإداري بعملة الحساب
 // (partyAccount.atInvoiceNative)؛ تعذّر الإثبات ⇒ BalanceFound=false مع unverified وعبارة «تعذّر التحقق» على الإيصال.
 // المعاينة بلا requireProof: رصيد «الآن» بعملة الحساب.
-function balanceFor(item, noBalance = null, { requireProof = false, sypBaseline = null } = {}) {
+function balanceFor(item, noBalance = null, { requireProof = false } = {}) {
   // مصدر واحد للرصيد بعملة الحساب الأصلية (lib/invoice-balance.js، طلب عمر 2026-12-15): الإثبات من الدفتر للورق،
   // ورصيد «الآن» بعملة الحساب للمعاينة وحدها. لا دولار × سعر اليوم لحساب الليرة في أي مسار.
-  return requireProof ? invoiceBalanceAt(item, noBalance, sypBaseline) : previewBalanceNow(item, noBalance, sypBaseline);
+  return requireProof ? invoiceBalanceAt(item, noBalance) : previewBalanceNow(item, noBalance);
 }
 
 // رسم المستندين من فاتورة موحّدة واحدة، مشترك بين المعاينة والعامل الآلي (edari-autoprint.js) كي يخرج
 // الورق الآلي حرفياً كما في المعاينة: A4 بقالب invoice-html.js، وإيصال 80mm (للبيع وحده) بحقول الرسّام الحي.
 // سعر ليرة من المصدر الاحتياطي (لا من البيان) يُذكر في «البيان:» على الإيصال، فلا يُخفى مصدره عن الزبون والمراجع.
-function renderDocuments(item, { itemName, noBalance = null, requireProof = false, sypBaseline = null } = {}) {
+function renderDocuments(item, { itemName, noBalance = null, requireProof = false } = {}) {
   const c = item.canonical;
-  const bal = balanceFor(item, noBalance, { requireProof, sypBaseline });
+  const bal = balanceFor(item, noBalance, { requireProof });
   const shown = balanceForPrint(bal, c); // تقريب الليرة للورق وحده، bal يبقى بدقته للسجل والتنبيه
   const a4Html = buildInvoiceHtml(toPrintModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: shown }));
   let receipt = null;

@@ -18,7 +18,6 @@ const fs = require("fs");
 const path = require("path");
 const { resolveFromRaw, prepareReceipt, publicResult, asciiJson, readJson } = require("./edari-reprint");
 const { readNoBalanceParties } = require("./edari-print-preview");
-const { parseSypBaseline } = require("../lib/syp-balance-baseline");
 const { fromByNumberSnapshot } = require("../../tools/manual-a4-print/lib/edari-source");
 const remote = require("../../tools/manual-a4-print/lib/edari-remote");
 
@@ -55,10 +54,7 @@ function createFetcher({ url, tokenFile, certFile, timeoutMs = 130_000, request 
       return { refusal: result("connection_failed", `لقطة الإداري المستلمة ناقصة (${s(err && err.message).slice(0, 80)}). لم يُطبع شيء.`) };
     }
     const noBalance = Array.isArray(r.json.noBalance) ? new Set(r.json.noBalance.map((x) => String(x))) : null;
-    // خط أساس أرصدة الليرة المعتمد على OZK2026 (القاعدة نفسها للطباعة الآلية). تالف أو غائب ⇒ null ⇒ «تعذّر التحقق».
-    let sypBaseline = null;
-    try { sypBaseline = r.json.sypBaseline ? parseSypBaseline(r.json.sypBaseline) : null; } catch { sypBaseline = null; }
-    return { snap, cutoverAt: r.json.cutoverAt || null, noBalance, sypBaseline };
+    return { snap, cutoverAt: r.json.cutoverAt || null, noBalance };
   };
 }
 
@@ -92,8 +88,7 @@ async function runPrepare(opts) {
   if (out.r.Status !== "ok") return out.r;
   // الحسابات النقدية بلا رصيد: ملف هذا الجهاز إن وُجد، وإلا قائمة OZK2026 مع هذه القراءة.
   const noBalance = opts.noBalance || out.got.noBalance;
-  const sypBaseline = opts.sypBaseline || out.got.sypBaseline || null;
-  const r = await prepareReceipt({ ...opts, noBalance, sypBaseline, resolver: () => out.r });
+  const r = await prepareReceipt({ ...opts, noBalance, resolver: () => out.r });
   return { ...r, Remote: true };
 }
 

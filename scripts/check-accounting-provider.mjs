@@ -133,9 +133,8 @@ const MANUAL_EDARI_IMPORTS = [
   "../../../accounting-provider/adapters/edari-odbc/normalize",
   "../../../accounting-provider/lib/canonical-invoice",
   "../../../accounting-provider/lib/print-model",
-  // رصيد الفاتورة الموحّد بعملة الحساب وخط أساس الليرة (2026-12-15): حساب ونموذج فقط، بلا كتابة ولا شبكة.
+  // رصيد الفاتورة الموحّد بعملة الحساب (2026-12-15): حساب ونموذج فقط، بلا كتابة ولا شبكة.
   "../../../accounting-provider/lib/invoice-balance",
-  "../../../accounting-provider/lib/syp-balance-baseline",
   "../../../accounting-provider/lib/ameen-migration-tag",
   "../../../accounting-provider/config/edari-odbc.mapping.json",
 ];

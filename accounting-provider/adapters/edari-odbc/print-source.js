@@ -93,8 +93,8 @@ function ameenMigration(remarks) {
 // suppressed: فاتورة منقولة من الأمين لا يمكن بناؤها للطباعة (مفرق بلا سعر ليرة في البيان) — لا تُطبع أصلاً
 // (suppress_migrated)، فتُعدّ «مكتومة» لا «مرفوضة» (على OZK2026: 321 فاتورة مفرق منقولة ظهرت مرفوضة).
 // opts.retailSypRateFallback: انظر resolveRetailSypRateFallback (مطفأ افتراضياً).
-// partyAccount.atInvoiceNative: الرصيد عند الفاتورة بعملة الحساب (ledger-running.js). حساب ليرة بتاريخ منقول بأسطر
-// دولار يحمل needsBaseline، فلا يُطبع رقمه إلا بخط الأساس المعتمد (lib/invoice-balance.js + lib/syp-balance-baseline.js).
+// partyAccount.atInvoiceNative: الرصيد عند الفاتورة بعملة الحساب (ledger-running.js)، مرجعه رصيد الإداري الرسمي
+// بعملة الحساب كما هو (حساب الليرة CTot1 − CTot2).
 function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   const p = assertPrintMapping(mapping);
   let fallback = null; // يُقرأ مرة واحدة وعند الحاجة فقط، فملف تالف لا يمسّ فواتير الجملة.

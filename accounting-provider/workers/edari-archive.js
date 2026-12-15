@@ -49,7 +49,6 @@ const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/cano
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const syncState = require("./edari-sync-state");
 const { readNoBalanceParties } = require("./edari-print-preview");
-const { loadSypBaseline } = require("../lib/syp-balance-baseline");
 const vouchers = require("./edari-archive-vouchers");
 const { invoiceExpectations, voucherExpectations, checkRenderedText } = require("./edari-archive-check");
 const { loadSnapshot } = require("./edari-shadow-sync");
@@ -86,9 +85,6 @@ const EDARI_DEFAULTS = Object.freeze({
   modesPath: MODES_PATH,
   mappingPath: "",
   noBalancePartiesPath: "",
-  // خط أساس أرصدة الليرة المعتمد (اختياري، ozk.syp-balance-baseline.v1). "" ⇒ لا خط أساس ⇒ رصيد حساب الليرة ذي
-  // التاريخ المنقول «غير متاح» في النسخة المؤرشفة بدل رقم خاطئ.
-  sypBalanceBaselinePath: "",
   lockPort: 47618,
   maxPendingDays: 7,
   // سندات «وحدة السندات» (R.V/P.V، ForBill=2) في الأرشفة وتيليغرام (قرار المالك 2026-12-14: الجديد فقط، بلا لحاق).
@@ -146,7 +142,7 @@ function effectiveMode(cfgMode, flagPresent) {
 }
 
 function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null, edge = null, rpc = null, log = () => {}, now = () => Date.now(),
-  loadModesFile = () => loadModes(cfg.modesPath, loadEdariAccess()), flagPresent = () => fs.existsSync(FLAG_FILE), mapping, noBalance = null, sypBaseline = null,
+  loadModesFile = () => loadModes(cfg.modesPath, loadEdariAccess()), flagPresent = () => fs.existsSync(FLAG_FILE), mapping, noBalance = null,
   syncFile = path.join(cfg.dataDir, "edari-sync-state.json") }) {
   const ledger = createEmitterLedger({ mode: cfg.ledgerMode, rpc, log: (e) => emit("ledger", e) });
 
@@ -245,7 +241,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
 
   // نموذج فاتورة الدولار الرسمي (أداة A4). رفض الأداة ⇒ لا أرشفة ولا إرسال لهذه النسخة.
   function invoiceModel(item, itemName) {
-    return edariOriginalInvoice({ edari: { canonical: item.canonical, partyAccount: item.partyAccount, itemName } }, { noBalance, sypBaseline });
+    return edariOriginalInvoice({ edari: { canonical: item.canonical, partyAccount: item.partyAccount, itemName } }, { noBalance });
   }
 
   // فاتورة ظهرت في الفرق: تُقيَّم مرة، وتنتظر الثبات في pending (مع نسخة من مدخلات الرسم)، أو تُستبعد نهائياً.
@@ -866,7 +862,6 @@ async function main(argv) {
   // قائمة الحسابات النقدية إلزامية: بلاها قد يُطبع رصيد لحساب نقدي (حادثة 7225 في الطباعة الآلية).
   if (!cfg.noBalancePartiesPath) throw new Error("noBalancePartiesPath required (no-balance-parties.json)");
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesPath);
-  const sypBaseline = loadSypBaseline(cfg.sypBalanceBaselinePath || null, { sha256: cfg.sypBalanceBaselineSha256, log: (m) => console.error(m) });
   const listSince = arg("list-since");
   if (listSince) {
     // قراءة فقط: لا قفل ولا رسم ولا شبكة ولا كتابة في الصندوق.
@@ -906,7 +901,7 @@ async function main(argv) {
       // الفشل: لو ظهر الملف المفعِّل أثناء هذه العملية لا يُرفع ولا يُرسل شيء بلا دفتر.
       deps.rpc = NO_LEDGER_RPC;
     }
-    const ea = createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, mapping, noBalance, sypBaseline, ...deps });
+    const ea = createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, mapping, noBalance, ...deps });
     try {
       if (argv.includes("--baseline")) return ea.baseline(snap);
       // تبعية الرسم تُحمَّل كسولاً عند أول مستند: غيابها كان يُفشل كل مستند بـMODULE_NOT_FOUND بينما تنجح الدورة

@@ -29,7 +29,6 @@ const { invoices } = require("../../../accounting-provider/adapters/edari-odbc/n
 const { emissionDecision, consistencyIssues } = require("../../../accounting-provider/lib/canonical-invoice");
 const { toPrintModel } = require("../../../accounting-provider/lib/print-model");
 const { invoiceBalanceAt, balanceForPrint } = require("../../../accounting-provider/lib/invoice-balance");
-const { readSypBaseline, parseSypBaseline, checkSypBaselineBytes } = require("../../../accounting-provider/lib/syp-balance-baseline");
 const { parseAmeenMigrationTag } = require("../../../accounting-provider/lib/ameen-migration-tag");
 const COMMITTED_MAPPING = require("../../../accounting-provider/config/edari-odbc.mapping.json");
 
@@ -304,10 +303,10 @@ function edariRoadInvoice(header) {
 // الرصيد: من دفتر الإداري عند الفاتورة وحده (partyAccount.atInvoice، قاعدة balanceFor مع requireProof في
 // accounting-provider/workers/edari-print-preview.js)، وإلا «غير متاح» بدل رصيد «الآن»؛ الحسابات النقدية (noBalance)
 // بلا سطر رصيد. لا سعر صرف هنا: فاتورة الدولار بالدولار، وفاتورة الليرة بالليرة وسعرها في رأسها.
-function provenBalance(canonical, partyAccount, noBalance, sypBaseline = null) {
-  // المصدر الموحّد نفسه للطباعة الآلية وإعادة الطباعة (طلب عمر 2026-12-15): بعملة الحساب، وخط أساس الليرة المعتمد.
+function provenBalance(canonical, partyAccount, noBalance) {
+  // المصدر الموحّد نفسه للطباعة الآلية وإعادة الطباعة (طلب عمر 2026-12-15): رصيد الإداري الأصلي بعملة الحساب.
   // تقريب الليرة للعرض والطباعة وحدهما (قرار عمر 2026-12-15)؛ الإثبات نفسه بكامل الدقة.
-  return balanceForPrint(invoiceBalanceAt({ canonical, partyAccount: partyAccount || {} }, noBalance, sypBaseline), canonical);
+  return balanceForPrint(invoiceBalanceAt({ canonical, partyAccount: partyAccount || {} }, noBalance), canonical);
 }
 
 const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";
@@ -333,13 +332,13 @@ function linkPreviousBalance(pm, canonical, balance) {
   }
 }
 
-function edariOriginalInvoice(header, { noBalance = null, sypBaseline = null } = {}) {
+function edariOriginalInvoice(header, { noBalance = null } = {}) {
   if (!header || !header.edari) throw printRefusal("الفاتورة غير قابلة للطباعة.");
   const { canonical, partyAccount, itemName } = header.edari;
   if (consistencyIssues(canonical).some((i) => i.code === "NON_POSITIVE_QTY" || i.code === "NEGATIVE_PRICE")) {
     throw printRefusal("أسطر الفاتورة في الإداري غير صالحة للطباعة (كمية أو سعر غير صحيح).");
   }
-  const balance = provenBalance(canonical, partyAccount, noBalance, sypBaseline);
+  const balance = provenBalance(canonical, partyAccount, noBalance);
   let pm;
   try {
     pm = toPrintModel(canonical, { itemName, partyPhone: partyAccount && partyAccount.phone, balance });
@@ -382,6 +381,6 @@ function createEdariFlow({ lookup, voucherLookup = null, mapping = COMMITTED_MAP
 module.exports = {
   DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
   resolvePrintSource, resolveReprintRole, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
-  buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties, readSypBaseline, parseSypBaseline, checkSypBaselineBytes,
+  buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties,
   negativeDiscountAsExtra,
 };

@@ -4,14 +4,13 @@
 //
 // القواعد (طلب عمر 2026-12-15):
 //   * الرصيد عند الفاتورة من دفتر الإداري وحده (partyAccount.atInvoiceNative، من محوّل الإداري: ledger-running.js)
-//     بعملة الحساب الأصلية: حساب الليرة بالليرة كما في كشفه، لا الدولار × سعر اليوم.
+//     بعملة الحساب الأصلية: حساب الليرة من CTot1 − CTot2 كما في كشفه، بلا ضرب بأي سعر صرف، والسابق والجديد عند
+//     تاريخ الفاتورة الأصلية وترتيبها لا «الآن». مطابقة النقل مع الأمين ليست شرطاً لإظهاره (قرار عمر 2026-12-15 مساءً).
 //   * حساب بالدولار على فاتورة بالليرة: الدولار × سعر الفاتورة نفسها (ثابت في رأسها، فإعادة الطباعة تعطي الرقم نفسه).
 //   * حساب بالليرة على فاتورة بالدولار: لا سعر معتمداً للتحويل ⇒ «تعذّر التحقق».
 //   * حسابات الكاش العامة (no-balance-parties.json، بمعرّف الحساب Seq لا بالاسم) بلا سطر رصيد أصلاً.
 //   * كل زبون فعلي آخر: الرصيدان ولو صفراً، أو — إن تعذّر الإثبات — لا رقم أبداً بل عبارة صريحة على الإيصال
 //     (UNVERIFIED_NOTICE) وتسجيل وتنبيه للمالك من العامل (unverified: true).
-
-const { verifySypBaseline } = require("./syp-balance-baseline");
 
 const UNVERIFIED_NOTICE = "تعذّر التحقق من الرصيد";
 
@@ -21,27 +20,13 @@ function unverified(reason, accountCurrency = null) {
   return { found: false, unverified: true, reason, accountCurrency };
 }
 
-// حساب ليرة بتاريخ منقول بعملة أخرى: سبب الرفض، أو null إن طابق خطَّ الأساس المعتمد (أو لا حاجة له).
-function historyCheck(pa, sypBaseline) {
-  const proof = pa.atInvoiceNative;
-  if (!proof || !proof.needsBaseline) return null;
-  if (sypBaseline && sypBaseline.rejected) return "syp_baseline_file_rejected";
-  const h = proof.history;
-  if (!h) return "syp_history_unverified";
-  const v = verifySypBaseline(h.lines, { officialNative: h.officialNative, baseline: sypBaseline ? sypBaseline.get(s(pa.seq)) || null : null, currencyByCurr: h.currencyByCurr });
-  return v.ok ? null : v.reason;
-}
-
 // item: { canonical, partyAccount } من buildCanonicalInvoices. noBalance: Set أرقام Seq لحسابات الكاش.
-// sypBaseline: Map(Seq → خط أساس) من lib/syp-balance-baseline.js (ملف محلي يعتمده المالك)، أو null.
-function invoiceBalanceAt(item, noBalance = null, sypBaseline = null) {
+function invoiceBalanceAt(item, noBalance = null) {
   const pa = item.partyAccount || {};
   if (noBalance && noBalance.has(s(pa.seq))) return { found: false, hidden: true };
   const proof = pa.atInvoiceNative;
   if (!proof) return unverified("balance_unproven_no_ledger", pa.currency || null);
   if (!proof.proven) return unverified(proof.reason || "balance_unproven", proof.currency || pa.currency || null);
-  const hist = historyCheck(pa, sypBaseline);
-  if (hist) return unverified(hist, proof.currency);
   const c = item.canonical;
   const invCcy = s(c.currency).toUpperCase();
   const acc = s(proof.currency).toUpperCase();
@@ -56,15 +41,13 @@ function invoiceBalanceAt(item, noBalance = null, sypBaseline = null) {
 }
 
 // رصيد «الآن» بعملة الحساب للمعاينة وحدها (لا ورق): الحالي = الرسمي الآن، والسابق = الحالي − أثر الفاتورة.
-function previewBalanceNow(item, noBalance = null, sypBaseline = null) {
+function previewBalanceNow(item, noBalance = null) {
   const pa = item.partyAccount || {};
   if (noBalance && noBalance.has(s(pa.seq))) return { found: false, hidden: true };
   const c = item.canonical;
   const invCcy = s(c.currency).toUpperCase();
   const acc = s(pa.currency).toUpperCase();
   let now;
-  const hist = historyCheck(pa, sypBaseline);
-  if (hist) return unverified(hist, acc || null);
   if (acc && acc === invCcy) now = Number(pa.balanceNative);
   else if (acc === "USD" && invCcy === "SYP") now = Number(pa.balanceNative) * Number(c.rate);
   else return unverified("account_currency_differs_from_invoice", acc || null);
@@ -74,7 +57,7 @@ function previewBalanceNow(item, noBalance = null, sypBaseline = null) {
 }
 
 // العرض والطباعة فقط (قرار عمر 2026-12-15، البند 4): رصيد على فاتورة بالليرة يُقرَّب لأقرب ليرة صحيحة؛ الحساب
-// الداخلي (invoiceBalanceAt والإثبات وخط الأساس) يبقى بكامل دقته. نسخة جديدة، الأصل لا يتغيّر. الدولار كما هو.
+// الداخلي (invoiceBalanceAt والإثبات) يبقى بكامل دقته. نسخة جديدة، الأصل لا يتغيّر. الدولار كما هو.
 function balanceForPrint(balance, canonical) {
   if (!balance || balance.found !== true || s(canonical && canonical.currency).toUpperCase() !== "SYP") return balance;
   const r = (x) => (Number.isFinite(Number(x)) ? Math.round(Number(x)) + 0 : x);

@@ -5,7 +5,7 @@
 //
 //   node edari-reprint.js role    --modes <modes.json>
 //   node edari-reprint.js resolve --snap <لقطة موجّهة> [--ref <لقطة مرجعية>] --number N [--date YYYY-MM-DD]
-//        [--modes <modes.json>] [--mapping <json>] [--no-balance-parties <json>] [--syp-baseline <json> --syp-baseline-sha256 <hex>]
+//        [--modes <modes.json>] [--mapping <json>] [--no-balance-parties <json>]
 //   node edari-reprint.js prepare  (وسائط resolve) --request-id <guid> --out <receipt.json> [--ledger off|observe|enforce]
 //
 // القواعد (قرار المالك):
@@ -25,7 +25,6 @@ const { toReceiptModel } = require("../lib/receipt-model");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const { readNoBalanceParties } = require("./edari-print-preview");
 const { invoiceBalanceAt, balanceForPrint, unverifiedAlert, withUnverifiedNotice } = require("../lib/invoice-balance");
-const { loadSypBaseline } = require("../lib/syp-balance-baseline");
 const { loadSnapshot } = require("./edari-shadow-sync");
 
 const DOC_TYPE = "retail_invoice";
@@ -57,8 +56,8 @@ function reprintDecision(c, cutoverAt) {
 // رصيد إعادة الطباعة = رصيد الطباعة الآلية نفسه (طلب عمر 2026-12-15، البند 2): من دفتر الإداري عند الفاتورة بعملة
 // الحساب (lib/invoice-balance.js)، فتعطي الفاتورة الرصيدين نفسيهما مهما تأخرت إعادة طباعتها ومهما تلتها حركات. لقطة
 // by_number تحمل الدفتر كاملاً (ledger_raw). تعذّر الإثبات ⇒ لا رقم، وعبارة «تعذّر التحقق» على الإيصال. الكاش مخفي.
-function reprintBalance(item, noBalance, sypBaseline = null) {
-  return invoiceBalanceAt(item, noBalance, sypBaseline);
+function reprintBalance(item, noBalance) {
+  return invoiceBalanceAt(item, noBalance);
 }
 
 const REFUSAL = Object.freeze({
@@ -210,7 +209,7 @@ async function prepareReceipt(opts) {
   }
   let receipt, balance;
   try {
-    balance = reprintBalance(item, opts.noBalance || null, opts.sypBaseline || null);
+    balance = reprintBalance(item, opts.noBalance || null);
     receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: balanceForPrint(balance, c) });
     if (balance.unverified) receipt.Description = withUnverifiedNotice(receipt.Description);
   } catch (err) {
@@ -244,7 +243,7 @@ async function main(argv) {
   const mappingFile = arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json"));
   const opts = {
     snapDir: arg("snap"), refDir: arg("ref"), number: arg("number"), date: arg("date"), modesPath,
-    mapping: readJson(mappingFile), noBalance: readNoBalanceParties(arg("no-balance-parties")), sypBaseline: loadSypBaseline(arg("syp-baseline"), { sha256: arg("syp-baseline-sha256"), log: (m) => console.error(m) }),
+    mapping: readJson(mappingFile), noBalance: readNoBalanceParties(arg("no-balance-parties")),
   };
   if (!opts.snapDir) throw new Error("--snap required");
   if (cmd === "resolve") return publicResult(resolveReceipt(opts));
