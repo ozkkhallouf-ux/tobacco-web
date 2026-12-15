@@ -41,16 +41,8 @@ function byteAt(base64, offset) {
   return offset < buf.length ? buf[offset] : null;
 }
 
-// input: { checkedAt, rates: [{ Seq, Curr, Date, Equal }], users: [{ Seq, Username, LDefs (base64) }] }
-function evaluateEdariSettings(input, cfg) {
-  const c = resolveConfig(cfg);
-  const checkedAt = new Date(input && input.checkedAt ? input.checkedAt : Date.now());
-  if (Number.isNaN(checkedAt.getTime())) throw new Error("settings guard: bad checkedAt");
-  const alerts = [];
-  const add = (kind, dedupeKey, dedupeMinutes, message) => alerts.push({ kind, dedupeKey, dedupeMinutes, message });
-
-  // ---- أسعار الصرف ----
-  const syp = (Array.isArray(input && input.rates) ? input.rates : []).filter((r) => Number(r.Curr) === c.sypCurr);
+// السعر الأساسي (صف الليرة بلا تاريخ). يعيد سعره أو null.
+function checkBaseRate(syp, c, add) {
   const base = syp.filter((r) => r.Date == null);
   let baseRate = null;
   if (base.length !== 1) {
@@ -63,41 +55,54 @@ function evaluateEdariSettings(input, cfg) {
         `🚨 الإداري: تغيّر سعر الليرة الأساسي إلى ${baseRate == null ? "قيمة غير صالحة" : fmt(baseRate)} بدل ${fmt(c.baseSypPerUsd)} (صف أسعار الصرف ${base[0].Seq}). هذا يغيّر أرصدة حسابات الليرة المنقولة بلا أي حركة. أعِده إلى ${fmt(c.baseSypPerUsd)} من شاشة أسعار الصرف بعد التحقق. لم يُعدَّل شيء تلقائياً.`);
     }
   }
+  return baseRate;
+}
 
+// آخر سعر يومي سليم قبل الصف i، وإلا السعر الأساسي: تصحيح صف خاطئ (كسعر 1) لا يُعدّ قفزة.
+function previousSaneRate(daily, i, baseRate, c) {
+  for (let j = i - 1; j >= 0; j--) {
+    const p = daily[j].rate;
+    if (p != null && p >= c.dailyMin && p <= c.dailyMax) return p;
+  }
+  return baseRate;
+}
+
+function checkDailyRow(daily, i, baseRate, c, add) {
+  const r = daily[i];
+  if (r.rate == null || r.rate < c.dailyMin || r.rate > c.dailyMax) {
+    add("daily_rate_out_of_range", `edari-guard:daily:${r.seq}:${r.equal}`, 1440,
+      `⚠️ الإداري: سعر الليرة ليوم ${dayOf(r.date)} مسجَّل ${r.rate == null ? "بقيمة غير صالحة" : fmt(r.rate)} ل.س/$، خارج الحد المنطقي ${fmt(c.dailyMin)}–${fmt(c.dailyMax)} (صف أسعار الصرف ${r.seq}). فواتير الليرة بهذا السعر ستكون خاطئة؛ صحّحه من شاشة أسعار الصرف.`);
+    return;
+  }
+  const prev = previousSaneRate(daily, i, baseRate, c);
+  if (!(prev > 0)) return;
+  const jump = (Math.abs(r.rate - prev) / prev) * 100;
+  if (jump > c.maxJumpPct) {
+    add("daily_rate_jump", `edari-guard:jump:${r.seq}:${r.equal}`, 1440,
+      `⚠️ الإداري: سعر الليرة ليوم ${dayOf(r.date)} = ${fmt(r.rate)} ل.س/$، بفرق ${Math.round(jump)}% عن السعر السابق ${fmt(prev)} (صف أسعار الصرف ${r.seq}). تحقّق أنه ليس خطأ إدخال.`);
+  }
+}
+
+// الأسعار اليومية الحديثة: خارج الحدود أو قفزة عن آخر سعر سليم. يعيد الصفوف مرتبة.
+function checkDailyRates(syp, baseRate, checkedAt, c, add) {
   const daily = syp.filter((r) => r.Date != null)
     .map((r) => ({ seq: r.Seq, date: String(r.Date), equal: Number(r.Equal), rate: sypPerUsd(r.Equal) }))
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : Number(a.seq) - Number(b.seq)));
   const since = checkedAt.getTime() - c.recentDays * 86400000;
   daily.forEach((r, i) => {
     const t = Date.parse(r.date);
-    if (!(Number.isFinite(t) && t >= since)) return;
-    if (r.rate == null || r.rate < c.dailyMin || r.rate > c.dailyMax) {
-      add("daily_rate_out_of_range", `edari-guard:daily:${r.seq}:${r.equal}`, 1440,
-        `⚠️ الإداري: سعر الليرة ليوم ${dayOf(r.date)} مسجَّل ${r.rate == null ? "بقيمة غير صالحة" : fmt(r.rate)} ل.س/$، خارج الحد المنطقي ${fmt(c.dailyMin)}–${fmt(c.dailyMax)} (صف أسعار الصرف ${r.seq}). فواتير الليرة بهذا السعر ستكون خاطئة؛ صحّحه من شاشة أسعار الصرف.`);
-      return;
-    }
-    // المقارنة بآخر سعر سابق سليم فقط: تصحيح صف خاطئ (كسعر 1) لا يُعدّ قفزة.
-    let prev = baseRate;
-    for (let j = i - 1; j >= 0; j--) {
-      const p = daily[j].rate;
-      if (p != null && p >= c.dailyMin && p <= c.dailyMax) { prev = p; break; }
-    }
-    if (prev != null && prev > 0) {
-      const jump = (Math.abs(r.rate - prev) / prev) * 100;
-      if (jump > c.maxJumpPct) {
-        add("daily_rate_jump", `edari-guard:jump:${r.seq}:${r.equal}`, 1440,
-          `⚠️ الإداري: سعر الليرة ليوم ${dayOf(r.date)} = ${fmt(r.rate)} ل.س/$، بفرق ${Math.round(jump)}% عن السعر السابق ${fmt(prev)} (صف أسعار الصرف ${r.seq}). تحقّق أنه ليس خطأ إدخال.`);
-      }
-    }
+    if (Number.isFinite(t) && t >= since) checkDailyRow(daily, i, baseRate, c, add);
   });
+  return daily;
+}
 
-  // ---- «البحث عن آخر سعر تلقائياً» لكل مستخدم ----
-  const users = Array.isArray(input && input.users) ? input.users : [];
+// «البحث عن آخر سعر تلقائياً» لكل مستخدم.
+function checkLastPrice(users, c, add) {
   if (!users.length) {
     add("users_unreadable", "edari-guard:users:none", 360,
-      "⚠️ الإداري: تعذّرت قراءة إعدادات المستخدمين ، فلا يمكن التأكد أن «البحث عن آخر سعر تلقائياً» مطفأ.");
+      "⚠️ الإداري: تعذّرت قراءة إعدادات المستخدمين، فلا يمكن التأكد أن «البحث عن آخر سعر تلقائياً» مطفأ.");
   }
-  const userStatus = users.map((u) => {
+  return users.map((u) => {
     const b = byteAt(u.LDefs, c.lastPriceOffset);
     const name = String(u.Username == null ? `#${u.Seq}` : u.Username).trim();
     if (b == null) {
@@ -109,6 +114,19 @@ function evaluateEdariSettings(input, cfg) {
     }
     return { seq: u.Seq, name, lastPrice: b };
   });
+}
+
+// input: { checkedAt, rates: [{ Seq, Curr, Date, Equal }], users: [{ Seq, Username, LDefs (base64) }] }
+function evaluateEdariSettings(input, cfg) {
+  const c = resolveConfig(cfg);
+  const checkedAt = new Date(input && input.checkedAt ? input.checkedAt : Date.now());
+  if (Number.isNaN(checkedAt.getTime())) throw new Error("settings guard: bad checkedAt");
+  const alerts = [];
+  const add = (kind, dedupeKey, dedupeMinutes, message) => alerts.push({ kind, dedupeKey, dedupeMinutes, message });
+  const syp = (Array.isArray(input && input.rates) ? input.rates : []).filter((r) => Number(r.Curr) === c.sypCurr);
+  const baseRate = checkBaseRate(syp, c, add);
+  const daily = checkDailyRates(syp, baseRate, checkedAt, c, add);
+  const userStatus = checkLastPrice(Array.isArray(input && input.users) ? input.users : [], c, add);
 
   const recent = daily.length ? daily[daily.length - 1] : null;
   return {
