@@ -6,10 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const { evaluateEdariSettings, readFailureAlert } = require("../lib/edari-settings-guard.js");
-const WORKER = new URL("../workers/edari-settings-guard.js", import.meta.url).pathname;
+const WORKER = fileURLToPath(new URL("../workers/edari-settings-guard.js", import.meta.url));
 
 const NOW = "2026-12-15T19:00:00.000Z";
 const ldefs = (b106) => { const b = Buffer.alloc(3847); b[106] = b106; return b.toString("base64"); };
