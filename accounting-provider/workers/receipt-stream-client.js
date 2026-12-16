@@ -59,6 +59,11 @@ function createReceiptStream(config, options = {}) {
   const requestedFrom = options.requestedFrom || process.env.COMPUTERNAME || "OZK2026";
   const connectTimeoutMs = options.connectTimeoutMs || 12000;
   const replyTimeoutMs = options.replyTimeoutMs || Math.max(30, Math.min(600, Number(c.remoteTimeoutSeconds) || 180)) * 1000;
+  // بعد أي تعثّر تتوقف القناة مدة التبريد: كل إرسال خلالها يفشل فوراً قبل أي كتابة (connect) فيمضي المتصل
+  // إلى المسار الفردي بلا انتظار تحية جديدة لكل فاتورة (2026-12-16: عميل ssh على OZK2026 يعلق والإدخال مفتوح).
+  const cooldownMs = options.cooldownMs === undefined ? 15 * 60 * 1000 : options.cooldownMs;
+  const now = options.now || Date.now;
+  let disabledUntil = 0;
   let child = null;
   let buf = "";
   let waiter = null; // { resolve, reject }
@@ -107,16 +112,20 @@ function createReceiptStream(config, options = {}) {
     mine.stdin.on("error", () => { if (child === mine) resetChild("stdin_error"); });
   }
 
+  function trip() { if (cooldownMs > 0) disabledUntil = now() + cooldownMs; }
+
   async function ensureOpen() {
     if (child) return;
+    if (now() < disabledUntil) throw new StreamError("stream cooling down after a failure", "connect", "cooldown");
     try { open(); } catch (e) { if (e instanceof StreamError) throw e; throw new StreamError(String(e.message || e), "connect", "spawn_failed"); }
     let line;
     try { line = await nextLine(connectTimeoutMs); }
-    catch (e) { resetChild("hello_failed"); throw new StreamError(`stream hello failed: ${e.reason || e.message}`, "connect", "hello_failed"); }
+    catch (e) { resetChild("hello_failed"); trip(); throw new StreamError(`stream hello failed: ${e.reason || e.message}`, "connect", "hello_failed"); }
     let hello = null;
     try { hello = JSON.parse(line); } catch {}
     if (!hello || hello.Status !== "stream_ready" || hello.Host !== c.remoteExpectedHostName) {
       resetChild("bad_hello");
+      trip();
       throw new StreamError(`stream hello unexpected (host ${hello && hello.Host})`, "connect", "bad_hello");
     }
   }
@@ -141,15 +150,16 @@ function createReceiptStream(config, options = {}) {
         mine.stdin.write(Buffer.concat([Buffer.from(header, "ascii"), bytes]));
       } catch {
         resetChild("write_failed");
+        trip();
         throw new StreamError("stream write failed", "connect", "write_failed");
       }
       let line;
       try { line = await nextLine(replyTimeoutMs); }
-      catch (e) { resetChild(e.reason || "no_reply"); throw new StreamError(`stream no reply: ${e.reason || e.message}`, "written", e.reason || "no_reply"); }
+      catch (e) { resetChild(e.reason || "no_reply"); trip(); throw new StreamError(`stream no reply: ${e.reason || e.message}`, "written", e.reason || "no_reply"); }
       let reply = null;
       try { reply = JSON.parse(line); } catch {}
-      if (!reply || typeof reply !== "object") { resetChild("bad_reply"); throw new StreamError("stream reply unreadable", "written", "bad_reply"); }
-      if (reply.Host && reply.Host !== c.remoteExpectedHostName) { resetChild("wrong_host"); throw new StreamError(`stream reply from unexpected host ${reply.Host}`, "written", "wrong_host"); }
+      if (!reply || typeof reply !== "object") { resetChild("bad_reply"); trip(); throw new StreamError("stream reply unreadable", "written", "bad_reply"); }
+      if (reply.Host && reply.Host !== c.remoteExpectedHostName) { resetChild("wrong_host"); trip(); throw new StreamError(`stream reply from unexpected host ${reply.Host}`, "written", "wrong_host"); }
       // رفض الإطار (مشوّه) ⇒ الخادم أغلق القناة؛ نتخلى عنها لتُفتح من جديد.
       if (reply.Status === "rejected") resetChild("rejected");
       return reply;
@@ -160,7 +170,7 @@ function createReceiptStream(config, options = {}) {
 
   function close() { resetChild("closed_by_client"); }
 
-  return { send, warm, close, isOpen: () => child !== null, _closedReason: () => closedReason };
+  return { send, warm, close, isOpen: () => child !== null, coolingDown: () => now() < disabledUntil, _closedReason: () => closedReason };
 }
 
 module.exports = { createReceiptStream, StreamError, findSsh, sshArgs, validateRemoteConfig };
