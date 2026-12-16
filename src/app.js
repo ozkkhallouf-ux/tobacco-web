@@ -908,8 +908,11 @@ async function loadInventoryReports() {
     state.inventoryReports = await dataStore.listInventoryReports();
     state.lastInventoryRefresh = new Date().toISOString();
     await loadItemCosts();
-  } catch {
-    state.inventoryReports = [];
+  } catch (error) {
+    // فشل التحميل (شبكة/جلسة) ليس «لا مخزون»: تصفير القائمة صامتاً كان يُظهر النشرة وتسعير الوزاري
+    // فارغين («لا توجد أصناف بمخزون موجب») كأنها حقيقة. نُبقي آخر تحميل ناجح بوقته الأصلي ونُعلن الفشل.
+    if (!Array.isArray(state.inventoryReports)) state.inventoryReports = [];
+    setNotice("error", `تعذّر تحديث تقرير المخزون (${safeErrorMessage(error)}). ${state.inventoryReports.length ? "المعروض من آخر تحميل ناجح" : "لا مخزون محمّل"} — أعد تحميل الصفحة.`);
   }
 }
 
