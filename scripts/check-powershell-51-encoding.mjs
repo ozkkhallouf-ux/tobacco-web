@@ -40,6 +40,9 @@ const EXECUTED_UNDER_PS51 = [
   "tools/tests/Test-PriceSyncOrchestratorHeartbeat.ps1",
   // منتجات وسكربتات تسجيل تشغّلها مهام Windows المجدولة
   "tools/push-supplier-obligations.ps1",
+  // الملخص اليومي PDF إلى تيليغرام (2026-12-17): مهمة «OZK Daily Summary»
+  "tools/daily-summary/DailySummary.ps1",
+  "tools/daily-summary/OzkReport.ps1",
   "tools/push-purchase-item-snapshot.ps1",
   "tools/register-supplier-obligations-task.ps1",
   "tools/register-purchase-item-snapshot-task.ps1",

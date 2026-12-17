@@ -20,6 +20,10 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 //            يُعاد إرسالها معها لاحقاً. الحجز الذري لكل job_id نفسه (Migration 26)، فحجز
 //            مُرسَل سابقاً أو قائم من محاولة متزامنة (حتى من عامل آخر يعمل بالتوازي) لا يُرسَل
 //            له ثانية ضمن الدفعة.
+//   /report-pdf  multipart: report_type + report_date + summary (سطور نص) + file (PDF). تقرير للمالك
+//            (الملخص اليومي، 2026-12-17) إلى محادثته وحدها، باسم «الملخص اليومي - التاريخ.pdf». مفتاح
+//            الحجز = sha256(النوع|التاريخ)، بنفس دوال الحجز: مُرسَل ⇒ duplicate بلا إرسال ثانٍ؛ نتيجة
+//            مجهولة ⇒ 409 delivery_unknown وتنبيه للمالك، بلا إعادة تلقائية. لا Drive ولا سجل مستند.
 //   /report  JSON: نبض العامل + ملخص المهام؛ يعيد طلبات إعادة المحاولة من المالك،
 //            ويحرّر حجوزاتها المجهولة (المالك تحقق بنفسه أن المستند لم يصل).
 //
@@ -31,10 +35,15 @@ import {
   MAX_PDF_BYTES,
   buildBatchSummaries,
   buildNotifyCaption,
+  buildOwnerReportCaption,
   isPdfBytes,
   itemFromNotify,
+  ownerReportFileName,
+  ownerReportKey,
+  ownerReportLabel,
   timingSafeEqualText,
   validateNotifyFields,
+  validateOwnerReportFields,
 } from "../_shared/document-archive.js";
 
 const SUPA_URL = Deno.env.get("SUPABASE_URL") ?? "";
@@ -327,6 +336,50 @@ function fileNameFor(v: { doc_type: string; doc_number: string; doc_date: string
   return `${prefix}-${v.doc_number}-${v.doc_date}.pdf`;
 }
 
+async function sha256Hex(textValue: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(textValue));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function handleReportPdf(req: Request): Promise<Response> {
+  const form = await req.formData().catch(() => null);
+  if (!form) return json(400, { ok: false, error: "form" });
+  const fields: Record<string, string> = {};
+  for (const [k, v] of form.entries()) if (typeof v === "string") fields[k] = v;
+  const checked = validateOwnerReportFields(fields);
+  if (checked.error) return json(400, { ok: false, error: checked.error });
+  const v = checked.value!;
+  const file = form.get("file");
+  if (!(file instanceof File)) return json(400, { ok: false, error: "file" });
+  if (file.size <= 0 || file.size > MAX_PDF_BYTES) return json(413, { ok: false, error: "file_size" });
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!isPdfBytes(bytes)) return json(400, { ok: false, error: "file_type" });
+
+  const chat = await ownerChatId();
+  await botToken();
+  const jobId = (await sha256Hex(ownerReportKey(v))).slice(0, 32);
+  const claim = await claimNotification(jobId, ownerReportLabel(v));
+  if (claim.status === "sent") return json(200, { ok: true, duplicate: true, message_id: Number(claim.message_id), job_id: jobId });
+  if (claim.status === "in_progress") return json(409, { ok: false, error: "in_progress" });
+  if (claim.status !== "claimed" || !claim.token) return json(409, { ok: false, error: "delivery_unknown" });
+
+  const doc = new FormData();
+  doc.append("chat_id", chat);
+  doc.append("caption", buildOwnerReportCaption(v));
+  doc.append("document", new Blob([bytes], { type: "application/pdf" }), ownerReportFileName(v));
+  const sent = await telegramSend("sendDocument", doc);
+  if (sent.outcome !== "sent") {
+    await finishNotification(jobId, claim.token, sent.outcome, null, sent.error);
+    if (sent.outcome === "unknown") {
+      console.error(`document-archive-notify: report ${sent.error} (delivery unknown, no automatic resend)`);
+      return json(409, { ok: false, error: "delivery_unknown" });
+    }
+    throw new Error(sent.error);
+  }
+  const recorded = await finishNotification(jobId, claim.token, "sent", sent.messageId, null);
+  return json(200, { ok: true, duplicate: false, message_id: sent.messageId, job_id: jobId, recorded });
+}
+
 async function handleReport(req: Request): Promise<Response> {
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== "object") return json(400, { ok: false, error: "json" });
@@ -352,6 +405,7 @@ Deno.serve(async (req) => {
     if (route === "notify") return await handleNotify(req);
     if (route === "notify-batch") return await handleNotifyBatch(req);
     if (route === "report") return await handleReport(req);
+    if (route === "report-pdf") return await handleReportPdf(req);
     return json(404, { ok: false, error: "route" });
   } catch (err) {
     // رمز الخطأ وحده؛ لا توكن ولا جسم طلب في السجل أو الرد.

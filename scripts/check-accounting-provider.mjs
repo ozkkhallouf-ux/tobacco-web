@@ -115,6 +115,8 @@ const ALLOWED_LAUNCHERS = {
   // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.
   // جهاز المحاسب (edari.remoteUrl): العامل البعيد يقرأ لقطة by_number من مستمع OZK2026، بلا خادم إداري محلي.
   "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js", "accounting-provider/workers/edari-reprint-remote.js"],
+  // الملخص اليومي PDF للمالك على تيليغرام بدل طابعة Canon (2026-12-17): بناء الجداول من لقطة الإداري ثم الإرسال عبر دالة الأرشفة.
+  "tools/daily-summary/DailySummary.ps1": ["accounting-provider/workers/edari-daily-summary.js", "accounting-provider/workers/edari-daily-summary-send.js"],
   // مختبر المشغّلات (المرحلة A، مسودة): نسخة معزولة فقط، ملفات فقط، بلا Supabase ولا تيليغرام ولا طباعة.
   "tools/edari-lab/Invoke-EdariLab.ps1": ["accounting-provider/workers/edari-lab-business.js"],
 };
