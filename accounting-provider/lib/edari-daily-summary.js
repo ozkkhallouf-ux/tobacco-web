@@ -29,7 +29,6 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const s = (v) => (v == null ? "" : String(v).trim());
 const n = (v) => (v == null || v === "" ? 0 : Number(v));
 const r2 = (x) => Math.round(Number(x) * 100) / 100;
-const r6 = (x) => Math.round(Number(x) * 1e6) / 1e6;
 
 // أسماء أنواع الفواتير كما في دفاتر الإداري (mapping.books evidence) وكما كان يعرضها تقرير الأمين.
 const BOOK_NAMES = Object.freeze({
