@@ -329,6 +329,103 @@ await test("مخالفات البيع قبل تطبيق الهجرة 53: «غي�
   await page.close();
 });
 
+
+// ---------------------------------------------------------------------------
+// المشروع 3: تبويب تعهدات السداد
+// ---------------------------------------------------------------------------
+const DAY_MS = 86400000;
+const dDay = (offset) => new Date(Date.now() + 3 * 3600000 + offset * DAY_MS).toISOString().slice(0, 10);
+const PROMISE_DATA = {
+  installments: [
+    { id: "1", promiseId: "1", partyId: "501", partyName: "زبون تجريبي أ", currency: "USD", amount: 300, dueDate: dDay(-10), createdAt: `${dDay(-20)}T08:00:00Z`, state: "active", accountCurrency: "USD", responsible: "موظف تجريبي" },
+    { id: "2", promiseId: "2", partyId: "502", partyName: "زبون تجريبي ب", currency: "USD", amount: 100, dueDate: dDay(0), createdAt: `${dDay(-5)}T08:00:00Z`, state: "active", accountCurrency: "USD" },
+    { id: "3", promiseId: "3", partyId: "503", partyName: "زبون تجريبي ج", currency: "SYP", amount: 1500000, dueDate: dDay(3), createdAt: `${dDay(-2)}T08:00:00Z`, state: "active", accountCurrency: "SYP" },
+    { id: "4", promiseId: "4", partyId: "504", partyName: "زبون تجريبي د", currency: "SYP", amount: 700000, dueDate: dDay(2), createdAt: `${dDay(-2)}T08:00:00Z`, state: "active", accountCurrency: "USD" }
+  ],
+  receipts: [
+    { receiptKey: "voucher:u1:1:1", partyId: "501", date: dDay(-25), currency: "USD", amount: 80, posted: true },
+    { receiptKey: "voucher:u1:2:1", partyId: "501", date: dDay(-8), currency: "USD", amount: 120, posted: true }
+  ],
+  events: [], receiptsObservedAt: `${dDay(0)}T06:00:00Z`
+};
+
+async function openPromises(extra = {}) {
+  const ctx = await open(extra);
+  await ctx.page.evaluate((data) => {
+    window.__controlFakeRpc = async (name, params) => {
+      if (name === "control_promises_data") return data;
+      if (name === "control_parties_list") return [{ partyId: "501", code: "82001", name: "زبون تجريبي أ", kind: "customer", accountCurrency: "USD", balanceUsd: 950, balanceNative: 950 }];
+      if (["control_promise_create", "control_promise_reschedule", "control_promise_cancel", "control_promise_note"].includes(name)) return 7;
+      throw new Error(`unexpected ${name}`);
+    };
+  }, PROMISE_DATA);
+  await ctx.page.click("[data-cc-tab='promises']");
+  await ctx.page.waitForSelector(".cc-cards");
+  return ctx;
+}
+
+await test("تعهدات السداد: الأولويات (غير ملتزم/مستحق اليوم/قادم)، المطابقة الجزئية، والعملة المختلفة للمراجعة لا مطابقة", async () => {
+  const { page, errors } = await openPromises();
+  const text = await page.$eval(".control-center", (el) => el.textContent.replace(/\s+/g, " "));
+  assert.ok(text.includes("غير ملتزم"), "قسط متأخر أكثر من 7 أيام = غير ملتزم");
+  // سند قبل إنشاء التعهد (80) لا يُحتسب؛ 120 فقط ⇒ المتبقي 180.
+  assert.ok(text.includes("120 $") && text.includes("180 $"));
+  assert.ok(text.includes("مستحق اليوم"));
+  assert.ok(text.includes("1,500,000 ل.س"));
+  assert.ok(text.includes("عملة الحساب مختلفة"));
+  assert.ok(text.includes("آخر قراءة لسندات القبض"));
+  for (const bad of ["NaN", "undefined", "null", "[object Object]"]) assert.ok(!text.includes(bad), `نص معطوب «${bad}»`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/control-promises.png`, fullPage: true });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+await test("تعهدات السداد: الإنشاء بأقساط، والملاحظة وإعادة الجدولة والإلغاء عبر دوالها فقط؛ سطر قسط خاطئ لا يُرسل", async () => {
+  const { page } = await openPromises();
+  await page.click("details.cc-exceptions >> nth=0 >> summary").catch(() => {});
+  await page.locator("[data-cc-form='tab:promise-create'] [name='partyId']").selectOption("501");
+  await page.fill("[data-cc-form='tab:promise-create'] [name='installments']", "2026-12-30 abc");
+  await page.click("[data-cc-form='tab:promise-create'] button[type='submit']");
+  await settle(page);
+  assert.ok(!(await calls(page)).some((c) => c.name === "control_promise_create"));
+  assert.ok((await page.$eval(".control-center", (el) => el.textContent)).includes("سطر قسط غير صالح"));
+  await page.click("details.cc-exceptions >> nth=0 >> summary").catch(() => {});
+  await page.locator("[data-cc-form='tab:promise-create'] [name='partyId']").selectOption("501");
+  await page.fill("[data-cc-form='tab:promise-create'] [name='installments']", "2026-12-30 250\n2027-01-15 250");
+  await page.click("[data-cc-form='tab:promise-create'] button[type='submit']");
+  await settle(page);
+  const create = (await calls(page)).find((c) => c.name === "control_promise_create");
+  assert.deepEqual(create.params.p_promise.installments, [{ dueDate: "2026-12-30", amount: 250 }, { dueDate: "2027-01-15", amount: 250 }]);
+  assert.equal(create.params.p_promise.currency, "USD");
+  await page.click("[data-cc-tab-action='promise-edit'][data-id='1']");
+  await page.waitForSelector("[data-cc-form='tab:promise-note']");
+  await page.selectOption("[data-cc-form='tab:promise-note'] [name='outcome']", "no_answer");
+  await page.click("[data-cc-form='tab:promise-note'] button[type='submit']");
+  await settle(page);
+  assert.deepEqual((await calls(page)).find((c) => c.name === "control_promise_note").params, { p_promise_id: 1, p_outcome: "no_answer", p_note: "" });
+  await page.click("[data-cc-tab-action='promise-edit'][data-id='1']");
+  await page.fill("[data-cc-form='tab:promise-reschedule'] [name='dueDate']", "2027-01-05");
+  await page.click("[data-cc-form='tab:promise-reschedule'] button[type='submit']");
+  await settle(page);
+  assert.deepEqual((await calls(page)).find((c) => c.name === "control_promise_reschedule").params, { p_installment_id: 1, p_due_date: "2027-01-05", p_amount: null, p_note: "" });
+  await page.click("[data-cc-tab-action='promise-edit'][data-id='2']");
+  await page.fill("[data-cc-form='tab:promise-cancel'] [name='note']", "إلغاء تجريبي");
+  await page.click("[data-cc-form='tab:promise-cancel'] button[type='submit']");
+  await settle(page);
+  assert.deepEqual((await calls(page)).find((c) => c.name === "control_promise_cancel").params, { p_installment_id: 2, p_note: "إلغاء تجريبي" });
+  for (const n of new Set((await calls(page)).map((c) => c.name))) assert.match(n, /^control_/);
+  await page.close();
+});
+
+await test("تعهدات السداد قبل تطبيق الهجرة 54: «غير مفعّلة» لا خطأ خام", async () => {
+  const { page } = await open();
+  await page.evaluate(() => { window.__controlFakeRpc = async () => { throw new Error("control_not_installed"); }; });
+  await page.click("[data-cc-tab='promises']");
+  await page.waitForSelector(".cc-warning");
+  assert.ok((await page.$eval(".control-center", (el) => el.textContent)).includes("الهجرة 54"));
+  await page.close();
+});
+
 await browser.close();
 server.close();
 console.log("حارس مركز الرقابة:");

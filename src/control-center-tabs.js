@@ -191,5 +191,181 @@
 
   view.registerTab("sales", renderSales, loadSales);
 
+  // --------------------------------------------------------------------------
+  // المشروع 3: تعهدات السداد والتحصيل
+  // --------------------------------------------------------------------------
+  const OUTCOMES = { reached: "تم التواصل", no_answer: "لا رد", promised_again: "وعد جديد", refused: "رفض", paid_claimed: "يقول إنه دفع", other: "أخرى" };
+  const money = (value, currency) => (fmt(value) === "—" ? "—" : `${fmt(value)} ${currency === "SYP" ? "ل.س" : "$"}`);
+  const byCurrency = (obj) => ["USD", "SYP"].filter((c) => Number(obj?.[c]) > 0).map((c) => money(obj[c], c)).join(" + ") || "—";
+
+  function promiseRow(i) {
+    const active = !["cancelled", "rescheduled", "fully_paid"].includes(i.status);
+    return `<tr class="cc-status-${esc(i.status)}">
+      <td>${esc(i.partyName || i.partyId)}</td><td>${esc(i.dueDate)}</td><td>${money(i.amount, i.currency)}</td>
+      <td>${money(i.paid, i.currency)}</td><td>${money(i.remaining, i.currency)}</td>
+      <td><span class="cc-pill">${esc(i.statusLabel || i.status)}</span>${i.reviewNeeded ? ' <span class="cc-pill cc-class-needs_review">عملة الحساب مختلفة — مطابقة يدوية</span>' : ""}${i.pendingPostingAmount > 0 ? ` <span class="cc-pill">بانتظار الترحيل ${money(i.pendingPostingAmount, i.currency)}</span>` : ""}</td>
+      <td>${i.delayDays ? fmt(i.delayDays, 0) : "—"}</td><td>${esc(i.responsible || "—")}</td>
+      <td>${active ? `<button class="button secondary cc-mini" type="button" data-cc-action="tab" data-cc-tab-action="promise-edit" data-id="${esc(i.id)}" data-promise="${esc(i.promiseId)}">متابعة</button>` : ""}</td>
+    </tr>`;
+  }
+
+  function promiseTable(title, rows, empty) {
+    return `<h3 class="cc-subtitle">${esc(title)}</h3>${rows.length ? `<div class="cc-table-wrap"><table class="cc-table">
+      <thead><tr><th>الزبون</th><th>الموعد</th><th>المبلغ</th><th>المسدَّد</th><th>المتبقي</th><th>الحالة</th><th>أيام التأخير</th><th>المسؤول</th><th></th></tr></thead>
+      <tbody>${rows.map(promiseRow).join("")}</tbody></table></div>` : `<p class="muted">${esc(empty)}</p>`}`;
+  }
+
+  function promiseEditBox(st) {
+    const i = st.edit && (st.result?.installments || []).find((x) => x.id === st.edit);
+    if (!i) return "";
+    return `<div class="cc-review">
+      <h3>متابعة تعهد ${esc(i.partyName || i.partyId)} — ${money(i.amount, i.currency)} بتاريخ ${esc(i.dueDate)}</h3>
+      <form class="cc-filters" data-cc-form="tab:promise-note">
+        <label>نتيجة التواصل<select name="outcome"><option value="">ملاحظة فقط</option>${Object.entries(OUTCOMES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
+        <label>ملاحظة<input name="note" maxlength="2000" dir="auto"></label>
+        <div class="cc-filter-actions"><button class="button" type="submit">حفظ الملاحظة</button></div>
+      </form>
+      <form class="cc-filters" data-cc-form="tab:promise-reschedule">
+        <label>موعد جديد<input type="date" name="dueDate" required></label>
+        <label>مبلغ جديد (اختياري)<input type="number" name="amount" min="0" step="any"></label>
+        <label>السبب<input name="note" maxlength="2000" dir="auto"></label>
+        <div class="cc-filter-actions"><button class="button" type="submit">إعادة جدولة</button></div>
+      </form>
+      <form class="cc-filters" data-cc-form="tab:promise-cancel">
+        <label>سبب الإلغاء<input name="note" maxlength="2000" dir="auto" required></label>
+        <div class="cc-filter-actions"><button class="button secondary" type="submit">إلغاء القسط</button></div>
+      </form>
+      <p class="muted">إعادة الجدولة تحفظ الموعد السابق في السجل، والإلغاء لا يحذف شيئاً. لا يُكتب أي قبض ولا يتغيّر أي رصيد.</p>
+    </div>`;
+  }
+
+  function promiseCreateBox(st) {
+    const parties = st.parties || [];
+    return `<details class="cc-exceptions" ${st.createOpen ? "open" : ""}>
+      <summary>تعهد سداد جديد</summary>
+      <form class="cc-filters" data-cc-form="tab:promise-party-search">
+        <label>بحث عن زبون<input type="search" name="q" value="${esc(st.partyQuery || "")}" dir="auto"></label>
+        <div class="cc-filter-actions"><button class="button secondary" type="submit">بحث</button></div>
+      </form>
+      <form class="cc-filters" data-cc-form="tab:promise-create">
+        <label>الزبون<select name="partyId" required><option value="">—</option>${parties.map((p) => `<option value="${esc(p.partyId)}" data-currency="${esc(p.accountCurrency || "")}">${esc(p.name)} (${esc(p.code || p.partyId)}) — ${p.accountCurrency === "SYP" ? `${fmt(p.balanceNative)} ل.س` : usd(p.balanceUsd)}</option>`).join("")}</select></label>
+        <label>العملة<select name="currency"><option value="USD">دولار</option><option value="SYP">ليرة</option></select></label>
+        <label>المسؤول<input name="responsible" maxlength="120" dir="auto"></label>
+        <label>الأقساط (سطر لكل قسط: التاريخ المبلغ)<textarea name="installments" rows="3" placeholder="2026-12-20 500" required></textarea></label>
+        <label>ملاحظة<input name="note" maxlength="2000" dir="auto"></label>
+        <div class="cc-filter-actions"><button class="button" type="submit">حفظ التعهد</button></div>
+      </form>
+      <p class="muted">التعهد ليس قبضاً ولا يؤثر على الرصيد. المطابقة مع سندات القبض الفعلية في الإداري بالعملة نفسها فقط.</p>
+    </details>`;
+  }
+
+  function renderPromises(ctx) {
+    const st = ctx.state;
+    if (st.error) return `<p class="cc-warning">${esc(st.error)}</p>`;
+    const r = st.result;
+    if (!r) return `${st.message ? `<p class="cc-note">${esc(st.message)}</p>` : ""}${promiseCreateBox(st)}<p class="muted">${st.loading ? "جارٍ التحميل…" : "لا بيانات بعد."}</p>`;
+    if (!r.ok) return `<p class="cc-warning">بيانات التعهدات غير صالحة (${esc((r.problems || []).map((p) => p.code).join("، "))}).</p>`;
+    const open = { USD: 0, SYP: 0 }, overdue = { USD: 0, SYP: 0 };
+    for (const c of r.customers) { for (const k of ["USD", "SYP"]) { open[k] += Number(c.open?.[k]) || 0; overdue[k] += Number(c.overdue?.[k]) || 0; } }
+    const resolved = r.customers.reduce((a, c) => a + c.resolved, 0);
+    const kept = r.customers.reduce((a, c) => a + c.kept, 0);
+    const cards = `<div class="cc-cards">
+      ${card("المتبقي على التعهدات", byCurrency(open))}
+      ${card("متأخر / غير ملتزم", byCurrency(overdue))}
+      ${card("مستحق اليوم", fmt(r.priorities.dueToday.length, 0))}
+      ${card("نسبة الالتزام التاريخية", resolved ? `${fmt((kept / resolved) * 100, 1)}%` : "—", resolved ? `${kept} من ${resolved}` : "لا أقساط محسومة")}
+    </div>`;
+    const stale = st.receiptsObservedAt ? `<p class="muted">آخر قراءة لسندات القبض من الإداري: ${esc(String(st.receiptsObservedAt).replace("T", " ").slice(0, 16))}</p>` : `<p class="cc-warning">لا قراءة لسندات القبض بعد: الحالات أدناه لا تحتسب أي دفعة.</p>`;
+    const worst = r.customers.filter((c) => c.resolved > 0).slice(0, 15);
+    const worstTable = worst.length ? `<h3 class="cc-subtitle">سجل الالتزام حسب الزبون (الأسوأ أولاً)</h3><div class="cc-table-wrap"><table class="cc-table">
+      <thead><tr><th>الزبون</th><th>محسومة</th><th>ملتزم</th><th>متأخر السداد</th><th>غير ملتزم</th><th>النسبة</th><th>أقصى تأخير</th></tr></thead>
+      <tbody>${worst.map((c) => `<tr><td>${esc(c.partyName || c.partyId)}</td><td>${c.resolved}</td><td>${c.kept}</td><td>${c.paidLate}</td><td>${c.broken}</td><td>${c.keepRate === null ? "—" : `${fmt(c.keepRate * 100, 0)}%`}${c.reliable ? "" : ' <span class="muted">(عينة صغيرة)</span>'}</td><td>${fmt(c.maxDelayDays, 0)}</td></tr>`).join("")}</tbody></table></div>` : "";
+    const all = r.installments.filter((i) => !["cancelled", "rescheduled"].includes(i.status) || st.showClosed);
+    return `${cards}${stale}${st.message ? `<p class="cc-note">${esc(st.message)}</p>` : ""}${promiseEditBox(st)}
+      ${promiseTable("أولويات اليوم: متأخر وغير ملتزم", r.priorities.overdue, "لا تعهدات متأخرة.")}
+      ${promiseTable("مستحق اليوم", r.priorities.dueToday, "لا شيء مستحق اليوم.")}
+      ${promiseTable("القادم خلال أسبوع", r.priorities.upcoming, "لا شيء خلال الأيام القادمة.")}
+      ${r.priorities.needsReview.length ? promiseTable("تحتاج مطابقة يدوية (عملة مختلفة)", r.priorities.needsReview, "") : ""}
+      ${worstTable}
+      ${promiseCreateBox(st)}
+      <details class="cc-exceptions"><summary>كل الأقساط (${all.length})</summary>
+        <button class="button secondary cc-mini" type="button" data-cc-action="tab" data-cc-tab-action="promise-toggle-closed">${st.showClosed ? "إخفاء الملغى والمعاد جدولته" : "إظهار الملغى والمعاد جدولته"}</button>
+        ${promiseTable("", all, "لا أقساط.")}
+      </details>`;
+  }
+
+  function parseInstallments(text) {
+    const out = [];
+    for (const line of String(text || "").split(/\n+/).map((x) => x.trim()).filter(Boolean)) {
+      const m = /^(\d{4}-\d{2}-\d{2})\s+([0-9]+(?:\.[0-9]+)?)$/.exec(line.replace(/,/g, ""));
+      if (!m || !(Number(m[2]) > 0)) throw new Error(`سطر قسط غير صالح: «${line}». الصيغة: 2026-12-20 500`);
+      out.push({ dueDate: m[1], amount: Number(m[2]) });
+    }
+    if (!out.length) throw new Error("أدخل قسطاً واحداً على الأقل.");
+    return out;
+  }
+
+  async function loadPromises(ctx) {
+    const st = ctx.state;
+    const engine = window.ozkControlCollections;
+    const core = window.ozkControlCore;
+    try {
+      if (!engine || !core) throw new Error("محرك التعهدات غير محمّل.");
+      if (ctx.form) {
+        const kind = ctx.form.dataset.ccForm;
+        const v = formValues(ctx.form);
+        const editing = (st.result?.installments || []).find((x) => x.id === st.edit);
+        if (kind === "tab:promise-party-search") {
+          st.partyQuery = v.q || "";
+          st.parties = await ctx.rpc("control_parties_list", { p_query: st.partyQuery, p_limit: 100 }) || [];
+          st.createOpen = true;
+          ctx.render();
+          return;
+        }
+        if (kind === "tab:promise-create") {
+          const installments = parseInstallments(v.installments);
+          const party = (st.parties || []).find((p) => p.partyId === v.partyId);
+          await ctx.rpc("control_promise_create", { p_promise: { partyId: v.partyId, partyName: party ? party.name : "", currency: v.currency, responsible: v.responsible, note: v.note, installments } });
+          st.createOpen = false;
+          st.message = party && party.accountCurrency && party.accountCurrency !== v.currency
+            ? "حُفظ التعهد. تنبيه: عملته تختلف عن عملة حساب الزبون، فلن يُطابق آلياً."
+            : "حُفظ التعهد.";
+        } else if (kind === "tab:promise-note" && editing) {
+          await ctx.rpc("control_promise_note", { p_promise_id: Number(editing.promiseId), p_outcome: v.outcome || null, p_note: v.note || "" });
+          st.message = "حُفظت الملاحظة.";
+        } else if (kind === "tab:promise-reschedule" && editing) {
+          await ctx.rpc("control_promise_reschedule", { p_installment_id: Number(editing.id), p_due_date: v.dueDate, p_amount: v.amount ? Number(v.amount) : null, p_note: v.note || "" });
+          st.edit = null;
+          st.message = "أُعيدت الجدولة، والموعد السابق محفوظ في السجل.";
+        } else if (kind === "tab:promise-cancel" && editing) {
+          await ctx.rpc("control_promise_cancel", { p_installment_id: Number(editing.id), p_note: v.note || "" });
+          st.edit = null;
+          st.message = "أُلغي القسط (يبقى في السجل).";
+        }
+      } else if (ctx.action) {
+        const act = ctx.action.dataset.ccTabAction;
+        if (act === "promise-edit") { st.edit = ctx.action.dataset.id; ctx.render(); return; }
+        if (act === "promise-toggle-closed") { st.showClosed = !st.showClosed; ctx.render(); return; }
+      }
+      st.loading = true;
+      ctx.render();
+      const data = await ctx.rpc("control_promises_data", {});
+      st.receiptsObservedAt = data?.receiptsObservedAt || null;
+      st.events = Array.isArray(data?.events) ? data.events : [];
+      st.result = engine.evaluate({ installments: data?.installments || [], receipts: data?.receipts || [], today: core.damascusDay(new Date().toISOString()) });
+      if (!st.parties) st.parties = await ctx.rpc("control_parties_list", { p_query: "", p_limit: 100 }) || [];
+      st.error = "";
+    } catch (error) {
+      // خطأ إدخال أو حفظ مع بيانات معروضة: رسالة فوق الشاشة، لا إخفاء للبيانات.
+      if (ctx.form && (st.result || /سطر قسط|قسطاً/.test(String(error?.message)))) st.message = `تعذّر الحفظ: ${ctx.friendlyError(error, "54")}`;
+      else st.error = ctx.friendlyError(error, "54");
+    } finally {
+      st.loading = false;
+    }
+    ctx.render();
+  }
+
+  view.registerTab("promises", renderPromises, loadPromises);
+
   window.ozkControlCenterTabs = Object.freeze({ esc, fmt, usd, card, formValues });
 })();

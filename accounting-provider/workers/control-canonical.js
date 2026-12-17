@@ -208,7 +208,20 @@ function buildControlInputs(raw, manifest, opts) {
       .filter((r) => s(r.Curr) === sypCurr[0] && n(r.Equal) > 0)
       .map((r) => ({ from: day(r.Date) || "", sypPerUsd: Math.round((1 / n(r.Equal)) * 1000) / 1000 }))
     : [];
+  // المشروعان 3 و4: الأطراف (زبائن/موردون) برصيدها الرسمي Tot1−Tot2 بالدولار، وبعملة الحساب إن توفّرت.
+  // لقطة بلا accounts_raw ⇒ قائمة فارغة (لا اختراع).
+  const balanceById = new Map((Array.isArray(raw.accounts_raw) ? normalize.balances(raw) : []).map((b) => [b.account_id, b]));
+  const parties = (Array.isArray(raw.accounts_raw) ? normalize.parties(raw) : []).map((p) => {
+    const b = balanceById.get(p.account_id) || {};
+    return {
+      partyId: p.account_id, code: p.code, name: p.name, kind: p.kind,
+      accountCurrency: b.account_currency || p.currency || null,
+      balanceUsd: b.balance == null ? null : b.balance,
+      balanceNative: b.balance_native == null ? null : b.balance_native
+    };
+  });
   return {
+    parties,
     priceObservations,
     fxRates,
     pass: { observedAt: ctx.nowIso, complete, scope: { fromDay, kinds }, documents: [...inv.documents, ...vou.documents, ...fx], source: "edari" },

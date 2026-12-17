@@ -19,7 +19,7 @@ const path = require("path");
 
 require("../../src/control-core.js");
 require("../../src/control-audit-trail.js");
-const optionalEngines = ["control-sales-compliance.js", "control-profitability.js"];
+const optionalEngines = ["control-sales-compliance.js", "control-collections.js", "control-profitability.js"];
 for (const f of optionalEngines) {
   const p = path.join(__dirname, "..", "..", "src", f);
   if (fs.existsSync(p)) require(p);
@@ -67,6 +67,7 @@ function runControlScan({ raw, manifest, mapping, state, nowIso, fromDay, option
     nowIso, fromDay, complete: inputs.pass.complete, problems: inputs.problems,
     audit: auditResult,
     receipts: inputs.receipts,
+    parties: inputs.parties || [],
     saleLines: inputs.saleLines
   };
   const sc = globalThis.ozkControlSalesCompliance;
@@ -95,7 +96,7 @@ function chunks(list, size) {
 
 // الإرسال: الأحداث مع نسخها في الدفعة نفسها، ثم مخرجات المشاريع الأخرى. أي فشل يرمي فلا تُحفظ الحالة.
 async function publish(rpc, result) {
-  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0 };
+  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0 };
   const versions = result.audit.versions || [];
   const events = result.audit.events || [];
   for (const part of chunks(versions, CHUNK)) {
@@ -120,11 +121,39 @@ async function publish(rpc, result) {
       sent.profit += part.length;
     }
   }
+  for (const part of chunks(result.parties || [], CHUNK)) {
+    await rpc("control_ingest_batch", { p_kind: "parties", p_batch: { observedAt: result.nowIso, parties: part } });
+    sent.parties += part.length;
+  }
   for (const part of chunks(result.receipts || [], CHUNK)) {
     await rpc("control_ingest_batch", { p_kind: "receipts", p_batch: { observedAt: result.nowIso, receipts: part } });
     sent.receipts += part.length;
   }
+  // سند اختفى من مرور كامل ⇒ gone في القاعدة (لا حذف). مرور ناقص لا يغيّر شيئاً.
+  await rpc("control_ingest_batch", { p_kind: "receipts_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: result.complete === true } });
+  const alerts = await promiseAlerts(rpc, result);
+  for (const part of chunks(alerts, CHUNK)) {
+    await rpc("control_ingest_batch", { p_kind: "promise_alerts", p_batch: { alerts: part } });
+    sent.promiseAlerts += part.length;
+  }
   return sent;
+}
+
+// المشروع 3: تقييم التعهدات بالمحرك نفسه الذي تستعمله الواجهة، مقابل سندات القبض في هذا المرور.
+// لا تنبيه لقسط أُنشئ قبل بداية النافذة (fromDay): سندات ما قبلها غير مقروءة هنا فالحكم ناقص البيانات.
+// لا تنبيه في مرور ناقص.
+async function promiseAlerts(rpc, result) {
+  const engine = globalThis.ozkControlCollections;
+  if (!engine || result.complete !== true) return [];
+  const pulled = await rpc("control_ingest_batch", { p_kind: "promises_pull", p_batch: {} });
+  const installments = (pulled && Array.isArray(pulled.installments)) ? pulled.installments : [];
+  if (!installments.length) return [];
+  const today = globalThis.ozkControlCore.damascusDay(result.nowIso);
+  const evaluated = engine.evaluate({ installments, receipts: result.receipts || [], today });
+  const eligible = new Set(evaluated.installments
+    .filter((i) => i.createdDay && i.createdDay >= result.fromDay)
+    .map((i) => i.id));
+  return engine.reminderAlerts(evaluated).filter((a) => eligible.has(String(a.ref.installmentId)));
 }
 
 async function main(argv, { rpcFactory, now } = {}) {
@@ -142,12 +171,13 @@ async function main(argv, { rpcFactory, now } = {}) {
   const summary = {
     nowIso, fromDay, complete: result.complete, ok: result.audit.ok, reason: result.audit.reason || null,
     audit: result.audit.stats || null, events: (result.audit.events || []).length, versions: (result.audit.versions || []).length,
-    saleLines: result.saleLines.length, receipts: result.receipts.length, problems: result.problems.length,
+    saleLines: result.saleLines.length, receipts: result.receipts.length, parties: result.parties.length, problems: result.problems.length,
     sales: result.sales ? result.sales.summary : null, profitFacts: result.profit ? result.profit.facts.length : null,
     applied: false
   };
   writeAtomic(path.join(a.out, "control-audit.json"), { events: result.audit.events, versions: result.audit.versions, stats: result.audit.stats });
   writeAtomic(path.join(a.out, "control-receipts.json"), result.receipts);
+  writeAtomic(path.join(a.out, "control-parties.json"), result.parties);
   if (result.sales) writeAtomic(path.join(a.out, "control-sales.json"), result.sales);
   if (result.profit) writeAtomic(path.join(a.out, "control-profit.json"), result.profit);
   const nextState = { schema: 1, audit: result.audit.state, ...(result.priceState || {}), savedAt: nowIso };
@@ -172,4 +202,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((s) => { console.log(JSON.stringify(s)); }, (e) => { console.error(`edari-control-scan: ${e.message}`); process.exit(1); });
 }
 
-module.exports = { parseArgs, runControlScan, publish, main, fromDayOf };
+module.exports = { parseArgs, runControlScan, publish, promiseAlerts, main, fromDayOf };

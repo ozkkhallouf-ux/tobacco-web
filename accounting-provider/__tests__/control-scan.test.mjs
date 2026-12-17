@@ -152,3 +152,34 @@ test("المشروع 2 في الفحص: سجل الأسعار من SellPr1/SellP
   assert.equal(s1.priceState.priceObservedSince, NOW, "بداية السجل لا تتغير");
   assert.deepEqual(s1.priceState.priceHistory["11"].wholesale.length, 1, "لا سجل جديد بلا تغيّر");
 });
+
+test("المشروع 3 في الفحص: الأطراف بأرصدتها، والسندات ثم نطاقها، وتنبيه التعهد بعد السحب بلا تكرار ولا تنبيه لقسط أقدم من النافذة", async () => {
+  const fromDay = "2026-11-17";
+  const res = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  assert.deepEqual(res.parties.map((p) => [p.partyId, p.kind, p.accountCurrency]), [["501", "customer", "USD"]]);
+  const calls = [];
+  const rpc = async (_name, args) => {
+    calls.push(args.p_kind);
+    if (args.p_kind === "promises_pull") {
+      return { installments: [
+        // قسط 300$ مستحق 2026-12-15، أُنشئ 12-10؛ سند 100$ في 12-16 ⇒ مسدّد جزئياً ومتأخر.
+        { id: "41", promiseId: "7", partyId: "501", partyName: "زبون وهمي", currency: "USD", amount: 300, dueDate: "2026-12-15", createdAt: "2026-12-10T08:00:00Z", state: "active", accountCurrency: "USD" },
+        // قسط أُنشئ قبل النافذة: لا تنبيه (سنداته قد تكون خارج المقروء).
+        { id: "42", promiseId: "8", partyId: "501", partyName: "زبون وهمي", currency: "USD", amount: 50, dueDate: "2026-12-01", createdAt: "2026-10-01T08:00:00Z", state: "active", accountCurrency: "USD" }
+      ] };
+    }
+    return {};
+  };
+  const sent = await scan.publish(rpc, res);
+  assert.equal(sent.parties, 1);
+  assert.equal(sent.receipts, 1);
+  assert.ok(calls.indexOf("receipts_scope") > calls.indexOf("receipts"));
+  assert.ok(calls.indexOf("promise_alerts") > calls.indexOf("promises_pull"));
+  const alerts = await scan.promiseAlerts(rpc, res);
+  assert.deepEqual(alerts.map((a) => a.dedupeKey), ["promise:41:overdue"]);
+  assert.match(alerts[0].dedupeKey, /^promise:[0-9]+:(due_today|overdue|not_kept)$/);
+  // مرور ناقص: لا سحب ولا تنبيه.
+  const before = calls.length;
+  assert.deepEqual(await scan.promiseAlerts(rpc, { ...res, complete: false }), []);
+  assert.equal(calls.length, before);
+});
