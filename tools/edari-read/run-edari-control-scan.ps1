@@ -146,7 +146,7 @@ trap {
     $s['lastErrorAt'] = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $s['lastError'] = $msg
     $s['consecutiveFailures'] = 1 + [int]$(if ($s.Contains('consecutiveFailures')) { $s['consecutiveFailures'] } else { 0 })
-    try { Write-Status $s } catch { }
+    try { Write-Status $s } catch { Write-ScanLog ('WARN status not written: ' + (Limit $_.Exception.Message 200)) }
     break
 }
 
