@@ -4,7 +4,9 @@
 #  تُستدعى بـ  . "المسار\OzkReport.ps1"
 #  لا تعمل وحدها — لا تحتوي أي منطق أعمال ولا أي استعلام.
 #
-#  منقولة حرفياً من نسخة الجهاز (daily-summary\OzkReport.ps1) مع حذف دالة الطباعة كلياً:
+#  الخط: Cairo الرسمي مضمّناً في الملف (FontCss من العامل، src/ozk-font.js) بدل Noto المثبّت على الجهاز.
+#  الشعار: الشعار الرسمي 2026 (يمرّره السكربت).
+#  منقولة من نسخة الجهاز (daily-summary\OzkReport.ps1) مع حذف دالة الطباعة كلياً:
 #  قرار المالك 2026-12-17 أن «الملخص اليومي» لا يُطبع على أي طابعة أبداً، فلا مسار طباعة هنا.
 #  صور الصفحات ما زالت تُنتَج لفحص «لا صفحة فارغة» وحده، ثم تُحذف مع الملف.
 # ============================================================
@@ -13,44 +15,44 @@ $OzkCss = @'
 @page{size:A4;margin:0}
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{overflow:hidden}
-body{font-family:'Noto Naskh Arabic',serif;background:#f0ead8;color:#221808;direction:rtl}
+body{font-family:var(--ozk-font);line-height:var(--ozk-doc-line-height);background:#f0ead8;color:#221808;direction:rtl}
 .page{width:794px;height:1123px;overflow:hidden;position:relative;background:#f0ead8;page-break-after:always}
 .page:last-child{page-break-after:auto}
 .band{background:#14100b;padding:12px 34px 11px;display:flex;align-items:center;justify-content:space-between}
 .band img{height:46px}
-.band .t{text-align:left;color:#f2cf78;font-family:'Noto Kufi Arabic',sans-serif}
+.band .t{text-align:left;color:#f2cf78;font-family:var(--ozk-font)}
 .band .t b{display:block;font-size:15px;letter-spacing:.5px}
 .band .t span{display:block;font-size:10px;color:#c8b890;margin-top:3px}
 .rule{height:5px;background:linear-gradient(90deg,#7a5b18,#f2cf78,#b07e20,#7a5b18)}
 .wrap{padding:18px 34px 0}
-h1{font-family:'Noto Kufi Arabic',sans-serif;font-size:21px;text-align:center;margin-bottom:4px}
+h1{font-family:var(--ozk-font);font-size:21px;text-align:center;margin-bottom:4px}
 .sub{text-align:center;color:#6b5535;font-size:12px;margin-bottom:14px}
-h2{font-family:'Noto Kufi Arabic',sans-serif;font-size:14px;color:#7a5b18;margin:14px 0 6px;padding-right:9px;border-right:4px solid #b07e20}
+h2{font-family:var(--ozk-font);font-size:14px;color:#7a5b18;margin:14px 0 6px;padding-right:9px;border-right:4px solid #b07e20}
 h2:first-of-type{margin-top:0}
 table{width:100%;border-collapse:collapse;font-size:11px;background:#fdf8ee}
-th{background:#7a5b18;color:#fdf8ee;font-family:'Noto Kufi Arabic',sans-serif;font-size:10.5px;padding:5px 4px;text-align:center;font-weight:600}
+th{background:#7a5b18;color:#fdf8ee;font-family:var(--ozk-font);font-size:10.5px;padding:5px 4px;text-align:center;font-weight:600}
 td{padding:4px;text-align:center;border-bottom:1px solid #e0d5b8}
 td.r{text-align:right}
 tr:nth-child(even) td{background:#f7edd6}
-tr.tot td{background:#ece6d4;font-weight:700;font-family:'Noto Kufi Arabic',sans-serif;border-top:2px solid #b07e20;border-bottom:none}
-.num{font-family:'Noto Kufi Arabic',sans-serif;font-size:10.5px;direction:ltr;unicode-bidi:embed}
-.u2{font-family:'Noto Kufi Arabic',sans-serif;color:#7a5b18;font-weight:600}
+tr.tot td{background:#ece6d4;font-weight:700;font-family:var(--ozk-font);border-top:2px solid #b07e20;border-bottom:none}
+.num{font-family:var(--ozk-font);font-size:10.5px;direction:ltr;unicode-bidi:embed}
+.u2{font-family:var(--ozk-font);color:#7a5b18;font-weight:600}
 .pos{color:#175E8C;font-weight:600}
 .neg{color:#A8442C;font-weight:600}
 .crit td{background:#f6e0dc !important}
 .good td{background:#e4eef5 !important}
 .qp{display:inline-block;white-space:nowrap;background:#efe6cf;border:1px solid #ddd0ad;border-radius:3px;padding:1px 6px;margin:1px 2px;font-size:10.5px;unicode-bidi:isolate}
-.qp b{font-family:'Noto Kufi Arabic',sans-serif;direction:ltr;unicode-bidi:isolate;color:#221808}
+.qp b{font-family:var(--ozk-font);direction:ltr;unicode-bidi:isolate;color:#221808}
 .muted{color:#6b5535}
 .kpis{display:flex;gap:9px;margin-bottom:14px}
 .kpi{flex:1;background:#fdf8ee;border:1px solid #c8b890;border-top:5px solid #b07e20;padding:10px 5px;text-align:center}
-.kpi .v{font-family:'Noto Kufi Arabic',sans-serif;font-size:19px;direction:ltr;display:block}
+.kpi .v{font-family:var(--ozk-font);font-size:19px;direction:ltr;display:block}
 .kpi .l{font-size:10.5px;color:#6b5535;margin-top:4px;display:block}
 .kpi-net{border-top-color:#7a5b18;background:#f7edd6}
 .kpi .v.pos{color:#175E8C}
 .kpi .v.neg{color:#A8442C}
 .box{background:#fdf8ee;border:1px solid #c8b890;border-right:5px solid #b07e20;padding:9px 12px;font-size:12px;line-height:1.7;margin-top:8px}
-.box b{color:#7a5b18;font-family:'Noto Kufi Arabic',sans-serif}
+.box b{color:#7a5b18;font-family:var(--ozk-font)}
 .box.warn{border-right-color:#A8442C}
 .box.warn b{color:#A8442C}
 .note{font-size:10px;color:#6b5535;margin-top:5px;line-height:1.5}
@@ -101,10 +103,12 @@ function New-OzkDocument {
     [Parameter(Mandatory=$true)][string[]]$Pages,
     [string]$LogoTag = '<span></span>',
     [string]$FootLeft = 'OZK Tobacco',
-    [string]$FootRight = ''
+    [string]$FootRight = '',
+    [Parameter(Mandatory=$true)][string]$FontCss      # @font-face الرسمي (إلزامي: لا تقرير بخط احتياطي)
   )
+  if($FontCss -notmatch '@font-face'){ throw 'الخط الرسمي غير متاح' }
   $doc = New-Object System.Text.StringBuilder
-  [void]$doc.Append('<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + $Title + '</title><style>' + $OzkCss + '</style></head><body>')
+  [void]$doc.Append('<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + $Title + '</title><style>' + $FontCss + $OzkCss + '</style></head><body>')
   for($p = 0; $p -lt $Pages.Count; $p++){
     [void]$doc.Append('<div class="page"><div class="band">' + $LogoTag + '<div class="t"><b>OZK TOBACCO</b><span>Damascus &middot; Douma</span></div></div><div class="rule"></div><div class="wrap">')
     [void]$doc.Append($Pages[$p])

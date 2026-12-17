@@ -36,7 +36,7 @@ $ErrorActionPreference = 'Stop'
 # ---------- إعدادات ----------
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Chrome   = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-$LogoPath = Join-Path $RepoRoot 'public\icons\ozk-logo.png'
+$LogoPath = Join-Path $RepoRoot 'public\icons\ozk-logo-2026-lockup.png'   # الشعار الرسمي 2026 (كالفواتير)
 $AlertSender   = Join-Path $RepoRoot 'tools\send-telegram-notification.ps1'
 $Snapshot = Join-Path $RepoRoot 'tools\edari-read\edari-snapshot.ps1'
 $Builder  = Join-Path $RepoRoot 'accounting-provider\workers\edari-daily-summary.js'
@@ -126,6 +126,12 @@ if($todo.Count -eq 0){ exit 0 }
 foreach($f in @($Snapshot, $Builder, $SendJs)){ if(-not (Test-Path -LiteralPath $f)){ throw "ملف مفقود: $f" } }
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
+# ---------- الخط الرسمي Cairo مضمّناً (من ملفات المستودع) ----------
+$fontCssPath = Join-Path $Work 'font.css'
+$fc = Invoke-Node @($Builder, '--font-css', $fontCssPath)
+if($fc.Code -ne 0 -or -not (Test-Path -LiteralPath $fontCssPath)){ throw "تعذّر تجهيز الخط الرسمي: $($fc.Last)" }
+$FontCss = [IO.File]::ReadAllText($fontCssPath, [Text.Encoding]::UTF8)
+
 # ---------- لقطة الإداري (قراءة فقط) ----------
 $snapOut = @(& $Snapshot -Alias $Alias -Profile full -OutRoot (Join-Path $Work 'snap'))
 $snapDir = [string]($snapOut | Select-Object -Last 1)
@@ -178,7 +184,9 @@ $profToday = $profSales - $retProf      # مجمل الربح بعد المرت�
 $marginPct = if($revToday -ne 0){ $profToday / $revToday } else { 0 }
 
 # تصنيف المصاريف: تشغيلية / شخصية / غير تشغيلية (رموز دليل الإداري)
-$PersonalAcc    = @('4123')                      # مصاريف ابو زياد — إنفاق شخصي لا تشغيلي (الأمين 403)
+# صافي الربح = صافي الربح التجاري في الإداري (قرار المالك 2026-12-17): كل المصاريف تُحسم، ومنها الشخصية
+# (مصاريف ابو زياد 4123) والضرائب (4112). التصنيف يبقى للعرض في عمود «الطبيعة» فقط.
+$PersonalAcc    = @('4123')                      # مصاريف ابو زياد (الأمين 403)
 $NonOperAcc     = @('4112')                      # الضرائب (الأمين 424)
 $expOper = 0.0; $expPersonal = 0.0; $expOther = 0.0
 foreach($r in $tExp.Rows){
@@ -188,8 +196,7 @@ foreach($r in $tExp.Rows){
   else { $expOper += $amt }
 }
 $expAll    = $expOper + $expPersonal + $expOther
-$netProfit = $profToday - $expOper
-$netAll    = $profToday - $expAll
+$netProfit = $profToday - $expAll           # يطابق net_profit في ربح الإداري اليومي (check.diff)
 
 # أزواج الكمية بالوحدة الثانية
 $qtyPairs = @()
@@ -301,14 +308,13 @@ if($tExp.Rows.Count -eq 0){
 [void]$sbE.Append(('<tr><td class="r">ربح المبيعات</td><td class="num pos">{0}</td></tr>' -f (N2 $profSales)))
 [void]$sbE.Append(('<tr><td class="r">ناقص: ربح المرتجعات ({1} سطر بقيمة {2} $)</td><td class="num neg">{0}</td></tr>' -f (N2 (-$retProf)), $retLines, (N0 $retRev)))
 [void]$sbE.Append(('<tr><td class="r"><b>مجمل الربح بعد المرتجعات</b></td><td class="num pos">{0}</td></tr>' -f (N2 $profToday)))
-[void]$sbE.Append(('<tr><td class="r">ناقص: المصاريف التشغيلية</td><td class="num neg">{0}</td></tr>' -f (N2 (-$expOper))))
+[void]$sbE.Append(('<tr><td class="r">ناقص: المصاريف (كل بنود الإداري)</td><td class="num neg">{0}</td></tr>' -f (N2 (-$expAll))))
 [void]$sbE.Append(('<tr class="tot"><td>صافي ربح اليوم</td><td class="num {1}">{0}</td></tr>' -f (N2 $netProfit), (SgnCls $netProfit)))
 [void]$sbE.Append('</table>')
 $hE += $H_THEAD + 5 * $H_TROW + 8
 $extras = @()
-if($expPersonal -ne 0){ $extras += ('إنفاق شخصي مسجّل اليوم: ' + (N2 $expPersonal) + ' $ (حساب «مصاريف ابو زياد») — مستبعد من صافي الربح لأنه مسحوبات لا مصاريف تشغيل') }
-if($expAll -ne $expOper){ $extras += ('إجمالي المصاريف المسجّلة في الإداري: ' + (N2 $expAll) + ' $ — لو حُسمت كاملة لصار الصافي ' + (N2 $netAll) + ' $') }
-if($expOther -ne 0){ $extras += ('بنود غير تشغيلية: ' + (N0 $expOther) + ' $ (الضرائب) — مستبعدة أيضاً') }
+if($expPersonal -ne 0 -or $expOther -ne 0){ $extras += ('منها: تشغيلية ' + (N2 $expOper) + ' $' + $(if($expPersonal -ne 0){' · شخصية (مصاريف ابو زياد) ' + (N2 $expPersonal) + ' $'}else{''}) + $(if($expOther -ne 0){' · الضرائب ' + (N2 $expOther) + ' $'}else{''})) }
+$extras += ('صافي الربح = صافي الربح التجاري في الإداري (ربح الإداري المعتمد لليوم: ' + (N2 $chk.officialNetProfit) + ' $)')
 if($tExp.Rows.Count -gt 8){ $extras += ('معروض 8 بنود من أصل ' + $tExp.Rows.Count) }
 if($extras.Count){
   [void]$sbE.Append('<div class="note">' + ($extras -join ' &middot; ') + '</div>')
@@ -427,7 +433,7 @@ AddSec 'overdue' $h6 $sb6.ToString()
 $warns = @()
 if([int]$chk.unpostedBillsToday -gt 0){ $warns += ('{0} فاتورة اليوم غير مرحّلة — خارج الأرقام حتى ترحيلها' -f [int]$chk.unpostedBillsToday) }
 if([int]$chk.missingCostLines -gt 0){ $warns += ('{0} سطر بيع بلا كلفة — الربح قد يكون أعلى من الحقيقي' -f [int]$chk.missingCostLines) }
-if([Math]::Abs([double]$chk.diff) -gt 1){ $warns += ('صافي الربح (قبل استبعاد الشخصي) يختلف عن ربح الإداري المعتمد بـ{0} $' -f (N2 $chk.diff)) }
+if([Math]::Abs([double]$chk.diff) -gt 0.05){ $warns += ('صافي الربح هنا يختلف عن صافي الربح التجاري في الإداري بـ{0} $ — راجع قبل الاعتماد' -f (N2 $chk.diff)) }
 $warnHtml = ''
 if($warns.Count){ $warnHtml = '<div class="box warn"><b>تنبيه:</b> ' + (($warns | ForEach-Object { E $_ }) -join ' &middot; ') + '</div>' }
 
@@ -438,11 +444,11 @@ $intro = @"
 <div class="kpis">
 <div class="kpi"><span class="v">$(N0 $revToday)</span><span class="l">مبيعات اليوم `$</span></div>
 <div class="kpi"><span class="v">$(N0 $profToday)</span><span class="l">مجمل الربح `$ (بعد المرتجعات)</span></div>
-<div class="kpi"><span class="v">$(N0 $expOper)</span><span class="l">مصاريف تشغيلية `$</span></div>
+<div class="kpi"><span class="v">$(N0 $expAll)</span><span class="l">المصاريف `$</span></div>
 <div class="kpi kpi-net"><span class="v $(SgnCls $netProfit)">$(N0 $netProfit)</span><span class="l">صافي الربح `$</span></div>
 <div class="kpi"><span class="v">$(N0 $payToday)</span><span class="l">المقبوضات `$</span></div>
 </div>
-<div class="box"><b>مبيعات اليوم بالجملة:</b> $qtyChips &nbsp;&mdash;&nbsp; بإيراد <b>$(N0 $revToday) `$</b> على <b>$billCount</b> فاتورة. مجمل الربح بعد حسم المرتجعات <b>$(N2 $profToday) `$</b> (هامش $('{0:P2}' -f $marginPct))، وبعد المصاريف التشغيلية <b>$(N2 $expOper) `$</b> يصبح <b>صافي ربح اليوم $(N2 $netProfit) `$</b>.</div>
+<div class="box"><b>مبيعات اليوم بالجملة:</b> $qtyChips &nbsp;&mdash;&nbsp; بإيراد <b>$(N0 $revToday) `$</b> على <b>$billCount</b> فاتورة. مجمل الربح بعد حسم المرتجعات <b>$(N2 $profToday) `$</b> (هامش $('{0:P2}' -f $marginPct))، وبعد المصاريف <b>$(N2 $expAll) `$</b> يصبح <b>صافي ربح اليوم $(N2 $netProfit) `$</b>.</div>
 $warnHtml
 "@
 $introH = 34 + 32 + 88 + 62
@@ -462,13 +468,17 @@ Log "عدد الصفحات: $PageCount"
 $html = New-OzkDocument -Title "الملخص اليومي $DStr" -Pages $pageArr `
         -LogoTag (Get-OzkLogoTag $LogoPath) `
         -FootLeft ("OZK Tobacco &middot; الملخص اليومي &middot; المصدر: " + $SourceName) `
-        -FootRight $DStr
+        -FootRight $DStr -FontCss $FontCss
 
 # ---------- PDF (بلا طباعة) ----------
 $OutDir = Join-Path $Work $DStr
 $res = Export-OzkReport -Html $html -OutDir $OutDir -PdfName "summary-$DStr.pdf" `
         -PageCount $PageCount -Chrome $Chrome -HtmlName 'summary.html'
-Log ("PDF: {0:N0} بايت، {1} صفحة، بلا صفحة فارغة" -f $res.PdfBytes, $PageCount)
+# الخط المضمّن في الملف نفسه: Cairo وحده (لا خط احتياطي من الجهاز)
+$pdfText = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($res.Pdf))
+$embedded = @([regex]::Matches($pdfText, '/BaseFont\s*/(?:[A-Z]{6}\+)?([A-Za-z0-9\-]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+if($embedded.Count -eq 0 -or @($embedded | Where-Object { $_ -notlike 'Cairo*' }).Count -gt 0){ throw ('خطوط الملف ليست Cairo وحده: ' + ($embedded -join ', ')) }
+Log ("PDF: {0:N0} بايت، {1} صفحة، بلا صفحة فارغة، الخط: {2}" -f $res.PdfBytes, $PageCount, ($embedded -join ', '))
 
 if($NoSend){
   $prev = Join-Path $StateDir 'preview'
@@ -489,7 +499,7 @@ $capLines = @(
   ("المبيعات: " + (QLine $qtyPairs)),
   "الإيراد $(N0 $revToday) `$ على $billCount فاتورة",
   "مجمل الربح بعد المرتجعات: $(N2 $profToday) `$",
-  "المصاريف التشغيلية: $(N2 $expOper) `$",
+  "المصاريف: $(N2 $expAll) `$",
   "صافي الربح: $(N2 $netProfit) `$",
   "المقبوضات: $(N0 $payToday) `$",
   "أعجل صنف للشراء: $topBuy",
