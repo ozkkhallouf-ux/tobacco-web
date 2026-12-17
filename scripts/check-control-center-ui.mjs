@@ -544,6 +544,10 @@ const PROFIT_DATA = (reports) => ({
 });
 const PROFIT_REPORT = { report_date: dDay(-1), source: "edari", sales_gross: 400, sales_cost: 370, discounts_from_heads: 0, returns: 20, returns_cost: 16,
   discounts_from_journal: 0, extras_from_journal: 0, gross_profit: 26, expenses: 6, net_profit: 20, missing_cost_lines: 0 };
+// الحكم النهائي يتطلب تقريراً لكل يوم في الفترة: باقي الأيام تقارير صفرية (لا بيع ولا مصاريف). ما خارج الفترة يُهمل.
+const PROFIT_REPORTS_FULL = [PROFIT_REPORT, ...Array.from({ length: 41 }, (_, i) => -40 + i).filter((o) => o !== -1).map((o) => ({
+  report_date: dDay(o), source: "edari", sales_gross: 0, sales_cost: 0, discounts_from_heads: 0, returns: 0, returns_cost: 0,
+  discounts_from_journal: 0, extras_from_journal: 0, gross_profit: 0, expenses: 0, net_profit: 0, missing_cost_lines: 0 }))];
 
 async function openProfit(reports) {
   const ctx = await open();
@@ -561,7 +565,7 @@ async function openProfit(reports) {
 }
 
 await test("الربحية: مطابقة تقرير الإداري ⇒ «مؤكد» مع صافٍ بعد المصاريف؛ المرتجع والهامش وأثر المخالفات المؤكدة", async () => {
-  const { page, errors } = await openProfit([PROFIT_REPORT]);
+  const { page, errors } = await openProfit(PROFIT_REPORTS_FULL);
   const text = await page.$eval(".control-center", (el) => el.textContent.replace(/\s+/g, " "));
   assert.ok(text.includes("مؤكد (مطابق لتقرير الإداري)"));
   assert.ok(text.includes("380 $"), "صافي المبيعات 400 − 20");

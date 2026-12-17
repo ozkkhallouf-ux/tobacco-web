@@ -101,6 +101,26 @@ test("المطابقة: فرق مع التقرير ⇒ «يخالف» بلا ص�
   assert.equal(pf.analyze(facts, { reports: [report({ source: "ameen" })] }).status, "unreconciled");
 });
 
+test("المطابقة على كامل الفترة: يوم مصاريف بلا مبيعات يدخل الصافي، ويوم بلا تقرير يمنع الحكم النهائي", () => {
+  const facts = pf.buildFacts([line()]).facts; // مبيعات 15/12 فقط، ربح إجمالي 10
+  const expenseDay = report({ report_date: "2026-12-16", sales_gross: 0, sales_cost: 0, gross_profit: 0, expenses: 200, net_profit: -200 });
+  const both = pf.analyze(facts, { from: "2026-12-15", to: "2026-12-16", reports: [report(), expenseDay] });
+  assert.deepEqual(both.reconciliation.map((r) => [r.day, r.status]), [["2026-12-15", "confirmed"], ["2026-12-16", "confirmed"]]);
+  assert.equal(both.final, true);
+  assert.equal(both.net.expensesUsd, 203);
+  assert.equal(both.net.netProfitUsd, -193, "صافي الفترة يشمل يوم المصاريف");
+  // تقرير اليوم الثاني غائب ⇒ لا حكم نهائي ولا صافي، واليوم ظاهر «غير مؤكد».
+  const gap = pf.analyze(facts, { from: "2026-12-15", to: "2026-12-16", reports: [report()] });
+  assert.equal(gap.status, "unreconciled");
+  assert.equal(gap.final, false);
+  assert.equal(gap.net, null);
+  assert.equal(gap.reconciliation.find((r) => r.day === "2026-12-16").status, "unreconciled");
+  // تقرير خارج الفترة لا يدخل.
+  const outside = pf.analyze(facts, { from: "2026-12-15", to: "2026-12-15", reports: [report(), expenseDay] });
+  assert.deepEqual(outside.reconciliation.map((r) => r.day), ["2026-12-15"]);
+  assert.equal(outside.net.netProfitUsd, 7);
+});
+
 test("الأبعاد: زبون/مادة/مجموعة/قناة/نوع/يوم/أسبوع/شهر، والمجموع عبر أي بعد = الإجمالي", () => {
   const facts = pf.buildFacts([line(), line({ partyId: "502", partyName: "زبون وهمي ب", channel: "retail", date: "2026-12-16", qty: 4, lineGross: 24 })]).facts;
   const r = pf.analyze(facts, {});

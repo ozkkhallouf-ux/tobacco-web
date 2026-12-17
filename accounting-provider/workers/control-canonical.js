@@ -129,6 +129,7 @@ function buildVouchers(ledgerRows, ctx) {
   }
   const documents = [];
   const receipts = [];
+  const problems = [];
   for (const [key, rows] of groups) {
     const date = rows.map((r) => r.date).filter(Boolean).sort()[0] || null;
     if (ctx.fromDay && (!date || day(date) < ctx.fromDay)) continue;
@@ -148,14 +149,18 @@ function buildVouchers(ledgerRows, ctx) {
       for (const r of rows) {
         if (r.debit || ctx.cashCodes.has(ctx.codeOf(r.account_id))) continue;
         const acc = ctx.accounts.get(s(r.account_id)) || {};
+        // العملة هي عملة الحركة نفسها (Curr) لا عملة الحساب: `amount` مقوَّم بها، و`amount_usd` بعد التحويل.
+        // سند بالليرة على حساب دولار يبقى بالليرة ⇒ مطابقة التعهدات لا تخلط العملات (يظهر «يحتاج مطابقة يدوية»).
+        const currency = currencyOf(ctx.mapping, r.currency);
+        if (!currency) { problems.push({ code: "RECEIPT_CURRENCY_UNMAPPED", receiptKey: `${key}:${s(r.entry_id)}`, curr: s(r.currency) }); continue; }
         receipts.push({
           receiptKey: `${key}:${s(r.entry_id)}`, voucherKey: key, voucherNo: s(r.voucher_no), partyId: s(r.account_id), partyName: acc.name || null,
-          date: day(r.date), currency: acc.currency || null, amount: r6(n(r.amount)), amountUsd: r6(n(r.amount_usd)), posted: !!r.posted
+          date: day(r.date), currency, accountCurrency: acc.currency || null, amount: r6(n(r.amount)), amountUsd: r6(n(r.amount_usd)), posted: !!r.posted
         });
       }
     }
   }
-  return { documents, receipts };
+  return { documents, receipts, problems };
 }
 
 function buildFxDocuments(raw, ctx) {
@@ -188,7 +193,7 @@ function buildControlInputs(raw, manifest, opts) {
   const codeById = new Map(accList.map((a) => [a.account_id, a.code]));
   const cashCodes = new Set(((mapping.dailyMovement && mapping.dailyMovement.cashboxGroups) || []).flatMap((g) => g.codes || []));
   const items = new Map((Array.isArray(raw.items_raw) ? normalize.items(raw) : []).map((i) => [i.item_id, i]));
-  const ctx = { fromDay, nowIso: opts.nowIso || new Date().toISOString(), accounts, items, cashCodes, codeOf: (id) => codeById.get(s(id)) || "" };
+  const ctx = { fromDay, mapping, nowIso: opts.nowIso || new Date().toISOString(), accounts, items, cashCodes, codeOf: (id) => codeById.get(s(id)) || "" };
 
   const inv = buildInvoices(raw, mapping, ctx);
   const ledgerRows = Array.isArray(raw.ledger_raw) ? normalize.ledger(raw) : [];
@@ -236,7 +241,7 @@ function buildControlInputs(raw, manifest, opts) {
     pass: { observedAt: ctx.nowIso, complete, scope: { fromDay, kinds }, documents: [...inv.documents, ...vou.documents, ...fx], source: "edari" },
     saleLines: inv.saleLines,
     receipts: vou.receipts,
-    problems: inv.problems
+    problems: [...inv.problems, ...vou.problems]
   };
 }
 

@@ -68,6 +68,24 @@ test("الوثائق: فاتورة ومرتجع وسند قبض وسعر صرف�
   assert.equal(r.receipts[0].currency, "USD");
 });
 
+test("سند قبض بالليرة على حساب دولار: العملة عملة الحركة لا الحساب، ولا يسدّد تعهداً بالدولار", () => {
+  const base = raw();
+  // سند قبض 1,500,000 ل.س (Curr 2) على حساب زبون بالدولار؛ Equal = سعر التحويل إلى الدولار.
+  base.ledger_raw = base.ledger_raw.map((l) => (l.BillKind === 1 ? { ...l, Am: 1500000, Curr: 2, Equal: 1 / 15000 } : l));
+  const r = buildControlInputs(base, manifest, { mapping, fromDay: "2026-11-17", nowIso: NOW });
+  assert.equal(r.receipts.length, 1);
+  assert.equal(r.receipts[0].currency, "SYP", "عملة السند = عملة الحركة");
+  assert.equal(r.receipts[0].accountCurrency, "USD");
+  assert.equal(r.receipts[0].amount, 1500000);
+  assert.equal(Math.round(r.receipts[0].amountUsd), 100);
+  // عملة غير معرّفة في الربط ⇒ السند لا يُنشر بعملة مخمّنة، ويظهر خللاً صريحاً.
+  const odd = raw();
+  odd.ledger_raw = odd.ledger_raw.map((l) => (l.BillKind === 1 ? { ...l, Curr: 9 } : l));
+  const r2 = buildControlInputs(odd, manifest, { mapping, fromDay: "2026-11-17", nowIso: NOW });
+  assert.equal(r2.receipts.length, 0);
+  assert.ok(r2.problems.some((p) => p.code === "RECEIPT_CURRENCY_UNMAPPED" && p.curr === "9"));
+});
+
 test("التدفق الكامل: أساس ← تعديل سعر وإضافة مادة ← حذف مؤكد بعد مرورين، والسعر الأساسي حرج", () => {
   const fromDay = "2026-11-17";
   const s0 = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });

@@ -22,7 +22,7 @@
   if (!core) throw new Error("control-profitability: control-core.js must load first");
   const { canonicalJson, sha256Hex, round, num, str, isDay, weekKey, monthKey } = core;
 
-  const DEFAULTS = Object.freeze({ reconcileToleranceUsd: 0.05, reconcileTolerancePct: 0.001, topN: 50 });
+  const DEFAULTS = Object.freeze({ reconcileToleranceUsd: 0.05, reconcileTolerancePct: 0.001, topN: 50, maxReconcileDays: 400 });
   const STATUS_LABELS = Object.freeze({
     confirmed: "مؤكد (مطابق لتقرير الإداري)",
     unreconciled: "غير مؤكد — لم يُطابق تقرير الإداري",
@@ -154,14 +154,27 @@
   }
 
   // مطابقة يوم بيوم مع تقرير الربح اليومي للإداري (أسطر مرحّلة فقط). الفرق المسموح: max(مطلق، نسبي).
-  function reconcile(facts, reports, o) {
+  // الأيام المطلوبة = كل يوم في الفترة [from,to] (إن حُدِّدت) ∪ أيام البيع ∪ أيام التقارير داخلها: يوم مصاريف بلا مبيعات
+  // يدخل الصافي، ويوم بلا تقرير يمنع الحكم النهائي بدل أن يُسقط بصمت.
+  function periodDays(from, to, maxDays) {
+    if (!isDay(from) || !isDay(to) || from > to) return [];
+    const out = [];
+    for (let t = Date.parse(`${from}T00:00:00Z`), end = Date.parse(`${to}T00:00:00Z`); t <= end && out.length <= maxDays; t += 86400000) {
+      out.push(new Date(t).toISOString().slice(0, 10));
+    }
+    return out;
+  }
+
+  function reconcile(facts, reports, o, range = {}) {
+    const { from, to } = range;
+    const inside = (d) => (!from || d >= from) && (!to || d <= to);
     const byDay = new Map();
     for (const f of facts) {
       if (!byDay.has(f.day)) byDay.set(f.day, emptyAgg());
       addFact(byDay.get(f.day), f);
     }
-    const repByDay = new Map((reports || []).filter((r) => isDay(str(r.report_date))).map((r) => [str(r.report_date), r]));
-    const days = [...new Set(byDay.keys())].sort();
+    const repByDay = new Map((reports || []).filter((r) => isDay(str(r.report_date)) && inside(str(r.report_date))).map((r) => [str(r.report_date), r]));
+    const days = [...new Set([...byDay.keys(), ...repByDay.keys(), ...periodDays(from, to, o.maxReconcileDays)])].sort();
     return days.map((d) => {
       const a = byDay.get(d) || emptyAgg();
       const rep = repByDay.get(d);
@@ -202,7 +215,7 @@
     const total = emptyAgg();
     for (const f of inRange) addFact(total, f);
     const totals = kpis(total);
-    const rec = reconcile(inRange, reports, o);
+    const rec = reconcile(inRange, reports, o, { from, to });
     const anyMismatch = rec.some((r) => r.status === "mismatch");
     const allConfirmed = rec.length > 0 && rec.every((r) => r.status === "confirmed");
     const status = !totals.complete ? "incomplete" : anyMismatch ? "mismatch" : allConfirmed ? "confirmed" : "unreconciled";
