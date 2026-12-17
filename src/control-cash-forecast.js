@@ -121,13 +121,36 @@
       if (missingBoxes.length) completeness.push({ code: "BOX_BALANCE_MISSING", currency: c, codes: missingBoxes.map((b) => String(b.code)) });
 
       // 1) التعهدات: المتبقي × احتمال الزبون، بتاريخ الاستحقاق (المتأخر بعد overdueShiftDays).
+      // سقف الدين الحالي: الدين قد ينقص بمرتجع أو حسم أو تسوية لا بسند قبض، فيبقى التعهد «مفتوحاً» في التحصيل
+      // بأكثر من دين الزبون. لا يُتوقَّع وارد يتجاوز رصيد الزبون الحالي بعملته: يوزَّع الرصيد على أقساطه من
+      // الأقدم استحقاقاً، والزائد يُعلن PROMISES_EXCEED_DEBT للمراجعة ولا يدخل أي سيناريو. زبون بلا ذمة موجبة
+      // بهذه العملة ⇒ سقفه صفر. بلا بيانات ذمم أصلاً ⇒ لا تحقق ممكن ⇒ RECEIVABLES_UNKNOWN (غير مكتمل).
+      const receivablesKnown = Array.isArray(input.receivables);
+      const debtLeft = new Map();
+      if (receivablesKnown) {
+        for (const r of input.receivables) {
+          if (ccy(r.currency) !== c) continue;
+          const bal = num(r.balance);
+          if (bal > 0) debtLeft.set(String(r.partyId), (debtLeft.get(String(r.partyId)) || 0) + bal);
+        }
+      }
+      const openInst = (input.installments || [])
+        .filter((i) => ccy(i.currency) === c && !i.reviewNeeded
+          && ["pending", "due_today", "partially_paid", "overdue", "not_kept"].includes(i.status) && num(i.remaining) > 0)
+        .sort((a, b) => String(a.dueDate || "").localeCompare(String(b.dueDate || "")) || String(a.id).localeCompare(String(b.id)));
+      const excessByParty = new Map();
       const promiseOpen = new Map();
       const uncertain = { promises: 0, receivables: 0 };
-      for (const i of input.installments || []) {
-        if (ccy(i.currency) !== c || i.reviewNeeded) continue;
-        if (!["pending", "due_today", "partially_paid", "overdue", "not_kept"].includes(i.status)) continue;
-        const rem = num(i.remaining);
-        if (!(rem > 0)) continue;
+      for (const i of openInst) {
+        let rem = num(i.remaining);
+        if (receivablesKnown) {
+          const left = debtLeft.get(String(i.partyId)) || 0;
+          const allowed = Math.min(rem, left);
+          debtLeft.set(String(i.partyId), left - allowed);
+          if (rem - allowed > 0.005) excessByParty.set(String(i.partyId), (excessByParty.get(String(i.partyId)) || 0) + rem - allowed);
+          rem = allowed;
+        }
+        if (!(rem > 1e-9)) continue;
         promiseOpen.set(String(i.partyId), (promiseOpen.get(String(i.partyId)) || 0) + rem);
         let day = i.dueDate > asOf ? i.dueDate : addDays(asOf, o.overdueShiftDays);
         day = addDays(day, delayOf.get(String(i.partyId)) || 0);
@@ -137,6 +160,12 @@
         const factor = i.status === "not_kept" ? o.notKeptFactor : 1;
         if (!slot) continue; // خارج الأفق
         for (const s of SCENARIOS) slot.inPromises[s] += rem * p[s] * factor;
+      }
+
+      if (!receivablesKnown && openInst.length) completeness.push({ code: "RECEIVABLES_UNKNOWN", currency: c });
+      if (excessByParty.size) {
+        const amount = [...excessByParty.values()].reduce((a, v) => a + v, 0);
+        completeness.push({ code: "PROMISES_EXCEED_DEBT", currency: c, amount: round(amount, 2), parties: [...excessByParty.keys()] });
       }
 
       // 2) الذمم غير المغطاة بتعهد: (الرصيد − متبقي التعهدات) × معدل تحصيل الزبون اليومي من السجل.
@@ -242,7 +271,7 @@
         horizons
       };
     }
-    result.complete = !completeness.some((x) => ["NO_CASH_BOXES", "BOX_BALANCE_MISSING", "RECEIPTS_STALE", "RECEIPTS_UNKNOWN"].includes(x.code));
+    result.complete = !completeness.some((x) => ["NO_CASH_BOXES", "BOX_BALANCE_MISSING", "RECEIPTS_STALE", "RECEIPTS_UNKNOWN", "RECEIVABLES_UNKNOWN"].includes(x.code));
     return result;
   }
 

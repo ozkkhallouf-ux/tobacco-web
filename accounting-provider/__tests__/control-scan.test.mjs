@@ -171,6 +171,67 @@ test("أداة الفحص: الجاف لا ينادي الشبكة ولا يلم
   }
 });
 
+test("دفعة معلّقة: فشل بعد قبول النسخ ⇒ الدورة التالية تعيد إرسالها وتتبنّى حالتها، فلا رقم نسخة لبصمتين؛ والتعارض يوقف النشر", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ctrl-pending-"));
+  const stateFile = path.join(dir, "state.json");
+  fs.writeFileSync(path.join(dir, "control-apply-enabled.flag"), "");
+  const snapOf = (name, r, at) => {
+    const snap = path.join(dir, name);
+    fs.mkdirSync(snap);
+    const queries = {};
+    for (const [k, v] of Object.entries(r)) { fs.writeFileSync(path.join(snap, `${k}.json`), JSON.stringify(v)); queries[k] = { rows: v.length }; }
+    fs.writeFileSync(path.join(snap, "manifest.json"), JSON.stringify({ ...manifest, finishedAt: at, queries }));
+    return snap;
+  };
+  // قاعدة وهمية تحاكي control_ingest_doc_versions (مكرر/تعارض) وتخزّن الأحداث.
+  const db = { versions: new Map(), events: new Map() };
+  let failKind = null;
+  const factory = async () => async (fn, args) => {
+    if (failKind && args.p_kind === failKind) { failKind = null; throw new Error(`rpc ${args.p_kind} failed`); }
+    if (args.p_kind === "doc_versions") {
+      let conflicts = 0;
+      for (const v of args.p_batch.versions) {
+        const k = `${v.docKey}|${v.version}`;
+        if (db.versions.has(k)) { if (db.versions.get(k) !== v.hash) conflicts += 1; continue; }
+        db.versions.set(k, v.hash);
+      }
+      return { conflicts };
+    }
+    if (args.p_kind === "audit_events") { for (const e of args.p_batch.events) if (!db.events.has(e.eventKey)) db.events.set(e.eventKey, e); return {}; }
+    return {};
+  };
+  const run = (snap, now) => scan.main(["--snapshot", snap, "--out", path.join(dir, `out-${now.replace(/\W/g, "")}`), "--state-file", stateFile, "--now", now, "--apply"], { rpcFactory: factory });
+  process.env.OZK_CONTROL_APPLY = "1";
+  try {
+    const T1 = "2026-12-17T09:00:00.000Z", T2 = "2026-12-17T09:05:00.000Z", T3 = "2026-12-17T09:10:00.000Z";
+    await run(snapOf("s1", raw(), T1), T1);
+    // المرور 2: الفاتورة تتغيّر؛ النسخ تُقبل ثم يفشل نداء الأحداث ⇒ الحالة لا تتقدّم والدفعة معلّقة.
+    failKind = "audit_events";
+    await assert.rejects(run(snapOf("s2", raw({ price: 6 }), T2), T2), /audit_events failed/);
+    assert.ok(fs.existsSync(`${stateFile}.pending.json`));
+    assert.equal(db.versions.get("invoice:9001|2") !== undefined, true);
+    // المرور 3: تغيّرت مرة أخرى قبل الإعادة.
+    const s3 = await run(snapOf("s3", raw({ price: 7 }), T3), T3);
+    assert.equal(s3.applied, true);
+    assert.ok(s3.pendingReplayed && s3.pendingReplayed.audit >= 1);
+    assert.equal(fs.existsSync(`${stateFile}.pending.json`), false);
+    const inv = [...db.events.values()].filter((e) => e.docKey === "invoice:9001").sort((a, b) => a.toVersion - b.toVersion);
+    assert.deepEqual(inv.map((e) => [e.fromVersion, e.toVersion]), [[1, 2], [2, 3]], "الانتقال الوسيط محفوظ");
+    for (const e of db.events.values()) assert.equal(db.versions.get(`${e.docKey}|${e.toVersion}`), e.toHash, `toHash يطابق النسخة المخزّنة ${e.docKey}`);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, "utf8")).audit.docs["invoice:9001"].version, 3);
+    // تعارض حقيقي (حالة ضائعة): لا أحداث، ولا حفظ حالة.
+    const eventsBefore = db.events.size;
+    const stateBefore = fs.readFileSync(stateFile, "utf8");
+    db.versions.set("invoice:9001|4", "someone-else");
+    const T4 = "2026-12-17T09:15:00.000Z";
+    await assert.rejects(run(snapOf("s4", raw({ price: 8 }), T4), T4), /doc version conflict/);
+    assert.equal(db.events.size, eventsBefore);
+    assert.equal(fs.readFileSync(stateFile, "utf8"), stateBefore);
+  } finally {
+    delete process.env.OZK_CONTROL_APPLY;
+  }
+});
+
 test("المشروع 2 في الفحص: سجل الأسعار من SellPr1/SellPr2 يُحفظ في الحالة، والبيع تحت المعتمد مخالفة «محتملة» قبل أول رصد ثم «مؤكدة» بعده", () => {
   const fromDay = "2026-11-17";
   const priced = (r) => ({ ...r, items_raw: r.items_raw.map((i) => ({ ...i, SellPr1: 6, SellPr2: 7 })) });

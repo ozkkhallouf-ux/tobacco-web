@@ -10,6 +10,8 @@
 // مع --apply: يشترط ملف control-apply-enabled.flag بجانب --state-file والمتغيّر OZK_CONTROL_APPLY=1، ثم يرسل
 //   الدفعات عبر RPC control_ingest_batch (الهجرة 52؛ عامل المحاسبة فقط)، ويحفظ الحالة **بعد نجاح الإرسال فقط**
 //   (كتابة ذرّية)، فإعادة التشغيل بعد فشل تعيد الأحداث نفسها بمفاتيحها نفسها، والقاعدة ترفض المكرر.
+//   قبل أول نداء تُكتب الدفعة في <state-file>.pending.json؛ إن فشل الإرسال بعد قبول بعض النسخ، تعيد الدورة التالية
+//   إرسال الدفعة المعلّقة وتتبنّى حالتها **قبل** بناء المرور الجديد. تعارض نسخة (رقم واحد ببصمتين) ⇒ توقف بلا أحداث.
 //
 // ضوابط: لا كتابة على الإداري ولا الأمين (اللقطة ملفات JSON مقروءة مسبقاً). لا تيليغرام من هنا: التنبيهات تُبنى
 // في Supabase في طابور مطفأ (control_alert_outbox).
@@ -95,19 +97,48 @@ function chunks(list, size) {
   return outList;
 }
 
-// الإرسال: الأحداث مع نسخها في الدفعة نفسها، ثم مخرجات المشاريع الأخرى. أي فشل يرمي فلا تُحفظ الحالة.
-async function publish(rpc, result) {
-  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0, cashBoxes: 0, cashPoints: 0, cashAlerts: 0 };
-  const versions = result.audit.versions || [];
-  const events = result.audit.events || [];
+// نسخ الوثائق ثم أحداثها. النداء آمن للتكرار (المكرر بالبصمة نفسها يُتجاهل في القاعدة). تعارض = نسخة بالرقم
+// نفسه وبصمة مختلفة: القاعدة تحتفظ بتاريخ لا يطابق حالة العامل ⇒ توقف كامل قبل أي حدث، لأن حدثاً يشير إلى
+// toVersion مخزَّنة بوثيقة أخرى يعرض «بعد التعديل» خاطئاً في التفاصيل.
+async function publishAudit(rpc, { nowIso, versions = [], events = [] }) {
+  const sent = { versions: 0, audit: 0 };
   for (const part of chunks(versions, CHUNK)) {
-    await rpc("control_ingest_batch", { p_kind: "doc_versions", p_batch: { observedAt: result.nowIso, versions: part } });
+    const res = await rpc("control_ingest_batch", { p_kind: "doc_versions", p_batch: { observedAt: nowIso, versions: part } });
+    const conflicts = res && Number(res.conflicts);
+    if (conflicts > 0) {
+      const err = new Error(`doc version conflict: ${conflicts} version(s) already stored with another hash; publication stopped`);
+      err.code = "DOC_VERSION_CONFLICT";
+      throw err;
+    }
     sent.versions += part.length;
   }
   for (const part of chunks(events, CHUNK)) {
-    await rpc("control_ingest_batch", { p_kind: "audit_events", p_batch: { observedAt: result.nowIso, events: part } });
+    await rpc("control_ingest_batch", { p_kind: "audit_events", p_batch: { observedAt: nowIso, events: part } });
     sent.audit += part.length;
   }
+  return sent;
+}
+
+// الدفعة المعلّقة: تُكتب بجانب ملف الحالة قبل أول نداء، وتُحذف بعد نجاح الإرسال كله وحفظ الحالة. إن فشل نداء
+// بعد أن قبلت القاعدة بعض النسخ بقيت الدفعة؛ والمرور التالي يعيد إرسالها أولاً ويتبنّى حالتها قبل قراءة أي لقطة
+// جديدة، فلا يُعاد استعمال رقم نسخة لبصمة أخرى ولا يضيع الانتقال الوسيط.
+function pendingFileOf(stateFile) { return `${stateFile}.pending.json`; }
+
+async function replayPending(rpc, stateFile) {
+  const file = pendingFileOf(stateFile);
+  const pending = readJson(file, null);
+  if (!pending) return null;
+  if (!pending.nextState || !pending.audit) throw new Error(`pending batch unreadable: ${file}`);
+  const sent = await publishAudit(rpc, { nowIso: pending.nowIso, versions: pending.audit.versions, events: pending.audit.events });
+  writeAtomic(stateFile, pending.nextState);
+  fs.unlinkSync(file);
+  return { nowIso: pending.nowIso, ...sent };
+}
+
+// الإرسال: الأحداث مع نسخها في الدفعة نفسها، ثم مخرجات المشاريع الأخرى. أي فشل يرمي فلا تُحفظ الحالة.
+async function publish(rpc, result) {
+  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0, cashBoxes: 0, cashPoints: 0, cashAlerts: 0 };
+  Object.assign(sent, await publishAudit(rpc, { nowIso: result.nowIso, versions: result.audit.versions || [], events: result.audit.events || [] }));
   if (result.sales && result.sales.findings) {
     for (const part of chunks(result.sales.findings, CHUNK)) {
       await rpc("control_ingest_batch", { p_kind: "sales_findings", p_batch: { observedAt: result.nowIso, findings: part } });
@@ -227,7 +258,19 @@ async function main(argv, { rpcFactory, now } = {}) {
   const { manifest, raw } = loadSnapshot(a.snapshot, { now: Date.parse(nowIso) });
   const mapping = readJson(a.mapping || path.join(__dirname, "..", "config", "edari-odbc.mapping.json"), {});
   const fromDay = a["from-day"] || fromDayOf(nowIso, Number(a["window-days"] || 60));
-  const state = readJson(a["state-file"], null);
+  // --apply: الشروط والدفعة المعلّقة قبل أي قراءة للحالة، كي يُبنى المرور على الحالة التي قبلتها القاعدة فعلاً.
+  let rpc = null, replayed = null;
+  if (a.apply) {
+    const stateFile = a["state-file"];
+    if (!stateFile) throw new Error("--apply needs --state-file");
+    const flag = path.join(path.dirname(stateFile), "control-apply-enabled.flag");
+    if (!fs.existsSync(flag) || process.env.OZK_CONTROL_APPLY !== "1") throw new Error(`apply disabled: needs ${flag} and OZK_CONTROL_APPLY=1`);
+    rpc = rpcFactory ? await rpcFactory() : await require("./worker-rpc").supabaseRpcFromEnv();
+    replayed = await replayPending(rpc, stateFile);
+  }
+  // التشغيل الجاف لا يلمس شيئاً، لكنه يبني على الدفعة المعلّقة إن وُجدت (هي ما ستتبنّاه أول دورة --apply).
+  const pendingDry = !a.apply && a["state-file"] ? readJson(pendingFileOf(a["state-file"]), null) : null;
+  const state = pendingDry && pendingDry.nextState ? pendingDry.nextState : readJson(a["state-file"], null);
   const salesConfig = readJson(a["sales-config"], null);
   const result = runControlScan({ raw, manifest, mapping, state, nowIso, fromDay, options: { sales: salesConfig } });
   fs.mkdirSync(a.out, { recursive: true });
@@ -236,7 +279,7 @@ async function main(argv, { rpcFactory, now } = {}) {
     audit: result.audit.stats || null, events: (result.audit.events || []).length, versions: (result.audit.versions || []).length,
     saleLines: result.saleLines.length, receipts: result.receipts.length, parties: result.parties.length, cashBoxes: result.cashBoxes.length, problems: result.problems.length,
     sales: result.sales ? result.sales.summary : null, profitFacts: result.profit ? result.profit.facts.length : null,
-    applied: false
+    applied: false, pendingReplayed: replayed, pendingFromDryRun: Boolean(pendingDry)
   };
   writeAtomic(path.join(a.out, "control-audit.json"), { events: result.audit.events, versions: result.audit.versions, stats: result.audit.stats });
   writeAtomic(path.join(a.out, "control-receipts.json"), result.receipts);
@@ -249,12 +292,11 @@ async function main(argv, { rpcFactory, now } = {}) {
   if (a.apply) {
     if (!result.audit.ok) throw new Error(`audit pass refused: ${result.audit.reason}`);
     const stateFile = a["state-file"];
-    if (!stateFile) throw new Error("--apply needs --state-file");
-    const flag = path.join(path.dirname(stateFile), "control-apply-enabled.flag");
-    if (!fs.existsSync(flag) || process.env.OZK_CONTROL_APPLY !== "1") throw new Error(`apply disabled: needs ${flag} and OZK_CONTROL_APPLY=1`);
-    const rpc = rpcFactory ? await rpcFactory() : await require("./worker-rpc").supabaseRpcFromEnv();
+    const pendingFile = pendingFileOf(stateFile);
+    writeAtomic(pendingFile, { nowIso, nextState, audit: { versions: result.audit.versions || [], events: result.audit.events || [] } });
     summary.sent = await publish(rpc, result);
     writeAtomic(stateFile, nextState);
+    fs.unlinkSync(pendingFile);
     summary.applied = true;
   }
   writeAtomic(path.join(a.out, "summary.json"), summary);
@@ -265,4 +307,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((s) => { console.log(JSON.stringify(s)); }, (e) => { console.error(`edari-control-scan: ${e.message}`); process.exit(1); });
 }
 
-module.exports = { parseArgs, runControlScan, publish, promiseAlerts, cashForecast, main, fromDayOf };
+module.exports = { parseArgs, runControlScan, publish, publishAudit, pendingFileOf, promiseAlerts, cashForecast, main, fromDayOf };

@@ -375,7 +375,9 @@
     BOX_BALANCE_MISSING: "صندوق بلا رصيد مقروء",
     RECEIPTS_STALE: "قراءة سندات القبض قديمة",
     RECEIPTS_UNKNOWN: "لا قراءة لسندات القبض بعد",
-    SUPPLIER_DUES_UNSCHEDULED: "ديون موردين بلا مواعيد سداد مدخلة"
+    SUPPLIER_DUES_UNSCHEDULED: "ديون موردين بلا مواعيد سداد مدخلة",
+    RECEIVABLES_UNKNOWN: "لا قراءة لذمم الزبائن: التعهدات غير محقّقة مقابل الدين",
+    PROMISES_EXCEED_DEBT: "تعهدات تتجاوز دين الزبون الحالي (مرتجع/حسم؟) — الزائد خارج التوقع، للمراجعة"
   };
 
   function cashCurrencyBlock(c, cf) {

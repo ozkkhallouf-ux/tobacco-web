@@ -169,6 +169,33 @@ test("دقة التوقعات: MAPE لكل مدى، ويوم بلا رصيد ف�
   assert.equal(acc["15-30"].mape, null);
 });
 
+test("سقف الدين: تعهد 1000$ ودين حالي 100$ (نقص بمرتجع) ⇒ الوارد المتوقع ≤ 100 والزائد معلَن للمراجعة", () => {
+  const z = [{ code: "132", currency: "USD", balance: 0 }, { code: "135", currency: "SYP", balance: 0 }];
+  const inst = [{ id: "7", partyId: "601", currency: "USD", remaining: 1000, dueDate: "2026-12-20", status: "pending" }];
+  const cust = [{ partyId: "601", resolved: 3, kept: 3 }];
+  const r = cf.forecast({ asOf: AS_OF, nowIso: NOW, receiptsObservedAt: NOW, boxes: z, installments: inst, customers: cust, receivables: [{ partyId: "601", currency: "USD", balance: 100 }] });
+  const h = r.currencies.USD.horizons[60];
+  assert.ok(h.optimistic.inPromises <= 100 + 1e-6, `وارد ${h.optimistic.inPromises}`);
+  assert.ok(h.base.purchaseCapacity <= 100 + 1e-6);
+  assert.equal(r.currencies.USD.coveredByPromises, 100);
+  const ex = r.completeness.find((x) => x.code === "PROMISES_EXCEED_DEBT");
+  assert.ok(ex && ex.amount === 900 && ex.parties.includes("601"));
+  // بلا ذمة موجبة إطلاقاً ⇒ لا وارد تعهدات.
+  const none = cf.forecast({ asOf: AS_OF, nowIso: NOW, receiptsObservedAt: NOW, boxes: z, installments: inst, customers: cust, receivables: [] });
+  assert.equal(none.currencies.USD.horizons[60].optimistic.inPromises, 0);
+  // الأقدم استحقاقاً يأخذ السقف أولاً.
+  const two = cf.forecast({ asOf: AS_OF, nowIso: NOW, receiptsObservedAt: NOW, boxes: z, customers: cust,
+    installments: [{ ...inst[0], id: "8", remaining: 80, dueDate: "2026-12-25" }, { ...inst[0], id: "9", remaining: 80, dueDate: "2026-12-19" }],
+    receivables: [{ partyId: "601", currency: "USD", balance: 100 }] });
+  const p = cf.promiseProbability(cust[0]).base;
+  assert.equal(day(two, "USD", "2026-12-19").inPromisesBase, Math.round(80 * p * 100) / 100);
+  assert.equal(day(two, "USD", "2026-12-25").inPromisesBase, Math.round(20 * p * 100) / 100);
+  // بلا بيانات ذمم ⇒ غير مكتمل.
+  const unk = cf.forecast({ asOf: AS_OF, nowIso: NOW, receiptsObservedAt: NOW, boxes: z, installments: inst, customers: cust });
+  assert.equal(unk.complete, false);
+  assert.ok(unk.completeness.some((x) => x.code === "RECEIVABLES_UNKNOWN"));
+});
+
 test("حجم كبير: 3000 زبون و5000 قسط بأقل من ثانية، وبلا NaN", () => {
   const inst = [], recv = [], coll = [], cust = [];
   for (let i = 0; i < 3000; i += 1) {
