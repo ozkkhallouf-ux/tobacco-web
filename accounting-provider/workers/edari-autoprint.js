@@ -29,6 +29,7 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { createReceiptStream, StreamError } = require("./receipt-stream-client");
+const { createDirectReceiptSender } = require("./receipt-direct-ssh");
 const { assertPrintMapping, buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/canonical-invoice");
 const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-modes");
@@ -645,13 +646,26 @@ function closeSharedStreams() { for (const st of sharedStreams.values()) if (st)
 
 // M2: rcfg.stream === true ⇒ قناة ssh مقيمة (أمر stream) بدل PowerShell+ssh لكل فاتورة. تفشل قبل أي كتابة ⇒ المسار الفردي؛
 // تفشل بعد الكتابة ⇒ in_doubt بلا إعادة. `streamFactory` للاختبار.
-function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null) {
+function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null, directFactory = null) {
   const script = path.join(REPO, "tools", "cashier-reprint", "cashier-reprint.ps1");
   const root = rcfg.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
   const timeoutMs = Math.max(30, Math.min(600, Number(rcfg.timeoutSeconds) || 240)) * 1000;
   let streamer = null;
   let streamFallbacks = 0;
   let streamRecoveries = 0;
+  // receipt.directSsh === true ⇒ node يرسل بـssh مباشرة (receipt-direct-ssh.js) بدل PowerShell وسيط لكل فاتورة.
+  // أي تعذّر قبل الاتصال (إعداد، ssh غير موجود، نموذج إيصال لا يجتازه) ⇒ المسار القديم كما كان، ولم يُرسل شيء.
+  let direct = null;
+  let directTried = false;
+  let directFallbacks = 0;
+  let directSends = 0;
+  const getDirect = () => {
+    if (direct || directTried) return direct;
+    directTried = true;
+    if (!rcfg || rcfg.directSsh !== true) return null;
+    try { direct = directFactory ? directFactory(root) : createDirectReceiptSender(root); } catch { direct = null; directFallbacks += 1; }
+    return direct;
+  };
   let streamTried = false;
   // سؤال جهاز الطابعة عن المعرّف (قراءة فقط، أمر status الفردي). «not_received» وحده يعني يقيناً أنه لم يصل؛
   // أي رد آخر أو تعذّر السؤال ⇒ يبقى غير مؤكد (in_doubt) كما كان.
@@ -707,6 +721,21 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
         throw err;
       }
     }
+    const sender = getDirect();
+    if (sender) {
+      let reply = null;
+      try { reply = sender.send(artifact, requestId); } catch { reply = null; directFallbacks += 1; } // يرمي قبل الاتصال فقط
+      if (reply) {
+        directSends += 1;
+        const verdict = classifyRemoteReceipt(reply);
+        if (verdict.ok) return { printer: "remote", host: reply.Host || null, requestId, confirmation: reply.Confirmation, timing: reply.Timing ? { ...reply.Timing, viaDirectSsh: true } : undefined };
+        const err = new Error(`remote receipt ${verdict.reason}: ${String(reply.Message || "").slice(0, 200)}`);
+        err.inDoubt = verdict.inDoubt;
+        err.reason = verdict.reason;
+        err.requestId = requestId;
+        throw err;
+      }
+    }
     const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Mode", "SendReceipt", "-Root", root, "-ReceiptPath", artifact, "-RequestId", requestId], { encoding: "utf8", timeout: timeoutMs, windowsHide: true }) || {};
     const reply = lastJsonLine(r.stdout) || {};
     const verdict = r.error ? { ok: false, inDoubt: true, reason: "send_process_error" } : classifyRemoteReceipt(reply);
@@ -721,6 +750,7 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
   dispatch.warm = async () => { const st = getStreamer(); if (st) { try { await st.warm(); } catch { /* يُفتح عند الحاجة */ } } };
   dispatch.close = () => { if (streamFactory && streamer) streamer.close(); };
   dispatch.streamStats = () => ({ fallbacks: streamFallbacks, recoveries: streamRecoveries, open: Boolean(streamer && streamer.isOpen()) });
+  dispatch.directStats = () => ({ sends: directSends, fallbacks: directFallbacks });
   return dispatch;
 }
 
