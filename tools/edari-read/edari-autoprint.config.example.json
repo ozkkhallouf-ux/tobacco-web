@@ -14,7 +14,9 @@
     "dispatch": "remote",
     "cashierRoot": "C:\\ProgramData\\OZK\\CashierReprint",
     "timeoutSeconds": 240,
-    "printerName": "XPRINTER XP-T80Q 80MM"
+    "printerName": "XPRINTER XP-T80Q 80MM",
+    "_directSsh": "Optional (default off): true sends each receipt from node with ssh directly (file-redirected stdin/stdout) instead of a PowerShell SendReceipt process, saving ~1.5 s per receipt. Same command, payload, checks, status probe and log as SendReceipt; any failure before the connection falls back to SendReceipt. Rollback: remove it and restart the worker.",
+    "directSsh": false
   },
   "_noBalancePartiesFile": "Required for real printing (the worker refuses --print without it): JSON {schema, parties:[Edari account Seq]} listing every cash account whose receipts must show no balance line (owner decision).",
   "noBalancePartiesFile": "C:\\ProgramData\\OZK-TOBACCO\\EdariAutoPrint\\no-balance-parties.json",
