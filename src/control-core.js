@@ -43,12 +43,13 @@
     return value === null || value === undefined ? "" : String(value).trim();
   }
 
-  // تسلسل حتمي: المفاتيح مرتبة، الأرقام بست منازل، undefined يُحذف، -0 = 0.
+  // تسلسل حتمي: المفاتيح مرتبة، الأرقام بست منازل (والأصغر من 1 بـ12 رقماً معنوياً كي لا يتلاشى سعر صرف مثل
+  // 1/14000 فلا يُرى تغييره)، undefined يُحذف، -0 = 0.
   function canonicalJson(value) {
     if (value === null || value === undefined) return "null";
     if (typeof value === "number") {
       if (!Number.isFinite(value)) return "null";
-      const r = round(value, 6);
+      const r = Math.abs(value) < 1 ? Number(value.toPrecision(12)) : round(value, 6);
       return JSON.stringify(Object.is(r, -0) ? 0 : r);
     }
     if (typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);

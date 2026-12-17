@@ -25,6 +25,9 @@ const { evaluateEdariSettings } = require("../lib/edari-settings-guard");
 const s = (v) => (v == null ? "" : String(v).trim());
 const n = (v, d = 0) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? d : Number(v));
 const r6 = (x) => Math.round(Number(x) * 1e6) / 1e6;
+// أسعار الصرف ($ لكل ليرة ≈ 0.00007) لا تُقرَّب لست منازل: 1/14000 تصير 0.000071 فينحرف كل مبلغ محوّل ~0.6%.
+// تُحفظ بـ12 رقماً معنوياً (حتمية تكفي لإزالة ضجيج الفاصلة العائمة)، والتقريب على المبالغ الناتجة فقط.
+const rp = (x) => { const v = Number(x); return Number.isFinite(v) ? Number(v.toPrecision(12)) : v; };
 const day = (v) => { const t = s(v).slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(t) && t !== "1899-12-30" ? t : null; };
 
 function currencyOf(mapping, curr) {
@@ -95,7 +98,7 @@ function buildInvoices(raw, mapping, ctx) {
     const actor = actorField && actorEvidence && s(h[actorField]) ? s(h[actorField]) : null;
     documents.push({
       docKey: `invoice:${seq}`, kind: "invoice", number: s(h.Num), date, partyId: s(h.Two) || null, partyName: party ? party.name : null,
-      header: { book, docType: bookInfo ? bookInfo.kind : "unknown", currency, rate: r6(rate), discount: r6(discount), total: r6(total), posted: !/^(true|1|-1)$/i.test(s(h.UnPosted)), remarks: s(h.remarks) },
+      header: { book, docType: bookInfo ? bookInfo.kind : "unknown", currency, rate: rp(rate), discount: r6(discount), total: r6(total), posted: !/^(true|1|-1)$/i.test(s(h.UnPosted)), remarks: s(h.remarks) },
       lines: docLines,
       meta: {
         amountUsd, changedAt: latestStamp(ls, ["DtModified", "DtCreated"]), changedAtEvidence: ls.length ? "edari_line_timestamp" : null,
@@ -113,7 +116,7 @@ function buildInvoices(raw, mapping, ctx) {
           partyId: s(h.Two) || null, partyName: party ? party.name : null,
           itemId: s(l.Mat), itemCode: item.code || null, itemName: item.name || null, groupId: item.group_id || null, groupName: item.group_name || null,
           unit2Factor: item.unit2_factor, qty: r6(n(l.Quant)), bonus: r6(n(l.OBonus)), price: r6(n(l.Price)), unitIndex: s(l.OUnt) || "0",
-          currency, rate: r6(rate), lineGross: r6(lineGross),
+          currency, rate: rp(rate), lineGross: r6(lineGross),
           // الحسم بنسبة السطر من إجمالي الفاتورة (توزيع ERPNext/Odoo على أساس المبلغ). فاتورة إجماليها صفر ⇒ لا توزيع.
           headDiscountShare: gross > 0 ? r6(discount * (lineGross / gross)) : 0,
           unitCostUsd: l.OCurAvrg == null || n(l.OCurAvrg) <= 0 ? null : r6(n(l.OCurAvrg)),
@@ -149,7 +152,7 @@ function buildVouchers(ledgerRows, ctx) {
     documents.push({
       docKey: key, kind: "voucher", number: s(rows[0].voucher_no), date: day(date), partyId: side ? s(side.account_id) : null, partyName: party ? party.name : null,
       header: { docType: unitKind, posted: rows.every((r) => r.posted) },
-      lines: rows.map((r) => ({ id: s(r.entry_id), label: (ctx.accounts.get(s(r.account_id)) || {}).name || s(r.account_id), accountId: s(r.account_id), debit: !!r.debit, amount: r6(n(r.amount)), currency: s(r.currency), rate: r6(n(r.rate)) })),
+      lines: rows.map((r) => ({ id: s(r.entry_id), label: (ctx.accounts.get(s(r.account_id)) || {}).name || s(r.account_id), accountId: s(r.account_id), debit: !!r.debit, amount: r6(n(r.amount)), currency: s(r.currency), rate: rp(n(r.rate)) })),
       meta: { amountUsd: totalUsd, changedAt: rows.map((r) => r.cursor).filter(Boolean).sort().pop() || null, changedAtEvidence: "edari_line_timestamp" }
     });
     if (unitKind === "receipt") {
@@ -184,7 +187,7 @@ function buildFxDocuments(raw, ctx) {
     const d = day(r.Date);
     return {
       docKey: `fx:${s(r.Curr)}:${d || "base"}`, kind: "fx_rate", number: s(r.Seq), date: d, partyId: null, partyName: null,
-      header: { currency: s(r.Curr), value: r6(n(r.Equal)) }, lines: [],
+      header: { currency: s(r.Curr), value: rp(n(r.Equal)) }, lines: [],
       meta: { alert: alertBySeq.get(s(r.Seq)) || null }
     };
   });

@@ -171,6 +171,24 @@ test("أداة الفحص: الجاف لا ينادي الشبكة ولا يلم
   }
 });
 
+test("دقة سعر الصرف: فاتورة ليرة بـEqua = 1/14000 ⇒ 1,400,000 ل.س = 100$ تماماً، ولا مخالفة صرف مقابل السعر نفسه، وتغيير السعر يُرى", () => {
+  const r = raw();
+  r.invoice_heads_raw = r.invoice_heads_raw.map((h) => h.Seq === 9001 ? { ...h, curr: 2, Equa: 1 / 14000, Total: 1400000 } : h);
+  r.invoice_lines_changed = r.invoice_lines_changed.map((l) => l.BillSeq === 9001 ? { ...l, Quant: 100, Price: 14000, Equa: 1 / 14000 } : l);
+  r.currency_rates = [{ Seq: 1, Curr: 2, Date: "2026-12-01T00:00:00", Equal: 1 / 14000 }];
+  const out = scan.runControlScan({ raw: r, manifest, mapping, state: null, nowIso: NOW, fromDay: "2026-11-17" });
+  const lines = out.saleLines.filter((l) => l.docKey === "invoice:9001");
+  assert.equal(lines[0].currency, "SYP");
+  const fact = out.profit.facts.filter((f) => f.kind === "sale").reduce((a, f) => a + f.grossUsd, 0);
+  assert.ok(Math.abs(fact - 100) < 0.005, `إجمالي البيع بالدولار ${fact}`); // الفاتورة 8000 خارج النافذة
+  assert.equal(out.sales.findings.filter((f) => f.type === "fx_mismatch" && f.classification === "confirmed").length, 0);
+  // تغيير صغير في سعر الصرف (14000 → 14050) يغيّر بصمة الوثيقة.
+  const doc = (x) => buildControlInputs(x, manifest, { mapping, fromDay: "2026-11-17", nowIso: NOW }).pass.documents.find((d) => d.docKey === "invoice:9001");
+  const r2 = JSON.parse(JSON.stringify(r));
+  r2.invoice_heads_raw = r2.invoice_heads_raw.map((h) => h.Seq === 9001 ? { ...h, Equa: 1 / 14050 } : h);
+  assert.notEqual(globalThis.ozkControlCore.canonicalJson(doc(r).header), globalThis.ozkControlCore.canonicalJson(doc(r2).header));
+});
+
 test("دفعة معلّقة: فشل بعد قبول النسخ ⇒ الدورة التالية تعيد إرسالها وتتبنّى حالتها، فلا رقم نسخة لبصمتين؛ والتعارض يوقف النشر", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ctrl-pending-"));
   const stateFile = path.join(dir, "state.json");
