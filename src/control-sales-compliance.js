@@ -42,7 +42,10 @@
     factorPct: 0.02,       // مطابقة «سعر كرتونة على وحدة» أو العكس
     recurringMin: 3,       // تكرار نفس المخالفة (مادة/طرف/نوع) خلال recurringDays
     recurringDays: 30,
-    maxLines: 200000
+    maxLines: 200000,
+    // مخالفة «عالية» أثرها المعروف دون هذا الحد (بالدولار، قيمة مطلقة) تُخفَّض إلى «متوسطة»: تبقى في التقارير
+    // والواجهة كما هي، لكنها لا تدخل طابور التنبيهات (الحد الأدنى للتنبيه «عالية»). الأثر غير المعروف يبقى «عالياً».
+    highMinImpactUsd: 5
   });
 
   const TYPES = Object.freeze({
@@ -369,6 +372,10 @@
     const unique = [];
     for (const f of findings) { if (!seen.has(f.findingKey)) { seen.add(f.findingKey); unique.push(f); } }
     markRecurring(unique, o);
+    const minHigh = Math.abs(num(o.highMinImpactUsd));
+    for (const f of unique) {
+      if (f.severity === "high" && f.impactUsd !== null && Math.abs(f.impactUsd) < minHigh) f.severity = "medium";
+    }
     unique.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0) || num(a.impactUsd) - num(b.impactUsd));
     return { ok: true, findings: unique, summary: summarizeFindings(unique), tolerances: o };
   }

@@ -35,7 +35,12 @@ node accounting-provider/workers/edari-control-scan.js --snapshot <مجلد لق
 ## 4. تفعيل النشر (تدريجي)
 1. ملف `control-apply-enabled.flag` بجانب `--state-file` + `OZK_CONTROL_APPLY=1`، تشغيل يدوي واحد بـ`--apply`.
 2. مراقبة التبويبات يوماً كاملاً.
-3. جدولة المهمة عبر بوابة Windows ضمن الإصدار الموحّد (لا تفعيل لـDaily Git Pull).
+3. جدولة المهمة عبر بوابة Windows ضمن الإصدار الموحّد (لا تفعيل لـDaily Git Pull):
+   `tools/register-edari-control-scan-task.ps1` (مهمة «TOBACCO Edari Control Scan»، كل 15 دقيقة، LOQ S4U عبر مشغّل البوابة،
+   IgnoreNew + قفل `control-scan.lock`) تشغّل `tools/edari-read/run-edari-control-scan.ps1 -Apply`: لقطة full بلا `-Since` ثم الفحص
+   بالمجالات الخمسة ونافذة `--from-day` = الأحدث بين 2026-12-10 واليوم−60. القياس على OZK2026 (17/12): ~21 ث للدورة، 253MB، ~11% CPU.
+   الحالة للمالك: `C:\ProgramData\OZK\control\status.json` (آخر بدء، آخر نجاح، آخر خطأ، الإخفاقات المتتالية، أعداد آخر دورة) و`control-scan-YYYY-MM.log`.
+   يُستحسن إضافة المهمة إلى `pauseTasks` في نسخة البوابة المثبّتة (مدير) كي ينتظر النشر خمولها؛ المرجع `gate-config.example.json`.
 **الرجوع:** حذف العلم (التشغيل التالي يعود جافاً) أو إيقاف المهمة. البيانات المنشورة تبقى للمراجعة.
 **مجالاً بمجال:** `--domains` يحدد ما يُنشر مع `--apply` (بلا الخيار = الكل): `audit` (إلزامي دائماً)، `sales`، `collections`
 (الأطراف والسندات والتعهدات وتنبيهاتها)، `cash` (يشترط `collections`)، `profit`. مثال أول تفعيل:

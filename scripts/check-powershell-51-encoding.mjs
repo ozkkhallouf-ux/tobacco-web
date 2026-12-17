@@ -86,6 +86,10 @@ const EXECUTED_UNDER_PS51 = [
   "tools/register-edari-report-publisher-task.ps1",
   "tools/edari-read/run-edari-archive.ps1",
   "tools/register-edari-archive-task.ps1",
+  // منظومة الرقابة (2026-12-17): دورة الفحص المجدولة ومهمتها واختبارها السلوكي.
+  "tools/edari-read/run-edari-control-scan.ps1",
+  "tools/register-edari-control-scan-task.ps1",
+  "tools/tests/Test-EdariControlScanCycle.ps1",
 ];
 
 const ARABIC = /[؀-ۿ]/;
