@@ -67,7 +67,7 @@
     insufficient_data: "بيانات غير كافية"
   });
 
-  const opts = (config) => ({ ...DEFAULTS, ...((config && config.tolerances) || {}) });
+  const opts = (config) => ({ ...DEFAULTS, ...(config && config.tolerances) });
   const dayOf = (v) => (isDay(str(v).slice(0, 10)) ? str(v).slice(0, 10) : damascusDay(v));
 
   // السعر المعتمد الساري يوم البيع: آخر سجل from ≤ اليوم. السجل المؤرخ بيوم البيع نفسه
