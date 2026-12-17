@@ -720,6 +720,22 @@
       return Boolean(client);
     },
 
+    // مركز الرقابة (المالك): دوال control_* فقط. القاعدة تتحقق من المالك بنفسها
+    // (control_assert_owner)، وهذا القيد على الاسم يمنع استعمال المساعد لغيرها.
+    async controlRpc(name, params = {}) {
+      if (!client) throw new Error("مركز الرقابة يتطلب اتصالاً آمناً بـ Supabase.");
+      if (!/^control_[a-z0-9_]{3,60}$/.test(String(name || ""))) throw new Error("دالة رقابة غير معروفة.");
+      await requireUser();
+      const { data, error } = await client.rpc(name, params);
+      if (error) {
+        // الهجرة غير مطبّقة بعد: رسالة مميّزة تعرضها الشاشة «غير مفعّلة» لا «عطل».
+        if (error.code === "PGRST202" || /could not find the function/i.test(error.message || "")) throw new Error("control_not_installed");
+        if (/owner_only/i.test(error.message || "")) throw new Error("owner_only");
+        throw new Error(translateDbError(error.message));
+      }
+      return data;
+    },
+
     // نسخة من عدّادات الشبكة (انظر observedFetch) — للإقلاع كي لا يدّعي
     // «تعذر الاتصال» بلا دليل.
     connectivitySnapshot() {

@@ -1,0 +1,154 @@
+// منظومة الرقابة: لقطة إداري وهمية ← وثائق موحّدة ← سجل الرقابة، وأداة الفحص بلا شبكة.
+// كل الأرقام والأسماء وهمية.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { buildControlInputs, snapshotIsComplete } = require("../workers/control-canonical.js");
+const scan = require("../workers/edari-control-scan.js");
+const mapping = JSON.parse(fs.readFileSync(new URL("../config/edari-odbc.mapping.json", import.meta.url), "utf8"));
+
+const NOW = "2026-12-17T09:00:00.000Z";
+function raw({ price = 5.5, qty = 50, extraLine = false, dropInvoice = false, voucherAmount = 100, baseEqual = 1 / 15500 } = {}) {
+  const heads = [
+    { Seq: 9001, Num: 701, Kind: 4, Book: 1, Date: "2026-12-16T00:00:00", Two: 501, curr: 0, Equa: 1, Total: qty * price + (extraLine ? 30 : 0), DisCnt: 0, Discnt2: 0, UnPosted: false, remarks: "" },
+    ...(dropInvoice ? [] : [{ Seq: 9002, Num: 702, Kind: 5, Book: 1, Date: "2026-12-16T00:00:00", Two: 501, curr: 0, Equa: 1, Total: 11, DisCnt: 0, Discnt2: 0, UnPosted: false, remarks: "" }]),
+    { Seq: 8000, Num: 600, Kind: 4, Book: 1, Date: "2026-09-01T00:00:00", Two: 501, curr: 0, Equa: 1, Total: 1, DisCnt: 0, Discnt2: 0, UnPosted: false, remarks: "" }
+  ];
+  const lines = [
+    { Seq: 1, BillSeq: 9001, Kind: 4, Book: 1, Date: "2026-12-16T00:00:00", Mat: 11, Mst: 3, Quant: qty, OBonus: 0, Price: price, Equa: 1, OUnt: 0, OCurAvrg: 4.1, DtCreated: "2026-12-16T10:00:00+03:00", DtModified: "2026-12-16T10:00:00+03:00", Version: 1 },
+    ...(extraLine ? [{ Seq: 2, BillSeq: 9001, Kind: 4, Book: 1, Date: "2026-12-16T00:00:00", Mat: 12, Mst: 3, Quant: 10, OBonus: 0, Price: 3, Equa: 1, OUnt: 0, OCurAvrg: 2, DtCreated: "2026-12-17T11:00:00+03:00", DtModified: "2026-12-17T11:00:00+03:00", Version: 1 }] : []),
+    ...(dropInvoice ? [] : [{ Seq: 3, BillSeq: 9002, Kind: 5, Book: 1, Date: "2026-12-16T00:00:00", Mat: 11, Mst: 3, Quant: 2, OBonus: 0, Price: 5.5, Equa: 1, OUnt: 0, OCurAvrg: 4.1, DtCreated: "2026-12-16T12:00:00+03:00", DtModified: "2026-12-16T12:00:00+03:00", Version: 1 }]),
+    { Seq: 4, BillSeq: 8000, Kind: 4, Book: 1, Date: "2026-09-01T00:00:00", Mat: 11, Mst: 3, Quant: 1, OBonus: 0, Price: 1, Equa: 1, OUnt: 0, OCurAvrg: 1, DtCreated: "2026-09-01T10:00:00+03:00", DtModified: "2026-09-01T10:00:00+03:00", Version: 1 }
+  ];
+  return {
+    invoice_heads_raw: heads, invoice_lines_changed: lines,
+    items_raw: [{ Seq: 11, Num: "0011", Name1: "مادة وهمية أ", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50, Group1: 1 }, { Seq: 12, Num: "0012", Name1: "مادة وهمية ب", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 10, Group1: 1 }],
+    item_groups_raw: [{ G_seq: 1, G_name: "مجموعة وهمية" }],
+    accounts_raw: [
+      { Seq: 501, Num: "82001", Name1: "زبون وهمي", Master: 82, SubCount: 0, Acur: 0 },
+      { Seq: 132, Num: "132", Name1: "صندوق وهمي", Master: 7, SubCount: 0, Acur: 0 }
+    ],
+    ledger_raw: [
+      { Seq: 70, Num: 55, Date: "2026-12-16T00:00:00", Acc: 132, Two: 501, Dept: true, Am: voucherAmount, Equal: 1, Curr: 0, BillKind: 1, BillSeq: 12, ForBill: 2, UnPosted: false, DtCreated: "2026-12-16T13:00:00+03:00", DtModified: "2026-12-16T13:00:00+03:00" },
+      { Seq: 71, Num: 55, Date: "2026-12-16T00:00:00", Acc: 501, Two: 132, Dept: false, Am: voucherAmount, Equal: 1, Curr: 0, BillKind: 1, BillSeq: 12, ForBill: 2, UnPosted: false, DtCreated: "2026-12-16T13:00:00+03:00", DtModified: "2026-12-16T13:00:00+03:00" },
+      { Seq: 72, Num: 0, Date: "2026-12-16T00:00:00", Acc: 501, Two: 0, Dept: true, Am: 275, Equal: 1, Curr: 0, BillKind: 4, BillSeq: 9001, ForBill: 1, UnPosted: false }
+    ],
+    currency_rates: [{ Seq: 1, Curr: 2, Date: null, Equal: baseEqual }]
+  };
+}
+const manifest = { schema: "ozk.edari-snapshot.v1", profile: "full", since: "1900-01-01T00:00:00" };
+
+test("الاكتمال: full منذ 1900 فقط؛ incremental ليس مروراً كاملاً", () => {
+  assert.equal(snapshotIsComplete(manifest, "2026-11-01"), true);
+  assert.equal(snapshotIsComplete({ ...manifest, profile: "incremental" }, "2026-11-01"), false);
+  assert.equal(snapshotIsComplete({ ...manifest, since: "2026-12-16T00:00:00" }, "2026-11-01"), false);
+});
+
+test("الوثائق: فاتورة ومرتجع وسند قبض وسعر صرف؛ السطر المولّد من الفاتورة ليس سنداً؛ خارج النافذة مستبعد", () => {
+  const r = buildControlInputs(raw(), manifest, { mapping, fromDay: "2026-11-17", nowIso: NOW });
+  const keys = r.pass.documents.map((d) => d.docKey).sort();
+  assert.deepEqual(keys, ["fx:2:base", "invoice:9001", "invoice:9002", "voucher:u1:12"]);
+  assert.equal(r.pass.complete, true);
+  const inv = r.pass.documents.find((d) => d.docKey === "invoice:9001");
+  assert.equal(inv.header.docType, "sale");
+  assert.equal(inv.meta.channel, "wholesale");
+  assert.equal(inv.partyName, "زبون وهمي");
+  assert.equal(inv.meta.actor ?? null, null, "لا موظف بلا حقل مثبت");
+  assert.equal(r.saleLines.length, 2);
+  assert.equal(r.saleLines.find((l) => l.kind === "sale_return").qty, 2);
+  assert.equal(r.saleLines[0].unitCostUsd, 4.1);
+  assert.equal(r.receipts.length, 1);
+  assert.equal(r.receipts[0].partyId, "501");
+  assert.equal(r.receipts[0].amount, 100);
+  assert.equal(r.receipts[0].currency, "USD");
+});
+
+test("التدفق الكامل: أساس ← تعديل سعر وإضافة مادة ← حذف مؤكد بعد مرورين، والسعر الأساسي حرج", () => {
+  const fromDay = "2026-11-17";
+  const s0 = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  assert.equal(s0.audit.events.length, 0);
+  const st1 = { audit: s0.audit.state };
+  const s1 = scan.runControlScan({ raw: raw({ price: 5, extraLine: true, voucherAmount: 90, baseEqual: 1 }), manifest, mapping, state: st1, nowIso: "2026-12-17T09:05:00.000Z", fromDay });
+  const byKey = Object.fromEntries(s1.audit.events.map((e) => [e.docKey, e]));
+  assert.ok(byKey["invoice:9001"].tags.includes("price_change"));
+  assert.ok(byKey["invoice:9001"].tags.includes("line_added"));
+  assert.equal(byKey["invoice:9001"].occurredAt, "2026-12-17T08:00:00.000Z");
+  assert.equal(byKey["voucher:u1:12"].eventType, "amount_change");
+  assert.equal(byKey["fx:2:base"].severity, "critical");
+  const s2 = scan.runControlScan({ raw: raw({ price: 5, extraLine: true, voucherAmount: 90, baseEqual: 1, dropInvoice: true }), manifest, mapping, state: { audit: s1.audit.state }, nowIso: "2026-12-17T09:10:00.000Z", fromDay });
+  assert.equal(s2.audit.events.length, 0, "أول غياب: اشتباه فقط");
+  const s3 = scan.runControlScan({ raw: raw({ price: 5, extraLine: true, voucherAmount: 90, baseEqual: 1, dropInvoice: true }), manifest, mapping, state: { audit: s2.audit.state }, nowIso: "2026-12-17T09:15:00.000Z", fromDay });
+  assert.deepEqual(s3.audit.events.map((e) => [e.docKey, e.eventType]), [["invoice:9002", "deleted"]]);
+});
+
+test("لقطة incremental لا تعلن حذفاً مهما غابت الوثيقة", () => {
+  const fromDay = "2026-11-17";
+  const s0 = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  let state = { audit: s0.audit.state };
+  for (const t of ["2026-12-17T09:05:00.000Z", "2026-12-17T09:10:00.000Z", "2026-12-17T09:15:00.000Z"]) {
+    const s = scan.runControlScan({ raw: raw({ dropInvoice: true }), manifest: { ...manifest, profile: "incremental" }, mapping, state, nowIso: t, fromDay });
+    assert.equal(s.audit.events.filter((e) => e.eventType === "deleted").length, 0);
+    state = { audit: s.audit.state };
+  }
+});
+
+test("أداة الفحص: الجاف لا ينادي الشبكة ولا يلمس ملف الحالة؛ --apply بلا علم التفعيل يُرفض", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ctrl-scan-"));
+  const snap = path.join(dir, "snap");
+  fs.mkdirSync(snap);
+  const r = raw();
+  const queries = {};
+  for (const [k, v] of Object.entries(r)) { fs.writeFileSync(path.join(snap, `${k}.json`), JSON.stringify(v)); queries[k] = { rows: v.length }; }
+  fs.writeFileSync(path.join(snap, "manifest.json"), JSON.stringify({ ...manifest, finishedAt: NOW, queries }));
+  const stateFile = path.join(dir, "state.json");
+  fs.writeFileSync(stateFile, "{\"sentinel\":true}");
+  let calls = 0;
+  const factory = async () => async () => { calls++; return {}; };
+  const sum = await scan.main(["--snapshot", snap, "--out", path.join(dir, "out"), "--state-file", stateFile, "--now", NOW], { rpcFactory: factory });
+  assert.equal(sum.applied, false);
+  assert.equal(calls, 0);
+  assert.equal(fs.readFileSync(stateFile, "utf8"), "{\"sentinel\":true}");
+  assert.ok(fs.existsSync(path.join(dir, "out", "state.next.json")));
+  await assert.rejects(scan.main(["--snapshot", snap, "--out", path.join(dir, "out2"), "--state-file", stateFile, "--now", NOW, "--apply"], { rpcFactory: factory }), /apply disabled/);
+  assert.equal(calls, 0);
+  // مع العلم والمتغير: يرسل ثم يحفظ الحالة.
+  fs.writeFileSync(path.join(dir, "control-apply-enabled.flag"), "");
+  process.env.OZK_CONTROL_APPLY = "1";
+  try {
+    fs.writeFileSync(stateFile, "null");
+    const applied = await scan.main(["--snapshot", snap, "--out", path.join(dir, "out3"), "--state-file", stateFile, "--now", NOW, "--apply"], { rpcFactory: factory });
+    assert.equal(applied.applied, true);
+    assert.ok(calls > 0);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, "utf8")).audit.baselineDone, true);
+    // فشل الإرسال ⇒ لا تُحفظ الحالة
+    const before = fs.readFileSync(stateFile, "utf8");
+    await assert.rejects(scan.main(["--snapshot", snap, "--out", path.join(dir, "out4"), "--state-file", stateFile, "--now", NOW, "--apply"], { rpcFactory: async () => async () => { throw new Error("network down"); } }), /network down/);
+    assert.equal(fs.readFileSync(stateFile, "utf8"), before);
+  } finally {
+    delete process.env.OZK_CONTROL_APPLY;
+  }
+});
+
+test("المشروع 2 في الفحص: سجل الأسعار من SellPr1/SellPr2 يُحفظ في الحالة، والبيع تحت المعتمد مخالفة «محتملة» قبل أول رصد ثم «مؤكدة» بعده", () => {
+  const fromDay = "2026-11-17";
+  const priced = (r) => ({ ...r, items_raw: r.items_raw.map((i) => ({ ...i, SellPr1: 6, SellPr2: 7 })) });
+  const s0 = scan.runControlScan({ raw: priced(raw()), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  assert.deepEqual(s0.priceState.priceHistory["11"].wholesale, [{ from: "2026-12-17", price: 6 }]);
+  assert.equal(s0.priceState.priceObservedSince, NOW);
+  const below = s0.sales.findings.find((f) => f.type === "below_approved");
+  assert.equal(below.classification, "possible", "بيع 12-16 قبل أول رصد 12-17");
+  assert.equal(below.impactUsd, -25);
+  // الحالة محفوظة: بيع لاحق بعد بداية السجل يصبح مؤكداً.
+  const later = priced(raw());
+  later.invoice_heads_raw = later.invoice_heads_raw.map((h) => (h.Seq === 9001 ? { ...h, Date: "2026-12-18T00:00:00" } : h));
+  later.invoice_lines_changed = later.invoice_lines_changed.map((l) => (l.BillSeq === 9001 ? { ...l, Date: "2026-12-18T00:00:00" } : l));
+  const s1 = scan.runControlScan({ raw: later, manifest, mapping, state: { audit: s0.audit.state, ...s0.priceState }, nowIso: "2026-12-18T09:00:00.000Z", fromDay });
+  assert.equal(s1.sales.findings.find((f) => f.type === "below_approved").classification, "confirmed");
+  assert.equal(s1.priceState.priceObservedSince, NOW, "بداية السجل لا تتغير");
+  assert.deepEqual(s1.priceState.priceHistory["11"].wholesale.length, 1, "لا سجل جديد بلا تغيّر");
+});

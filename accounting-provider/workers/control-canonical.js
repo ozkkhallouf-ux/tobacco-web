@@ -1,0 +1,221 @@
+"use strict";
+// لقطة الإداري الخام ← مدخلات منظومة الرقابة (قراءة فقط؛ لا يكتب شيئاً في أي مكان).
+//
+// يبني من لقطة edari-snapshot.ps1 (الملف الشخصي full) ثلاثة أشياء:
+//   1. documents: وثائق موحّدة لسجل الرقابة (src/control-audit-trail.js):
+//      • invoice:<File15n.Seq>   رأس + أسطر file14n بالمعرّف الثابت (Seq السطر).
+//      • voucher:u<BillKind>:<BillSeq>  سندات وحدة السندات (ForBill = 2؛ 1 قبض، 2 دفع) — #554.
+//      • voucher:j<Num>          قيود يومية يدوية (BillKind 0).
+//      • fx:<Curr>:<Date|base>   أسعار الصرف (File17n)، مع تنبيه مراقب الإعدادات القائم (edari-settings-guard).
+//      أسطر الدفتر المولّدة من الفواتير (ForBill = 1) لا تُعدّ سنداً: الفاتورة نفسها مراقبة.
+//   2. saleLines: أسطر البيع والمرتجع للمشروعين 2 و5 (كلفة السطر وقت البيع OCurAvrg، القناة من دفتر الفاتورة).
+//   3. receipts: سندات القبض من وحدة السندات (للمشروع 3: مطابقة التعهدات).
+//
+// اكتمال المرور: complete = true فقط إذا كانت اللقطة profile = full ويبدأ نطاقها (since) قبل بداية النافذة،
+// أي أن كل رأس وكل سطر في النافذة مقروء. أي لقطة أخرى (incremental، fingerprint بلا أسطر، فشل جزئي) ⇒
+// complete = false، فلا يُعلن أي حذف (ضابط المشروع 1).
+//
+// الموظف المسؤول: لا حقل «مستخدم» مثبت في File15n/file14n حتى اليوم. mapping.control.actorField (غائب افتراضياً)
+// يُضبط فقط بعد قراءة على الجهاز تثبت العمود ودلالته؛ قبل ذلك actor = null دائماً.
+
+const normalize = require("../adapters/edari-odbc/normalize");
+const { isVoucherUnitLine } = require("../lib/edari-voucher-unit");
+const { evaluateEdariSettings } = require("../lib/edari-settings-guard");
+
+const s = (v) => (v == null ? "" : String(v).trim());
+const n = (v, d = 0) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? d : Number(v));
+const r6 = (x) => Math.round(Number(x) * 1e6) / 1e6;
+const day = (v) => { const t = s(v).slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(t) && t !== "1899-12-30" ? t : null; };
+
+function currencyOf(mapping, curr) {
+  const map = (mapping && mapping.print && mapping.print.currencyByCurr) || { 0: "USD", 2: "SYP" };
+  return map[s(curr)] || null;
+}
+
+function snapshotIsComplete(manifest, fromDay) {
+  if (!manifest || manifest.profile !== "full") return false;
+  const since = Date.parse(s(manifest.since) || "1900-01-01");
+  if (!Number.isFinite(since)) return false;
+  return since <= Date.parse(`${fromDay}T00:00:00Z`);
+}
+
+// latest changed/created timestamp among rows (ISO with offset), or null.
+function latestStamp(rows, fields) {
+  let best = null;
+  for (const r of rows) for (const f of fields) {
+    const z = normalize.zoned(r[f]);
+    if (z && (!best || Date.parse(z) > Date.parse(best))) best = z;
+  }
+  return best ? new Date(Date.parse(best)).toISOString() : null;
+}
+
+function buildInvoices(raw, mapping, ctx) {
+  const heads = Array.isArray(raw.invoice_heads_raw) ? raw.invoice_heads_raw : (Array.isArray(raw.invoice_heads_changed) ? raw.invoice_heads_changed : []);
+  const lines = Array.isArray(raw.invoice_lines_changed) ? raw.invoice_lines_changed : [];
+  const linesByBill = new Map();
+  for (const l of lines) {
+    const k = s(l.BillSeq);
+    if (!linesByBill.has(k)) linesByBill.set(k, []);
+    linesByBill.get(k).push(l);
+  }
+  const actorField = mapping && mapping.control && mapping.control.actorField ? s(mapping.control.actorField) : "";
+  const actorEvidence = mapping && mapping.control && mapping.control.actorEvidence ? s(mapping.control.actorEvidence) : "";
+  const documents = [];
+  const saleLines = [];
+  const problems = [];
+  for (const h of heads) {
+    const seq = s(h.Seq);
+    const date = day(h.Date);
+    if (!seq) continue;
+    if (ctx.fromDay && (!date || date < ctx.fromDay)) continue;
+    const book = `${n(h.Kind, -1)}:${n(h.Book, 0)}`;
+    const bookInfo = (mapping && mapping.books && mapping.books[book]) || null;
+    const currency = currencyOf(mapping, h.curr);
+    const rate = n(h.Equa, currency === "USD" ? 1 : 0);
+    const ls = linesByBill.get(seq) || [];
+    const party = ctx.accounts.get(s(h.Two)) || null;
+    const total = n(h.Total);
+    const discount = n(h.DisCnt) + n(h.Discnt2);
+    const amountUsd = currency && rate > 0 ? r6(total * rate) : null;
+    const docLines = ls.map((l) => {
+      const item = ctx.items.get(s(l.Mat)) || {};
+      return {
+        id: s(l.Seq), itemId: s(l.Mat), label: item.name || `مادة ${s(l.Mat)}`,
+        qty: r6(n(l.Quant)), price: r6(n(l.Price)), bonus: r6(n(l.OBonus)), unit: s(l.OUnt) || "0", storeId: s(l.Mst) || null,
+        _unitCost: l.OCurAvrg == null ? null : r6(n(l.OCurAvrg))
+      };
+    });
+    const actor = actorField && actorEvidence && s(h[actorField]) ? s(h[actorField]) : null;
+    documents.push({
+      docKey: `invoice:${seq}`, kind: "invoice", number: s(h.Num), date, partyId: s(h.Two) || null, partyName: party ? party.name : null,
+      header: { book, docType: bookInfo ? bookInfo.kind : "unknown", currency, rate: r6(rate), discount: r6(discount), total: r6(total), posted: !/^(true|1|-1)$/i.test(s(h.UnPosted)), remarks: s(h.remarks) },
+      lines: docLines,
+      meta: {
+        amountUsd, changedAt: latestStamp(ls, ["DtModified", "DtCreated"]), changedAtEvidence: ls.length ? "edari_line_timestamp" : null,
+        actor, actorEvidence: actor ? actorEvidence : null, channel: bookInfo ? bookInfo.channel : null
+      }
+    });
+    if (bookInfo && (bookInfo.kind === "sale" || bookInfo.kind === "sale_return")) {
+      if (!currency) problems.push({ code: "CURRENCY_UNMAPPED", docKey: `invoice:${seq}`, curr: s(h.curr) });
+      const gross = ls.reduce((a, l) => a + n(l.Quant) * n(l.Price), 0);
+      for (const l of ls) {
+        const item = ctx.items.get(s(l.Mat)) || {};
+        const lineGross = n(l.Quant) * n(l.Price);
+        saleLines.push({
+          docKey: `invoice:${seq}`, lineId: s(l.Seq), number: s(h.Num), date, kind: bookInfo.kind, channel: bookInfo.channel,
+          partyId: s(h.Two) || null, partyName: party ? party.name : null,
+          itemId: s(l.Mat), itemCode: item.code || null, itemName: item.name || null, groupId: item.group_id || null, groupName: item.group_name || null,
+          unit2Factor: item.unit2_factor, qty: r6(n(l.Quant)), bonus: r6(n(l.OBonus)), price: r6(n(l.Price)), unitIndex: s(l.OUnt) || "0",
+          currency, rate: r6(rate), lineGross: r6(lineGross),
+          // الحسم بنسبة السطر من إجمالي الفاتورة (توزيع ERPNext/Odoo على أساس المبلغ). فاتورة إجماليها صفر ⇒ لا توزيع.
+          headDiscountShare: gross > 0 ? r6(discount * (lineGross / gross)) : 0,
+          unitCostUsd: l.OCurAvrg == null || n(l.OCurAvrg) <= 0 ? null : r6(n(l.OCurAvrg)),
+          posted: !/^(true|1|-1)$/i.test(s(h.UnPosted))
+        });
+      }
+    }
+  }
+  return { documents, saleLines, problems };
+}
+
+function buildVouchers(ledgerRows, ctx) {
+  const groups = new Map();
+  for (const e of ledgerRows) {
+    const unit = isVoucherUnitLine(e);
+    if (!unit && n(e.bill_kind) !== 0) continue; // سطر مولّد من فاتورة
+    const key = unit ? `voucher:u${n(e.bill_kind)}:${s(e.bill_seq)}` : `voucher:j${s(e.voucher_no)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  }
+  const documents = [];
+  const receipts = [];
+  for (const [key, rows] of groups) {
+    const date = rows.map((r) => r.date).filter(Boolean).sort()[0] || null;
+    if (ctx.fromDay && (!date || day(date) < ctx.fromDay)) continue;
+    const unitKind = key.startsWith("voucher:u1:") ? "receipt" : key.startsWith("voucher:u2:") ? "payment" : "journal";
+    // الطرف: في القبض الحساب الدائن غير النقدي، وفي الدفع المدين غير النقدي. القيد اليومي بلا طرف واحد.
+    const side = unitKind === "receipt" ? rows.find((r) => !r.debit && !ctx.cashCodes.has(ctx.codeOf(r.account_id)))
+      : unitKind === "payment" ? rows.find((r) => r.debit && !ctx.cashCodes.has(ctx.codeOf(r.account_id))) : null;
+    const party = side ? ctx.accounts.get(s(side.account_id)) : null;
+    const totalUsd = r6(rows.filter((r) => r.debit).reduce((a, r) => a + n(r.amount_usd), 0));
+    documents.push({
+      docKey: key, kind: "voucher", number: s(rows[0].voucher_no), date: day(date), partyId: side ? s(side.account_id) : null, partyName: party ? party.name : null,
+      header: { docType: unitKind, posted: rows.every((r) => r.posted) },
+      lines: rows.map((r) => ({ id: s(r.entry_id), label: (ctx.accounts.get(s(r.account_id)) || {}).name || s(r.account_id), accountId: s(r.account_id), debit: !!r.debit, amount: r6(n(r.amount)), currency: s(r.currency), rate: r6(n(r.rate)) })),
+      meta: { amountUsd: totalUsd, changedAt: rows.map((r) => r.cursor).filter(Boolean).sort().pop() || null, changedAtEvidence: "edari_line_timestamp" }
+    });
+    if (unitKind === "receipt") {
+      for (const r of rows) {
+        if (r.debit || ctx.cashCodes.has(ctx.codeOf(r.account_id))) continue;
+        const acc = ctx.accounts.get(s(r.account_id)) || {};
+        receipts.push({
+          receiptKey: `${key}:${s(r.entry_id)}`, voucherKey: key, voucherNo: s(r.voucher_no), partyId: s(r.account_id), partyName: acc.name || null,
+          date: day(r.date), currency: acc.currency || null, amount: r6(n(r.amount)), amountUsd: r6(n(r.amount_usd)), posted: !!r.posted
+        });
+      }
+    }
+  }
+  return { documents, receipts };
+}
+
+function buildFxDocuments(raw, ctx) {
+  const rates = Array.isArray(raw.currency_rates) ? raw.currency_rates : [];
+  if (!rates.length) return [];
+  let alerts = [];
+  try { alerts = evaluateEdariSettings({ checkedAt: ctx.nowIso, rates, users: [] }).alerts.filter((a) => a.kind !== "users_unreadable"); } catch (_) { alerts = []; }
+  const alertBySeq = new Map();
+  for (const a of alerts) {
+    const m = /^edari-guard:(base|daily|jump):([^:]+):/.exec(a.dedupeKey || "");
+    if (m) alertBySeq.set(m[2], { severity: a.kind === "base_rate_changed" ? "critical" : "high", reason: a.message });
+  }
+  return rates.map((r) => {
+    const d = day(r.Date);
+    return {
+      docKey: `fx:${s(r.Curr)}:${d || "base"}`, kind: "fx_rate", number: s(r.Seq), date: d, partyId: null, partyName: null,
+      header: { currency: s(r.Curr), value: r6(n(r.Equal)) }, lines: [],
+      meta: { alert: alertBySeq.get(s(r.Seq)) || null }
+    };
+  });
+}
+
+// raw: لقطة normalize؛ manifest: manifest.json اللقطة؛ opts: { mapping, fromDay, nowIso }
+function buildControlInputs(raw, manifest, opts) {
+  const mapping = opts.mapping || {};
+  const fromDay = opts.fromDay;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s(fromDay))) throw new Error("control-canonical: fromDay required");
+  const accList = Array.isArray(raw.accounts_raw) ? normalize.accounts(raw) : [];
+  const accounts = new Map(accList.map((a) => [a.account_id, a]));
+  const codeById = new Map(accList.map((a) => [a.account_id, a.code]));
+  const cashCodes = new Set(((mapping.dailyMovement && mapping.dailyMovement.cashboxGroups) || []).flatMap((g) => g.codes || []));
+  const items = new Map((Array.isArray(raw.items_raw) ? normalize.items(raw) : []).map((i) => [i.item_id, i]));
+  const ctx = { fromDay, nowIso: opts.nowIso || new Date().toISOString(), accounts, items, cashCodes, codeOf: (id) => codeById.get(s(id)) || "" };
+
+  const inv = buildInvoices(raw, mapping, ctx);
+  const ledgerRows = Array.isArray(raw.ledger_raw) ? normalize.ledger(raw) : [];
+  const vou = buildVouchers(ledgerRows, ctx);
+  const fx = buildFxDocuments(raw, ctx);
+  const hasLedger = Array.isArray(raw.ledger_raw);
+  const complete = snapshotIsComplete(manifest, fromDay) && Array.isArray(raw.invoice_heads_raw) && hasLedger;
+  const kinds = ["invoice", ...(hasLedger ? ["voucher"] : []), ...(fx.length ? ["fx_rate"] : [])];
+  // المشروع 2: أرصاد الأسعار المعتمدة الحالية (SellPr1 جملة، SellPr2 مفرق — بالدولار لكل وحدة أولى، كما
+  // يكتبها مسار الأسعار المعتمد price-write-plan) وأسعار صرف الليرة المؤرخة (Equal = $ لكل ليرة).
+  const priceObservations = (Array.isArray(raw.items_raw) ? raw.items_raw : []).map((r) => ({
+    itemId: s(r.Seq), wholesale: r.SellPr1 == null || r.SellPr1 === "" ? null : n(r.SellPr1), retail: r.SellPr2 == null || r.SellPr2 === "" ? null : n(r.SellPr2)
+  })).filter((o) => o.itemId);
+  const sypCurr = Object.entries((mapping.print && mapping.print.currencyByCurr) || { 2: "SYP" }).filter(([, c]) => c === "SYP").map(([k]) => k);
+  const fxRates = sypCurr.length === 1
+    ? (Array.isArray(raw.currency_rates) ? raw.currency_rates : [])
+      .filter((r) => s(r.Curr) === sypCurr[0] && n(r.Equal) > 0)
+      .map((r) => ({ from: day(r.Date) || "", sypPerUsd: Math.round((1 / n(r.Equal)) * 1000) / 1000 }))
+    : [];
+  return {
+    priceObservations,
+    fxRates,
+    pass: { observedAt: ctx.nowIso, complete, scope: { fromDay, kinds }, documents: [...inv.documents, ...vou.documents, ...fx], source: "edari" },
+    saleLines: inv.saleLines,
+    receipts: vou.receipts,
+    problems: inv.problems
+  };
+}
+
+module.exports = { buildControlInputs, snapshotIsComplete };
