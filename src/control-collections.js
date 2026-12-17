@@ -43,7 +43,7 @@
     overdue: "متأخر", not_kept: "غير ملتزم به", rescheduled: "أعيدت جدولته", cancelled: "ملغى"
   });
 
-  const opts = (o) => ({ ...DEFAULTS, ...(o || {}) });
+  const opts = (o) => ({ ...DEFAULTS, ...o });
   const dayOf = (v) => (isDay(str(v).slice(0, 10)) ? str(v).slice(0, 10) : damascusDay(v));
   const tol = (currency, o) => (currency === "SYP" ? o.toleranceSyp : o.toleranceUsd);
 

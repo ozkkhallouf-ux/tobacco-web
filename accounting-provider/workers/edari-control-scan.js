@@ -224,7 +224,7 @@ async function main(argv, { rpcFactory, now } = {}) {
   writeAtomic(path.join(a.out, "control-parties.json"), result.parties);
   if (result.sales) writeAtomic(path.join(a.out, "control-sales.json"), result.sales);
   if (result.profit) writeAtomic(path.join(a.out, "control-profit.json"), result.profit);
-  const nextState = { schema: 1, audit: result.audit.state, ...(result.priceState || {}), savedAt: nowIso };
+  const nextState = { schema: 1, audit: result.audit.state, ...result.priceState, savedAt: nowIso };
   if (result.audit.ok) writeAtomic(path.join(a.out, "state.next.json"), nextState);
 
   if (a.apply) {

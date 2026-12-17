@@ -97,7 +97,7 @@
   const NOT_AVAILABLE = "not_available_in_source";
 
   function resolveOptions(opts) {
-    const o = { ...DEFAULTS, ...(opts || {}) };
+    const o = { ...DEFAULTS, ...opts };
     for (const k of Object.keys(DEFAULTS)) {
       if (!Number.isFinite(Number(o[k])) || Number(o[k]) < 0) throw new Error(`control-audit-trail: bad option ${k}`);
       o[k] = Number(o[k]);
@@ -150,8 +150,8 @@
   // فرق بنيوي على نمط Frappe: changed (رأس)، added / removed / rowChanged (أسطر بالمعرّف).
   function diffDocs(oldDoc, newDoc) {
     const out = { changed: [], added: [], removed: [], rowChanged: [] };
-    const oh = { number: str(oldDoc.number), date: oldDoc.date || null, partyId: str(oldDoc.partyId) || null, ...(oldDoc.header || {}) };
-    const nh = { number: str(newDoc.number), date: newDoc.date || null, partyId: str(newDoc.partyId) || null, ...(newDoc.header || {}) };
+    const oh = { number: str(oldDoc.number), date: oldDoc.date || null, partyId: str(oldDoc.partyId) || null, ...oldDoc.header };
+    const nh = { number: str(newDoc.number), date: newDoc.date || null, partyId: str(newDoc.partyId) || null, ...newDoc.header };
     const hkeys = [...new Set([...Object.keys(oh), ...Object.keys(nh)])].sort();
     for (const k of hkeys) {
       if (!same(oh[k], nh[k])) out.changed.push({ field: k, old: oh[k] === undefined ? null : oh[k], new: nh[k] === undefined ? null : nh[k] });
