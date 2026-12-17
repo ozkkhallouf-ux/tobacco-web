@@ -13,6 +13,7 @@
 // workers/edari-line-kinds-evidence.js)؛ بدونه يبقى lineKind فارغاً والعلامة null كما كان (fail closed).
 
 // آباء المجموعات في الشجرة (Seq)، القيم الافتراضية نفسها في المحوّل (DEFAULT_MASTERS؛ اختبار يثبت التطابق).
+const { isVoucherLine } = require("./edari-voucher-unit");
 const DEFAULT_MASTERS = Object.freeze({ cash: ["7"], expenses: ["44"] });
 
 const s = (v) => String(v == null ? "" : v).trim();
@@ -114,10 +115,9 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
   const bookOf = new Map(heads.map((h) => [s(h.doc_id), cfg.books[s(h.book_code)] || null]));
   // سند من «وحدة السندات» في الإداري: BillKind 1/2 وBillSeq لا يقابل أي رأس في File15n (كل الرؤوس في اللقطة).
   // هو سند قبض/دفع لا فاتورة شراء (التعريف نفسه في adapter.receipts، #536)، فيُصنَّف كالسند (BillKind 0).
-  const isVoucher = (e) => {
-    const k = Number(e.billKind) || 0;
-    return k === 0 || ((k === 1 || k === 2) && !!s(e.billSeq) && !bookOf.has(s(e.billSeq)));
-  };
+  // منذ 2026-12-17 الحكم بـForBill = 2 (lib/edari-voucher-unit.js): رقم السند صار يصادف رؤوس فواتير قديمة؛
+  // التعريف بالرؤوس احتياط للقطة بلا ForBill فقط.
+  const isVoucher = (e) => isVoucherLine(e, (seq) => !!s(seq) && bookOf.has(s(seq)));
   const codeOf = (id) => (acc.get(s(id)) || {}).code || "";
   const under = (id, masters) => { const a = acc.get(s(id)); return !!a && a.ancestors.some((m) => masters.includes(m)); };
   const isCashDiff = (id) => cfg.cashDiffCodes.includes(codeOf(id));

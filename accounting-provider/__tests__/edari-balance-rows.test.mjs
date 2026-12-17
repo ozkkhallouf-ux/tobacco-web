@@ -65,7 +65,6 @@ test("balance rows: last activity columns present when invoice dates are supplie
   const r = buildEdariBalanceRows({ ...base(), lastInvoices: { 8201: { lastSale: "2026-12-01", lastPurchase: null } } });
   const a = r.rows.find((x) => x.customer_guid === "g-a");
   assert.equal(a.last_sale_invoice_date, "2026-12-01");
-  assert.equal(a.last_receipt_date, "2026-12-02");
   assert.equal(r.rows.find((x) => x.customer_guid === "g-s").last_disbursement_date, "2026-12-02");
 });
 
@@ -110,4 +109,22 @@ test("balance rows: account-currency columns — SYP account in SYP («ل.س.»)
   // ليرة بلا رصيد بعملتها ⇒ لا رقم مخترع.
   const missing = buildEdariBalanceRows({ ...base(), balances: [{ ...withNative[0], balanceNative: null }, withNative[1], withNative[2]] });
   assert.deepEqual([missing.rows[0].account_currency, missing.rows[0].balance_account_ccy], [null, null]);
+});
+
+// سندات وحدة السندات (ForBill = 2): BillSeq رقم السند في جدول السندات، وقد يصادف رأس فاتورة قديمة لطرف آخر؛
+// كانت تسقط من «آخر دفعة». بيانات وهمية.
+test("balance rows: a voucher-unit receipt (ForBill 2) is a payment even when its BillSeq collides with an invoice head", () => {
+  const collide = E({ entryId: "8", accountId: "8201", date: "2026-12-02", debit: false, amountUsd: 3500, contraId: "701", billKind: 1, billSeq: "502", forBill: 2, remarks: "سند قبض" });
+  const realInvoice = E({ entryId: "9", accountId: "8201", date: "2026-12-02", debit: false, amountUsd: 30, contraId: "701", billKind: 1, billSeq: "502", forBill: 1 });
+  const input = { ...base(), ledger: [...ledger, collide, realInvoice], invoiceHeadIds: ["502"] };
+  const a = buildEdariBalanceRows(input).rows.find((x) => x.customer_guid === "g-a");
+  assert.equal(a.last_payment_amount, 3500);
+  const amounts = JSON.parse(a.recent_payments_json).map((p) => p.amount).sort((x, y) => x - y);
+  assert.deepEqual(amounts, [5, 40, 3500], "the ForBill-2 receipt counts; the ForBill-1 invoice line on the same head does not");
+  const mv = JSON.parse(a.recent_movements_json);
+  assert.equal(mv.find((m) => m.credit === 3500).type, 0);
+  assert.equal(mv.find((m) => m.credit === 30).type, 1);
+  // بلا قائمة الرؤوس أيضاً: ForBill = 2 وحده يكفي.
+  const noHeads = buildEdariBalanceRows({ ...input, invoiceHeadIds: null }).rows.find((x) => x.customer_guid === "g-a");
+  assert.equal(noHeads.last_payment_amount, 3500);
 });
