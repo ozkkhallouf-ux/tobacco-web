@@ -196,14 +196,20 @@
         if (Math.abs(ours[k] - t) > tol) diffs.push({ field: k, ours: ours[k], theirs: round(t, 4) });
       }
       const missingCost = num(rep.missing_cost_lines, 0) > 0 || a.missingCostLines > 0 || a.missingFxLines > 0;
+      // تقرير يعلن نفسه ناقصاً (complete=false، أو فواتير بيع بلا تاريخ استبعدها المنتِج) لا يؤكد يوماً: الطرفان قد
+      // يتطابقان لأنهما أسقطا الفواتير نفسها، فالتطابق هنا لا يثبت اكتمال المبيعات.
+      const undated = num(rep.undated_sale_bills, 0);
+      const reportIncomplete = rep.complete === false || undated > 0;
       const adjustments = {
         journalDiscountsUsd: round(num(rep.discounts_from_journal, 0), 2), journalExtrasUsd: round(num(rep.extras_from_journal, 0), 2),
         expensesUsd: Number.isFinite(num(rep.expenses, NaN)) ? round(num(rep.expenses, 0), 2) : null,
         grossProfitUsd: Number.isFinite(num(rep.gross_profit, NaN)) ? round(num(rep.gross_profit, 0), 2) : null,
         netProfitUsd: Number.isFinite(num(rep.net_profit, NaN)) ? round(num(rep.net_profit, 0), 2) : null
       };
-      const status = diffs.length ? "mismatch" : missingCost ? "incomplete" : "confirmed";
-      return { day: d, status, ours, diffs, adjustments, reason: diffs.length ? "فرق مع تقرير الإداري" : missingCost ? "أسطر بلا كلفة" : "" };
+      const status = diffs.length ? "mismatch" : missingCost || reportIncomplete ? "incomplete" : "confirmed";
+      const reason = diffs.length ? "فرق مع تقرير الإداري" : missingCost ? "أسطر بلا كلفة"
+        : reportIncomplete ? (undated > 0 ? `تقرير الإداري ناقص: ${undated} فاتورة بيع بلا تاريخ` : "تقرير الإداري معلَن ناقصاً") : "";
+      return { day: d, status, ours, diffs, adjustments, reason };
     });
   }
 

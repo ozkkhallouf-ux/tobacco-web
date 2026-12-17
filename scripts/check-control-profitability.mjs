@@ -121,6 +121,18 @@ test("المطابقة على كامل الفترة: يوم مصاريف بلا 
   assert.equal(outside.net.netProfitUsd, 7);
 });
 
+test("تقرير الإداري المعلَن ناقصاً (complete=false أو فواتير بلا تاريخ) لا يؤكد اليوم ولا يعطي صافياً نهائياً", () => {
+  const facts = pf.buildFacts([line()]).facts;
+  for (const extra of [{ complete: false }, { undated_sale_bills: 2 }, { complete: false, undated_sale_bills: 1 }]) {
+    const r = pf.analyze(facts, { reports: [report(extra)] });
+    assert.equal(r.reconciliation[0].status, "incomplete");
+    assert.equal(r.final, false);
+    assert.equal(r.net, null);
+  }
+  assert.match(pf.analyze(facts, { reports: [report({ undated_sale_bills: 2 })] }).reconciliation[0].reason, /2 فاتورة بيع بلا تاريخ/);
+  assert.equal(pf.analyze(facts, { reports: [report({ complete: true, undated_sale_bills: 0 })] }).final, true);
+});
+
 test("الأبعاد: زبون/مادة/مجموعة/قناة/نوع/يوم/أسبوع/شهر، والمجموع عبر أي بعد = الإجمالي", () => {
   const facts = pf.buildFacts([line(), line({ partyId: "502", partyName: "زبون وهمي ب", channel: "retail", date: "2026-12-16", qty: 4, lineGross: 24 })]).facts;
   const r = pf.analyze(facts, {});
