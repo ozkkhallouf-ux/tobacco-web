@@ -200,10 +200,25 @@
 
       // 3) بنود المالك: موردون/مشتريات/مصاريف/التزامات (خارج)، ووارد آخر (داخل).
       const supplierScheduled = new Map();
+      // بند لمرة واحدة حلّ موعده (اليوم أو قبله) ولم يُلغَ: لا علامة سداد في نموذج البنود، والرصيد الافتتاحي لا يثبت
+      // خروجه. فلا يُسقط بصمت: يُنقل إلى اليوم الأول (صادر بحالته؛ الوارد المتأخر «غير مؤكد» لا داخلاً) ويُعلن
+      // COMMITMENTS_PAST_DUE ليُلغي المالك ما سُدّد فعلاً. البنود المتكررة: الحالات الماضية تبقى خارج التوقع.
+      const pastDue = [];
       for (const it of input.items || []) {
         if (ccy(it.currency) !== c || it.cancelled) continue;
         const amount = num(it.amount);
         if (!(amount > 0)) continue;
+        const oneTime = !["weekly", "monthly"].includes(it.recurrence);
+        if (oneTime && isDay(it.date) && it.date <= asOf) {
+          const slot = days[0];
+          pastDue.push(String(it.id));
+          if (it.kind === "other_inflow") slot.uncertainIn += amount;
+          else {
+            if (it.status === "confirmed") slot.outConfirmed += amount; else slot.outPlanned += amount;
+            if (it.kind === "supplier_due" && it.partyId) supplierScheduled.set(String(it.partyId), (supplierScheduled.get(String(it.partyId)) || 0) + amount);
+          }
+          continue;
+        }
         for (const d of expandItem(it, asOf, horizon)) {
           const slot = at(d);
           if (!slot) continue;
@@ -224,6 +239,7 @@
         if (!(owed > 0)) continue;
         unscheduledSupplierDues += Math.max(0, owed - (supplierScheduled.get(String(s.partyId)) || 0));
       }
+      if (pastDue.length) completeness.push({ code: "COMMITMENTS_PAST_DUE", currency: c, codes: pastDue });
       if (unscheduledSupplierDues > 0.005) completeness.push({ code: "SUPPLIER_DUES_UNSCHEDULED", currency: c, amount: round(unscheduledSupplierDues, 2) });
 
       // 4) الأرصدة اليومية لكل سيناريو.

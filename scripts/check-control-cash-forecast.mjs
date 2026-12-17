@@ -101,13 +101,14 @@ test("بنود المالك: المؤكد والمخطط منفصلان، وال
   const items = [
     { id: 1, kind: "fixed_expense", currency: "USD", amount: 200, date: "2026-12-25", recurrence: "monthly", status: "confirmed" },
     { id: 2, kind: "planned_purchase", currency: "USD", amount: 300, date: "2026-12-22", status: "planned" },
-    { id: 3, kind: "commitment", currency: "USD", amount: 50, date: "2026-12-10", status: "confirmed" } // قبل الأساس ⇒ خارج
+    { id: 3, kind: "commitment", currency: "USD", amount: 50, date: "2026-12-10", status: "confirmed" } // قبل الأساس ولم يُلغَ ⇒ اليوم الأول + إعلان
   ];
   const r = base({ items });
   const h = r.currencies.USD.horizons[60].base;
-  assert.equal(h.outConfirmed, 400); // 12-25 و01-25 (02-25 خارج 60 يوماً)
+  assert.equal(h.outConfirmed, 450); // 12-25 و01-25 (02-25 خارج 60 يوماً) + 50 المتأخر
   assert.equal(h.outPlanned, 300);
-  assert.equal(h.closing, 300);
+  assert.equal(h.closing, 250);
+  assert.ok(r.completeness.some((x) => x.code === "COMMITMENTS_PAST_DUE" && x.codes.includes("3")));
   assert.deepEqual(cf.expandItem({ date: "2027-01-31", recurrence: "monthly" }, "2027-01-01", 60), ["2027-01-31", "2027-02-28"]);
 });
 
@@ -194,6 +195,26 @@ test("سقف الدين: تعهد 1000$ ودين حالي 100$ (نقص بمرت�
   const unk = cf.forecast({ asOf: AS_OF, nowIso: NOW, receiptsObservedAt: NOW, boxes: z, installments: inst, customers: cust });
   assert.equal(unk.complete, false);
   assert.ok(unk.completeness.some((x) => x.code === "RECEIVABLES_UNKNOWN"));
+});
+
+test("بند لمرة واحدة حلّ موعده ولم يُلغَ ⇒ صادر في اليوم الأول مع إعلان، لا سقوط صامت", () => {
+  const items = [{ id: 31, kind: "commitment", label: "التزام وهمي", currency: "USD", amount: 1500, date: AS_OF, status: "confirmed" },
+    { id: 32, kind: "expense", label: "مصروف متأخر", currency: "USD", amount: 100, date: "2026-12-10", status: "planned" },
+    { id: 33, kind: "other_inflow", label: "وارد متأخر", currency: "USD", amount: 50, date: "2026-12-12", status: "confirmed" },
+    { id: 34, kind: "expense", label: "إيجار شهري", currency: "USD", amount: 70, date: "2026-11-17", recurrence: "monthly", status: "confirmed" },
+    { id: 35, kind: "commitment", label: "مسدّد وملغى", currency: "USD", amount: 999, date: "2026-12-01", status: "confirmed", cancelled: true }];
+  const r = cf.forecast({ asOf: AS_OF, nowIso: NOW, receiptsObservedAt: NOW, boxes, items, receivables: [] });
+  const d1 = r.currencies.USD.days[0];
+  assert.equal(d1.day, "2026-12-18");
+  assert.equal(d1.outConfirmed, 1500);
+  assert.equal(d1.outPlanned, 100);
+  assert.equal(d1.uncertainIn, 50);
+  assert.ok(r.currencies.USD.horizons[7].base.firstShortage, "رصيد 1000 مقابل التزام 1500 ⇒ عجز");
+  assert.equal(r.currencies.USD.horizons[7].base.purchaseCapacity, 0);
+  const pd = r.completeness.find((x) => x.code === "COMMITMENTS_PAST_DUE");
+  assert.deepEqual(pd.codes.sort(), ["31", "32", "33"]);
+  // الإيجار الشهري: الحالة التالية فقط (2026-12-17 يوم الأساس نفسه ماضٍ) ⇒ 2027-01-17.
+  assert.equal(r.currencies.USD.days.find((x) => x.day === "2027-01-17").outConfirmed, 70);
 });
 
 test("حجم كبير: 3000 زبون و5000 قسط بأقل من ثانية، وبلا NaN", () => {
