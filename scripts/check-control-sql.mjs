@@ -20,7 +20,8 @@ const MIGRATIONS = [
   ["53", "supabase/proposed/53-control-sales-compliance.sql", "supabase/proposed/53-control-sales-compliance-rollback.sql"],
   ["54", "supabase/proposed/54-control-payment-promises.sql", "supabase/proposed/54-control-payment-promises-rollback.sql"],
   ["55", "supabase/proposed/55-control-cash-forecast.sql", "supabase/proposed/55-control-cash-forecast-rollback.sql"],
-  ["56", "supabase/proposed/56-control-profitability.sql", "supabase/proposed/56-control-profitability-rollback.sql"]
+  ["56", "supabase/proposed/56-control-profitability.sql", "supabase/proposed/56-control-profitability-rollback.sql"],
+  ["57", "supabase/proposed/57-control-integration.sql", "supabase/proposed/57-control-integration-rollback.sql"]
 ].filter(([, f]) => existsSync(f));
 
 test("الهجرات المقترحة: لا تطبيق على الإنتاج ولا حذف لجداول قائمة ولا تعديل أوضاع المزوّد", () => {
@@ -186,7 +187,7 @@ function runDbTests() {
 
 const MIG_NAMES = {
   52: "control_audit_trail", 53: "control_sales_compliance", 54: "control_payment_promises",
-  55: "control_cash_forecast", 56: "control_profitability"
+  55: "control_cash_forecast", 56: "control_profitability", 57: "control_integration"
 };
 
 const hex = (n) => n.toString(16).padStart(64, "0");
@@ -583,6 +584,46 @@ const SUITES = {
       asAnon("select public.control_profit_data(null, null)", { expectError: true });
       assert.equal(asStaff("select count(*) from public.control_profit_facts"), "0");
       asService(`select public.control_ingest_profit_facts(${lit({ observedAt: "2026-12-17T09:00:00Z", facts: [] })})`, { expectError: true });
+    });
+  },
+  57({ psql, psqlFile, asOwner, asStaff, asAnon, asWorker }) {
+    test("57: الطابور الموحّد للمالك وحده، مرتب بالخطورة، بلا تغيير حالة ولا إرسال", () => {
+      const before = psql("select md5(string_agg(id || status || coalesce(processed_at::text, ''), ',' order by id)) from public.control_alert_outbox");
+      const all = JSON.parse(asOwner("select public.control_alerts_feed('all', 500)"));
+      assert.equal(all.alertsEnabled, false);
+      assert.ok(all.rows.length >= 2, "تنبيهات 52 موجودة");
+      const ranks = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
+      for (let i = 1; i < all.rows.length; i += 1) assert.ok(ranks[all.rows[i - 1].severity] >= ranks[all.rows[i].severity], "ترتيب الخطورة");
+      assert.equal(new Set(all.rows.map((r) => r.dedupe_key)).size, all.rows.length, "لا تكرار");
+      const total = all.counts.reduce((s, c) => s + Number(c.count), 0);
+      assert.equal(String(total), psql("select count(*) from public.control_alert_outbox"));
+      const one = JSON.parse(asOwner("select public.control_alerts_feed('pending', 1)"));
+      assert.ok(one.rows.length <= 1);
+      asOwner("select public.control_alerts_feed('bogus', 10)", { expectError: true });
+      assert.equal(psql("select md5(string_agg(id || status || coalesce(processed_at::text, ''), ',' order by id)) from public.control_alert_outbox"), before);
+      assert.match(asStaff("select public.control_alerts_feed('all', 10)", { expectError: true }), /owner_only/);
+      asAnon("select public.control_alerts_feed('all', 10)", { expectError: true });
+      assert.match(asWorker("select public.control_alerts_feed('all', 10)", { expectError: true }), /owner_only/);
+    });
+    test("57: ربط الوثيقة: أحداث سجل الرقابة + مخالفات البيع للوثيقة نفسها فقط", () => {
+      const d = JSON.parse(asOwner("select public.control_doc_links('invoice:10')"));
+      assert.equal(d.docKey, "invoice:10");
+      assert.equal(d.salesAvailable, true);
+      assert.ok(d.audit.length >= 1 && d.audit.every((e) => e.event_type));
+      const anyFinding = psql("select doc_key from public.control_sales_findings order by finding_key limit 1");
+      if (anyFinding) {
+        const s = JSON.parse(asOwner(`select public.control_doc_links('${anyFinding.replace(/'/g, "''")}')`));
+        assert.equal(String(s.sales.length), psql(`select count(*) from public.control_sales_findings where doc_key = '${anyFinding.replace(/'/g, "''")}'`));
+        assert.ok(s.sales.every((f) => f.effective_class), "التصنيف الفعلي بعد الاستثناءات");
+      }
+      const none = JSON.parse(asOwner("select public.control_doc_links('invoice:does-not-exist')"));
+      assert.deepEqual([none.audit.length, none.sales.length], [0, 0]);
+      asOwner("select public.control_doc_links('x')", { expectError: true });
+      assert.match(asStaff("select public.control_doc_links('invoice:10')", { expectError: true }), /owner_only/);
+      asAnon("select public.control_doc_links('invoice:10')", { expectError: true });
+    });
+    test("57: العودة عن 52 مرفوضة ما دامت 57 مطبّقة", () => {
+      psqlFile("supabase/proposed/52-control-audit-trail-rollback.sql", { expectError: true });
     });
   }
 };

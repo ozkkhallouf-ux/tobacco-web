@@ -15,6 +15,9 @@ begin
                and p.proname not in ('control_ingest_batch', 'control_ingest_doc_versions', 'control_ingest_audit_events')) then
     raise exception 'rollback 52 guard: later control migrations (53+) still applied; roll them back first';
   end if;
+  if exists (select 1 from supabase_migrations.schema_migrations where version = '20261217170000') then
+    raise exception 'rollback 52 guard: migration 57 (control_integration) still applied; roll it back first';
+  end if;
 end $$;
 
 drop function public.control_alerts_flush();

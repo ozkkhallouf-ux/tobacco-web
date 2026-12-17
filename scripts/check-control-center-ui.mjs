@@ -194,7 +194,8 @@ await test("المراجعة: تُرسل control_audit_review بالحالة و�
   const list = await page.$eval(".cc-reviews", (el) => el.textContent);
   assert.ok(list.includes("معتمد") && list.includes("اعتماد تجريبي"));
   const names = [...new Set((await calls(page)).map((c) => c.name))].sort();
-  assert.deepEqual(names, ["control_audit_detail", "control_audit_list", "control_audit_review", "control_settings_get"]);
+  // control_doc_links قراءة فقط (57): ربط الوثيقة بمخالفات البيع — ليست دالة كتابة.
+  assert.deepEqual(names, ["control_audit_detail", "control_audit_list", "control_audit_review", "control_doc_links", "control_settings_get"]);
   const review = (await calls(page)).find((c) => c.name === "control_audit_review");
   assert.deepEqual(review.params, { p_event_id: 12, p_status: "approved", p_note: "اعتماد تجريبي" });
   await page.close();
@@ -230,10 +231,10 @@ await test("الهاتف (390px): لا فيض أفقي للصفحة، والجد
 
 // تبويبات المشاريع اللاحقة تضيف فحوصها في ملفاتها؛ هذا الحارس يتأكد فقط أن
 // التبنقل بين التبويبات لا يكسر الشاشة.
-await test("التنقل بين التبويبات الخمسة بلا أخطاء", async () => {
+await test("التنقل بين كل التبويبات بلا أخطاء", async () => {
   const { page, errors } = await open();
   await page.evaluate(() => { window.__controlFakeRpc = async () => null; });
-  for (const tab of ["sales", "promises", "cash", "profit", "audit"]) {
+  for (const tab of ["sales", "promises", "cash", "profit", "overview", "audit"]) {
     await page.click(`[data-cc-tab='${tab}']`);
     await settle(page);
     assert.equal(await page.locator(`[data-cc-tab='${tab}'].active`).count(), 1);
@@ -601,6 +602,94 @@ await test("الربحية قبل تطبيق الهجرة 56: «غير مفعّ�
   assert.ok((await page.$eval(".control-center", (el) => el.textContent)).includes("الهجرة 56"));
   await page.close();
 });
+
+// ---------------------------------------------------------------------------
+// التكامل: الصورة الموحّدة + ربط الوثيقة عبر المشاريع
+// ---------------------------------------------------------------------------
+const FEED = {
+  alertsEnabled: false, minSeverity: "high",
+  counts: [{ domain: "audit", severity: "critical", status: "pending", count: 1 }, { domain: "promises", severity: "medium", status: "pending", count: 1 }],
+  rows: [
+    { id: 1, dedupe_key: "ev-deleted-9002", domain: "audit", severity: "critical", title: "حذف فاتورة تجريبية 9002", body: "", status: "pending", created_at: `${dDay(0)}T07:00:00Z` },
+    { id: 2, dedupe_key: "promise:1:not_kept", domain: "promises", severity: "medium", title: "تعهد سداد غير ملتزم به: زبون تجريبي أ", body: "", status: "pending", created_at: `${dDay(0)}T07:05:00Z` }
+  ]
+};
+const READ_ONLY_OVERVIEW = new Set(["control_settings_get", "control_alerts_feed", "control_promises_data", "control_cash_data", "control_profit_data", "control_sales_summary", "control_audit_list"]);
+
+async function openOverview({ feedMissing = false } = {}) {
+  const ctx = await open();
+  await ctx.page.evaluate(({ feed, cash, promises, profit, feedMissing }) => {
+    window.__controlFakeRpc = async (name) => {
+      if (name === "control_alerts_feed") { if (feedMissing) throw new Error("control_not_installed"); return feed; }
+      if (name === "control_cash_data") return cash;
+      if (name === "control_promises_data") return promises;
+      if (name === "control_profit_data") return profit;
+      if (name === "control_sales_summary") return { total: 3, confirmedImpactUsd: -150, recurring: 1, dims: { party: [{ key: "501", label: "زبون تجريبي أ", confirmed: 3, confirmedImpactUsd: -150 }] } };
+      throw new Error(`unexpected ${name}`);
+    };
+  }, { feed: FEED, cash: CASH_DATA, promises: PROMISE_DATA, profit: PROFIT_DATA([]), feedMissing });
+  await ctx.page.click("[data-cc-tab='overview']");
+  await ctx.page.waitForSelector(".cc-subtitle");
+  return ctx;
+}
+
+await test("الصورة الموحّدة: حالة كل مشروع، أولويات بلا تكرار من الطابور والحساب، والزبون من كل الزوايا، قراءة فقط", async () => {
+  const { page, errors } = await openOverview();
+  const text = await page.$eval(".control-center", (el) => el.textContent.replace(/\s+/g, " "));
+  for (const label of ["سجل الرقابة", "مخالفات البيع", "تعهدات السداد", "السيولة", "الربحية"]) assert.ok(text.includes(label), label);
+  assert.ok(text.includes("الإرسال إلى تيليغرام مطفأ"));
+  assert.ok(text.includes("حذف فاتورة تجريبية 9002"));
+  const overdueRows = await page.$$eval(".control-center .cc-table", (tables) => [...tables[0].querySelectorAll("tbody tr")].filter((r) => r.textContent.includes("زبون تجريبي أ") && r.textContent.includes("تعهد سداد")).length);
+  assert.equal(overdueRows, 1, "تعهد متأخر موجود في الطابور ومحسوب الآن ⇒ بند واحد");
+  assert.ok(text.includes("في الطابور + محسوب الآن"));
+  assert.ok(text.includes("مخالفات بيع مؤكدة تخفض الربح 150 $"));
+  assert.ok(text.includes("القدرة على الشراء"), "السيولة ↔ المشتريات");
+  assert.ok(text.includes("الزبون من كل الزوايا") && text.includes("مخالفات مؤكدة تأكل الربح"));
+  assert.ok(text.includes("ربح منخفض وذمة عالية") || text.includes("أقساط متأخرة"));
+  for (const bad of ["NaN", "undefined", "[object Object]", "Infinity"]) assert.ok(!text.includes(bad), `نص معطوب «${bad}»`);
+  const names = (await calls(page)).map((c) => c.name);
+  assert.ok(names.every((n) => READ_ONLY_OVERVIEW.has(n)), `استدعاء غير قراءة: ${names.join(",")}`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/control-overview.png`, fullPage: true });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+await test("الصورة الموحّدة قبل الهجرة 57: الطابور «غير مفعّل» والمشاريع الأخرى تعمل", async () => {
+  const { page, errors } = await openOverview({ feedMissing: true });
+  await page.click(".cc-exceptions summary");
+  const text = await page.$eval(".control-center", (el) => el.textContent.replace(/\s+/g, " "));
+  assert.ok(text.includes("الهجرة 57"));
+  assert.ok(text.includes("القدرة على الشراء") && text.includes("الأولويات الموحّدة"));
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+await test("ربط الوثيقة: تفاصيل حدث التعديل تعرض مخالفات البيع على الوثيقة نفسها وأثرها؛ وغياب 57 لا يكسر التفاصيل", async () => {
+  const { page, errors } = await open();
+  await page.evaluate(() => {
+    window.__controlFakeRpc = async (name, params) => {
+      if (name === "control_doc_links") return { docKey: params.p_doc_key, salesAvailable: true,
+        audit: [{ id: 11, event_type: "price_change", impact_usd: -25 }],
+        sales: [{ finding_key: "a".repeat(64), effective_class: "confirmed", item_name: "مادة تجريبية 1", reason: "أقل من السعر المعتمد", impact_usd: -25 }] };
+      throw new Error(`unexpected ${name}`);
+    };
+  });
+  await page.click("tr[data-cc-event='11']");
+  await page.waitForSelector(".cc-links");
+  const detail = await page.$eval(".cc-detail", (el) => el.textContent.replace(/\s+/g, " "));
+  assert.ok(detail.includes("عُدّلت هذه الوثيقة وعليها مخالفة بيع مؤكدة"));
+  assert.ok(detail.includes("25 $"));
+  assert.equal((await calls(page)).find((c) => c.name === "control_doc_links").params.p_doc_key, "invoice:9001");
+  await page.evaluate(() => { window.__controlFakeRpc = async () => { throw new Error("control_not_installed"); }; });
+  await page.click("[data-cc-action='close-detail']");
+  await page.click("tr[data-cc-event='12']");
+  await page.waitForSelector(".cc-detail h3");
+  const d2 = await page.$eval(".cc-detail", (el) => el.textContent);
+  assert.ok(d2.includes("الهجرة 57") && d2.includes("المراجعات"));
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
 
 await browser.close();
 server.close();

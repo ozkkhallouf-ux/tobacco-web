@@ -23,7 +23,8 @@
     { id: "sales", label: "🏷️ مخالفات البيع" },
     { id: "promises", label: "🤝 تعهدات السداد" },
     { id: "cash", label: "💧 السيولة" },
-    { id: "profit", label: "📈 الربحية" }
+    { id: "profit", label: "📈 الربحية" },
+    { id: "overview", label: "🧭 الصورة الموحّدة" }
   ];
 
   const TAG_LABELS = { backdated: "تعديل بتاريخ سابق", large_amount: "مبلغ كبير", source_alert: "تنبيه حارس الإعدادات" };
@@ -126,6 +127,16 @@
     render();
     try {
       data.detail.value = await rpc("control_audit_detail", { p_event_id: id });
+      // الربط عبر المشاريع (57): تعديل الوثيقة ↔ مخالفات البيع ↔ أثرها على الربح. غيابه لا يعطّل التفاصيل.
+      const docKey = data.detail.value?.event?.doc_key;
+      if (docKey && window.ozkControlIntegration) {
+        try {
+          data.detail.links = window.ozkControlIntegration.docLinks(await rpc("control_doc_links", { p_doc_key: docKey }));
+        } catch (linkError) {
+          data.detail.links = null;
+          data.detail.linksError = friendlyError(linkError, "57");
+        }
+      }
     } catch (error) {
       data.detail.error = friendlyError(error);
     } finally {
@@ -272,6 +283,7 @@
       <p>${timing}</p><p>${actor}</p>
       ${(e.tags || []).length ? `<p class="muted">وسوم: ${(e.tags || []).map((t) => tagLabel(t)).join("، ")}</p>` : ""}
       ${changesTable(e.changes, e.event_type)}
+      ${linksBlock(d)}
       <h4>المراجعات</h4>
       ${reviews ? `<ul class="cc-reviews">${reviews}</ul>` : `<p class="muted">لا مراجعات بعد.</p>`}
       <form class="cc-review" data-cc-form="review">
@@ -281,6 +293,19 @@
       </form>
       ${d.message ? `<p class="cc-note">${escape(d.message)}</p>` : ""}
     </section>`;
+  }
+
+  function linksBlock(d) {
+    if (d.linksError) return `<p class="muted">الربط مع مخالفات البيع والربح غير متاح: ${escape(d.linksError)}</p>`;
+    const l = d.links;
+    if (!l) return "";
+    if (!l.salesAvailable) return `<p class="muted">الربط مع مخالفات البيع يتطلب تطبيق الهجرة 53.</p>`;
+    const CLS = { confirmed: "مؤكدة", possible: "محتملة", needs_review: "تحتاج مراجعة", approved_exception: "استثناء معتمد", insufficient_data: "بيانات غير كافية" };
+    const items = l.sales.slice(0, 20).map((f) => `<li>${escape(CLS[f.effective_class] || f.effective_class)} · <bdi dir="auto">${escape(f.item_name || f.item_id || "")}</bdi> — ${escape(f.reason || "")} (${usd(f.impact_usd)})</li>`).join("");
+    return `<div class="cc-links"><h4>الوثيقة عبر المشاريع</h4>
+      ${l.editedAndViolated ? `<p class="cc-warning">عُدّلت هذه الوثيقة وعليها مخالفة بيع مؤكدة: راجعهما معاً.</p>` : ""}
+      <p class="muted">أحداث سجل الرقابة: ${escape(l.auditCount)} · مخالفات البيع: ${escape(l.salesCount)} (مؤكدة ${escape(l.confirmedCount)}) · الربح الضائع من المؤكدة: ${usd(l.lostProfitUsd)}</p>
+      ${items ? `<ul class="cc-reviews">${items}</ul>` : `<p class="muted">لا مخالفات بيع على هذه الوثيقة.</p>`}</div>`;
   }
 
   function auditTab() {

@@ -656,5 +656,129 @@
 
   view.registerTab("profit", renderProfit, loadProfit);
 
+  // --------------------------------------------------------------------------
+  // التكامل: الصورة الموحّدة — أولويات كل المشاريع في قائمة واحدة بلا تكرار، والزبون من كل الزوايا،
+  // والسيولة مقابل المشتريات. عرض فقط: لا إرسال ولا تغيير حالة في الطابور.
+  // --------------------------------------------------------------------------
+  const FEED_STATUS = { pending: "معلّقة", sent: "مرسلة", suppressed: "مخمدة", all: "الكل" };
+
+  function overviewStatusCards(st, ig) {
+    const s = st.status || {};
+    return `<div class="cc-cards">${ig.DOMAINS.filter((d) => d !== "integration").map((d) => {
+      const x = s[d] || { available: false, complete: false, note: "" };
+      const value = !x.available ? "غير متاح" : x.complete ? "مكتمل" : "ناقص";
+      const q = st.feedSummary && st.feedSummary[d];
+      return card(ig.DOMAIN_LABELS[d], esc(value), [x.note, q ? `معلّق ${q.pending} (عالٍ ${q.highPending})` : ""].filter(Boolean).join(" · "));
+    }).join("")}</div>`;
+  }
+
+  function renderOverview(ctx) {
+    const st = ctx.state;
+    const ig = window.ozkControlIntegration;
+    if (st.error) return `<p class="cc-warning">${esc(st.error)}</p>`;
+    if (!ig) return `<p class="cc-warning">محرك التكامل غير محمّل.</p>`;
+    if (!st.loaded) return `<p class="muted">${st.loading ? "جارٍ تجميع المشاريع…" : "لا بيانات بعد."}</p>`;
+    const sending = st.feed ? (st.feed.alertsEnabled ? `<p class="cc-note">الإرسال إلى تيليغرام مفعّل (الحد الأدنى ${esc(st.feed.minSeverity)}).</p>` : `<p class="cc-note">الإرسال إلى تيليغرام مطفأ: التنبيهات تتجمع في الطابور ولا يُرسل شيء.</p>`) : "";
+    const pr = (st.priorities || []).slice(0, 40).map((p) => `<tr><td>${ctx.severityBadge(p.severity)}</td><td>${esc(ig.DOMAIN_LABELS[p.domain] || p.domain)}</td>
+      <td class="cc-desc" dir="auto">${esc(p.title)}${p.body ? `<br><span class="muted">${esc(p.body)}</span>` : ""}</td>
+      <td>${p.sources.includes("queue") ? "في الطابور" : ""}${p.sources.length > 1 ? " + " : ""}${p.sources.includes("live") ? "محسوب الآن" : ""}</td></tr>`).join("");
+    const priorities = `<h3 class="cc-subtitle">الأولويات الموحّدة (${(st.priorities || []).length})</h3><div class="cc-table-wrap"><table class="cc-table">
+      <thead><tr><th>الخطورة</th><th>المشروع</th><th>البند</th><th>المصدر</th></tr></thead>
+      <tbody>${pr || '<tr><td colspan="4" class="muted">لا أولويات مفتوحة.</td></tr>'}</tbody></table></div>`;
+    const cashLine = st.cash ? `<h3 class="cc-subtitle">السيولة مقابل المشتريات</h3><div class="cc-cards">${Object.values(st.cash.currencies || {}).map((c) => {
+      const b7 = c.horizons[7] && c.horizons[7].base;
+      const b30 = c.horizons[30] && c.horizons[30].base;
+      const sym = c.currency === "SYP" ? "SYP" : "USD";
+      return card(`${sym === "SYP" ? "ليرة" : "دولار"}: القدرة على الشراء (30 يوماً)`, b30 ? money(b30.purchaseCapacity, sym) : "—",
+        [b7 && b7.firstShortage ? `عجز من ${b7.firstShortage}` : "", b30 ? `أدنى رصيد ${money(b30.minBalance, sym)}` : "", st.cash.complete ? "" : "توقع ناقص"].filter(Boolean).join(" · "));
+    }).join("")}</div>` : "";
+    const cust = (st.customers || []).filter((r) => r.flags.length).slice(0, 25).map((r) => `<tr><td dir="auto">${esc(r.label)}</td>
+      <td>${usd(r.netSalesUsd)}</td><td>${r.grossProfitUsd === null ? "ناقص" : usd(r.grossProfitUsd)}</td><td>${r.keepRate === null ? "—" : `${fmt(r.keepRate * 100, 0)}%`}</td>
+      <td>${r.receivableUsd === null ? "—" : usd(r.receivableUsd)}</td><td>${r.violationImpactUsd ? usd(r.violationImpactUsd) : "—"}</td>
+      <td class="cc-desc">${r.flags.map((f) => esc(ig.FLAG_LABELS[f] || f)).join("، ")}</td></tr>`).join("");
+    const customers = `<h3 class="cc-subtitle">الزبون من كل الزوايا (آخر 30 يوماً)</h3><p class="muted">ربح × التزام بالتعهدات × ذمة الدولار × أثر المخالفات المؤكدة. إشارات للقرار فقط: لا يتغيّر أي حد ائتماني أو رصيد.</p>
+      <div class="cc-table-wrap"><table class="cc-table"><thead><tr><th>الزبون</th><th>صافي المبيعات</th><th>الربح</th><th>الالتزام</th><th>الذمة $</th><th>أثر المخالفات</th><th>الإشارات</th></tr></thead>
+      <tbody>${cust || '<tr><td colspan="7" class="muted">لا إشارات.</td></tr>'}</tbody></table></div>`;
+    const feedRows = ((st.feed && st.feed.rows) || []).slice(0, 100).map((r) => `<tr><td>${ctx.severityBadge(r.severity)}</td><td>${esc(ig.DOMAIN_LABELS[r.domain] || r.domain)}</td>
+      <td class="cc-desc" dir="auto">${esc(r.title)}</td><td>${esc(FEED_STATUS[r.status] || r.status)}</td><td>${ctx.dateTime(r.created_at)}</td></tr>`).join("");
+    const feed = `<details class="cc-exceptions" ${st.feedOpen ? "open" : ""}><summary>طابور التنبيهات الموحّد</summary>
+      <form class="cc-filters" data-cc-form="tab:overview-feed"><label>الحالة<select name="status">${Object.entries(FEED_STATUS).map(([k, v]) => `<option value="${k}" ${st.feedStatus === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
+      <div class="cc-filter-actions"><button class="button" type="submit">عرض</button></div></form>
+      ${st.feedError ? `<p class="cc-warning">${esc(st.feedError)}</p>` : `<div class="cc-table-wrap"><table class="cc-table"><thead><tr><th>الخطورة</th><th>المشروع</th><th>التنبيه</th><th>الحالة</th><th>أُنشئ</th></tr></thead>
+      <tbody>${feedRows || '<tr><td colspan="5" class="muted">الطابور فارغ.</td></tr>'}</tbody></table></div>`}</details>`;
+    return `${overviewStatusCards(st, ig)}${sending}${priorities}${cashLine}${customers}${feed}`;
+  }
+
+  async function loadOverview(ctx) {
+    const st = ctx.state;
+    const ig = window.ozkControlIntegration;
+    const core = window.ozkControlCore;
+    const cc = window.ozkControlCollections;
+    const cf = window.ozkControlCashForecast;
+    const pf = window.ozkControlProfitability;
+    try {
+      if (!ig || !core || !cc || !cf || !pf) throw new Error("محركات المنظومة غير محمّلة.");
+      st.feedStatus = st.feedStatus || "pending";
+      if (ctx.form && ctx.form.dataset.ccForm === "tab:overview-feed") {
+        st.feedStatus = formValues(ctx.form).status || "pending";
+        st.feedOpen = true;
+      }
+      st.loading = true;
+      ctx.render();
+      const today = core.damascusDay(new Date().toISOString());
+      const period = { from: core.addDays(today, -29), to: today };
+      const settle = (p) => p.then((v) => ({ ok: true, v }), (error) => ({ ok: false, error }));
+      const [settings, feed, promises, cashData, profitData, sales] = await Promise.all([
+        settle(ctx.rpc("control_settings_get", {})),
+        settle(ctx.rpc("control_alerts_feed", { p_status: st.feedStatus, p_limit: 500 })),
+        settle(ctx.rpc("control_promises_data", {})),
+        settle(ctx.rpc("control_cash_data", {})),
+        settle(ctx.rpc("control_profit_data", { p_from: period.from, p_to: period.to })),
+        settle(ctx.rpc("control_sales_summary", { p_filters: { fromDay: period.from, toDay: period.to } }))
+      ]);
+      const evaluated = promises.ok ? cc.evaluate({ installments: promises.v?.installments || [], receipts: promises.v?.receipts || [], today }) : null;
+      let cash = null;
+      if (cashData.ok) {
+        const tmp = { data: cashData.v || {}, promises: promises.ok ? promises.v : null };
+        computeCash(tmp);
+        cash = tmp.result;
+      }
+      const violations = sales.ok ? (sales.v?.dims?.party || []) : [];
+      const profit = profitData.ok ? pf.analyze(profitData.v?.facts || [], {
+        from: period.from, to: period.to, reports: profitData.v?.reports || [],
+        customers: evaluated && evaluated.ok ? evaluated.customers : [], receivables: profitData.v?.receivables || [],
+        violations: violations.map((p) => ({ partyId: p.key, impactUsd: Number(p.confirmedImpactUsd) || 0, classification: "confirmed" }))
+      }) : null;
+      st.feed = feed.ok ? feed.v : null;
+      st.feedError = feed.ok ? "" : ctx.friendlyError(feed.error, "57");
+      st.feedSummary = feed.ok ? ig.feedSummary(feed.v?.counts || []) : null;
+      st.cash = cash;
+      st.priorities = ig.priorities({
+        outbox: feed.ok && st.feedStatus !== "sent" && st.feedStatus !== "suppressed" ? feed.v?.rows || [] : [],
+        computed: { promises: evaluated && evaluated.ok ? cc.reminderAlerts(evaluated) : [], cash: cash && cash.complete ? cf.alerts(cash) : [] },
+        profit, sales: sales.ok ? sales.v : null, period
+      });
+      st.customers = ig.customer360({ profitParties: profit ? profit.dims.party : [], customers: evaluated && evaluated.ok ? evaluated.customers : [],
+        violations, receivables: profitData.ok ? profitData.v?.receivables || [] : [] });
+      const err = (r, m) => (r.ok ? "" : ctx.friendlyError(r.error, m));
+      st.status = ig.domainStatus({
+        audit: { ok: settings.ok, error: err(settings, "52") },
+        sales: { ok: sales.ok, error: err(sales, "53") },
+        promises: { ok: promises.ok, needsReview: evaluated && evaluated.ok ? evaluated.priorities.needsReview.length : 0, error: err(promises, "54") },
+        cash: { ok: cashData.ok, complete: Boolean(cash && cash.complete), error: err(cashData, "55") },
+        profit: { ok: profitData.ok, final: Boolean(profit && profit.final), statusLabel: profit ? profit.statusLabel : "", error: err(profitData, "56") }
+      });
+      st.loaded = true;
+      st.error = settings.ok ? "" : ctx.friendlyError(settings.error, "52");
+    } catch (error) {
+      st.error = ctx.friendlyError(error, "57");
+    } finally {
+      st.loading = false;
+    }
+    ctx.render();
+  }
+
+  view.registerTab("overview", renderOverview, loadOverview);
+
   window.ozkControlCenterTabs = Object.freeze({ esc, fmt, usd, card, formValues });
 })();
