@@ -55,20 +55,24 @@
 ```
 الإداري (قراءة فقط، OZK2026)
    └─ edari-control-scan.js  (جاف افتراضياً؛ --apply لاحقاً بموافقة)
-        ├─ control-canonical.js  : لقطة خام → وثائق موحّدة (فواتير، سندات، أسعار صرف، إعدادات)
+        ├─ control-canonical.js  : لقطة خام → وثائق موحّدة (فواتير، سندات، أسعار صرف، إعدادات، أطراف، صناديق)
         ├─ src/control-audit-trail.js       (المشروع 1)
         ├─ src/control-sales-compliance.js  (المشروع 2)
+        ├─ src/control-collections.js       (المشروع 3: تذكيرات التعهدات)
+        ├─ src/control-cash-forecast.js     (المشروع 4: لقطة التوقع وتنبيهات العجز، للمرور الكامل فقط)
         └─ src/control-profitability.js     (المشروع 5: حقائق الربحية اليومية)
               ↓ RPC control_ingest_batch (عامل المحاسبة فقط، الهجرة 52)
 Supabase (append-only، RLS للمالك)
-   control_audit_events / control_audit_reviews / control_doc_versions
-   control_sales_findings / control_exceptions (53)
-   customer_payment_promises / promise_events / promise_allocations (54)
-   control_cash_inputs / control_forecast_runs (55)
+   control_doc_versions / control_audit_events / control_audit_reviews (52)
+   control_sales_findings / control_sales_reviews / control_sales_exceptions (53)
+   control_parties / control_receipts / control_promises / control_promise_installments / control_promise_events (54)
+   control_cash_boxes / control_cash_box_history / control_cash_items / control_cash_settings / control_cash_forecast_points (55)
    control_profit_facts (56)
-   control_alert_outbox + control_settings (52، مطفأ)
+   control_alert_outbox + control_settings + control_rpc_registry (52، الإرسال مطفأ)
+   control_alerts_feed / control_doc_links — دوال قراءة للتكامل بلا جداول (57)
         ↓ RPCs للمالك
-الموقع: مسار «🛡️ الرقابة» (src/control-center-view.js) + بطاقات تكامل داخل الشاشات القائمة
+الموقع: مسار «🛡️ الرقابة» (src/control-center-view.js + src/control-center-tabs.js) بستة تبويبات،
+        آخرها «الصورة الموحّدة» (src/control-integration.js)
 ```
 
 المحركات الخمسة **نقية** (لا شبكة ولا DOM)، بنمط IIFE نفسه في `src/price-cost-audit.js`: تعمل في المتصفح (`window.ozkControl*`) وفي Node (الفحوص والعامل).
@@ -99,4 +103,9 @@ Supabase (append-only، RLS للمالك)
 حقائق يومية (يوم × زبون × مادة × قناة × نوع وثيقة) من الإداري: مبيعات إجمالية، حسم، مرتجع، صافٍ، كلفة (`OCurAvrg` وقت البيع)، أسطر بلا كلفة. المؤشرات وتجميعات بكل محور، مصفوفة (مبيعات × هامش)، ربط بالالتزام والذمم، وأثر المخالفات المؤكدة. أي فترة فيها أسطر بلا كلفة أو بلا مطابقة مع تقرير الربح اليومي ⇒ «غير مؤكد».
 
 ### التكامل
-`src/control-integration.js`: تعديل فاتورة ↔ مخالفة (نفس docKey)، المخالفة ↔ الربح، الربحية ↔ الالتزام، التعهدات ↔ السيولة، السيولة ↔ المشتريات، وموجز تنبيهات موحّد بأولوية ومنع تكرار.
+`src/control-integration.js` (محرك نقي) + الهجرة 57 (دالتا قراءة للمالك):
+- **أولويات موحّدة**: صفوف الطابور `control_alert_outbox` + ما تحسبه المحركات الآن (تذكيرات التعهدات، عجز السيولة، ربحية ناقصة/غير مطابقة، أثر المخالفات المؤكدة) بمفتاح واحد `dedupeKey` ⇒ البند المخزَّن والمحسوب بند واحد بأعلى خطورة. المرسل والمخمد ليسا أولوية مفتوحة. لا إرسال من الواجهة.
+- **الوثيقة**: `control_doc_links(docKey)` يجمع أحداث سجل الرقابة ومخالفات البيع (بالتصنيف الفعلي بعد الاستثناءات) للوثيقة نفسها ⇒ «عُدّلت وعليها مخالفة مؤكدة» + الربح الضائع، داخل تفاصيل حدث التدقيق.
+- **الزبون من كل الزوايا**: ربح (م5) × التزام (م3) × ذمة الدولار × أثر المخالفات المؤكدة (م2)، بإشارات قرار فقط (لا يتغيّر أي حد أو رصيد). لا خلط عملات: حسابات الليرة خارج الربط.
+- **التعهدات ↔ السيولة**: التعهد المفتوح يُطرح من الذمة في التوقع (لا احتساب مزدوج). **السيولة ↔ المشتريات**: القدرة على الشراء لكل عملة ومحاكاة الشراء.
+- **حالة كل مشروع**: غير مطبّق/ناقص/مكتمل، فلا يظهر رقم مشروع ناقص كأنه نهائي.
