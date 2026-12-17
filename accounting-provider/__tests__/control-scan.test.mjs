@@ -86,6 +86,25 @@ test("سند قبض بالليرة على حساب دولار: العملة عم
   assert.ok(r2.problems.some((p) => p.code === "RECEIPT_CURRENCY_UNMAPPED" && p.curr === "9"));
 });
 
+test("لقطة رؤوس فقط (fingerprint) بعد مرور كامل: لا وثائق فواتير ولا حدث «حذف سطر» زائف", () => {
+  const fromDay = "2026-11-17";
+  const s0 = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  const fp = raw();
+  delete fp.invoice_lines_changed; // كما يخرجها edari-snapshot.ps1 -Profile fingerprint
+  const r = buildControlInputs(fp, { ...manifest, profile: "fingerprint" }, { mapping, fromDay, nowIso: NOW });
+  assert.equal(r.pass.complete, false);
+  assert.equal(r.pass.documents.filter((d) => d.kind === "invoice").length, 0);
+  assert.ok(r.problems.some((p) => p.code === "INVOICE_BODIES_MISSING"));
+  const s1 = scan.runControlScan({ raw: fp, manifest: { ...manifest, profile: "fingerprint" }, mapping, state: { audit: s0.audit.state }, nowIso: "2026-12-17T09:05:00.000Z", fromDay });
+  assert.deepEqual(s1.audit.events, [], "لا تعديل ولا حذف من لقطة بلا أجسام");
+  // incremental: رأس بلا أسطره في اللقطة لا يصير وثيقة (جسمه غير مقروء)، ورأس معه أسطره يُقارن.
+  const inc = raw();
+  inc.invoice_heads_changed = inc.invoice_heads_raw; delete inc.invoice_heads_raw;
+  inc.invoice_lines_changed = inc.invoice_lines_changed.filter((l) => l.BillSeq === 9001);
+  const ri = buildControlInputs(inc, { ...manifest, profile: "incremental" }, { mapping, fromDay, nowIso: NOW });
+  assert.deepEqual(ri.pass.documents.filter((d) => d.kind === "invoice").map((d) => d.docKey), ["invoice:9001"]);
+});
+
 test("التدفق الكامل: أساس ← تعديل سعر وإضافة مادة ← حذف مؤكد بعد مرورين، والسعر الأساسي حرج", () => {
   const fromDay = "2026-11-17";
   const s0 = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });

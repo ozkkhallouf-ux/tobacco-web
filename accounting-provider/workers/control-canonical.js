@@ -51,7 +51,12 @@ function latestStamp(rows, fields) {
 
 function buildInvoices(raw, mapping, ctx) {
   const heads = Array.isArray(raw.invoice_heads_raw) ? raw.invoice_heads_raw : (Array.isArray(raw.invoice_heads_changed) ? raw.invoice_heads_changed : []);
-  const lines = Array.isArray(raw.invoice_lines_changed) ? raw.invoice_lines_changed : [];
+  // لقطة بلا أجسام الفواتير (profile fingerprint: رؤوس + بصمات فقط) لا تُقارن أبداً: افتراض أسطر فارغة يجعل كل
+  // فاتورة سليمة «معدّلة بحذف كل أسطرها» فتُنشر أحداث ونسخ زائفة دائمة. لا وثائق فواتير منها إطلاقاً.
+  if (!Array.isArray(raw.invoice_lines_changed)) {
+    return { documents: [], saleLines: [], problems: heads.length ? [{ code: "INVOICE_BODIES_MISSING", heads: heads.length }] : [] };
+  }
+  const lines = raw.invoice_lines_changed;
   const linesByBill = new Map();
   for (const l of lines) {
     const k = s(l.BillSeq);
@@ -73,6 +78,8 @@ function buildInvoices(raw, mapping, ctx) {
     const currency = currencyOf(mapping, h.curr);
     const rate = n(h.Equa, currency === "USD" ? 1 : 0);
     const ls = linesByBill.get(seq) || [];
+    // مرور غير كامل (incremental) يحمل أسطر الفواتير المتغيّرة وحدها: رأس بلا أسطر مقروءة هنا جسمه غير معروف، فلا وثيقة.
+    if (!ctx.bodiesComplete && !ls.length) continue;
     const party = ctx.accounts.get(s(h.Two)) || null;
     const total = n(h.Total);
     const discount = n(h.DisCnt) + n(h.Discnt2);
@@ -193,14 +200,14 @@ function buildControlInputs(raw, manifest, opts) {
   const codeById = new Map(accList.map((a) => [a.account_id, a.code]));
   const cashCodes = new Set(((mapping.dailyMovement && mapping.dailyMovement.cashboxGroups) || []).flatMap((g) => g.codes || []));
   const items = new Map((Array.isArray(raw.items_raw) ? normalize.items(raw) : []).map((i) => [i.item_id, i]));
-  const ctx = { fromDay, mapping, nowIso: opts.nowIso || new Date().toISOString(), accounts, items, cashCodes, codeOf: (id) => codeById.get(s(id)) || "" };
+  const ctx = { fromDay, mapping, bodiesComplete: snapshotIsComplete(manifest, fromDay) && Array.isArray(raw.invoice_lines_changed), nowIso: opts.nowIso || new Date().toISOString(), accounts, items, cashCodes, codeOf: (id) => codeById.get(s(id)) || "" };
 
   const inv = buildInvoices(raw, mapping, ctx);
   const ledgerRows = Array.isArray(raw.ledger_raw) ? normalize.ledger(raw) : [];
   const vou = buildVouchers(ledgerRows, ctx);
   const fx = buildFxDocuments(raw, ctx);
   const hasLedger = Array.isArray(raw.ledger_raw);
-  const complete = snapshotIsComplete(manifest, fromDay) && Array.isArray(raw.invoice_heads_raw) && hasLedger;
+  const complete = snapshotIsComplete(manifest, fromDay) && Array.isArray(raw.invoice_heads_raw) && Array.isArray(raw.invoice_lines_changed) && hasLedger;
   const kinds = ["invoice", ...(hasLedger ? ["voucher"] : []), ...(fx.length ? ["fx_rate"] : [])];
   // المشروع 2: أرصاد الأسعار المعتمدة الحالية (SellPr1 جملة، SellPr2 مفرق — بالدولار لكل وحدة أولى، كما
   // يكتبها مسار الأسعار المعتمد price-write-plan) وأسعار صرف الليرة المؤرخة (Equal = $ لكل ليرة).
