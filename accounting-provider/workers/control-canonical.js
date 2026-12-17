@@ -35,11 +35,16 @@ function currencyOf(mapping, curr) {
   return map[s(curr)] || null;
 }
 
-function snapshotIsComplete(manifest, fromDay) {
+// مرور كامل = لقطة full بلا حدّ زمني على أجسام الفواتير. استعلام invoice_lines_changed يرشّح الأسطر بطوابع
+// الإدخال/التعديل (DtCreated/DtModified) لا بتاريخ الفاتورة المحاسبي، فـsince ≥ fromDay لا يكفي: فاتورة مؤرخة
+// داخل النافذة ومُدخلة قبل since يصل رأسها بلا جسمها فتبدو «حُذفت أسطرها». الحد المقبول هو حدّ edari-snapshot.ps1
+// نفسه لغير المحدود (since ≤ 1900-01-02، الافتراضي 1900-01-01). fromDay يبقى في التوقيع للتوافق.
+const UNBOUNDED_SINCE = Date.parse("1900-01-02T00:00:00Z");
+function snapshotIsComplete(manifest, _fromDay) {
   if (!manifest || manifest.profile !== "full") return false;
   const since = Date.parse(s(manifest.since) || "1900-01-01");
   if (!Number.isFinite(since)) return false;
-  return since <= Date.parse(`${fromDay}T00:00:00Z`);
+  return since <= UNBOUNDED_SINCE;
 }
 
 // latest changed/created timestamp among rows (ISO with offset), or null.

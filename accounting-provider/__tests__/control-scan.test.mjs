@@ -47,6 +47,19 @@ test("الاكتمال: full منذ 1900 فقط؛ incremental ليس مرورا�
   assert.equal(snapshotIsComplete(manifest, "2026-11-01"), true);
   assert.equal(snapshotIsComplete({ ...manifest, profile: "incremental" }, "2026-11-01"), false);
   assert.equal(snapshotIsComplete({ ...manifest, since: "2026-12-16T00:00:00" }, "2026-11-01"), false);
+  // حتى since قبل النافذة لا يكفي: الأسطر ترشَّح بطابع الإدخال لا بتاريخ الفاتورة.
+  assert.equal(snapshotIsComplete({ ...manifest, since: "2026-10-01T00:00:00" }, "2026-11-17"), false);
+});
+
+test("لقطة full محدودة بـsince: فاتورة داخل النافذة أُدخلت قبل since (رأس بلا أسطر) ⇒ لا line_removed زائف ولا مرور كامل", () => {
+  const fromDay = "2026-11-17";
+  const s0 = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  const r = raw();
+  r.invoice_lines_changed = r.invoice_lines_changed.filter((l) => l.BillSeq !== 9002); // جسم 9002 خارج طابع since
+  const bounded = { ...manifest, since: "2026-11-17T00:00:00" };
+  const s1 = scan.runControlScan({ raw: r, manifest: bounded, mapping, state: { audit: s0.audit.state }, nowIso: "2026-12-17T09:05:00.000Z", fromDay });
+  assert.equal(s1.complete, false);
+  assert.equal(s1.audit.events.filter((e) => e.docKey === "invoice:9002").length, 0, JSON.stringify(s1.audit.events.map((e) => [e.docKey, e.eventType])));
 });
 
 test("الوثائق: فاتورة ومرتجع وسند قبض وسعر صرف؛ السطر المولّد من الفاتورة ليس سنداً؛ خارج النافذة مستبعد", () => {
