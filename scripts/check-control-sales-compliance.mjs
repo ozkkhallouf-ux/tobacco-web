@@ -233,6 +233,20 @@ test("حد المدخلات: أكثر من maxLines ⇒ رفض صريح لا ن�
   assert.equal(r.error, "too_many_lines");
 });
 
+test("مخالفة عالية بأثر صغير ⇒ «متوسطة» فلا تدخل طابور التنبيهات؛ الأثر الكبير يبقى «عالياً» والحد قابل للضبط", () => {
+  const small = run([line({ unitCostUsd: 11.5 })]).findings.find((f) => f.type === "below_cost");
+  assert.equal(small.impactUsd, -2.5);
+  assert.equal(small.severity, "medium");
+  assert.equal(small.classification, "confirmed");
+  const big = run([line({ qty: 50, lineGross: 550, unitCostUsd: 11.5 })]).findings.find((f) => f.type === "below_cost");
+  assert.equal(big.impactUsd, -25);
+  assert.equal(big.severity, "high");
+  const zero = run([line({ price: 0, lineGross: 0 })]).findings.find((f) => f.type === "zero_price");
+  assert.equal(zero.severity, "high", "سعر صفري بأثر 55$ يبقى عالياً");
+  const strict = run([line({ unitCostUsd: 11.5 })], { ...CONFIG, tolerances: { highMinImpactUsd: 0 } }).findings.find((f) => f.type === "below_cost");
+  assert.equal(strict.severity, "high", "الحد 0 يعيد السلوك السابق");
+});
+
 console.log("فحص امتثال المبيعات وسلامة الأسعار:");
 console.log(results.join("\n"));
 if (failed) { console.error(`\n${failed} فحص فشل.`); process.exit(1); }

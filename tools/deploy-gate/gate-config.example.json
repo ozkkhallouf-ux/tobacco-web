@@ -61,7 +61,8 @@
     "TOBACCO Edari AutoPrint",
     "TOBACCO Edari Report Publisher",
     "TOBACCO Edari Shadow",
-    "TOBACCO Edari Archive"
+    "TOBACCO Edari Archive",
+    "TOBACCO Edari Control Scan"
   ],
   "_routingExempt": "Tasks whose own code is pinned outside the repository (they only call into it). They cannot honour deploying.flag, so the gate applies startGuardSeconds to them instead of requiring run-repo-task.ps1. Every other enabled pauseTask must be routed through run-repo-task.ps1 before -Mode Deploy (DryRun only warns).",
   "routingExempt": [
