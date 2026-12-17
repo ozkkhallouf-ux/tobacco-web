@@ -75,9 +75,11 @@ async function main(argv) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((code) => process.exit(code)).catch((err) => {
+  // process.exitCode لا process.exit(): الخروج القسري ومقابس fetch مفتوحة يُسقط Node على Windows بتأكيد libuv
+  // (UV_HANDLE_CLOSING، رمز 0xC0000409) بعد طباعة النتيجة، فيضيع رمز الخروج (ثبت على OZK2026 في 2026-12-17).
+  main(process.argv.slice(2)).then((code) => { process.exitCode = code; }).catch((err) => {
     process.stdout.write(JSON.stringify({ status: "failed", code: "ERROR", detail: redact(String(err && err.message || err)).slice(0, 120) }) + "\n");
-    process.exit(EXIT.failed);
+    process.exitCode = EXIT.failed;
   });
 }
 

@@ -500,9 +500,15 @@ $capFile = Join-Path $Work "caption-$DStr.txt"
 [IO.File]::WriteAllText($capFile, ($capLines -join "`n"), (New-Object Text.UTF8Encoding $false))
 
 # ---------- الإرسال إلى تيليغرام (محادثة المالك وحدها، عبر الدالة) ----------
-$s = Invoke-Node @($SendJs, '--pdf', $res.Pdf, '--date', $DStr, '--summary-file', $capFile)
+# النتيجة = آخر سطر JSON يبدأ بـ{"status" (قد يليه سطر تحذير من Node على stderr)
+$ErrorActionPreference = 'Continue'
+$global:LASTEXITCODE = 0
+$sendOut = @(& $NodeExe $SendJs '--pdf' $res.Pdf '--date' $DStr '--summary-file' $capFile 2>&1 | ForEach-Object { [string]$_ })
+$ErrorActionPreference = 'Stop'
+$resultLine = [string]($sendOut | Where-Object { $_ -like '{"status"*' } | Select-Object -Last 1)
 $sr = $null
-try { $sr = $s.Last | ConvertFrom-Json } catch { $sr = [pscustomobject]@{ status = 'failed'; code = 'PARSE' } }
+try { $sr = $resultLine | ConvertFrom-Json } catch { $sr = $null }
+if($null -eq $sr){ $sr = [pscustomobject]@{ status = 'unknown'; code = 'NO_RESULT'; messageId = $null; attempts = $null } }
 $status = [string]$sr.status
 if(@('sent','duplicate','unknown','failed','rejected') -notcontains $status){ $status = 'failed' }
 Write-State $DStr @{ status = $status; messageId = $sr.messageId; code = [string]$sr.code; attempts = $sr.attempts }
