@@ -449,3 +449,38 @@ test("المشروع 5 في الفحص: حقائق الربحية من أسطر 
   assert.equal(sent.profit, 0);
   assert.ok(!incCalls.includes("profit_facts") && !incCalls.includes("profit_scope"));
 });
+
+test("التفعيل التدريجي --domains: السجل إلزامي، كل مجال لا يُنشر إلا إن طُلب، والسيولة تحتاج التحصيل", async () => {
+  assert.deepEqual([...scan.parseDomains(undefined)], scan.ALL_DOMAINS);
+  assert.deepEqual([...scan.parseDomains("all")], scan.ALL_DOMAINS);
+  assert.deepEqual([...scan.parseDomains("sales")].sort(), ["audit", "sales"]);
+  assert.throws(() => scan.parseDomains("audit,salez"), /unknown domain/);
+  assert.throws(() => scan.parseDomains("cash"), /cash needs collections/);
+  const withBox = { ...raw(), accounts_raw: [...raw().accounts_raw.filter((a) => a.Seq !== 132), { Seq: 132, Num: "132", Name1: "صندوق وهمي", Master: 7, SubCount: 0, Acur: 0, Tot1: 1500, Tot2: 500 }] };
+  const res = scan.runControlScan({ raw: withBox, manifest, mapping, state: null, nowIso: NOW, fromDay: "2026-11-17" });
+  const run = async (domains) => {
+    const calls = [];
+    const sent = await scan.publish(async (_n, a) => {
+      calls.push(a.p_kind);
+      if (a.p_kind === "promises_pull") return { installments: [], receipts: [] };
+      if (a.p_kind === "cash_pull") return { items: [], safety: { USD: 0, SYP: 0 }, receivables: [], collections: [], suppliers: [], collectionWindowDays: 60 };
+      return {};
+    }, res, { domains });
+    return { calls, sent };
+  };
+  const auditOnly = await run("audit");
+  assert.deepEqual(auditOnly.sent.domains, ["audit"]);
+  assert.ok(auditOnly.calls.length > 0 && auditOnly.calls.every((k) => k === "doc_versions" || k === "audit_events"), auditOnly.calls.join(","));
+  const sales = await run("audit,sales");
+  assert.ok(sales.calls.includes("sales_scope"));
+  assert.ok(!sales.calls.some((k) => /^(profit_|parties|receipts|promise|cash_)/.test(k)), sales.calls.join(","));
+  const coll = await run("collections");
+  assert.ok(coll.calls.includes("receipts_scope") && coll.calls.includes("parties") && coll.calls.includes("promises_pull"));
+  assert.ok(!coll.calls.some((k) => /^(sales_|profit_|cash_)/.test(k)), coll.calls.join(","));
+  const all = await run(undefined);
+  assert.ok(["sales_scope", "profit_scope", "receipts_scope", "cash_boxes", "cash_pull"].every((k) => all.calls.includes(k)), all.calls.join(","));
+});
+
+test("--domains غير صالح يوقف الأداة قبل أي قراءة أو إرسال", async () => {
+  await assert.rejects(() => scan.main(["--snapshot", "/nonexistent", "--out", os.tmpdir(), "--domains", "cash"], { rpcFactory: async () => { throw new Error("rpc must not be created"); } }), /cash needs collections/);
+});
