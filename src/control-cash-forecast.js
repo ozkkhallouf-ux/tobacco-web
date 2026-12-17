@@ -96,7 +96,7 @@
   //   safety: {USD, SYP}. simulate: { purchases:[{currency,amount,day,label}], delays:[{partyId,days}] }.
   //   receiptsObservedAt / nowIso: لإعلان تقادم بيانات القبض.
   function forecast(input = {}) {
-    const o = { ...DEFAULTS, ...(input.options || {}) };
+    const o = { ...DEFAULTS, ...input.options };
     const asOf = input.asOf;
     if (!isDay(asOf)) throw new Error("control-cash-forecast: asOf required");
     const horizon = Math.max(7, Math.min(120, Number(o.horizonDays) || 60));
