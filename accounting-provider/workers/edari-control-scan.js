@@ -142,9 +142,13 @@ async function replayPending(rpc, stateFile) {
 
 // الإرسال: الأحداث مع نسخها في الدفعة نفسها، ثم مخرجات المشاريع الأخرى. أي فشل يرمي فلا تُحفظ الحالة.
 async function publish(rpc, result) {
-  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0, cashBoxes: 0, cashPoints: 0, cashAlerts: 0 };
+  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0, cashBoxes: 0, cashPoints: 0, cashAlerts: 0, salesError: null, promisesError: null };
   Object.assign(sent, await publishAudit(rpc, { nowIso: result.nowIso, versions: result.audit.versions || [], events: result.audit.events || [] }));
-  if (result.sales && result.sales.findings) {
+  // تقييم مبيعات فاشل (مثلاً too_many_lines) يرجع findings فارغة: لا نشر ولا مسح نطاق، وإلا عُلّمت كل المخالفات
+  // القائمة في النافذة cleared بلا تقييم. المخالفات المحفوظة تبقى كما هي، والفشل يُعلن في الملخص.
+  if (result.sales && result.sales.ok === false) {
+    sent.salesError = result.sales.error || "sales_evaluation_failed";
+  } else if (result.sales && result.sales.findings) {
     for (const part of chunks(result.sales.findings, CHUNK)) {
       await rpc("control_ingest_batch", { p_kind: "sales_findings", p_batch: { observedAt: result.nowIso, findings: part } });
       sent.sales += part.length;
@@ -172,6 +176,7 @@ async function publish(rpc, result) {
   // سند اختفى من مرور كامل ⇒ gone في القاعدة (لا حذف). مرور ناقص لا يغيّر شيئاً.
   await rpc("control_ingest_batch", { p_kind: "receipts_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: result.complete === true } });
   const evaluated = await evaluatePromises(rpc, result);
+  if (evaluated && evaluated.ok === false) sent.promisesError = (evaluated.problems || []).map((p) => p.code).join(",") || "promises_evaluation_failed";
   const alerts = promiseAlertsFrom(evaluated, result);
   for (const part of chunks(alerts, CHUNK)) {
     await rpc("control_ingest_batch", { p_kind: "promise_alerts", p_batch: { alerts: part } });
@@ -202,6 +207,8 @@ async function publish(rpc, result) {
 async function cashForecast(rpc, result, evaluated) {
   const engine = globalThis.ozkControlCashForecast;
   if (!engine || result.complete !== true || !(result.cashBoxes || []).length) return null;
+  // تقييم تعهدات فاشل يعيد أقساطاً فارغة: توقع «مكتمل» بلا وارد التعهدات سيكون خاطئاً ⇒ لا لقطة ولا تنبيه.
+  if (evaluated && evaluated.ok === false) return null;
   const inputs = await rpc("control_ingest_batch", { p_kind: "cash_pull", p_batch: { windowDays: 60 } });
   if (!inputs || typeof inputs !== "object") return null;
   const asOf = globalThis.ozkControlCore.damascusDay(result.nowIso);
@@ -283,7 +290,7 @@ async function main(argv, { rpcFactory, now } = {}) {
     nowIso, fromDay, complete: result.complete, ok: result.audit.ok, reason: result.audit.reason || null,
     audit: result.audit.stats || null, events: (result.audit.events || []).length, versions: (result.audit.versions || []).length,
     saleLines: result.saleLines.length, receipts: result.receipts.length, parties: result.parties.length, cashBoxes: result.cashBoxes.length, problems: result.problems.length,
-    sales: result.sales ? result.sales.summary : null, profitFacts: result.profit ? result.profit.facts.length : null,
+    sales: result.sales ? result.sales.summary : null, salesError: result.sales && result.sales.ok === false ? (result.sales.error || "sales_evaluation_failed") : null, profitFacts: result.profit ? result.profit.facts.length : null,
     applied: false, pendingReplayed: replayed, pendingFromDryRun: Boolean(pendingDry)
   };
   writeAtomic(path.join(a.out, "control-audit.json"), { events: result.audit.events, versions: result.audit.versions, stats: result.audit.stats });

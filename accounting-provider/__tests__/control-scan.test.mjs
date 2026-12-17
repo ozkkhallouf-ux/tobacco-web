@@ -404,6 +404,30 @@ test("المشروع 4 في الفحص: أرصدة الصناديق بعملته
   assert.deepEqual(out.alerts, []);
 });
 
+test("تقييم فاشل لا يمسح شيئاً: مبيعات too_many_lines ⇒ لا sales_findings ولا sales_scope؛ تعهدات غير صالحة ⇒ لا لقطة سيولة", async () => {
+  const fromDay = "2026-11-17";
+  const res = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay, options: { sales: { tolerances: { maxLines: 0 } } } });
+  assert.equal(res.complete, true);
+  assert.equal(res.sales.ok, false);
+  const calls = [];
+  const sent = await scan.publish(async (_n, a) => { calls.push(a.p_kind); return {}; }, res);
+  assert.ok(!calls.includes("sales_findings") && !calls.includes("sales_scope"), calls.join(","));
+  assert.equal(sent.salesError, "too_many_lines");
+  // تعهد غير صالح (مبلغ صفر) ⇒ evaluate.ok=false ⇒ لا لقطة سيولة «مكتملة» بلا وارد التعهدات.
+  const withBox = { ...raw(), accounts_raw: [...raw().accounts_raw.filter((a) => a.Seq !== 132), { Seq: 132, Num: "132", Name1: "صندوق وهمي", Master: 7, SubCount: 0, Acur: 0, Tot1: 1500, Tot2: 500 }] };
+  const res2 = scan.runControlScan({ raw: withBox, manifest, mapping, state: null, nowIso: NOW, fromDay });
+  assert.ok(res2.cashBoxes.length > 0);
+  const calls2 = [];
+  const sent2 = await scan.publish(async (_n, a) => {
+    calls2.push(a.p_kind);
+    if (a.p_kind === "promises_pull") return { installments: [{ id: "1", promiseId: "1", partyId: "501", currency: "USD", amount: 0, dueDate: "2026-12-20", createdAt: "2026-12-16T10:00:00Z", state: "active" }], receiptsSince: "2026-11-17", receipts: [] };
+    if (a.p_kind === "cash_pull") return { items: [], safety: { USD: 0, SYP: 0 }, receivables: [], collections: [], suppliers: [], collectionWindowDays: 60 };
+    return {};
+  }, res2);
+  assert.ok(sent2.promisesError && sent2.promisesError.includes("INVALID_INSTALLMENT"));
+  assert.ok(!calls2.includes("cash_snapshot") && !calls2.includes("cash_alerts"), calls2.join(","));
+});
+
 test("المشروع 5 في الفحص: حقائق الربحية من أسطر الفاتورة (بيع ومرتجع منفصلان) ثم نطاقها بعد الإرسال", async () => {
   const res = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay: "2026-11-17" });
   assert.ok(res.profit && Array.isArray(res.profit.facts));
