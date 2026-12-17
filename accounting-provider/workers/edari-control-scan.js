@@ -3,6 +3,7 @@
 //
 //   node accounting-provider/workers/edari-control-scan.js --snapshot <مجلد لقطة full> --out <مجلد> \
 //        [--state-file <control-state.json>] [--from-day YYYY-MM-DD] [--window-days 60] [--now ISO] [--apply]
+//        [--domains audit,sales,collections,cash,profit]
 //
 // بلا --apply (الافتراضي): تشغيل جاف كامل، لا أي نداء شبكة، ولا يلمس --state-file؛ يكتب في --out:
 //   control-audit.json (الأحداث والنسخ)، control-sales.json، control-profit.json، control-receipts.json،
@@ -29,6 +30,20 @@ for (const f of optionalEngines) {
 const { buildControlInputs } = require("./control-canonical");
 
 const CHUNK = 200;
+
+// التفعيل التدريجي: --domains يحدد ما يُنشر مع --apply. السجل (audit) إلزامي دائماً لأنه يحمل الحالة.
+// collections = الأطراف + السندات + نطاقها + تقييم التعهدات وتنبيهاتها. cash يحتاج collections: توقع بلا وارد
+// التعهدات والسندات المنشورة ناقص. بلا الخيار = كل المجالات (السلوك السابق).
+const ALL_DOMAINS = ["audit", "sales", "collections", "cash", "profit"];
+function parseDomains(value) {
+  if (value === undefined || value === null || value === "" || value === "all") return new Set(ALL_DOMAINS);
+  const list = String(value).split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+  const unknown = list.filter((d) => !ALL_DOMAINS.includes(d));
+  if (unknown.length) throw new Error(`unknown domain(s): ${unknown.join(",")} (allowed: ${ALL_DOMAINS.join(",")})`);
+  const set = new Set(["audit", ...list]);
+  if (set.has("cash") && !set.has("collections")) throw new Error("domain cash needs collections");
+  return set;
+}
 
 function parseArgs(argv) {
   const a = {};
@@ -141,9 +156,19 @@ async function replayPending(rpc, stateFile) {
 }
 
 // الإرسال: الأحداث مع نسخها في الدفعة نفسها، ثم مخرجات المشاريع الأخرى. أي فشل يرمي فلا تُحفظ الحالة.
-async function publish(rpc, result) {
-  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0, cashBoxes: 0, cashPoints: 0, cashAlerts: 0, salesError: null, promisesError: null };
+async function publish(rpc, result, { domains } = {}) {
+  const on = domains instanceof Set ? domains : parseDomains(domains);
+  const sent = { domains: ALL_DOMAINS.filter((d) => on.has(d)), audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0, cashBoxes: 0, cashPoints: 0, cashAlerts: 0, salesError: null, promisesError: null };
   Object.assign(sent, await publishAudit(rpc, { nowIso: result.nowIso, versions: result.audit.versions || [], events: result.audit.events || [] }));
+  if (on.has("sales")) await publishSales(rpc, result, sent);
+  if (on.has("profit")) await publishProfit(rpc, result, sent);
+  if (!on.has("collections")) return sent;
+  const evaluated = await publishCollections(rpc, result, sent);
+  if (on.has("cash")) await publishCash(rpc, result, evaluated, sent);
+  return sent;
+}
+
+async function publishSales(rpc, result, sent) {
   // تقييم مبيعات فاشل (مثلاً too_many_lines) يرجع findings فارغة: لا نشر ولا مسح نطاق، وإلا عُلّمت كل المخالفات
   // القائمة في النافذة cleared بلا تقييم. المخالفات المحفوظة تبقى كما هي، والفشل يُعلن في الملخص.
   if (result.sales && result.sales.ok === false) {
@@ -156,6 +181,9 @@ async function publish(rpc, result) {
     // نهاية تقييم كامل: ما لم يُرَ ضمن النافذة يصبح cleared في القاعدة. تقييم ناقص لا يمسح شيئاً.
     await rpc("control_ingest_batch", { p_kind: "sales_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: result.complete === true } });
   }
+}
+
+async function publishProfit(rpc, result, sent) {
   // حقائق الربحية مجمّعة (يوم × زبون × مادة × قناة × نوع) والقاعدة تستبدل قيمة المفتاح: مرور ناقص (incremental)
   // يحمل بعض فواتير المجموعة فقط فيُنقص مجموعها. لذلك لا نشر للحقائق إلا من مرور كامل.
   if (result.profit && result.profit.facts && result.complete === true) {
@@ -165,6 +193,9 @@ async function publish(rpc, result) {
     }
     await rpc("control_ingest_batch", { p_kind: "profit_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: true } });
   }
+}
+
+async function publishCollections(rpc, result, sent) {
   for (const part of chunks(result.parties || [], CHUNK)) {
     await rpc("control_ingest_batch", { p_kind: "parties", p_batch: { observedAt: result.nowIso, parties: part } });
     sent.parties += part.length;
@@ -182,6 +213,10 @@ async function publish(rpc, result) {
     await rpc("control_ingest_batch", { p_kind: "promise_alerts", p_batch: { alerts: part } });
     sent.promiseAlerts += part.length;
   }
+  return evaluated;
+}
+
+async function publishCash(rpc, result, evaluated, sent) {
   if ((result.cashBoxes || []).length) {
     await rpc("control_ingest_batch", { p_kind: "cash_boxes", p_batch: { observedAt: result.nowIso, boxes: result.cashBoxes } });
     sent.cashBoxes = result.cashBoxes.length;
@@ -199,7 +234,6 @@ async function publish(rpc, result) {
       sent.cashAlerts = cash.alerts.length;
     }
   }
-  return sent;
 }
 
 // المشروع 4: التوقع بالمحرك نفسه الذي تستعمله الواجهة، من مدخلات القاعدة (بنود المالك، حدود الأمان، الذمم،
@@ -265,6 +299,7 @@ async function promiseAlerts(rpc, result) {
 async function main(argv, { rpcFactory, now } = {}) {
   const a = parseArgs(argv);
   if (!a.snapshot || !a.out) throw new Error("usage: --snapshot <dir> --out <dir> [--state-file f] [--apply]");
+  const domains = parseDomains(a.domains);
   const { loadSnapshot } = require("./edari-shadow-sync");
   const nowIso = a.now || (now ? new Date(now).toISOString() : new Date().toISOString());
   const { manifest, raw } = loadSnapshot(a.snapshot, { now: Date.parse(nowIso) });
@@ -291,7 +326,7 @@ async function main(argv, { rpcFactory, now } = {}) {
     audit: result.audit.stats || null, events: (result.audit.events || []).length, versions: (result.audit.versions || []).length,
     saleLines: result.saleLines.length, receipts: result.receipts.length, parties: result.parties.length, cashBoxes: result.cashBoxes.length, problems: result.problems.length,
     sales: result.sales ? result.sales.summary : null, salesError: result.sales && result.sales.ok === false ? (result.sales.error || "sales_evaluation_failed") : null, profitFacts: result.profit ? result.profit.facts.length : null,
-    applied: false, pendingReplayed: replayed, pendingFromDryRun: Boolean(pendingDry)
+    domains: ALL_DOMAINS.filter((d) => domains.has(d)), applied: false, pendingReplayed: replayed, pendingFromDryRun: Boolean(pendingDry)
   };
   writeAtomic(path.join(a.out, "control-audit.json"), { events: result.audit.events, versions: result.audit.versions, stats: result.audit.stats });
   writeAtomic(path.join(a.out, "control-receipts.json"), result.receipts);
@@ -306,7 +341,7 @@ async function main(argv, { rpcFactory, now } = {}) {
     const stateFile = a["state-file"];
     const pendingFile = pendingFileOf(stateFile);
     writeAtomic(pendingFile, { nowIso, nextState, audit: { versions: result.audit.versions || [], events: result.audit.events || [] } });
-    summary.sent = await publish(rpc, result);
+    summary.sent = await publish(rpc, result, { domains });
     writeAtomic(stateFile, nextState);
     fs.unlinkSync(pendingFile);
     summary.applied = true;
@@ -319,4 +354,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((s) => { console.log(JSON.stringify(s)); }, (e) => { console.error(`edari-control-scan: ${e.message}`); process.exit(1); });
 }
 
-module.exports = { parseArgs, runControlScan, publish, publishAudit, pendingFileOf, promiseAlerts, cashForecast, main, fromDayOf };
+module.exports = { parseArgs, parseDomains, ALL_DOMAINS, runControlScan, publish, publishAudit, pendingFileOf, promiseAlerts, cashForecast, main, fromDayOf };
