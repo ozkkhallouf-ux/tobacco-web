@@ -161,7 +161,7 @@
       addFact(byDay.get(f.day), f);
     }
     const repByDay = new Map((reports || []).filter((r) => isDay(str(r.report_date))).map((r) => [str(r.report_date), r]));
-    const days = [...new Set([...byDay.keys()])].sort();
+    const days = [...new Set(byDay.keys())].sort();
     return days.map((d) => {
       const a = byDay.get(d) || emptyAgg();
       const rep = repByDay.get(d);
