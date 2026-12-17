@@ -73,27 +73,47 @@ begin
   end if;
   return lower(coalesce(auth.jwt() ->> 'email', ''));
 end; $$;
-create function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '' as $$
+-- نسخة حرفية من جسم الإنتاج (md5 93f7a802725268fefb077cfb63659ff6، لقطة 2026-12-17) — الهجرة 52 تثبّت هذه البصمة.
+create function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '' as $guard$
 declare
   v_claims jsonb;
   v_path text;
 begin
-  v_claims := nullif(current_setting('request.jwt.claims', true), '')::jsonb;
+  begin
+    v_claims := nullif(current_setting('request.jwt.claims', true), '')::jsonb;
+  exception when others then
+    v_claims := null;
+  end;
   if lower(coalesce(v_claims -> 'app_metadata' ->> 'role', '')) is distinct from 'accounting_worker' then
     return;
   end if;
   v_path := coalesce(current_setting('request.path', true), '');
   if upper(coalesce(current_setting('request.method', true), '')) = 'POST' and v_path = any (array[
+      '/rpc/accounting_provider_resolve_switch',
       '/rpc/accounting_provider_report_status',
+      '/rpc/accounting_shadow_record_run',
+      '/rpc/accounting_provider_record_rollback_check',
+      '/rpc/accounting_provider_acquire_write_lease',
+      '/rpc/accounting_provider_release_write_lease',
+      '/rpc/accounting_write_batch_begin',
+      '/rpc/accounting_write_batch_finish',
+      '/rpc/accounting_emitter_claim',
+      '/rpc/accounting_emitter_begin_effect',
+      '/rpc/accounting_emitter_finish',
+      '/rpc/accounting_reprint_authorize',
       '/rpc/accounting_edari_price_feed',
       '/rpc/edari_price_sync_pending',
+      '/rpc/edari_price_sync_report',
+      '/rpc/edari_price_sync_heartbeat',
       '/rpc/accounting_edari_publish_report']) then
     return;
   end if;
-  raise exception 'accounting_worker_not_allowed' using errcode = '42501';
-end; $$;
+  raise exception 'accounting_worker_not_allowed' using errcode = '42501',
+    hint = 'accounting worker accounts may only call their own accounting_* RPCs';
+end; $guard$;
 create table public.fake_telegram (id serial primary key, event_type text, message text, dedupe_key text);
-create function public.notify_telegram(p_event_type text, p_message text, p_dedupe_key text default null, p_dedupe_minutes int default 60)
+-- توقيع الإنتاج نفسه (خمسة معاملات، الأخير p_reply_markup jsonb افتراضي null).
+create function public.notify_telegram(p_event_type text, p_message text, p_dedupe_key text default null, p_dedupe_minutes integer default 60, p_reply_markup jsonb default null)
   returns void language sql security definer as $$ insert into public.fake_telegram (event_type, message, dedupe_key) values (p_event_type, p_message, p_dedupe_key) $$;
 create table public.customer_credit_limits (customer_guid text primary key, credit_limit numeric);
 create table public.price_change_log (id bigint generated always as identity primary key, item_key text, item_name text, old_price numeric, new_price numeric, changed_at timestamptz not null default now());
@@ -168,6 +188,16 @@ function runDbTests() {
       assert.equal(psql("select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname like 'control\\_%'"), "0");
       assert.equal(psql("select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'control\\_%'"), "0");
       assert.equal(psql("select position('/rpc/control_' in prosrc) from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure"), "0");
+      // العودة تعيد جسم حارس الإنتاج حرفياً (البصمة المثبّتة في 52).
+      assert.equal(psql("select md5(prosrc) from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure"), "93f7a802725268fefb077cfb63659ff6");
+    });
+    test("52: حارس عامل تغيّر جسمه بعد المراجعة ⇒ الهجرة ترفض (بصمة md5)", () => {
+      psql("create table public.zz_guard_src as select prosrc as src from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure");
+      psql("create or replace function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '' as $g$ begin return; end; $g$");
+      assert.match(psqlFile(MIGRATIONS[0][1], { expectError: true }), /md5 pin/);
+      assert.equal(psql("select count(*) from supabase_migrations.schema_migrations where version = '20261217120000'"), "0");
+      psql("do $r$ begin execute format('create or replace function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '''' as %L', (select src from public.zz_guard_src)); end $r$; drop table public.zz_guard_src;");
+      assert.equal(psql("select md5(prosrc) from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure"), "93f7a802725268fefb077cfb63659ff6");
     });
     test("إعادة التطبيق بعد العودة تعمل (دورة كاملة ثانية)", () => {
       for (const [, file] of MIGRATIONS) psqlFile(file);

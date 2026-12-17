@@ -32,9 +32,14 @@ begin
   end if;
   if to_regprocedure('public.is_owner()') is null
      or to_regprocedure('public.accounting_provider_assert_worker()') is null
-     or to_regprocedure('public.notify_telegram(text,text,text,integer)') is null
+     or to_regprocedure('public.notify_telegram(text,text,text,integer,jsonb)') is null
      or to_regprocedure('public.accounting_worker_request_guard()') is null then
     raise exception 'migration 52 guard: missing dependency (is_owner / worker guard / notify_telegram)';
+  end if;
+  -- الحارس يُعاد كتابته بجسمه الحي + مسار واحد؛ البصمة تثبت أنه الجسم المراجَع نفسه (لقطة الإنتاج 2026-12-17).
+  if (select md5(p.prosrc) from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure)
+       <> '93f7a802725268fefb077cfb63659ff6' then
+    raise exception 'migration 52 guard: accounting_worker_request_guard body changed since review (md5 pin)';
   end if;
   if (select (length(p.prosrc) - length(replace(p.prosrc, '''/rpc/accounting_edari_publish_report''', ''))) / length('''/rpc/accounting_edari_publish_report''')
         from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure) <> 1
