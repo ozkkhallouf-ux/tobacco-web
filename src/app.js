@@ -1195,7 +1195,7 @@ function dailySalesChartSection() {
 
 // التكلفة للمدير فقط — تُجلب من جدول item_costs المحمي (RLS = is_owner)
 const OWNER_EMAILS = ["ozkkhallouf@gmail.com", "ozkkhalouf@gmail.com"];
-const OWNER_ONLY_ROUTES = new Set(["decision", "command", "customerIntel", "dailySummary"]);
+const OWNER_ONLY_ROUTES = new Set(["decision", "command", "customerIntel", "dailySummary", "control"]);
 const SMART_INVENTORY_ROLES = new Set(["owner", "inventory_counter"]);
 function isOwner() {
   const email = String(state.session?.email || "").trim().toLowerCase();
