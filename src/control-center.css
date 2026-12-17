@@ -192,3 +192,8 @@
 .control-center .cc-check input { width: auto; min-height: 0; }
 .control-center .cc-exceptions { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
 .control-center .cc-exceptions summary { cursor: pointer; font-weight: 700; }
+
+/* المشروع 4: السيولة */
+.control-center .cc-currency { margin-block: 1rem 1.5rem; }
+.control-center .cc-row-low td { background: rgba(214, 158, 46, 0.12); }
+.control-center .cc-row-deficit td { background: rgba(220, 70, 70, 0.16); }

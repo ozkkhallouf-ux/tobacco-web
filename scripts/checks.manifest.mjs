@@ -53,6 +53,7 @@ export const CHECKS = [
   'check-collection-priority.mjs',
   'check-command-center.mjs',
   'check-control-audit-trail.mjs',
+  'check-control-cash-forecast.mjs',
   'check-control-center-ui.mjs',
   'check-control-collections.mjs',
   'check-control-sales-compliance.mjs',

@@ -367,5 +367,194 @@
 
   view.registerTab("promises", renderPromises, loadPromises);
 
+  // --------------------------------------------------------------------------
+  // المشروع 4: التنبؤ بالسيولة
+  // --------------------------------------------------------------------------
+  const COMPLETENESS = {
+    NO_CASH_BOXES: "لا صناديق مقروءة بهذه العملة",
+    BOX_BALANCE_MISSING: "صندوق بلا رصيد مقروء",
+    RECEIPTS_STALE: "قراءة سندات القبض قديمة",
+    RECEIPTS_UNKNOWN: "لا قراءة لسندات القبض بعد",
+    SUPPLIER_DUES_UNSCHEDULED: "ديون موردين بلا مواعيد سداد مدخلة"
+  };
+
+  function cashCurrencyBlock(c, cf) {
+    const h = c.horizons;
+    const sym = c.currency === "SYP" ? "SYP" : "USD";
+    const m = (v) => money(v, sym);
+    const b30 = h[30] && h[30].base;
+    const cards = `<div class="cc-cards">
+      ${card(`الرصيد الفعلي الآن (${sym === "SYP" ? "ليرة" : "دولار"})`, m(c.opening), `${c.boxes.length} صندوق`)}
+      ${card("المتوقع بعد 30 يوماً (أساسي)", b30 ? m(b30.closing) : "—", b30 ? `متحفظ ${m(h[30].conservative.closing)} · متفائل ${m(h[30].optimistic.closing)}` : "")}
+      ${card("أدنى رصيد خلال 30 يوماً", b30 ? m(b30.minBalance) : "—", b30 && b30.minDay ? `يوم ${b30.minDay}` : "")}
+      ${card("القدرة على الشراء (30 يوماً)", b30 ? m(b30.purchaseCapacity) : "—", `فوق حد الأمان ${m(c.safety)}`)}
+      ${card("المطلوب تحصيله للبقاء فوق الحد", b30 ? m(b30.amountToCollect) : "—", b30 && b30.firstBelowSafety ? `تحت الحد من ${b30.firstBelowSafety}` : "لا نزول تحت الحد")}
+    </div>`;
+    const rows = Object.keys(h).map((k) => `<tr><td>${k} يوماً</td>${cf.SCENARIOS.map((s) => {
+      const x = h[k][s];
+      return `<td>${m(x.closing)}<br><span class="muted">أدنى ${m(x.minBalance)}${x.firstShortage ? ` · عجز من ${esc(x.firstShortage)}` : ""}</span></td>`;
+    }).join("")}<td>${m(h[k].base.inPromises)}</td><td>${m(h[k].base.inReceivables)}</td><td>${m(h[k].base.outConfirmed)}</td><td>${m(h[k].base.outPlanned)}</td></tr>`).join("");
+    const table = `<div class="cc-table-wrap"><table class="cc-table">
+      <thead><tr><th>المدى</th>${cf.SCENARIOS.map((s) => `<th>${esc(cf.SCENARIO_LABELS[s])}</th>`).join("")}<th>وارد تعهدات</th><th>وارد ذمم</th><th>صادر مؤكد</th><th>صادر مخطط</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
+    const info = `<p class="muted">الذمم المفتوحة ${m(c.receivableTotal)}، منها ${m(c.coveredByPromises)} مغطاة بتعهدات (تُحسب مرة واحدة عبر التعهد).
+      غير مؤكد خارج السيناريو الأساسي: تعهدات بلا سجل التزام ${m(c.uncertain.promises)}، وذمم بلا سجل تحصيل كافٍ ${m(c.uncertain.receivables)}.
+      ${c.unscheduledSupplierDues > 0 ? `ديون موردين بلا مواعيد: ${m(c.unscheduledSupplierDues)} — غير محسوبة في الصادر.` : ""}</p>`;
+    const days = `<details class="cc-exceptions"><summary>الحركة اليومية المتوقعة (${c.days.length} يوماً)</summary><div class="cc-table-wrap"><table class="cc-table">
+      <thead><tr><th>اليوم</th><th>تعهدات</th><th>ذمم</th><th>وارد آخر</th><th>صادر مؤكد</th><th>صادر مخطط</th><th>متحفظ</th><th>أساسي</th><th>متفائل</th></tr></thead>
+      <tbody>${c.days.map((d) => `<tr class="${d.base < 0 ? "cc-row-deficit" : d.base < c.safety ? "cc-row-low" : ""}"><td>${esc(d.day)}</td><td>${fmt(d.inPromisesBase)}</td><td>${fmt(d.inReceivablesBase)}</td><td>${fmt(d.inOther)}</td><td>${fmt(d.outConfirmed)}</td><td>${fmt(d.outPlanned)}</td><td>${fmt(d.conservative)}</td><td>${fmt(d.base)}</td><td>${fmt(d.optimistic)}</td></tr>`).join("")}</tbody></table></div></details>`;
+    return `<section class="cc-currency"><h3 class="cc-subtitle">${sym === "SYP" ? "الليرة السورية" : "الدولار"}</h3>${cards}${table}${info}${days}</section>`;
+  }
+
+  function cashItemsBox(st, cf) {
+    const items = (st.data?.items || []);
+    const rows = items.map((it) => `<tr class="${it.cancelled ? "muted" : ""}"><td>${esc(cf.KIND_LABELS[it.kind] || it.kind)}</td><td>${esc(it.label)}</td><td>${money(it.amount, it.currency)}</td><td>${esc(it.date)}</td>
+      <td>${esc({ none: "مرة", weekly: "أسبوعي", monthly: "شهري" }[it.recurrence] || it.recurrence)}</td><td>${it.status === "confirmed" ? "مؤكد" : "مخطط"}</td>
+      <td>${it.cancelled ? "ملغى" : `<button class="button secondary cc-mini" type="button" data-cc-action="tab" data-cc-tab-action="cash-cancel" data-id="${esc(it.id)}">إلغاء</button>`}</td></tr>`).join("");
+    return `<details class="cc-exceptions" ${st.itemsOpen ? "open" : ""}><summary>مستحقات ومصاريف والتزامات ومشتريات مخططة (${items.filter((i) => !i.cancelled).length})</summary>
+      ${rows ? `<div class="cc-table-wrap"><table class="cc-table"><thead><tr><th>النوع</th><th>البيان</th><th>المبلغ</th><th>التاريخ</th><th>التكرار</th><th>الحالة</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="muted">لا بنود بعد.</p>'}
+      <form class="cc-filters" data-cc-form="tab:cash-item">
+        <label>النوع<select name="kind">${Object.entries(cf.KIND_LABELS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
+        <label>البيان<input name="label" maxlength="200" dir="auto" required></label>
+        <label>العملة<select name="currency"><option value="USD">دولار</option><option value="SYP">ليرة</option></select></label>
+        <label>المبلغ<input type="number" name="amount" min="0" step="any" required></label>
+        <label>التاريخ<input type="date" name="date" required></label>
+        <label>التكرار<select name="recurrence"><option value="none">مرة واحدة</option><option value="weekly">أسبوعي</option><option value="monthly">شهري</option></select></label>
+        <label>حتى (اختياري)<input type="date" name="until"></label>
+        <label>الحالة<select name="status"><option value="confirmed">مؤكد</option><option value="planned">مخطط</option></select></label>
+        <div class="cc-filter-actions"><button class="button" type="submit">إضافة</button></div>
+      </form>
+      <p class="muted">البنود تُسجَّل للتوقع فقط؛ لا تُنشئ أي قيد أو دفعة. لا تُعدّل بعد الإدخال، والإلغاء يُبقيها في السجل.</p>
+    </details>`;
+  }
+
+  function cashSettingsAndSim(st) {
+    const safety = st.data?.safety || {};
+    const sim = st.sim || {};
+    return `<div class="cc-dims">
+      <form class="cc-filters" data-cc-form="tab:cash-safety">
+        <label>حد الأمان بالدولار<input type="number" name="USD" min="0" step="any" value="${esc(safety.USD ?? 0)}"></label>
+        <label>حد الأمان بالليرة<input type="number" name="SYP" min="0" step="any" value="${esc(safety.SYP ?? 0)}"></label>
+        <div class="cc-filter-actions"><button class="button secondary" type="submit">حفظ الحدود</button></div>
+      </form>
+      <form class="cc-filters" data-cc-form="tab:cash-simulate">
+        <label>محاكاة شراء: المبلغ<input type="number" name="amount" min="0" step="any" value="${esc(sim.amount || "")}"></label>
+        <label>العملة<select name="currency"><option value="USD" ${sim.currency === "SYP" ? "" : "selected"}>دولار</option><option value="SYP" ${sim.currency === "SYP" ? "selected" : ""}>ليرة</option></select></label>
+        <label>يوم الشراء<input type="date" name="day" value="${esc(sim.day || "")}"></label>
+        <label>تأخير زبون (رقم الحساب)<input name="partyId" value="${esc(sim.partyId || "")}" dir="ltr"></label>
+        <label>أيام التأخير<input type="number" name="delayDays" min="0" step="1" value="${esc(sim.delayDays || "")}"></label>
+        <div class="cc-filter-actions"><button class="button" type="submit">محاكاة</button>${st.sim ? '<button class="button secondary" type="button" data-cc-action="tab" data-cc-tab-action="cash-sim-clear">إلغاء المحاكاة</button>' : ""}</div>
+      </form>
+    </div>`;
+  }
+
+  function accuracyBox(st) {
+    const acc = st.accuracy;
+    if (!acc) return "";
+    const rows = Object.entries(acc).map(([k, v]) => `<tr><td>${esc(k)} يوماً</td><td>${fmt(v.n, 0)}</td><td>${v.mape === null ? "—" : `${fmt(v.mape, 1)}%`}</td><td>${fmt(v.biasByCurrency.USD)}</td><td>${fmt(v.biasByCurrency.SYP, 0)}</td></tr>`).join("");
+    return `<details class="cc-exceptions"><summary>دقة التوقعات السابقة</summary><div class="cc-table-wrap"><table class="cc-table">
+      <thead><tr><th>المدى</th><th>نقاط</th><th>متوسط الخطأ النسبي</th><th>الانحياز $</th><th>الانحياز ل.س</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="muted">المقارنة بين لقطة التوقع الأساسي المحفوظة يومياً ورصيد الصناديق الفعلي آخر اليوم. لا نقاط ⇒ لا حكم.</p>
+      <button class="button secondary cc-mini" type="button" data-cc-action="tab" data-cc-tab-action="cash-snapshot">حفظ لقطة اليوم</button></details>`;
+  }
+
+  function renderCash(ctx) {
+    const st = ctx.state;
+    const cf = window.ozkControlCashForecast;
+    if (st.error) return `<p class="cc-warning">${esc(st.error)}</p>`;
+    if (!st.result || !cf) return `<p class="muted">${st.loading ? "جارٍ التحميل…" : "لا بيانات بعد."}</p>`;
+    const r = st.result;
+    const warn = r.completeness.length ? `<div class="cc-warning"><strong>التوقع ${r.complete ? "مكتمل مع ملاحظات" : "غير مكتمل — الأرقام إرشادية لا نهائية"}:</strong> ${r.completeness.map((x) => esc(`${COMPLETENESS[x.code] || x.code}${x.currency ? ` (${x.currency})` : ""}${x.amount ? `: ${fmt(x.amount)}` : ""}${x.codes ? `: ${x.codes.join("، ")}` : ""}`)).join(" · ")}</div>` : "";
+    const sim = r.simulated ? '<p class="cc-note">محاكاة مفعّلة: الأرقام أدناه تشمل الشراء/التأخير المفترض ولا تُحفظ.</p>' : "";
+    const scen = `<p class="muted">السيناريوهات من السجل: احتمال الوفاء بالتعهد لكل زبون Beta(ملتزم+1، غير ملتزم+1)، والمتحفظ/المتفائل ∓ انحراف معياري؛ معدل تحصيل الذمم من سندات القبض الفعلية خلال 60 يوماً. لا تحويل بين الدولار والليرة.</p>`;
+    return `${warn}${sim}${st.message ? `<p class="cc-note">${esc(st.message)}</p>` : ""}${scen}
+      ${Object.values(r.currencies).map((c) => cashCurrencyBlock(c, cf)).join("")}
+      ${cashSettingsAndSim(st)}${cashItemsBox(st, cf)}${accuracyBox(st)}`;
+  }
+
+  function computeCash(st) {
+    const cf = window.ozkControlCashForecast;
+    const cc = window.ozkControlCollections;
+    const core = window.ozkControlCore;
+    const d = st.data || {};
+    const nowIso = new Date().toISOString();
+    const asOf = core.damascusDay(nowIso);
+    const promises = st.promises && cc ? cc.evaluate({ installments: st.promises.installments || [], receipts: st.promises.receipts || [], today: asOf }) : null;
+    const sim = st.sim ? {
+      purchases: Number(st.sim.amount) > 0 && st.sim.day ? [{ currency: st.sim.currency, amount: Number(st.sim.amount), day: st.sim.day }] : [],
+      delays: st.sim.partyId && Number(st.sim.delayDays) > 0 ? [{ partyId: st.sim.partyId, days: Number(st.sim.delayDays) }] : []
+    } : null;
+    st.result = cf.forecast({
+      asOf, nowIso, receiptsObservedAt: d.receiptsObservedAt || null, boxes: d.boxes || [],
+      installments: promises && promises.ok ? promises.installments : [], customers: promises && promises.ok ? promises.customers : [],
+      receivables: d.receivables || [], collections: d.collections || [], suppliers: d.suppliers || [], items: d.items || [], safety: d.safety || {},
+      options: { collectionWindowDays: Number(d.collectionWindowDays) || 60 }, simulate: sim || undefined
+    });
+    const actuals = [];
+    const byDay = new Map();
+    for (const h of d.history || []) {
+      const k = `${h.currency}|${h.day}`;
+      const cur = byDay.get(k) || { day: h.day, currency: h.currency, closing: 0, ok: true };
+      if (h.balance === null || h.balance === undefined) cur.ok = false; else cur.closing += Number(h.balance);
+      byDay.set(k, cur);
+    }
+    for (const v of byDay.values()) if (v.ok) actuals.push(v);
+    st.accuracy = cf.accuracy(d.points || [], actuals);
+  }
+
+  async function loadCash(ctx) {
+    const st = ctx.state;
+    try {
+      if (!window.ozkControlCashForecast || !window.ozkControlCore) throw new Error("محرك السيولة غير محمّل.");
+      if (ctx.form) {
+        const kind = ctx.form.dataset.ccForm;
+        const v = formValues(ctx.form);
+        if (kind === "tab:cash-simulate") { st.sim = v; computeCash(st); ctx.render(); return; }
+        if (kind === "tab:cash-item") {
+          await ctx.rpc("control_cash_item_add", { p_item: { kind: v.kind, label: v.label, currency: v.currency, amount: Number(v.amount), date: v.date, recurrence: v.recurrence, until: v.until || null, status: v.status } });
+          st.itemsOpen = true;
+          st.message = "أُضيف البند إلى التوقع.";
+        } else if (kind === "tab:cash-safety") {
+          await ctx.rpc("control_cash_settings_set", { p_currency: "USD", p_safety: Number(v.USD) || 0 });
+          await ctx.rpc("control_cash_settings_set", { p_currency: "SYP", p_safety: Number(v.SYP) || 0 });
+          st.message = "حُفظت حدود الأمان.";
+        }
+      } else if (ctx.action) {
+        const act = ctx.action.dataset.ccTabAction;
+        if (act === "cash-sim-clear") { st.sim = null; computeCash(st); ctx.render(); return; }
+        if (act === "cash-cancel") {
+          await ctx.rpc("control_cash_item_cancel", { p_id: Number(ctx.action.dataset.id), p_note: "" });
+          st.itemsOpen = true;
+          st.message = "أُلغي البند (يبقى في السجل).";
+        }
+        if (act === "cash-snapshot" && st.result && !st.result.simulated) {
+          const n = await ctx.rpc("control_cash_snapshot_save", { p_made_on: st.result.asOf, p_rows: window.ozkControlCashForecast.snapshotRows(st.result) });
+          st.message = Number(n) > 0 ? "حُفظت لقطة توقع اليوم." : "لقطة اليوم محفوظة مسبقاً (لا تُستبدل).";
+          ctx.render();
+          return;
+        }
+      }
+      st.loading = true;
+      ctx.render();
+      const [data, promises] = await Promise.all([
+        ctx.rpc("control_cash_data", {}),
+        ctx.rpc("control_promises_data", {}).catch(() => null)
+      ]);
+      st.data = data || {};
+      st.promises = promises;
+      computeCash(st);
+      if (!promises) st.message = st.message || "بيانات التعهدات غير متاحة: التوقع بلا وارد تعهدات.";
+      st.error = "";
+    } catch (error) {
+      if (ctx.form && st.result) st.message = `تعذّر الحفظ: ${ctx.friendlyError(error, "55")}`;
+      else st.error = ctx.friendlyError(error, "55");
+    } finally {
+      st.loading = false;
+    }
+    ctx.render();
+  }
+
+  view.registerTab("cash", renderCash, loadCash);
+
   window.ozkControlCenterTabs = Object.freeze({ esc, fmt, usd, card, formValues });
 })();

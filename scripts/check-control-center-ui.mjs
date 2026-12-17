@@ -426,6 +426,110 @@ await test("تعهدات السداد قبل تطبيق الهجرة 54: «غي�
   await page.close();
 });
 
+
+// ---------------------------------------------------------------------------
+// المشروع 4: تبويب السيولة
+// ---------------------------------------------------------------------------
+const CASH_DATA = {
+  boxes: [{ code: "132", name: "صندوق دولار تجريبي", currency: "USD", balance: 1000 }, { code: "135", name: "صندوق ليرة تجريبي", currency: "SYP", balance: 3000000 }],
+  receivables: [{ partyId: "501", name: "زبون تجريبي أ", currency: "USD", balance: 900 }],
+  collections: [{ partyId: "501", currency: "USD", collected: 600, receipts: 4 }],
+  suppliers: [{ partyId: "601", name: "مورد تجريبي", currency: "USD", balance: -2000 }],
+  items: [{ id: 1, kind: "supplier_due", label: "مورد تجريبي", currency: "USD", amount: 1400, date: dDay(4), recurrence: "none", status: "confirmed", partyId: "601", cancelled: false }],
+  safety: { USD: 200, SYP: 0 }, collectionWindowDays: 60,
+  receiptsObservedAt: new Date().toISOString(), history: [], points: []
+};
+
+async function openCash(extra = {}) {
+  const ctx = await open(extra);
+  await ctx.page.evaluate(({ cash, promises }) => {
+    window.__controlFakeRpc = async (name) => {
+      if (name === "control_cash_data") return cash;
+      if (name === "control_promises_data") return promises;
+      if (["control_cash_item_add", "control_cash_item_cancel", "control_cash_settings_set"].includes(name)) return 1;
+      if (name === "control_cash_snapshot_save") return 120;
+      throw new Error(`unexpected ${name}`);
+    };
+  }, { cash: CASH_DATA, promises: PROMISE_DATA });
+  await ctx.page.click("[data-cc-tab='cash']");
+  await ctx.page.waitForSelector(".cc-currency");
+  return ctx;
+}
+
+await test("السيولة: كتلتان منفصلتان للدولار والليرة، السيناريوهات الثلاثة، وأيام العجز، وديون الموردين بلا موعد معلنة", async () => {
+  const { page, errors } = await openCash();
+  assert.equal(await page.locator(".cc-currency").count(), 2);
+  const text = await page.$eval(".control-center", (el) => el.textContent.replace(/\s+/g, " "));
+  for (const t of ["متحفظ", "أساسي", "متفائل", "القدرة على الشراء", "المطلوب تحصيله", "الليرة السورية", "1,000 $", "3,000,000 ل.س"]) assert.ok(text.includes(t), t);
+  assert.ok(text.includes("عجز من"), "الصادر 1400 يتجاوز الرصيد ⇒ عجز معلن");
+  assert.ok(text.includes("ديون موردين بلا مواعيد"));
+  for (const bad of ["NaN", "undefined", "null", "[object Object]", "Infinity"]) assert.ok(!text.includes(bad), `نص معطوب «${bad}»`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/control-cash.png`, fullPage: true });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+await test("السيولة: المحاكاة محلية بلا أي استدعاء كتابة، والبنود والحدود واللقطة عبر دوالها فقط", async () => {
+  const { page } = await openCash();
+  const before = (await calls(page)).length;
+  await page.fill("[data-cc-form='tab:cash-simulate'] [name='amount']", "500");
+  await page.fill("[data-cc-form='tab:cash-simulate'] [name='day']", dDay(2));
+  await page.click("[data-cc-form='tab:cash-simulate'] button[type='submit']");
+  await settle(page);
+  assert.equal((await calls(page)).length, before, "المحاكاة لا تستدعي الخادم");
+  assert.ok((await page.$eval(".control-center", (el) => el.textContent)).includes("محاكاة مفعّلة"));
+  await page.click("[data-cc-tab-action='cash-sim-clear']");
+  await settle(page);
+  await page.fill("[data-cc-form='tab:cash-safety'] [name='USD']", "300");
+  await page.click("[data-cc-form='tab:cash-safety'] button[type='submit']");
+  await settle(page);
+  const sets = (await calls(page)).filter((c) => c.name === "control_cash_settings_set");
+  assert.deepEqual(sets.map((c) => c.params), [{ p_currency: "USD", p_safety: 300 }, { p_currency: "SYP", p_safety: 0 }]);
+  await page.locator("details.cc-exceptions", { hasText: "مستحقات ومصاريف" }).locator("summary").click();
+  await page.selectOption("[data-cc-form='tab:cash-item'] [name='kind']", "fixed_expense");
+  await page.fill("[data-cc-form='tab:cash-item'] [name='label']", "إيجار تجريبي");
+  await page.fill("[data-cc-form='tab:cash-item'] [name='amount']", "250");
+  await page.fill("[data-cc-form='tab:cash-item'] [name='date']", dDay(10));
+  await page.selectOption("[data-cc-form='tab:cash-item'] [name='recurrence']", "monthly");
+  await page.click("[data-cc-form='tab:cash-item'] button[type='submit']");
+  await settle(page);
+  const add = (await calls(page)).find((c) => c.name === "control_cash_item_add");
+  assert.equal(add.params.p_item.kind, "fixed_expense");
+  assert.equal(add.params.p_item.amount, 250);
+  assert.equal(add.params.p_item.recurrence, "monthly");
+  await page.click("[data-cc-tab-action='cash-cancel']");
+  await settle(page);
+  assert.ok((await calls(page)).some((c) => c.name === "control_cash_item_cancel" && c.params.p_id === 1));
+  await page.locator("details.cc-exceptions", { hasText: "دقة التوقعات" }).locator("summary").click();
+  await page.click("[data-cc-tab-action='cash-snapshot']");
+  await settle(page);
+  const snap = (await calls(page)).find((c) => c.name === "control_cash_snapshot_save");
+  assert.equal(snap.params.p_rows.length, 120);
+  for (const n of new Set((await calls(page)).map((c) => c.name))) assert.match(n, /^control_/);
+  await page.close();
+});
+
+await test("السيولة: صندوق بلا رصيد ⇒ «غير مكتمل» ظاهر؛ وقبل الهجرة 55 «غير مفعّلة»", async () => {
+  const { page } = await open();
+  await page.evaluate(({ cash }) => {
+    window.__controlFakeRpc = async (name) => {
+      if (name === "control_cash_data") return { ...cash, boxes: [{ code: "132", name: "صندوق", currency: "USD", balance: null }] };
+      if (name === "control_promises_data") return { installments: [], receipts: [], events: [] };
+      throw new Error(`unexpected ${name}`);
+    };
+  }, { cash: CASH_DATA });
+  await page.click("[data-cc-tab='cash']");
+  await page.waitForSelector(".cc-warning");
+  assert.ok((await page.$eval(".control-center", (el) => el.textContent)).includes("غير مكتمل"));
+  await page.close();
+  const fresh = await open();
+  await fresh.page.evaluate(() => { window.__controlFakeRpc = async () => { throw new Error("control_not_installed"); }; });
+  await fresh.page.click("[data-cc-tab='cash']");
+  await fresh.page.waitForSelector(".cc-warning");
+  assert.ok((await fresh.page.$eval(".control-center", (el) => el.textContent)).includes("الهجرة 55"));
+  await fresh.page.close();
+});
+
 await browser.close();
 server.close();
 console.log("حارس مركز الرقابة:");

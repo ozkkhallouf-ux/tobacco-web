@@ -220,8 +220,17 @@ function buildControlInputs(raw, manifest, opts) {
       balanceNative: b.balance_native == null ? null : b.balance_native
     };
   });
+  // المشروع 4: أرصدة الصناديق الفعلية (مجموعات الصناديق المعتمدة، بلا المستبعد كفروقات الصندوق). الرصيد بعملة
+  // الصندوق: الدولاري Tot1−Tot2، والسوري CTot1−CTot2؛ غياب الحقل ⇒ null (لا صفر).
+  const dm = mapping.dailyMovement || {};
+  const excludedBoxes = new Set((dm.liquidityExcludedCodes || []).map(String));
+  const cashBoxes = accList.filter((a) => cashCodes.has(a.code) && !excludedBoxes.has(a.code)).map((a) => ({
+    code: a.code, name: a.name, currency: a.currency,
+    balance: a.currency === "SYP" ? (a.book_balance_native == null ? null : a.book_balance_native) : (a.book_balance == null ? null : a.book_balance)
+  })).filter((b) => b.currency === "USD" || b.currency === "SYP");
   return {
     parties,
+    cashBoxes,
     priceObservations,
     fxRates,
     pass: { observedAt: ctx.nowIso, complete, scope: { fromDay, kinds }, documents: [...inv.documents, ...vou.documents, ...fx], source: "edari" },

@@ -183,3 +183,36 @@ test("المشروع 3 في الفحص: الأطراف بأرصدتها، وال
   assert.deepEqual(await scan.promiseAlerts(rpc, { ...res, complete: false }), []);
   assert.equal(calls.length, before);
 });
+
+test("المشروع 4 في الفحص: أرصدة الصناديق بعملتها، ولقطة التوقع وتنبيه العجز بعد السحب؛ صندوق بلا رصيد ⇒ لا تنبيه", async () => {
+  const fromDay = "2026-11-17";
+  const withBoxes = (r, tot = true) => ({ ...r, accounts_raw: [
+    ...r.accounts_raw.filter((a) => a.Seq !== 132),
+    { Seq: 132, Num: "132", Name1: "صندوق وهمي", Master: 7, SubCount: 0, Acur: 0, ...(tot ? { Tot1: 1500, Tot2: 500 } : {}) },
+    { Seq: 135, Num: "135", Name1: "صندوق ليرة وهمي", Master: 7, SubCount: 0, Acur: 2, Tot1: 100, Tot2: 0, CTot1: 2000000, CTot2: 500000 },
+    { Seq: 4113, Num: "4113", Name1: "فروقات وهمية", Master: 7, SubCount: 0, Acur: 0, Tot1: 5, Tot2: 0 }
+  ] });
+  const res = scan.runControlScan({ raw: withBoxes(raw()), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  assert.deepEqual(res.cashBoxes.map((b) => [b.code, b.currency, b.balance]), [["132", "USD", 1000], ["135", "SYP", 1500000]]);
+  const calls = [];
+  const rpc = async (_n, args) => {
+    calls.push(args);
+    if (args.p_kind === "cash_pull") {
+      return { items: [{ id: 1, kind: "supplier_due", currency: "USD", amount: 1600, date: "2026-12-20", status: "confirmed" }], safety: { USD: 100, SYP: 0 }, receivables: [], collections: [], suppliers: [], collectionWindowDays: 60 };
+    }
+    return {};
+  };
+  await scan.publish(rpc, res);
+  const kinds = calls.map((c) => c.p_kind);
+  assert.ok(kinds.includes("cash_boxes"));
+  const snap = calls.find((c) => c.p_kind === "cash_snapshot");
+  assert.equal(snap.p_batch.madeOn, "2026-12-17");
+  assert.equal(snap.p_batch.rows.length, 120); // 60 يوماً × عملتان
+  const al = calls.find((c) => c.p_kind === "cash_alerts");
+  assert.deepEqual(al.p_batch.alerts.map((a) => a.dedupeKey), ["cash:USD:shortage:2026-12-20"]);
+  // صندوق بلا رصيد مقروء ⇒ التوقع غير مكتمل ⇒ لقطة بلا تنبيه.
+  const res2 = scan.runControlScan({ raw: withBoxes(raw(), false), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  const out = await scan.cashForecast(rpc, res2, null);
+  assert.equal(out.forecast.complete, false);
+  assert.deepEqual(out.alerts, []);
+});

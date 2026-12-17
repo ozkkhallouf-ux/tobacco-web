@@ -458,6 +458,83 @@ const SUITES = {
       asService(`select public.control_ingest_promises_pull('{}'::jsonb)`, { expectError: true });
       asStaff(`select public.control_ingest_batch('promises_pull', '{}'::jsonb)`, { expectError: true });
     });
+  },
+
+  55({ psql, asOwner, asStaff, asAnon, asWorker, asService }) {
+    const today = psql("select public.control_damascus_day(now())");
+    const plus = (n) => psql(`select (public.control_damascus_day(now()) + ${n})::text`);
+    test("55: العامل يكتب أرصدة الصناديق وسجلها اليومي؛ اللقطة الأقدم لا تكتب فوق الأحدث", () => {
+      const boxes = (bal, at) => lit({ observedAt: at, boxes: [{ code: "132", name: "صندوق وهمي", currency: "USD", balance: bal }, { code: "135", name: "صندوق ليرة وهمي", currency: "SYP", balance: 9000000 }] });
+      const nowIso = psql("select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')");
+      asWorker(`select public.control_ingest_batch('cash_boxes', ${boxes(1200, nowIso)})`);
+      asWorker(`select public.control_ingest_batch('cash_boxes', ${boxes(50, "2026-01-01T00:00:00Z")})`);
+      assert.equal(psql("select balance from public.control_cash_boxes where code = '132'"), "1200");
+      assert.equal(psql(`select count(*) from public.control_cash_box_history where day = '${today}'`), "2");
+      psql("delete from public.control_cash_box_history", { expectError: true });
+      asWorker(`select public.control_ingest_batch('cash_boxes', ${lit({ observedAt: nowIso, boxes: [{ code: "x", currency: "EUR", balance: 1 }] })})`, { expectError: true });
+    });
+    test("55: بنود المالك تُضاف وتُلغى مرة واحدة ولا تُعدّل؛ غير المالك مرفوض", () => {
+      const id = asOwner(`select public.control_cash_item_add(${lit({ kind: "fixed_expense", label: "إيجار وهمي", currency: "USD", amount: 300, date: plus(5), recurrence: "monthly", status: "confirmed" })})`);
+      asOwner(`select public.control_cash_item_add(${lit({ kind: "planned_purchase", label: "شراء وهمي", currency: "USD", amount: 0, date: plus(5) })})`, { expectError: true });
+      asOwner(`select public.control_cash_item_add(${lit({ kind: "bogus", currency: "USD", amount: 5, date: plus(5) })})`, { expectError: true });
+      asOwner(`select public.control_cash_item_add(${lit({ kind: "planned_purchase", currency: "EUR", amount: 5, date: plus(5) })})`, { expectError: true });
+      psql(`update public.control_cash_items set amount = 1 where id = ${id}`, { expectError: true });
+      assert.equal(asOwner(`select public.control_cash_item_cancel(${id}, 'ألغي')`), "t");
+      assert.equal(asOwner(`select public.control_cash_item_cancel(${id}, 'مرة ثانية')`), "f");
+      psql(`update public.control_cash_items set cancelled_at = null where id = ${id}`, { expectError: true });
+      psql("delete from public.control_cash_items", { expectError: true });
+      asOwner(`select public.control_cash_item_add(${lit({ kind: "supplier_due", label: "مورد وهمي", partyId: "903", currency: "USD", amount: 400, date: plus(3), status: "confirmed" })})`);
+      assert.match(asStaff(`select public.control_cash_item_add(${lit({ kind: "commitment", currency: "USD", amount: 5, date: plus(5) })})`, { expectError: true }), /owner_only/);
+      asAnon("select public.control_cash_data()", { expectError: true });
+      assert.equal(asStaff("select count(*) from public.control_cash_items"), "0");
+    });
+    test("55: حد الأمان لكل عملة، والقيمة السالبة أو العملة الغريبة مرفوضة", () => {
+      assert.equal(asOwner("select public.control_cash_settings_set('USD', 500)"), "t");
+      asOwner("select public.control_cash_settings_set('USD', -1)", { expectError: true });
+      asOwner("select public.control_cash_settings_set('EUR', 1)", { expectError: true });
+      asStaff("select public.control_cash_settings_set('USD', 0)", { expectError: true });
+      assert.equal(psql("select safety from public.control_cash_settings where currency = 'USD'"), "500");
+    });
+    test("55: مدخلات التوقع: ذمم الزبائن بعملة حسابها، الموردون المدينون علينا، والتحصيل في النافذة (المرحّل النشط فقط)", () => {
+      asWorker(`select public.control_ingest_batch('parties', ${lit({ observedAt: "2026-12-17T09:00:00Z", parties: [
+        { partyId: "901", code: "82901", name: "زبون نقد وهمي", kind: "customer", accountCurrency: "USD", balanceUsd: 700, balanceNative: 700 },
+        { partyId: "902", code: "83902", name: "زبون ليرة وهمي", kind: "customer", accountCurrency: "SYP", balanceUsd: 64, balanceNative: 1000000 },
+        { partyId: "903", code: "31903", name: "مورد وهمي", kind: "supplier", accountCurrency: "USD", balanceUsd: -900, balanceNative: -900 }
+      ] })})`);
+      const rc = (k, extra) => ({ receiptKey: k, voucherKey: `voucher:u1:${k}`, voucherNo: k, partyId: "901", partyName: "زبون نقد وهمي", date: plus(-3), currency: "USD", amount: 100, amountUsd: 100, posted: true, ...extra });
+      asWorker(`select public.control_ingest_batch('receipts', ${lit({ observedAt: "2026-12-17T09:00:00Z", receipts: [rc("cr1"), rc("cr2"), rc("cr3", { posted: false }), rc("cr4", { date: plus(-200) })] })})`);
+      const pull = JSON.parse(asWorker(`select public.control_ingest_batch('cash_pull', ${lit({ windowDays: 60 })})`));
+      const c901 = pull.collections.find((c) => c.partyId === "901");
+      assert.equal(Number(c901.collected), 200);
+      assert.equal(Number(c901.receipts), 2);
+      assert.equal(Number(pull.receivables.find((r) => r.partyId === "902").balance), 1000000);
+      assert.equal(pull.receivables.find((r) => r.partyId === "902").currency, "SYP");
+      assert.equal(pull.suppliers.length, 1);
+      assert.equal(Number(pull.safety.USD), 500);
+      assert.ok(pull.items.some((i) => i.cancelled === true));
+      const d = JSON.parse(asOwner("select public.control_cash_data()"));
+      assert.ok(Array.isArray(d.history) && d.history.length >= 2);
+      assert.equal(d.boxes.length, 2);
+      assert.match(asStaff("select public.control_cash_data()", { expectError: true }), /owner_only/);
+      asStaff(`select public.control_ingest_batch('cash_pull', '{}'::jsonb)`, { expectError: true });
+    });
+    test("55: لقطة التوقع: أول لقطة لليوم تبقى ولا تُعدّل، ولا نقاط في الماضي، والمالك لا يحفظ بتاريخ آخر", () => {
+      const rows = [{ currency: "USD", day: plus(1), base: 900, conservative: 800, optimistic: 1000 }, { currency: "USD", day: today, base: 1 }];
+      assert.equal(JSON.parse(asWorker(`select public.control_ingest_batch('cash_snapshot', ${lit({ madeOn: today, rows })})`)).inserted, 1);
+      assert.equal(asOwner(`select public.control_cash_snapshot_save('${today}', ${lit([{ currency: "USD", day: plus(1), base: 5 }])})`), "0");
+      assert.equal(psql(`select base from public.control_cash_forecast_points where made_on = '${today}' and day = '${plus(1)}'`), "900");
+      asOwner(`select public.control_cash_snapshot_save('${plus(-1)}', '[]'::jsonb)`, { expectError: true });
+      psql("update public.control_cash_forecast_points set base = 0", { expectError: true });
+      psql("delete from public.control_cash_forecast_points", { expectError: true });
+    });
+    test("55: تنبيهات السيولة بمفتاح ثابت بلا تكرار وبمجال cash؛ مفتاح غريب مرفوض", () => {
+      const alert = { dedupeKey: `cash:USD:shortage:${plus(4)}`, severity: "critical", title: "عجز وهمي", body: "وهمي", ref: { currency: "USD" } };
+      assert.equal(JSON.parse(asWorker(`select public.control_ingest_batch('cash_alerts', ${lit({ alerts: [alert] })})`)).alertsQueued, 1);
+      assert.equal(JSON.parse(asWorker(`select public.control_ingest_batch('cash_alerts', ${lit({ alerts: [alert] })})`)).alertsQueued, 0);
+      assert.equal(psql(`select domain from public.control_alert_outbox where dedupe_key = '${alert.dedupeKey}'`), "cash");
+      asWorker(`select public.control_ingest_batch('cash_alerts', ${lit({ alerts: [{ ...alert, dedupeKey: "cash:EUR:x" }] })})`, { expectError: true });
+      asService(`select public.control_ingest_cash_alerts(${lit({ alerts: [] })})`, { expectError: true });
+    });
   }
 };
 

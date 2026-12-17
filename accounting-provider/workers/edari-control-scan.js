@@ -19,7 +19,7 @@ const path = require("path");
 
 require("../../src/control-core.js");
 require("../../src/control-audit-trail.js");
-const optionalEngines = ["control-sales-compliance.js", "control-collections.js", "control-profitability.js"];
+const optionalEngines = ["control-sales-compliance.js", "control-collections.js", "control-cash-forecast.js", "control-profitability.js"];
 for (const f of optionalEngines) {
   const p = path.join(__dirname, "..", "..", "src", f);
   if (fs.existsSync(p)) require(p);
@@ -68,6 +68,7 @@ function runControlScan({ raw, manifest, mapping, state, nowIso, fromDay, option
     audit: auditResult,
     receipts: inputs.receipts,
     parties: inputs.parties || [],
+    cashBoxes: inputs.cashBoxes || [],
     saleLines: inputs.saleLines
   };
   const sc = globalThis.ozkControlSalesCompliance;
@@ -96,7 +97,7 @@ function chunks(list, size) {
 
 // الإرسال: الأحداث مع نسخها في الدفعة نفسها، ثم مخرجات المشاريع الأخرى. أي فشل يرمي فلا تُحفظ الحالة.
 async function publish(rpc, result) {
-  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0 };
+  const sent = { audit: 0, versions: 0, sales: 0, profit: 0, receipts: 0, parties: 0, promiseAlerts: 0, cashBoxes: 0, cashPoints: 0, cashAlerts: 0 };
   const versions = result.audit.versions || [];
   const events = result.audit.events || [];
   for (const part of chunks(versions, CHUNK)) {
@@ -131,29 +132,72 @@ async function publish(rpc, result) {
   }
   // سند اختفى من مرور كامل ⇒ gone في القاعدة (لا حذف). مرور ناقص لا يغيّر شيئاً.
   await rpc("control_ingest_batch", { p_kind: "receipts_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: result.complete === true } });
-  const alerts = await promiseAlerts(rpc, result);
+  const evaluated = await evaluatePromises(rpc, result);
+  const alerts = promiseAlertsFrom(evaluated, result);
   for (const part of chunks(alerts, CHUNK)) {
     await rpc("control_ingest_batch", { p_kind: "promise_alerts", p_batch: { alerts: part } });
     sent.promiseAlerts += part.length;
   }
+  if ((result.cashBoxes || []).length) {
+    await rpc("control_ingest_batch", { p_kind: "cash_boxes", p_batch: { observedAt: result.nowIso, boxes: result.cashBoxes } });
+    sent.cashBoxes = result.cashBoxes.length;
+  }
+  const cash = await cashForecast(rpc, result, evaluated);
+  if (cash && cash.forecast.complete) {
+    const today = globalThis.ozkControlCore.damascusDay(result.nowIso);
+    const rows = globalThis.ozkControlCashForecast.snapshotRows(cash.forecast);
+    for (const part of chunks(rows, 400)) {
+      await rpc("control_ingest_batch", { p_kind: "cash_snapshot", p_batch: { madeOn: today, rows: part } });
+      sent.cashPoints += part.length;
+    }
+    if (cash.alerts.length) {
+      await rpc("control_ingest_batch", { p_kind: "cash_alerts", p_batch: { alerts: cash.alerts } });
+      sent.cashAlerts = cash.alerts.length;
+    }
+  }
   return sent;
 }
 
+// المشروع 4: التوقع بالمحرك نفسه الذي تستعمله الواجهة، من مدخلات القاعدة (بنود المالك، حدود الأمان، الذمم،
+// التحصيل) وأرصدة الصناديق في هذا المرور. مرور ناقص أو توقع غير مكتمل ⇒ لا لقطة ولا تنبيه.
+async function cashForecast(rpc, result, evaluated) {
+  const engine = globalThis.ozkControlCashForecast;
+  if (!engine || result.complete !== true || !(result.cashBoxes || []).length) return null;
+  const inputs = await rpc("control_ingest_batch", { p_kind: "cash_pull", p_batch: { windowDays: 60 } });
+  if (!inputs || typeof inputs !== "object") return null;
+  const asOf = globalThis.ozkControlCore.damascusDay(result.nowIso);
+  const forecast = engine.forecast({
+    asOf, nowIso: result.nowIso, receiptsObservedAt: result.nowIso, boxes: result.cashBoxes,
+    installments: evaluated ? evaluated.installments : [], customers: evaluated ? evaluated.customers : [],
+    receivables: inputs.receivables || [], collections: inputs.collections || [], suppliers: inputs.suppliers || [],
+    items: inputs.items || [], safety: inputs.safety || {},
+    options: { collectionWindowDays: Number(inputs.collectionWindowDays) || 60 }
+  });
+  if (!forecast.complete) return { forecast, alerts: [] };
+  return { forecast, alerts: engine.alerts(forecast) };
+}
+
 // المشروع 3: تقييم التعهدات بالمحرك نفسه الذي تستعمله الواجهة، مقابل سندات القبض في هذا المرور.
-// لا تنبيه لقسط أُنشئ قبل بداية النافذة (fromDay): سندات ما قبلها غير مقروءة هنا فالحكم ناقص البيانات.
-// لا تنبيه في مرور ناقص.
-async function promiseAlerts(rpc, result) {
+// مرور ناقص ⇒ لا سحب ولا تقييم.
+async function evaluatePromises(rpc, result) {
   const engine = globalThis.ozkControlCollections;
-  if (!engine || result.complete !== true) return [];
+  if (!engine || result.complete !== true) return null;
   const pulled = await rpc("control_ingest_batch", { p_kind: "promises_pull", p_batch: {} });
   const installments = (pulled && Array.isArray(pulled.installments)) ? pulled.installments : [];
-  if (!installments.length) return [];
+  if (!installments.length) return null;
   const today = globalThis.ozkControlCore.damascusDay(result.nowIso);
-  const evaluated = engine.evaluate({ installments, receipts: result.receipts || [], today });
-  const eligible = new Set(evaluated.installments
-    .filter((i) => i.createdDay && i.createdDay >= result.fromDay)
-    .map((i) => i.id));
-  return engine.reminderAlerts(evaluated).filter((a) => eligible.has(String(a.ref.installmentId)));
+  return engine.evaluate({ installments, receipts: result.receipts || [], today });
+}
+
+// لا تنبيه لقسط أُنشئ قبل بداية النافذة (fromDay): سندات ما قبلها غير مقروءة هنا فالحكم ناقص البيانات.
+function promiseAlertsFrom(evaluated, result) {
+  if (!evaluated || !evaluated.ok) return [];
+  const eligible = new Set(evaluated.installments.filter((i) => i.createdDay && i.createdDay >= result.fromDay).map((i) => i.id));
+  return globalThis.ozkControlCollections.reminderAlerts(evaluated).filter((a) => eligible.has(String(a.ref.installmentId)));
+}
+
+async function promiseAlerts(rpc, result) {
+  return promiseAlertsFrom(await evaluatePromises(rpc, result), result);
 }
 
 async function main(argv, { rpcFactory, now } = {}) {
@@ -171,7 +215,7 @@ async function main(argv, { rpcFactory, now } = {}) {
   const summary = {
     nowIso, fromDay, complete: result.complete, ok: result.audit.ok, reason: result.audit.reason || null,
     audit: result.audit.stats || null, events: (result.audit.events || []).length, versions: (result.audit.versions || []).length,
-    saleLines: result.saleLines.length, receipts: result.receipts.length, parties: result.parties.length, problems: result.problems.length,
+    saleLines: result.saleLines.length, receipts: result.receipts.length, parties: result.parties.length, cashBoxes: result.cashBoxes.length, problems: result.problems.length,
     sales: result.sales ? result.sales.summary : null, profitFacts: result.profit ? result.profit.facts.length : null,
     applied: false
   };
@@ -202,4 +246,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((s) => { console.log(JSON.stringify(s)); }, (e) => { console.error(`edari-control-scan: ${e.message}`); process.exit(1); });
 }
 
-module.exports = { parseArgs, runControlScan, publish, promiseAlerts, main, fromDayOf };
+module.exports = { parseArgs, runControlScan, publish, promiseAlerts, cashForecast, main, fromDayOf };
