@@ -900,3 +900,75 @@ test("Edge: /notify-batch انقطاع شبكة حقيقي أثناء محاول
   assert.equal(b.s.claims.get(items[0].job_id).state, "sending",
     "فشل التحرير شبكياً: الحجز يبقى sending كما هو تماماً (آمن بالكامل، ينتهي لاحقاً إلى unknown بالمهلة الطبيعية)");
 });
+
+// /report-pdf (الملخص اليومي للمالك، 2026-12-17): محادثة المالك وحدها، اسم ملف من الخادم، بلا تكرار.
+function reportPdfRequest(fields, { secret = SECRET, file = PDF } = {}) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
+  if (file) form.append("file", new Blob([file], { type: "application/pdf" }), "x.pdf");
+  return new Request("https://example.supabase.co/functions/v1/document-archive-notify/report-pdf", {
+    method: "POST", headers: { "x-ozk-archive-secret": secret }, body: form,
+  });
+}
+const REPORT_FIELDS = { report_type: "daily_summary", report_date: "2026-12-17", summary: "المبيعات: 1,000$\nصافي الربح: 120$" };
+
+test("Edge report-pdf: يرسل الملخص PDF لمحادثة المالك باسم «الملخص اليومي - التاريخ.pdf»، والإعادة بلا إرسال ثانٍ", { skip: SKIP }, async () => {
+  const b = createBackend();
+  const handler = await loadHandler(ENV, b.fetchMock);
+  const res = await handler(reportPdfRequest(REPORT_FIELDS));
+  const body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(body.duplicate, false);
+  assert.match(body.job_id, /^[0-9a-f]{32}$/);
+  assert.equal(b.s.telegram.length, 1);
+  const sent = b.s.telegram[0];
+  assert.equal(sent.method, "sendDocument");
+  assert.equal(sent.chat_id, OWNER_CHAT);
+  assert.equal(sent.document.name, "الملخص اليومي - 2026-12-17.pdf");
+  assert.ok(sent.caption.startsWith("📊 الملخص اليومي — 2026-12-17"));
+  assert.ok(sent.caption.includes("صافي الربح: 120$"));
+  assert.equal(b.s.rpc.length, 0, "لا سجل مستند أرشيف");
+  assert.equal(b.s.labels[0], "الملخص اليومي 2026-12-17");
+  const again = await (await handler(reportPdfRequest(REPORT_FIELDS))).json();
+  assert.equal(again.duplicate, true);
+  assert.equal(again.message_id, body.message_id);
+  assert.equal(b.s.telegram.length, 1);
+  // تاريخ آخر = تقرير مستقل
+  const other = await (await handler(reportPdfRequest({ ...REPORT_FIELDS, report_date: "2026-12-16" }))).json();
+  assert.equal(other.duplicate, false);
+  assert.notEqual(other.job_id, body.job_id);
+  assert.equal(b.s.telegram.length, 2);
+});
+
+test("Edge report-pdf: مستلم من الطلب ونوع/تاريخ غير معروف وملف غير PDF وسر خاطئ مرفوضة بلا إرسال", { skip: SKIP }, async () => {
+  const b = createBackend();
+  const handler = await loadHandler(ENV, b.fetchMock);
+  assert.equal((await handler(reportPdfRequest(REPORT_FIELDS, { secret: "wrong" }))).status, 401);
+  assert.equal((await (await handler(reportPdfRequest({ ...REPORT_FIELDS, chat_id: "111" }))).json()).error, "recipient_not_allowed");
+  assert.equal((await (await handler(reportPdfRequest({ ...REPORT_FIELDS, report_type: "profit" }))).json()).error, "report_type");
+  assert.equal((await (await handler(reportPdfRequest({ ...REPORT_FIELDS, report_date: "17/12/2026" }))).json()).error, "report_date");
+  assert.equal((await (await handler(reportPdfRequest(REPORT_FIELDS, { file: Buffer.from("<html>") }))).json()).error, "file_type");
+  assert.equal((await (await handler(reportPdfRequest(REPORT_FIELDS, { file: null }))).json()).error, "file");
+  assert.equal(b.s.telegram.length, 0);
+  assert.equal(b.s.claims.size, 0);
+});
+
+test("Edge report-pdf: رفض تيليغرام ⇒ 502 ويُعاد بأمان مرة واحدة؛ انقطاع بعد الوصول ⇒ 409 delivery_unknown بلا إعادة", { skip: SKIP }, async () => {
+  const b = createBackend();
+  const handler = await loadHandler(ENV, b.fetchMock);
+  b.s.telegramFail = 1;
+  assert.equal((await handler(reportPdfRequest(REPORT_FIELDS))).status, 502);
+  const ok = await (await handler(reportPdfRequest(REPORT_FIELDS))).json();
+  assert.equal(ok.duplicate, false);
+  assert.equal(b.s.telegram.length, 1);
+
+  const d2 = { ...REPORT_FIELDS, report_date: "2026-12-15" };
+  b.s.lostReply = 1;
+  const lost = await handler(reportPdfRequest(d2));
+  assert.equal(lost.status, 409);
+  assert.equal((await lost.json()).error, "delivery_unknown");
+  const before = b.s.telegram.length;
+  const again = await handler(reportPdfRequest(d2));
+  assert.equal(again.status, 409);
+  assert.equal(b.s.telegram.length, before, "لا إرسال ثانٍ لنتيجة مجهولة");
+});

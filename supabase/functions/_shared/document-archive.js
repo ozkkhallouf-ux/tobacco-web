@@ -246,3 +246,46 @@ export function itemFromNotify(v, messageId, host) {
     host: host || "",
   };
 }
+
+// ---- تقارير المالك PDF (2026-12-17): الملخص اليومي بدل طباعته على Canon ----
+// تقرير لا مستند: لا Drive ولا document_archive_items. الوجهة محادثة المالك وحدها (كبقية الدالة)، والاسم
+// والوصف يبنيهما الخادم. مفتاح الحجز من النوع والتاريخ وحدهما، فتقرير اليوم الواحد لا يُرسل مرتين أبداً
+// مهما أعاد الجهاز المحاولة (حجز Migration 26 نفسه، بلا هجرة جديدة).
+export const OWNER_REPORTS = Object.freeze({
+  daily_summary: { title: "الملخص اليومي", icon: "📊" },
+});
+const CAPTION_LINE_MAX = 160;
+const CAPTION_LINES_MAX = 14;
+
+export function validateOwnerReportFields(input) {
+  const f = input || {};
+  if (FORBIDDEN_FIELDS.some((key) => Object.prototype.hasOwnProperty.call(f, key))) return { error: "recipient_not_allowed" };
+  const reportType = text(f.report_type);
+  const reportDate = text(f.report_date);
+  if (!OWNER_REPORTS[reportType]) return { error: "report_type" };
+  if (!DATE_RE.test(reportDate) || !Number.isFinite(Date.parse(`${reportDate}T00:00:00Z`))) return { error: "report_date" };
+  // سطور الوصف نص عادي: كل سطر يُنظَّف وحده (clean يطوي الأسطر)، وعددها وطولها محدودان.
+  const lines = String(f.summary ?? "").split(/\r?\n/).map((l) => fmt().clean(l, CAPTION_LINE_MAX)).filter(Boolean).slice(0, CAPTION_LINES_MAX);
+  return { value: { report_type: reportType, report_date: reportDate, summary_lines: lines } };
+}
+
+export function ownerReportKey(v) {
+  return `owner-report|${v.report_type}|${v.report_date}`;
+}
+
+export function ownerReportLabel(v) {
+  return `${OWNER_REPORTS[v.report_type].title} ${v.report_date}`;
+}
+
+// «الملخص اليومي - 2026-12-17.pdf» (طلب المالك).
+export function ownerReportFileName(v) {
+  return `${OWNER_REPORTS[v.report_type].title} - ${v.report_date}.pdf`;
+}
+
+export function buildOwnerReportCaption(v) {
+  const r = OWNER_REPORTS[v.report_type];
+  const head = `${r.icon} ${r.title} — ${v.report_date}`;
+  let caption = [head, ...(v.summary_lines.length ? ["", ...v.summary_lines] : [])].join("\n");
+  if (caption.length > CAPTION_MAX) caption = head;
+  return caption;
+}

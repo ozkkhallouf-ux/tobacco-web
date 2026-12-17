@@ -119,7 +119,22 @@ function createEdge({ url, secret, fetchImpl = globalThis.fetch, host = "", time
     };
   }
 
-  return { notify, report, notifyBatch };
+  // تقرير للمالك (الملخص اليومي، 2026-12-17): الدالة تختار المستلم واسم الملف، ومفتاح الحجز نوع التقرير وتاريخه
+  // فلا يُرسل تقرير اليوم نفسه مرتين.
+  async function reportPdf({ reportType, reportDate, summary }, pdf) {
+    const form = new FormData();
+    form.append("report_type", String(reportType));
+    form.append("report_date", String(reportDate));
+    form.append("summary", String(summary || ""));
+    form.append("host", host);
+    form.append("file", new Blob([pdf], { type: "application/pdf" }), `${reportDate}.pdf`);
+    const data = await post("report-pdf", { body: form });
+    const messageId = Number(data.message_id);
+    if (!Number.isFinite(messageId)) throw new EdgeError("TRANSIENT", "no message_id");
+    return { messageId, duplicate: Boolean(data.duplicate) };
+  }
+
+  return { notify, report, notifyBatch, reportPdf };
 }
 
 module.exports = { EdgeError, createEdge };
