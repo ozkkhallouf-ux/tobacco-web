@@ -6529,7 +6529,7 @@ function pricingRow(item) {
   const costPerCarton = costRow && Number(costRow.avg_cost) > 0 ? Number(costRow.avg_cost) * cartonFactor : 0;
   const costLine = factorMissing
     ? (costRow && Number(costRow.avg_cost) > 0
-      ? `<div class="cost-line" title="متوسط التكلفة لكل ${escapeHtml(unit1Name || "كروز")} — يظهر لك أنت فقط (المدير)">🔒 تكلفة ${escapeHtml(unit1Name || "كروز")}: <b>${escapeHtml(formatMoney(Number(costRow.avg_cost)))}</b> $</div>`
+      ? `<div class="cost-line" title="متوسط التكلفة لكل ${escapeHtml(unit1Name)} — يظهر لك أنت فقط (المدير)">🔒 تكلفة ${escapeHtml(unit1Name)}: <b>${escapeHtml(formatMoney(Number(costRow.avg_cost)))}</b> $</div>`
       : "")
     : costPerCarton > 0
     ? `<div class="cost-line" title="متوسط تكلفة ${escapeHtml(unitLabel)} (التكلفة لكل ${escapeHtml(unit1Name || "كروز")} × ${escapeHtml(unit2Factor)}) — يظهر لك أنت فقط (المدير)">🔒 تكلفة ${escapeHtml(unitLabel)}: <b>${escapeHtml(formatMoney(costPerCarton))}</b> $</div>`
