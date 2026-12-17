@@ -48,7 +48,7 @@
   const tol = (currency, o) => (currency === "SYP" ? o.toleranceSyp : o.toleranceUsd);
 
   // installments: [{ id, promiseId, partyId, partyName, currency, amount, dueDate, createdAt, state: active|cancelled|rescheduled,
-  //                 rescheduledTo?, responsible?, accountCurrency? }]
+  //                 rescheduledTo?, rescheduledFrom?, responsible?, accountCurrency? }]
   // receipts: [{ receiptKey, partyId, date, currency, amount, amountUsd, posted }]
   function evaluate({ installments, receipts, today, options } = {}) {
     const o = opts(options);
@@ -67,6 +67,15 @@
     }
     if (problems.length) return { ok: false, problems, installments: [], unlinkedReceipts: [], customers: [], today: now };
 
+    // سلسلة إعادة الجدولة: القسط البديل يرث من أصل السلسلة يوم الإنشاء (فالسند الذي دُفع قبل الجدولة يبقى له)
+    // وترتيب الاستحقاق (فلا يأخذ قسطٌ آخر السند المدفوع للأصل). المبلغ الكلي للبديل يشمل ما دُفع.
+    const byId = new Map(list.map((i) => [i.id, i]));
+    for (const i of list) {
+      let root = i;
+      for (let n = 0; n < 50 && root.rescheduledFrom && byId.has(str(root.rescheduledFrom)) && str(root.rescheduledFrom) !== root.id; n += 1) root = byId.get(str(root.rescheduledFrom));
+      i.chainDay = root.createdDay;
+      i.chainDue = root.dueDate;
+    }
     const byKey = new Map();
     for (const i of list) {
       i.allocated = 0;
@@ -77,7 +86,8 @@
       if (!byKey.has(k)) byKey.set(k, []);
       byKey.get(k).push(i);
     }
-    for (const arr of byKey.values()) arr.sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.createdDay < b.createdDay ? -1 : a.createdDay > b.createdDay ? 1 : a.id < b.id ? -1 : 1));
+    const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+    for (const arr of byKey.values()) arr.sort((a, b) => cmp(a.chainDue, b.chainDue) || cmp(a.chainDay, b.chainDay) || cmp(a.dueDate, b.dueDate) || (a.id < b.id ? -1 : 1));
 
     const seenReceipts = new Set();
     const rs = (receipts || []).filter((r) => {
@@ -95,7 +105,7 @@
       if (r.posted === false) { pendingPosting.push(r); continue; }
       for (const i of arr) {
         if (r.remaining <= 1e-9) break;
-        if (i.createdDay > r.date) continue; // سند قبل إنشاء التعهد لا يسدّده
+        if (i.chainDay > r.date) continue; // سند قبل إنشاء التعهد (أصل السلسلة) لا يسدّده
         const open = i.amount - i.allocated;
         if (open <= 1e-9) continue;
         const take = Math.min(open, r.remaining);
@@ -114,7 +124,7 @@
       i.paid = round(i.allocated, 2);
       i.remaining = round(Math.max(0, i.amount - i.allocated), 2);
       i.completedDate = completedDate;
-      i.pendingPostingAmount = round(pendingPosting.filter((r) => r.partyId === i.partyId && r.currency === i.currency && r.date >= i.createdDay).reduce((a, r) => a + r.amount, 0), 2);
+      i.pendingPostingAmount = round(pendingPosting.filter((r) => r.partyId === i.partyId && r.currency === i.currency && r.date >= i.chainDay).reduce((a, r) => a + r.amount, 0), 2);
       if (i.state === "cancelled") { i.status = "cancelled"; i.kept = null; i.delayDays = null; continue; }
       if (i.state === "rescheduled") { i.status = "rescheduled"; i.kept = null; i.delayDays = null; continue; }
       if (i.reviewNeeded) { i.status = now > lateLimit ? "overdue" : now === i.dueDate ? "due_today" : "pending"; i.kept = null; i.delayDays = now > i.dueDate ? daysBetween(i.dueDate, now) : 0; continue; }

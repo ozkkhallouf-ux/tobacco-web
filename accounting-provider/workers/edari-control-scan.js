@@ -116,12 +116,14 @@ async function publish(rpc, result) {
     // نهاية تقييم كامل: ما لم يُرَ ضمن النافذة يصبح cleared في القاعدة. تقييم ناقص لا يمسح شيئاً.
     await rpc("control_ingest_batch", { p_kind: "sales_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: result.complete === true } });
   }
-  if (result.profit && result.profit.facts) {
+  // حقائق الربحية مجمّعة (يوم × زبون × مادة × قناة × نوع) والقاعدة تستبدل قيمة المفتاح: مرور ناقص (incremental)
+  // يحمل بعض فواتير المجموعة فقط فيُنقص مجموعها. لذلك لا نشر للحقائق إلا من مرور كامل.
+  if (result.profit && result.profit.facts && result.complete === true) {
     for (const part of chunks(result.profit.facts, CHUNK)) {
       await rpc("control_ingest_batch", { p_kind: "profit_facts", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, facts: part } });
       sent.profit += part.length;
     }
-    await rpc("control_ingest_batch", { p_kind: "profit_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: result.complete === true } });
+    await rpc("control_ingest_batch", { p_kind: "profit_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: true } });
   }
   for (const part of chunks(result.parties || [], CHUNK)) {
     await rpc("control_ingest_batch", { p_kind: "parties", p_batch: { observedAt: result.nowIso, parties: part } });
@@ -189,8 +191,15 @@ async function evaluatePromises(rpc, result) {
   const all = (pulled && Array.isArray(pulled.installments)) ? pulled.installments : [];
   const since = pulled && /^\d{4}-\d{2}-\d{2}$/.test(String(pulled.receiptsSince || "")) ? String(pulled.receiptsSince) : null;
   const coverageFrom = since && since < result.fromDay ? since : result.fromDay;
-  // اليوم بنفس قاعدة المحرك (createdDay = أول 10 خانات من الطابع).
-  const installments = all.filter((i) => String(i.createdAt || i.dueDate || "").slice(0, 10) >= coverageFrom);
+  // اليوم بنفس قاعدة المحرك (createdDay = أول 10 خانات من الطابع)، ومن أصل سلسلة إعادة الجدولة: البديل يرث
+  // سندات الأصل، فإن كان الأصل قبل التغطية استُبعدت السلسلة كلها.
+  const byId = new Map(all.map((i) => [String(i.id), i]));
+  const rootDay = (i) => {
+    let r = i;
+    for (let n = 0; n < 50 && r.rescheduledFrom && byId.has(String(r.rescheduledFrom)) && String(r.rescheduledFrom) !== String(r.id); n += 1) r = byId.get(String(r.rescheduledFrom));
+    return String(r.createdAt || r.dueDate || "").slice(0, 10);
+  };
+  const installments = all.filter((i) => rootDay(i) >= coverageFrom);
   if (!installments.length) return null;
   const history = (pulled && Array.isArray(pulled.receipts) ? pulled.receipts : []).filter((r) => String(r.date || "").slice(0, 10) < result.fromDay);
   const today = globalThis.ozkControlCore.damascusDay(result.nowIso);

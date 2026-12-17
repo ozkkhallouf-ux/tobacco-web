@@ -227,7 +227,7 @@
       </form>
       <form class="cc-filters" data-cc-form="tab:promise-reschedule">
         <label>موعد جديد<input type="date" name="dueDate" required></label>
-        <label>مبلغ جديد (اختياري)<input type="number" name="amount" min="0" step="any"></label>
+        <label>المبلغ الكلي للقسط (اختياري؛ يشمل ما دُفع منه)<input type="number" name="amount" min="0" step="any"></label>
         <label>السبب<input name="note" maxlength="2000" dir="auto"></label>
         <div class="cc-filter-actions"><button class="button" type="submit">إعادة جدولة</button></div>
       </form>
@@ -235,7 +235,7 @@
         <label>سبب الإلغاء<input name="note" maxlength="2000" dir="auto" required></label>
         <div class="cc-filter-actions"><button class="button secondary" type="submit">إلغاء القسط</button></div>
       </form>
-      <p class="muted">إعادة الجدولة تحفظ الموعد السابق في السجل، والإلغاء لا يحذف شيئاً. لا يُكتب أي قبض ولا يتغيّر أي رصيد.</p>
+      <p class="muted">إعادة الجدولة تحفظ الموعد السابق في السجل، وما دُفع من القسط يبقى محسوباً له بعد الجدولة؛ والإلغاء لا يحذف شيئاً. لا يُكتب أي قبض ولا يتغيّر أي رصيد.</p>
     </div>`;
   }
 

@@ -197,7 +197,7 @@ begin
   v_out := jsonb_build_object('installments', coalesce((
     select jsonb_agg(jsonb_build_object('id', i.id::text, 'promiseId', p.id::text, 'partyId', p.party_id, 'partyName', p.party_name,
              'currency', p.currency, 'amount', i.amount, 'dueDate', i.due_date, 'createdAt', i.created_at, 'state', i.state,
-             'rescheduledTo', i.rescheduled_to::text, 'responsible', p.responsible, 'accountCurrency', pa.account_currency) order by i.id)
+             'rescheduledTo', i.rescheduled_to::text, 'rescheduledFrom', i.rescheduled_from::text, 'responsible', p.responsible, 'accountCurrency', pa.account_currency) order by i.id)
       from public.control_promise_installments i join public.control_promises p on p.id = i.promise_id
       left join public.control_parties pa on pa.party_id = p.party_id), '[]'::jsonb));
   if coalesce(p_batch ->> 'beforeDay', '') = '' then return v_out; end if;

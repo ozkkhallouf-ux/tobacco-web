@@ -277,4 +277,11 @@ test("المشروع 5 في الفحص: حقائق الربحية من أسطر 
   const calls = [];
   await scan.publish(async (_n, a) => { calls.push(a.p_kind); return {}; }, res);
   assert.ok(calls.indexOf("profit_scope") > calls.indexOf("profit_facts"));
+  // مرور incremental: الحقائق مجمّعة والقاعدة تستبدل المفتاح ⇒ لا نشر حقائق ولا نطاق من مرور ناقص.
+  const inc = scan.runControlScan({ raw: raw(), manifest: { ...manifest, profile: "incremental" }, mapping, state: null, nowIso: NOW, fromDay: "2026-11-17" });
+  assert.equal(inc.complete, false);
+  const incCalls = [];
+  const sent = await scan.publish(async (_n, a) => { incCalls.push(a.p_kind); return {}; }, inc);
+  assert.equal(sent.profit, 0);
+  assert.ok(!incCalls.includes("profit_facts") && !incCalls.includes("profit_scope"));
 });

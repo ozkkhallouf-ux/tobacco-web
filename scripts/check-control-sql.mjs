@@ -471,6 +471,8 @@ const SUITES = {
       assert.equal(JSON.parse(asWorker(`select public.control_ingest_batch('promise_alerts', ${lit({ alerts: [alert] })})`)).alertsQueued, 0);
       asWorker(`select public.control_ingest_batch('promise_alerts', ${lit({ alerts: [{ ...alert, dedupeKey: "x" }] })})`, { expectError: true });
       assert.equal(pull.receipts, undefined, "بلا beforeDay: الأقساط وحدها (شكل control_promises_data)");
+      const moved = pull.installments.find((i) => i.rescheduledFrom);
+      assert.ok(moved && pull.installments.some((i) => i.id === moved.rescheduledFrom && i.state === "rescheduled"), "البديل يحمل أصله ليرث سنداته");
       const todayDay = psql("select current_date::text");
       asWorker(`select public.control_ingest_batch('receipts', ${lit({ observedAt: "2026-12-17T09:30:00Z", receipts: [receipt("rcH", { date: todayDay })] })})`);
       const hist = JSON.parse(asWorker(`select public.control_ingest_batch('promises_pull', ${lit({ beforeDay: "2099-01-01" })})`));

@@ -98,6 +98,23 @@ test("إعادة الجدولة والإلغاء: القديم يبقى بحال
   assert.equal(st(r, "3").remaining, 0);
 });
 
+test("إعادة جدولة قسط مدفوع جزئياً: المدفوع قبل الجدولة يبقى للبديل (المتبقي 60 لا 100) ولا يأخذه قسط آخر", () => {
+  const A = inst("1", { dueDate: "2026-12-01", createdAt: "2026-11-20T09:00:00Z", state: "rescheduled", rescheduledTo: "3" });
+  const B = inst("2", { dueDate: "2026-12-05", createdAt: "2026-11-20T09:00:00Z" });
+  const A2 = inst("3", { dueDate: "2026-12-20", createdAt: "2026-12-02T09:00:00Z", rescheduledFrom: "1" });
+  const r = ev([A, B, A2], [rec("r40", { date: "2026-11-28", amount: 40 })], "2026-12-10");
+  assert.equal(st(r, "3").paid, 40);
+  assert.equal(st(r, "3").remaining, 60);
+  assert.equal(st(r, "3").status, "partially_paid");
+  assert.equal(st(r, "2").paid, 0, "السند المدفوع للأصل لا يُعاد توزيعه على قسط آخر");
+  assert.equal(st(r, "1").paid, 0);
+  // سلسلة من جدولتين: البديل الثاني يرث الأصل نفسه.
+  const A3 = inst("4", { dueDate: "2026-12-30", createdAt: "2026-12-09T09:00:00Z", rescheduledFrom: "3" });
+  const r2 = ev([A, B, { ...A2, state: "rescheduled", rescheduledTo: "4" }, A3], [rec("r40", { date: "2026-11-28", amount: 40 })], "2026-12-10");
+  assert.equal(st(r2, "4").remaining, 60);
+  assert.equal(st(r2, "2").paid, 0);
+});
+
 test("التعهد ليس قبضاً: لا يولّد أي رقم رصيد أو قبض (المخرجات بلا balance)", () => {
   const r = ev([inst("1")], []);
   const text = JSON.stringify(r);
