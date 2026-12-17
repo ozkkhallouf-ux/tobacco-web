@@ -140,6 +140,13 @@ function Test-OzkPageHasInk {
   } finally { $bm.Dispose() }
 }
 
+# Chrome يكتب تحذيراته على stderr. تحت Windows PowerShell 5.1 يصير stderr المعاد توجيهه خطأً منهياً
+# حين ErrorActionPreference=Stop (النسخة الأصلية كانت تعمل تحت pwsh 7 فلم يظهر). الحكم بوجود الملف الناتج.
+function Invoke-OzkChrome([string[]]$ChromeArgs){
+  $ErrorActionPreference = 'Continue'
+  & $Chrome @ChromeArgs 2>&1 | Out-Null
+}
+
 # يكتب HTML ثم يحوّله إلى PDF، ويصوّر الصفحات ليتحقق أن أياً منها ليس فارغاً
 function Export-OzkReport {
   param(
@@ -162,7 +169,7 @@ function Export-OzkReport {
 
   $ud  = Join-Path $env:TEMP ('ozk-rep-' + [guid]::NewGuid().ToString('N'))
   $url = 'file:///' + ($HtmlPath -replace '\\','/')
-  & $Chrome --headless=new --disable-gpu --no-first-run --hide-scrollbars --no-pdf-header-footer "--user-data-dir=$ud" "--print-to-pdf=$PdfPath" $url 2>&1 | Out-Null
+  Invoke-OzkChrome @('--headless=new','--disable-gpu','--no-first-run','--hide-scrollbars','--no-pdf-header-footer',"--user-data-dir=$ud","--print-to-pdf=$PdfPath",$url)
   if(-not (Test-Path $PdfPath)){ throw "فشل إنتاج ملف PDF" }
 
   Add-Type -AssemblyName System.Drawing
@@ -188,7 +195,7 @@ function Export-OzkReport {
 
     $winArg   = '--window-size=794,' + (1123 * $n + 200)
     $scaleArg = '--force-device-scale-factor=' + $Scale
-    & $Chrome --headless=new --disable-gpu --no-first-run --hide-scrollbars $winArg $scaleArg "--user-data-dir=$ud" "--screenshot=$bPng" $bUrl 2>&1 | Out-Null
+    Invoke-OzkChrome @('--headless=new','--disable-gpu','--no-first-run','--hide-scrollbars',$winArg,$scaleArg,"--user-data-dir=$ud","--screenshot=$bPng",$bUrl)
     if(-not (Test-Path $bPng)){ throw "فشل إنتاج صورة الصفحات $from-$to" }
 
     $raw = [System.Drawing.Image]::FromFile($bPng)
