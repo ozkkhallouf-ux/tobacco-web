@@ -100,3 +100,15 @@ test("movements fail closed: unmapped, merged, missing balance, undated line, un
   assert.equal(mapResult.ok, true, JSON.stringify(mapResult.errors));
   refused({ mapResult, ameenParties: [...ameenParties, { customerGuid: "g-b", name: "ب" }] }, "MERGED_TARGET");
 });
+
+test("movement rows: a voucher-unit line (ForBill 2) is never linked to the invoice its BillSeq happens to match", () => {
+  const unit = E({ entryId: "13", accountId: "8201", date: "2026-12-02", debit: false, amountUsd: 10, billKind: 1, billSeq: "77", forBill: 2, voucherNo: "rv51" });
+  const lg = [...ledger, unit];
+  const bal = [{ accountId: "8201", balance: 525 }, { accountId: "3101", balance: -200 }, { accountId: "8202", balance: 0 }];
+  const r = buildEdariMovementRows({ ...base(), ledger: lg, balances: bal });
+  assert.equal(r.ok, true, JSON.stringify(r.problems));
+  const a = r.items.find((x) => x.customerGuid === "g-a");
+  const m = a.movements.find((x) => x.credit === 10);
+  assert.equal(m.billGuid, "");
+  assert.equal(a.movements.filter((x) => x.billGuid === "edari:77").length, 2, "the invoice keeps only its own two lines");
+});

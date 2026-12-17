@@ -358,3 +358,15 @@ test("producer: line kinds only with the verified mapping; evidence tool aggrega
   const text = JSON.stringify(ev);
   assert.ok(!text.includes("زبون") && !text.includes("8201"), "no party names or account ids in the evidence");
 });
+
+test("line kinds: a voucher-unit receipt (ForBill 2) whose BillSeq collides with an invoice head is still a voucher", () => {
+  n = 600;
+  const rcpt = E({ accountId: "8201", debit: false, contraId: "701", billKind: 1, billSeq: "502", forBill: 2, voucherNo: "s51", amountUsd: 3500 });
+  const purchase = E({ accountId: "3101", debit: false, contraId: "4100", billKind: 1, billSeq: "502", forBill: 1, voucherNo: "f502" });
+  const classify = createLineKindClassifier({ accounts, parties, heads, ledger: [rcpt, purchase], mapping });
+  assert.equal(classify.isVoucher(rcpt), true);
+  assert.equal(classify(rcpt), "payment");
+  assert.equal(classify.bookOf(rcpt), null);
+  assert.equal(classify.isVoucher(purchase), false);
+  assert.equal(classify(purchase), "purchase");
+});

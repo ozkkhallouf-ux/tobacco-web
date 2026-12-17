@@ -32,6 +32,7 @@
 const { resolve, reverse } = require("./identity-map");
 const { MONEY_TOLERANCE } = require("./comparator");
 const { ameenPartyGuidOf, PARTY_NS } = require("./edari-balance-rows");
+const { invoiceSeqOf } = require("./edari-voucher-unit");
 
 const s = (v) => String(v == null ? "" : v).trim();
 const r3 = (x) => Math.round(Number(x) * 1000) / 1000;
@@ -41,7 +42,8 @@ const NOTES_MAX = 70;
 
 const chrono = (a, b) => (s(a.date) < s(b.date) ? -1 : s(a.date) > s(b.date) ? 1 : Number(a.entryId) - Number(b.entryId));
 const effect = (e) => (e.debit ? 1 : -1) * Number(e.amountUsd);
-const docKey = (e) => (Number(e.billKind) !== 0 && s(e.billSeq) ? `bill:${s(e.billSeq)}` : `voucher:${s(e.voucherNo)}`);
+// سطر وحدة السندات (ForBill = 2) سند برقم قيده: BillSeq فيه رقم السند لا رأس فاتورة (lib/edari-voucher-unit.js).
+const docKey = (e) => (invoiceSeqOf(e) ? `bill:${invoiceSeqOf(e)}` : `voucher:${s(e.voucherNo)}`);
 
 function periodStart(now, days = PERIOD_DAYS) {
   const d = new Date(now);
@@ -90,7 +92,7 @@ function accountMovements(lines, official, from, classify = null) {
       debit: e.debit ? amount : 0,
       credit: e.debit ? 0 : amount,
       notes: s(e.remarks).slice(0, NOTES_MAX),
-      billGuid: Number(e.billKind) !== 0 && s(e.billSeq) ? `edari:${s(e.billSeq)}` : "",
+      billGuid: invoiceSeqOf(e) ? `edari:${invoiceSeqOf(e)}` : "",
       balance: r3(after[i]),
       balanceChrono: r3(after[i]),
       docNew: r3(contiguous ? after[v.last] : after[i]),

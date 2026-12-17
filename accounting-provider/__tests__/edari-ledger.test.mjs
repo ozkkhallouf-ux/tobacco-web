@@ -313,3 +313,19 @@ test("invoiceDiscountExpenseCodes: unknown code flagged (report kept), non-expen
   const notExp = createEdariOdbcAdapter({ runQuery: invDiscRaw(), mapping: { ...MASTERS44, journalAdjustments: { invoiceDiscountExpenseCodes: ["701"] } } });
   await assert.rejects(() => notExp.getDailyProfit("2026-12-02"), /not an expense account/);
 });
+
+// 2026-12-17: سند قبض من وحدة السندات (ForBill = 2) رقمه في جدول السندات صادف رأس فاتورة قائمة (S1) — يبقى مقبوضاً.
+test("receipts: a voucher-unit receipt (ForBill 2) counts even when its BillSeq matches an invoice head", async () => {
+  const raw = structuredClone(RAW);
+  raw.ledger_raw.push(
+    { Seq: 20, Num: "30", Date: D("2026-12-02"), Acc: 701, Two: 8201, Dept: true, Am: 70, Equal: 1, Curr: "1", BillKind: 1, BillSeq: "S1", ForBill: 2, BillNum: "174", UnPosted: false, DtCreated: "2026-12-02T17:00:00+03:00" },
+    { Seq: 21, Num: "30", Date: D("2026-12-02"), Acc: 8201, Two: 701, Dept: false, Am: 70, Equal: 1, Curr: "1", BillKind: 1, BillSeq: "S1", ForBill: 2, BillNum: "174", UnPosted: false, DtCreated: "2026-12-02T17:00:00+03:00" },
+    // سطر فاتورة حقيقي على الرأس نفسه (ForBill = 1) يبقى خارج المقبوضات.
+    { Seq: 22, Num: "31", Date: D("2026-12-02"), Acc: 8201, Two: 701, Dept: false, Am: 9, Equal: 1, Curr: "1", BillKind: 1, BillSeq: "S1", ForBill: 1, UnPosted: false, DtCreated: "2026-12-02T17:10:00+03:00" },
+  );
+  const a = createEdariOdbcAdapter({ runQuery: async (name) => (name in INV ? structuredClone(INV[name]) : N.runQueryFromRaw(structuredClone(raw))(name)), mapping: MAP });
+  const { items } = await a.getReceiptsChangedSince(null);
+  assert.deepEqual(items.map((r) => r.docId), ["11:3", "15:9", "30:21"]);
+  assert.equal(items[2].cashboxId, "701");
+  assert.equal(items[2].amountUsd, 70);
+});
