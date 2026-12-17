@@ -908,8 +908,11 @@ async function loadInventoryReports() {
     state.inventoryReports = await dataStore.listInventoryReports();
     state.lastInventoryRefresh = new Date().toISOString();
     await loadItemCosts();
-  } catch {
-    state.inventoryReports = [];
+  } catch (error) {
+    // فشل التحميل (شبكة/جلسة) ليس «لا مخزون»: تصفير القائمة صامتاً كان يُظهر النشرة وتسعير الوزاري
+    // فارغين («لا توجد أصناف بمخزون موجب») كأنها حقيقة. نُبقي آخر تحميل ناجح بوقته الأصلي ونُعلن الفشل.
+    if (!Array.isArray(state.inventoryReports)) state.inventoryReports = [];
+    setNotice("error", `تعذّر تحديث تقرير المخزون (${safeErrorMessage(error)}). ${state.inventoryReports.length ? "المعروض من آخر تحميل ناجح" : "لا مخزون محمّل"} — أعد تحميل الصفحة.`);
   }
 }
 
@@ -5232,6 +5235,9 @@ async function savePricingItem(form) {
     }
     if (!latest) throw new Error("لا يوجد جرد حي للمطابقة.");
     if (!itemKey || !itemName) throw new Error("لا يمكن حفظ السعر بدون مادة واضحة.");
+    if (latestItem && itemUnit2FactorMissing(latestItem)) {
+      throw new Error(`عامل ${unit2Name} غير معرّف في بطاقة الإداري لـ«${itemName}». عرّفه هناك أولاً، وإلا يُكتب سعر ${unit2Name} سعراً لل${unit1Name} الواحد.`);
+    }
     if (!dataStore.upsertApprovedPriceItems) throw new Error("حفظ الأسعار غير مفعل في قاعدة البيانات.");
 
     const requestedKeys = sourceKeys.length ? sourceKeys : [itemKey];
@@ -5857,6 +5863,16 @@ function itemUnit2Name(item) {
 function itemUnit2Factor(item) {
   const factor = Number(item?.unit2Factor || item?.approvedPrice?.unit2Factor || 1);
   return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+// وحدة ثانية مسمّاة (كرتونة) تختلف عن الأولى لكن بلا عامل تحويل (> 1): مادة جديدة في الإداري
+// بطاقتها «كرتونة» بعامل 0، فيرجع الناشر إلى 1. تسعيرها بالكرتونة حينها يُكتب سعراً للكروز الواحد،
+// فلا تسعير ولا عرض «كرتونة» حتى يُعرَّف العامل في بطاقة الإداري.
+function itemUnit2FactorMissing(item) {
+  const raw = Number(item?.unit2Factor || item?.approvedPrice?.unit2Factor || 0);
+  const u1 = normalizeItemName(itemUnit1Name(item));
+  const u2 = normalizeItemName(item?.unit2Name || item?.approvedPrice?.unit2Name || "");
+  return !(raw > 1) && Boolean(u2) && u2 !== u1;
 }
 
 function itemUnit2Price(item) {
@@ -6502,6 +6518,7 @@ function pricingRow(item) {
   const retail = itemRetailPrice(item);
   const bulletinNote = String((item.approvedPrice && item.approvedPrice.notes) || "");
   const unitLabel = unit2Name || "كرتونة";
+  const factorMissing = itemUnit2FactorMissing(item);
   const priced = wholesale > 0 || retail > 0;
   const retailPerUnit1 = retail > 0 ? roundPrice(retail / unit2Factor) : 0;
   const retailHint = retailPerUnit1 > 0 ? `<small class="muted">المفرق ≈ ${escapeHtml(formatMoney(retailPerUnit1))} $ لكل ${escapeHtml(unit1Name || "كروز")}</small>` : "";
@@ -6510,7 +6527,11 @@ function pricingRow(item) {
   // التكلفة في الأمين لكل كروز — نضربها بعدد الكروزات بالكرتونة لتطابق تسعير الكرتونة
   const cartonFactor = unit2Factor > 0 ? unit2Factor : 1;
   const costPerCarton = costRow && Number(costRow.avg_cost) > 0 ? Number(costRow.avg_cost) * cartonFactor : 0;
-  const costLine = costPerCarton > 0
+  const costLine = factorMissing
+    ? (costRow && Number(costRow.avg_cost) > 0
+      ? `<div class="cost-line" title="متوسط التكلفة لكل ${escapeHtml(unit1Name)} — يظهر لك أنت فقط (المدير)">🔒 تكلفة ${escapeHtml(unit1Name)}: <b>${escapeHtml(formatMoney(Number(costRow.avg_cost)))}</b> $</div>`
+      : "")
+    : costPerCarton > 0
     ? `<div class="cost-line" title="متوسط تكلفة ${escapeHtml(unitLabel)} (التكلفة لكل ${escapeHtml(unit1Name || "كروز")} × ${escapeHtml(unit2Factor)}) — يظهر لك أنت فقط (المدير)">🔒 تكلفة ${escapeHtml(unitLabel)}: <b>${escapeHtml(formatMoney(costPerCarton))}</b> $</div>`
     : "";
   // تنبيه معلوماتي فقط: البيع تحت التكلفة مسموح ومقصود أحياناً (تصفية صلاحية مثلاً)،
@@ -6531,7 +6552,9 @@ function pricingRow(item) {
         <strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong>
         <span>${escapeHtml(formatQtyCartons(item))}</span>
       </div>
-      <small>${escapeHtml(unit2Name)} / ${escapeHtml(unit2Factor)} ${escapeHtml(unit1Name)}</small>
+      ${factorMissing
+        ? `<div class="cost-line" style="color:var(--danger)">⚠️ عامل ${escapeHtml(unitLabel)} غير معرّف في بطاقة الإداري — عرّف عدد ${escapeHtml(unit1Name)} في ${escapeHtml(unitLabel)} هناك، والتسعير موقوف حتى ذلك.</div>`
+        : `<small>${escapeHtml(unit2Name)} / ${escapeHtml(unit2Factor)} ${escapeHtml(unit1Name)}</small>`}
       <div class="pricing-price-summary">
         <b>جملة: ${wholesale > 0 ? `${escapeHtml(formatMoney(wholesale))} $` : "غير مسعّر"}</b>
         <b>مفرق: ${retail > 0 ? `${escapeHtml(formatMoney(retail))} $` : "غير مسعّر"}</b>
@@ -6558,7 +6581,7 @@ function pricingRow(item) {
             <input name="bulletinNote" type="text" maxlength="200" value="${escapeHtml(bulletinNote)}" placeholder="مثال: مع قداحات">
           </label>
         </div>
-        <button class="button secondary mini-button" type="submit">حفظ السعر</button>
+        <button class="button secondary mini-button" type="submit"${factorMissing ? " disabled" : ""}>حفظ السعر</button>
       </form>
     </div>
   `;
@@ -8929,7 +8952,8 @@ function formatQtyCartons(it) {
   const f = Number(it?.unit2Factor || 0);
   const u1 = String(it?.unit1Name || "").trim();
   const u2 = String(it?.unit2Name || "").trim();
-  if (!(f > 1) || !u2) return `${formatMoney(roundPrice(q))} ${u2 || u1}`.trim();
+  // بلا عامل (> 1) الكمية بالوحدة الأولى نفسها، فلا تُسمّى «كرتونة».
+  if (!(f > 1) || !u2) return `${formatMoney(roundPrice(q))} ${u1 || u2}`.trim();
   const sign = q < 0 ? "−" : "";
   const abs = Math.abs(q);
   const whole = Math.floor((abs + 1e-9) / f);
