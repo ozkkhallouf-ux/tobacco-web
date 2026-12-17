@@ -37,7 +37,7 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Chrome   = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 $LogoPath = Join-Path $RepoRoot 'public\icons\ozk-logo.png'
-$Sender   = Join-Path $RepoRoot 'tools\send-telegram-notification.ps1'
+$AlertSender   = Join-Path $RepoRoot 'tools\send-telegram-notification.ps1'
 $Snapshot = Join-Path $RepoRoot 'tools\edari-read\edari-snapshot.ps1'
 $Builder  = Join-Path $RepoRoot 'accounting-provider\workers\edari-daily-summary.js'
 $SendJs   = Join-Path $RepoRoot 'accounting-provider\workers\edari-daily-summary-send.js'
@@ -79,8 +79,8 @@ function Write-State([string]$day, [hashtable]$h){
   [IO.File]::WriteAllText((Join-Path $StateFiles "$day.json"), ([pscustomobject]$h | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
 }
 function Send-Alert([string]$text, [string]$key){
-  if($NoTelegram -or -not (Test-Path $Sender)){ return }
-  try { & $Sender -Message $text -EventType 'daily_summary' -DedupeKey $key -DedupeMinutes 720 | Out-Null } catch { Log "تحذير — فشل التنبيه النصي: $($_.Exception.Message)" }
+  if($NoTelegram -or -not (Test-Path $AlertSender)){ return }
+  try { & $AlertSender -Message $text -EventType 'daily_summary' -DedupeKey $key -DedupeMinutes 720 | Out-Null } catch { Log "تحذير — فشل التنبيه النصي: $($_.Exception.Message)" }
 }
 
 # ---------- تشغيل واحد في كل مرة ----------
