@@ -178,22 +178,31 @@ async function cashForecast(rpc, result, evaluated) {
   return { forecast, alerts: engine.alerts(forecast) };
 }
 
-// المشروع 3: تقييم التعهدات بالمحرك نفسه الذي تستعمله الواجهة، مقابل سندات القبض في هذا المرور.
-// مرور ناقص ⇒ لا سحب ولا تقييم.
+// المشروع 3: تقييم التعهدات بالمحرك نفسه الذي تستعمله الواجهة. السندات = سندات هذا المرور (المرجع داخل النافذة)
+// + السندات المحفوظة في القاعدة الأقدم من النافذة، كي لا يُعاد توزيع سند حديث على قسط قديم سُدّد بسند خرج من النافذة.
+// التغطية تبدأ من أقدم سند محفوظ (أو بداية النافذة إن كان أحدث): قسط أُنشئ قبلها سنداته غير متاحة، فيُستبعد من
+// التقييم كلياً (لو بقي لسحب سنداً حديثاً من قسط أحدث فيظهر الأحدث متأخراً زوراً). مرور ناقص ⇒ لا سحب ولا تقييم.
 async function evaluatePromises(rpc, result) {
   const engine = globalThis.ozkControlCollections;
   if (!engine || result.complete !== true) return null;
-  const pulled = await rpc("control_ingest_batch", { p_kind: "promises_pull", p_batch: {} });
-  const installments = (pulled && Array.isArray(pulled.installments)) ? pulled.installments : [];
+  const pulled = await rpc("control_ingest_batch", { p_kind: "promises_pull", p_batch: { beforeDay: result.fromDay } });
+  const all = (pulled && Array.isArray(pulled.installments)) ? pulled.installments : [];
+  const since = pulled && /^\d{4}-\d{2}-\d{2}$/.test(String(pulled.receiptsSince || "")) ? String(pulled.receiptsSince) : null;
+  const coverageFrom = since && since < result.fromDay ? since : result.fromDay;
+  // اليوم بنفس قاعدة المحرك (createdDay = أول 10 خانات من الطابع).
+  const installments = all.filter((i) => String(i.createdAt || i.dueDate || "").slice(0, 10) >= coverageFrom);
   if (!installments.length) return null;
+  const history = (pulled && Array.isArray(pulled.receipts) ? pulled.receipts : []).filter((r) => String(r.date || "").slice(0, 10) < result.fromDay);
   const today = globalThis.ozkControlCore.damascusDay(result.nowIso);
-  return engine.evaluate({ installments, receipts: result.receipts || [], today });
+  const evaluated = engine.evaluate({ installments, receipts: [...history, ...(result.receipts || [])], today });
+  return evaluated && evaluated.ok ? { ...evaluated, coverageFrom, excludedBeforeCoverage: all.length - installments.length } : evaluated;
 }
 
-// لا تنبيه لقسط أُنشئ قبل بداية النافذة (fromDay): سندات ما قبلها غير مقروءة هنا فالحكم ناقص البيانات.
+// التنبيه فقط لقسط داخل التغطية (الأقساط الأقدم مستبعدة أصلاً من التقييم).
 function promiseAlertsFrom(evaluated, result) {
   if (!evaluated || !evaluated.ok) return [];
-  const eligible = new Set(evaluated.installments.filter((i) => i.createdDay && i.createdDay >= result.fromDay).map((i) => i.id));
+  const from = evaluated.coverageFrom || result.fromDay;
+  const eligible = new Set(evaluated.installments.filter((i) => i.createdDay && i.createdDay >= from).map((i) => i.id));
   return globalThis.ozkControlCollections.reminderAlerts(evaluated).filter((a) => eligible.has(String(a.ref.installmentId)));
 }
 

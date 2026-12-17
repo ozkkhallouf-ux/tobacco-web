@@ -128,6 +128,13 @@ test("ربط الوثيقة: تعديل + مخالفة مؤكدة على الو�
   const created = ig.docLinks({ docKey: "invoice:8", audit: [{ id: 3, event_type: "created" }], sales: [{ effective_class: "confirmed", impact_usd: -1 }] });
   assert.equal(created.editedAndViolated, false, "الإنشاء وحده ليس تعديلاً");
   assert.equal(ig.docLinks(null), null);
+  // السطر نفسه تحت الكلفة (−30) وتحت المعتمد (−50) ⇒ ربح ضائع 50 لا 80؛ وسطر آخر يُجمع.
+  const overlap = ig.docLinks({ docKey: "invoice:9", audit: [], sales: [
+    { finding_key: "a", line_id: "1", effective_class: "confirmed", impact_usd: -30 },
+    { finding_key: "b", line_id: "1", effective_class: "confirmed", impact_usd: -50 },
+    { finding_key: "c", line_id: "2", effective_class: "confirmed", impact_usd: -4 }] });
+  assert.equal(overlap.confirmedCount, 3);
+  assert.equal(overlap.lostProfitUsd, 54);
 });
 
 test("حالة المشاريع: غير المطبّق أو الناقص لا يظهر مكتملاً", () => {

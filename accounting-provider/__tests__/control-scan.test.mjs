@@ -202,6 +202,35 @@ test("المشروع 3 في الفحص: الأطراف بأرصدتها، وال
   assert.equal(calls.length, before);
 });
 
+test("المشروع 3: قسط قديم سُدّد بسند خرج من النافذة لا يسحب سند قسط أحدث (تاريخ السندات من القاعدة + حد التغطية)", async () => {
+  const fromDay = "2026-11-17";
+  const res = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay }); // سند 100$ في 12-16
+  const inst = [
+    // أيلول: 100$ سُدّد في وقته بسند 09-14 (خارج النافذة، محفوظ في القاعدة).
+    { id: "51", promiseId: "9", partyId: "501", partyName: "زبون وهمي", currency: "USD", amount: 100, dueDate: "2026-09-15", createdAt: "2026-09-01T08:00:00Z", state: "active", accountCurrency: "USD" },
+    // كانون الأول: 100$ مستحق 12-10، سُدّد بسند 12-16 داخل النافذة.
+    { id: "52", promiseId: "10", partyId: "501", partyName: "زبون وهمي", currency: "USD", amount: 100, dueDate: "2026-12-10", createdAt: "2026-12-01T08:00:00Z", state: "active", accountCurrency: "USD" }
+  ];
+  const seen = [];
+  const withHistory = async (_n, args) => {
+    seen.push(args.p_batch);
+    return { installments: inst, receiptsSince: "2026-08-01", receipts: [
+      { receiptKey: "voucher:old:1", partyId: "501", date: "2026-09-14", currency: "USD", amount: 100, amountUsd: 100, posted: true },
+      // سند داخل النافذة من القاعدة يُهمل: مرجع النافذة هو المرور نفسه.
+      { receiptKey: "voucher:dup:2", partyId: "501", date: "2026-12-16", currency: "USD", amount: 999, amountUsd: 999, posted: true }
+    ] };
+  };
+  assert.deepEqual(await scan.promiseAlerts(withHistory, res), [], "قسط كانون الأول مسدّد، لا تنبيه زائف");
+  assert.equal(seen[0].beforeDay, fromDay);
+  // بلا تاريخ محفوظ: القسط الأقدم من التغطية يُستبعد من التقييم بدل أن يسرق سند الأحدث.
+  const noHistory = async () => ({ installments: inst });
+  assert.deepEqual(await scan.promiseAlerts(noHistory, res), []);
+  // والقسط الأحدث غير المسدّد فعلاً ما زال يُنبَّه عليه.
+  const unpaid = async () => ({ installments: [inst[0], { ...inst[1], amount: 300 }], receiptsSince: "2026-08-01", receipts: [
+    { receiptKey: "voucher:old:1", partyId: "501", date: "2026-09-14", currency: "USD", amount: 100, amountUsd: 100, posted: true }] });
+  assert.deepEqual((await scan.promiseAlerts(unpaid, res)).map((a) => a.dedupeKey), ["promise:52:overdue"]);
+});
+
 test("المشروع 4 في الفحص: أرصدة الصناديق بعملتها، ولقطة التوقع وتنبيه العجز بعد السحب؛ صندوق بلا رصيد ⇒ لا تنبيه", async () => {
   const fromDay = "2026-11-17";
   const withBoxes = (r, tot = true) => ({ ...r, accounts_raw: [

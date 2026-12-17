@@ -381,6 +381,19 @@ const SUITES = {
       assert.ok(s.dims.month.length >= 1 && s.dims.item.length >= 1 && s.dims.group.length >= 1);
       assert.equal(s.actorAvailable, false);
     });
+    test("53: الأثر بلا عدّ مزدوج: تحت الكلفة وتحت المعتمد على السطر نفسه ⇒ الأسوأ فقط؛ المحتمل = الزيادة فوق المؤكد", () => {
+      const ov = (n, extra) => fd(n, { docKey: "invoice:880", lineId: "1", partyId: "880", partyName: "زبون تداخل وهمي", itemId: "88", ...extra });
+      ingest([ov(81, { type: "below_cost", impactUsd: -30 }), ov(82, { type: "below_approved", impactUsd: -50 }),
+        ov(83, { lineId: "2", type: "below_approved", impactUsd: -4 }),
+        ov(84, { docKey: "invoice:881", type: "below_cost", impactUsd: -30 }), ov(85, { docKey: "invoice:881", type: "below_approved", classification: "possible", impactUsd: -50 })],
+        "2026-12-17T09:25:00Z");
+      const s = JSON.parse(asOwner(`select public.control_sales_summary(${lit({ party: "تداخل" })})`));
+      assert.equal(s.total, 5, "كل المخالفات تبقى للمراجعة");
+      assert.equal(s.confirmedImpactUsd, -84, "−50 (السطر 1) −4 (السطر 2) −30 (الفاتورة الثانية)");
+      assert.equal(s.possibleImpactUsd, -20, "−50 محتمل فوق −30 مؤكد = −20 إضافية فقط");
+      assert.equal(s.dims.party.find((x) => x.key === "880").confirmedImpactUsd, -84);
+      assert.equal(s.dims.item.find((x) => x.key === "88").possibleImpactUsd, -20);
+    });
   },
 
   54({ psql, asOwner, asStaff, asAnon, asWorker, asService }) {
@@ -457,6 +470,17 @@ const SUITES = {
       assert.equal(JSON.parse(asWorker(`select public.control_ingest_batch('promise_alerts', ${lit({ alerts: [alert] })})`)).alertsQueued, 1);
       assert.equal(JSON.parse(asWorker(`select public.control_ingest_batch('promise_alerts', ${lit({ alerts: [alert] })})`)).alertsQueued, 0);
       asWorker(`select public.control_ingest_batch('promise_alerts', ${lit({ alerts: [{ ...alert, dedupeKey: "x" }] })})`, { expectError: true });
+      assert.equal(pull.receipts, undefined, "بلا beforeDay: الأقساط وحدها (شكل control_promises_data)");
+      const todayDay = psql("select current_date::text");
+      asWorker(`select public.control_ingest_batch('receipts', ${lit({ observedAt: "2026-12-17T09:30:00Z", receipts: [receipt("rcH", { date: todayDay })] })})`);
+      const hist = JSON.parse(asWorker(`select public.control_ingest_batch('promises_pull', ${lit({ beforeDay: "2099-01-01" })})`));
+      assert.equal(hist.installments.length, 3);
+      assert.ok(Array.isArray(hist.receipts) && hist.receipts.length > 0);
+      assert.ok(hist.receipts.every((r) => r.partyId === "501"), "سندات زبائن التعهدات فقط");
+      assert.match(hist.receiptsSince, /^\d{4}-\d{2}-\d{2}$/);
+      const cut = JSON.parse(asWorker(`select public.control_ingest_batch('promises_pull', ${lit({ beforeDay: "2000-01-01" })})`));
+      assert.deepEqual(cut.receipts, [], "beforeDay يقصّ ما بعده");
+      asWorker(`select public.control_ingest_batch('promises_pull', ${lit({ beforeDay: "x" })})`, { expectError: true });
       asService(`select public.control_ingest_promises_pull('{}'::jsonb)`, { expectError: true });
       asStaff(`select public.control_ingest_batch('promises_pull', '{}'::jsonb)`, { expectError: true });
     });

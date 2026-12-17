@@ -173,6 +173,24 @@ test("التجميع: باليوم والأسبوع والشهر والزبون 
   assert.equal(s.actorAvailable, false);
 });
 
+test("أثر بلا عدّ مزدوج: سطر تحت الكلفة وتحت المعتمد معاً ⇒ المخالفتان للمراجعة، والأثر = الأسوأ لا المجموع", () => {
+  const cfg = { ...CONFIG, approvedPrices: { ...CONFIG.approvedPrices, 300: { wholesale: [{ from: "2026-11-01", price: 10 }], retail: [{ from: "2026-11-01", price: 12 }] } } };
+  // 10 وحدات بسعر 5، كلفة 8، معتمد 10: تحت الكلفة −30، تحت المعتمد −50 ⇒ البيع بالمعتمد يحسّن الربح 50 لا 80.
+  const r = run([line({ itemId: "300", qty: 10, price: 5, unitCostUsd: 8, lineGross: 50 })], cfg);
+  assert.deepEqual(types(r), ["below_approved:confirmed", "below_cost:confirmed"]);
+  assert.equal(r.summary.confirmedImpactUsd, -50);
+  assert.equal(r.summary.byParty.find((x) => x.key === "P1").lossUsd, -50);
+  assert.equal(r.summary.byItem.find((x) => x.key === "300").impactUsd, -50);
+  // مؤكد ومحتمل على السطر نفسه (بيع قبل بداية سجل الأسعار): المحتمل = الزيادة فوق المؤكد فقط.
+  const m = run([line({ itemId: "300", qty: 10, price: 5, unitCostUsd: 8, lineGross: 50, date: "2026-11-20" })], cfg);
+  assert.deepEqual(types(m), ["below_approved:possible", "below_cost:confirmed"]);
+  assert.equal(m.summary.confirmedImpactUsd, -30);
+  assert.equal(m.summary.possibleImpactUsd, -20);
+  // سطران مختلفان يُجمعان كما هما.
+  const two = run([line({ price: 10.5 }), line({ price: 10.5 })]);
+  assert.equal(two.summary.confirmedImpactUsd, -5);
+});
+
 test("لا ادعاء موظف: كل مخالفة actor = null بدليل not_available_in_source", () => {
   const r = run([line({ price: 10.5 })]);
   assert.ok(r.findings.every((f) => f.actor === null && f.actorEvidence === "not_available_in_source"));

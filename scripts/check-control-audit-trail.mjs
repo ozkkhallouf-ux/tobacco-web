@@ -135,6 +135,19 @@ test("إعادة التشغيل من الحالة نفسها لا تولّد م�
   assert.equal(audit.runAuditPass(applied.state, pass(T2, [inv(1, { discount: 5 })])).events.length, 0);
 });
 
+test("تعديل متكرر A→B→A→B: كل تعديل حدث مستقل بمفتاح مختلف (لا يبتلعه ON CONFLICT)", () => {
+  const A = () => inv(1), B = () => inv(1, { discount: 5 });
+  let st = audit.runAuditPass(null, pass(T0, [A()])).state;
+  const keys = [];
+  for (const [t, d] of [[T1, B()], [T2, A()], [T3, B()]]) {
+    const r = audit.runAuditPass(st, pass(t, [d]));
+    assert.equal(r.events.length, 1);
+    keys.push(r.events[0].eventKey);
+    st = r.state;
+  }
+  assert.equal(new Set(keys).size, 3, "الأول والثالث بنفس البصمتين لكن بنسختين مختلفتين");
+});
+
 test("المرور الناقص لا يعلن حذفاً أبداً (انقطاع/مزامنة ناقصة)", () => {
   const a = audit.runAuditPass(null, pass(T0, [inv(1), inv(2)]));
   let s = a.state;

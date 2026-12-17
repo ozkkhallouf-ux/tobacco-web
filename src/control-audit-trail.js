@@ -226,8 +226,11 @@
     return { actor: null, actorEvidence: NOT_AVAILABLE };
   }
 
-  function eventKey(type, docKey, fromHash, toHash) {
-    return sha256Hex(canonicalJson(["ozk-control-audit-v1", type === "created" || type === "deleted" ? type : "modified", docKey, fromHash || null, toHash || null]));
+  // رقما النسخة جزء من المفتاح: A→B→A→B تعديلان حقيقيان مختلفان بنفس البصمتين، ولا يجوز أن يبتلع
+  // ON CONFLICT الثاني. إعادة المرور نفسه على الحالة نفسها تعطي النسختين نفسيهما ⇒ المفتاح نفسه (idempotent).
+  function eventKey(type, docKey, fromHash, toHash, fromVersion, toVersion) {
+    return sha256Hex(canonicalJson(["ozk-control-audit-v2", type === "created" || type === "deleted" ? type : "modified", docKey, fromHash || null, toHash || null,
+      fromVersion ?? null, toVersion ?? null]));
   }
 
   function baseEvent(doc, entry) {
@@ -287,7 +290,7 @@
         if (!baseline) {
           const sev = severityFor({ base: CHANGE_TYPES.created.severity, doc: d, detectedDay, impactUsd: null, alert: d.meta && d.meta.alert }, o);
           events.push({
-            eventKey: eventKey("created", d.docKey, prev ? prev.hash : null, hash), eventType: prev && prev.deleted ? "created" : "created",
+            eventKey: eventKey("created", d.docKey, prev ? prev.hash : null, hash, prev ? prev.version : null, version), eventType: prev && prev.deleted ? "created" : "created",
             tags: ["created", ...(prev && prev.deleted ? ["recreated_after_delete"] : []), ...sev.tags], severity: sev.severity,
             ...baseEvent(d), fromVersion: prev ? prev.version : null, toVersion: version, fromHash: prev ? prev.hash : null, toHash: hash,
             changes: { changed: [], added: [], removed: [], rowChanged: [] }, amountUsd: amt, impactUsd: null,
@@ -303,7 +306,7 @@
         const impact = amt !== null && prevAmt !== null ? round(amt - prevAmt, 2) : null;
         const sev = severityFor({ base: (CHANGE_TYPES[type] || CHANGE_TYPES.other_change).severity, doc: d, detectedDay, impactUsd: impact, alert: d.meta && d.meta.alert }, o);
         events.push({
-          eventKey: eventKey(type, d.docKey, prev.hash, hash), eventType: type, tags: [...types, ...sev.tags], severity: sev.severity,
+          eventKey: eventKey(type, d.docKey, prev.hash, hash, prev.version, version), eventType: type, tags: [...types, ...sev.tags], severity: sev.severity,
           ...baseEvent(d), fromVersion: prev.version, toVersion: version, fromHash: prev.hash, toHash: hash,
           changes: diff, amountUsd: amt, impactUsd: impact, detectedAt, ...timing(d, prev, detectedAt, true), ...actorOf(d)
         });
@@ -328,7 +331,7 @@
           const amt = amountUsd(doc);
           const sev = severityFor({ base: CHANGE_TYPES.deleted.severity, doc, detectedDay, impactUsd: amt !== null ? -amt : null, alert: null }, o);
           events.push({
-            eventKey: eventKey("deleted", key, entry.hash, null), eventType: "deleted", tags: ["deleted", ...sev.tags], severity: sev.severity,
+            eventKey: eventKey("deleted", key, entry.hash, null, entry.version, null), eventType: "deleted", tags: ["deleted", ...sev.tags], severity: sev.severity,
             ...baseEvent(null, entry), fromVersion: entry.version, toVersion: null, fromHash: entry.hash, toHash: null,
             changes: { changed: [], added: [], removed: doc.lines || [], rowChanged: [] }, amountUsd: amt, impactUsd: amt !== null ? round(-amt, 2) : null,
             detectedAt, occurredAt: null, occurredEvidence: NOT_AVAILABLE, windowFrom: entry.lastSeenAt, windowTo: detectedAt,

@@ -265,33 +265,50 @@ begin
 end; $$;
 
 -- الملخص: الأثر يجمع «المؤكد» و«المحتمل» منفصلين؛ الاستثناءات المعتمدة وغير الكافية خارج الأثر.
+-- بلا عدّ مزدوج (نفس قاعدة countedImpacts في src/control-sales-compliance.js): سطر يحمل مخالفتين لنقص الإيراد نفسه
+-- (تحت الكلفة + تحت المعتمد) يُحسب أثره مرة واحدة = أسوأ مؤكد فيه، و«المحتمل» = الزيادة فوقه فقط. المخالفات كلها تبقى.
 create function public.control_sales_summary(p_filters jsonb default '{}'::jsonb)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
 declare f jsonb := coalesce(p_filters, '{}'::jsonb) - 'classification'; v jsonb;
 begin
   perform public.control_assert_owner();
-  with e as (select (x.f).*, x.effective_class from public.control_sales_effective(f) x),
+  with e0 as (
+    select (x.f).*, x.effective_class,
+           min((x.f).impact_usd) filter (where x.effective_class = 'confirmed')
+             over (partition by (x.f).doc_key, (x.f).line_id) as line_confirmed_min,
+           row_number() over (partition by (x.f).doc_key, (x.f).line_id, x.effective_class
+                              order by coalesce((x.f).impact_usd, 0) asc, (x.f).finding_key) as line_rank
+      from public.control_sales_effective(f) x
+  ), e as (
+    select e0.*,
+           case when effective_class not in ('confirmed','possible') or coalesce(line_id, '') = '' then impact_usd
+                when line_rank > 1 then 0
+                when effective_class = 'confirmed' then impact_usd
+                when line_confirmed_min is null then impact_usd
+                else least(coalesce(impact_usd, 0), line_confirmed_min) - line_confirmed_min end as counted_impact
+      from e0
+  ),
   dims as (
-    select 'class' as dim, effective_class as key, null::text as label, effective_class as cls, impact_usd from e
-    union all select 'type', finding_type, null, effective_class, impact_usd from e
-    union all select 'day', sale_date::text, null, effective_class, impact_usd from e
-    union all select 'month', to_char(sale_date, 'YYYY-MM'), null, effective_class, impact_usd from e
-    union all select 'party', party_id, max(party_name) over (partition by party_id), effective_class, impact_usd from e
-    union all select 'item', item_id, max(item_name) over (partition by item_id), effective_class, impact_usd from e
-    union all select 'group', group_id, max(group_name) over (partition by group_id), effective_class, impact_usd from e
-    union all select 'channel', channel, null, effective_class, impact_usd from e
+    select 'class' as dim, effective_class as key, null::text as label, effective_class as cls, counted_impact from e
+    union all select 'type', finding_type, null, effective_class, counted_impact from e
+    union all select 'day', sale_date::text, null, effective_class, counted_impact from e
+    union all select 'month', to_char(sale_date, 'YYYY-MM'), null, effective_class, counted_impact from e
+    union all select 'party', party_id, max(party_name) over (partition by party_id), effective_class, counted_impact from e
+    union all select 'item', item_id, max(item_name) over (partition by item_id), effective_class, counted_impact from e
+    union all select 'group', group_id, max(group_name) over (partition by group_id), effective_class, counted_impact from e
+    union all select 'channel', channel, null, effective_class, counted_impact from e
   ), agg as (
     select dim, key, max(label) as label, count(*) as n,
            count(*) filter (where cls = 'confirmed') as confirmed,
            count(*) filter (where cls = 'possible') as possible,
-           round(coalesce(sum(impact_usd) filter (where cls = 'confirmed'), 0), 2) as confirmed_impact,
-           round(coalesce(sum(impact_usd) filter (where cls = 'possible'), 0), 2) as possible_impact
+           round(coalesce(sum(counted_impact) filter (where cls = 'confirmed'), 0), 2) as confirmed_impact,
+           round(coalesce(sum(counted_impact) filter (where cls = 'possible'), 0), 2) as possible_impact
       from dims where key is not null group by dim, key
   )
   select jsonb_build_object(
     'total', (select count(*) from e),
-    'confirmedImpactUsd', (select round(coalesce(sum(impact_usd), 0), 2) from e where effective_class = 'confirmed'),
-    'possibleImpactUsd', (select round(coalesce(sum(impact_usd), 0), 2) from e where effective_class = 'possible'),
+    'confirmedImpactUsd', (select round(coalesce(sum(counted_impact), 0), 2) from e where effective_class = 'confirmed'),
+    'possibleImpactUsd', (select round(coalesce(sum(counted_impact), 0), 2) from e where effective_class = 'possible'),
     'recurring', (select count(*) from e where recurring),
     'actorAvailable', false,
     'dims', coalesce((select jsonb_object_agg(dim, rows) from (

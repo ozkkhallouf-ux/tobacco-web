@@ -188,15 +188,32 @@ begin
 end; $$;
 
 -- الأقساط النشطة والمحسومة للتقييم على جهاز العامل بالمحرك نفسه (قراءة عبر المدخل الوحيد المسموح للعامل).
+-- beforeDay (اختياري): يعيد أيضاً السندات المحفوظة الأقدم من نافذة المرور (نشطة، لزبائن لهم تعهدات، منذ أقدم تعهد)،
+-- و receiptsSince = أقدم سند محفوظ. بدونها يُعاد توزيع سند حديث على قسط قديم سُدّد بسند خرج من النافذة.
 create function public.control_ingest_promises_pull(p_batch jsonb)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare v_before date; v_from date; v_out jsonb;
 begin
-  return jsonb_build_object('installments', coalesce((
+  v_out := jsonb_build_object('installments', coalesce((
     select jsonb_agg(jsonb_build_object('id', i.id::text, 'promiseId', p.id::text, 'partyId', p.party_id, 'partyName', p.party_name,
              'currency', p.currency, 'amount', i.amount, 'dueDate', i.due_date, 'createdAt', i.created_at, 'state', i.state,
              'rescheduledTo', i.rescheduled_to::text, 'responsible', p.responsible, 'accountCurrency', pa.account_currency) order by i.id)
       from public.control_promise_installments i join public.control_promises p on p.id = i.promise_id
       left join public.control_parties pa on pa.party_id = p.party_id), '[]'::jsonb));
+  if coalesce(p_batch ->> 'beforeDay', '') = '' then return v_out; end if;
+  if (p_batch ->> 'beforeDay') !~ '^\d{4}-\d{2}-\d{2}$' then
+    raise exception 'bad_batch: beforeDay must be YYYY-MM-DD' using errcode = '22023';
+  end if;
+  v_before := (p_batch ->> 'beforeDay')::date;
+  select min(created_at)::date into v_from from public.control_promises;
+  return v_out || jsonb_build_object(
+    'receipts', coalesce((
+      select jsonb_agg(jsonb_build_object('receiptKey', r.receipt_key, 'partyId', r.party_id, 'date', r.receipt_date, 'currency', r.currency,
+               'amount', r.amount, 'amountUsd', r.amount_usd, 'posted', r.posted) order by r.receipt_date, r.receipt_key)
+        from public.control_receipts r
+       where r.status = 'active' and v_from is not null and r.receipt_date >= v_from and r.receipt_date < v_before
+         and r.party_id in (select party_id from public.control_promises)), '[]'::jsonb),
+    'receiptsSince', (select min(receipt_date)::text from public.control_receipts));
 end; $$;
 
 create function public.control_ingest_promise_alerts(p_batch jsonb)

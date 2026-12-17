@@ -175,7 +175,14 @@
     const audit = data.audit || [];
     const sales = data.sales || [];
     const confirmed = sales.filter((s) => s.effective_class === "confirmed" || (!s.effective_class && s.classification === "confirmed"));
-    const lost = confirmed.reduce((s, f) => s + Math.min(0, num(f.impact_usd, 0)), 0);
+    // بلا عدّ مزدوج: مخالفتان مؤكدتان على السطر نفسه (تحت الكلفة + تحت المعتمد) = نقص إيراد واحد ⇒ الأسوأ فقط.
+    const worstByLine = new Map();
+    for (const f of confirmed) {
+      const v = Math.min(0, num(f.impact_usd, 0));
+      const k = str(f.line_id) ? `line:${str(f.line_id)}` : `finding:${str(f.finding_key)}`;
+      worstByLine.set(k, Math.min(worstByLine.has(k) ? worstByLine.get(k) : 0, v));
+    }
+    const lost = [...worstByLine.values()].reduce((s, v) => s + v, 0);
     const editImpact = audit.reduce((s, e) => s + num(e.impact_usd, 0), 0);
     return {
       docKey: str(data.docKey),
