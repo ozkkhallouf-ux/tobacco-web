@@ -274,12 +274,15 @@
   // الأثر المالي بلا عدّ مزدوج: سطر واحد قد يحمل مخالفتين لنقص الإيراد نفسه (تحت الكلفة + تحت المعتمد). كل المخالفات
   // تبقى للمراجعة، لكن أثر السطر = أسوأ مخالفة مؤكدة فيه، و«المحتمل» = الزيادة فوقها فقط (أسوأ المؤكد والمحتمل − المؤكد).
   // مخالفة بلا سطر (سعر صرف الفاتورة) تُحسب كما هي. classOf يسمح بالتصنيف الفعلي بعد الاستثناءات.
+  // فاتورة غير مرحّلة (posted=false) مسودة: مخالفاتها تبقى للمراجعة لكن أثرها صفر في الأثر المحقَّق (كما يستبعدها محرك
+  // الربحية)، ويُعرض منفصلاً في unpostedImpactUsd.
   function countedImpacts(findings, classOf = (f) => f.classification) {
     const out = new Map();
     const lines = new Map();
     for (const f of findings) {
       const cls = classOf(f);
       if (cls !== "confirmed" && cls !== "possible") continue;
+      if (f.posted === false) { out.set(f, 0); continue; }
       if (!str(f.lineId)) { out.set(f, num(f.impactUsd)); continue; }
       const k = `${str(f.docKey)}|${str(f.lineId)}`;
       if (!lines.has(k)) lines.set(k, []);
@@ -325,11 +328,15 @@
       byType[f.type] = (byType[f.type] || 0) + 1;
     }
     const imp = countedImpacts(counted);
+    const unposted = counted.filter((f) => f.posted === false);
+    const draftImp = countedImpacts(unposted.map((f) => ({ ...f, posted: true })));
+    const unpostedImpactUsd = round([...draftImp.values()].reduce((a, v) => a + v, 0), 2);
     const sumImpact = (cls) => round(counted.filter((f) => f.classification === cls).reduce((a, f) => a + (imp.has(f) ? imp.get(f) : 0), 0), 2);
     const agg = (keyOf) => aggregate(counted, keyOf, imp);
     return {
       total: counted.length, byClass, byType,
       confirmedImpactUsd: sumImpact("confirmed"), possibleImpactUsd: sumImpact("possible"),
+      unpostedFindings: unposted.length, unpostedImpactUsd,
       missingCostLines: findings.length - counted.length,
       byDay: agg((f) => f.date), byWeek: agg((f) => weekKey(f.date)), byMonth: agg((f) => monthKey(f.date)),
       byParty: agg((f) => f.partyId), byItem: agg((f) => f.itemId), byGroup: agg((f) => f.groupId),

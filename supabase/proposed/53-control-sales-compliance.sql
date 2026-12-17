@@ -267,6 +267,8 @@ end; $$;
 -- الملخص: الأثر يجمع «المؤكد» و«المحتمل» منفصلين؛ الاستثناءات المعتمدة وغير الكافية خارج الأثر.
 -- بلا عدّ مزدوج (نفس قاعدة countedImpacts في src/control-sales-compliance.js): سطر يحمل مخالفتين لنقص الإيراد نفسه
 -- (تحت الكلفة + تحت المعتمد) يُحسب أثره مرة واحدة = أسوأ مؤكد فيه، و«المحتمل» = الزيادة فوقه فقط. المخالفات كلها تبقى.
+-- فاتورة غير مرحّلة (posted=false) مسودة: أثرها صفر في المؤكد/المحتمل (كما في countedImpacts ومحرك الربحية)،
+-- ويُعرض منفصلاً في unpostedImpactUsd؛ المخالفة نفسها تبقى في العدّ والقائمة للمراجعة.
 create function public.control_sales_summary(p_filters jsonb default '{}'::jsonb)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
 declare f jsonb := coalesce(p_filters, '{}'::jsonb) - 'classification'; v jsonb;
@@ -281,7 +283,8 @@ begin
       from public.control_sales_effective(f) x
   ), e as (
     select e0.*,
-           case when effective_class not in ('confirmed','possible') or coalesce(line_id, '') = '' then impact_usd
+           case when not posted and effective_class in ('confirmed','possible') then 0
+                when effective_class not in ('confirmed','possible') or coalesce(line_id, '') = '' then impact_usd
                 when line_rank > 1 then 0
                 when effective_class = 'confirmed' then impact_usd
                 when line_confirmed_min is null then impact_usd
@@ -309,6 +312,11 @@ begin
     'total', (select count(*) from e),
     'confirmedImpactUsd', (select round(coalesce(sum(counted_impact), 0), 2) from e where effective_class = 'confirmed'),
     'possibleImpactUsd', (select round(coalesce(sum(counted_impact), 0), 2) from e where effective_class = 'possible'),
+    'unpostedFindings', (select count(*) from e where not posted),
+    'unpostedImpactUsd', (select round(coalesce(sum(case when effective_class = 'confirmed' then impact_usd
+                                                         when line_confirmed_min is null or coalesce(line_id, '') = '' then impact_usd
+                                                         else least(coalesce(impact_usd, 0), line_confirmed_min) - line_confirmed_min end), 0), 2)
+                            from e where not posted and effective_class in ('confirmed','possible') and (line_rank = 1 or coalesce(line_id, '') = '')),
     'recurring', (select count(*) from e where recurring),
     'actorAvailable', false,
     'dims', coalesce((select jsonb_object_agg(dim, rows) from (

@@ -204,6 +204,20 @@ test("سجل الأسعار من الأرصاد: يسجّل التغيّر فق�
   assert.equal(h["100"].retail.length, 1);
 });
 
+test("فاتورة غير مرحّلة: المخالفة تبقى للمراجعة لكن خارج الأثر المحقَّق (Codex P1)", () => {
+  // 1,000 وحدة بسعر صفر مقابل معتمد 11 في مسودة، وسطر مرحّل تحت المعتمد بـ2.5$.
+  const r = run([line({ doc: 77, qty: 1000, price: 0, posted: false }), line({ doc: 78, price: 10.5 })]);
+  const draft = r.findings.find((f) => f.type === "zero_price");
+  assert.equal(draft.classification, "confirmed");
+  assert.equal(draft.posted, false);
+  assert.equal(draft.impactUsd, -11000);
+  assert.equal(r.summary.confirmedImpactUsd, -2.5);
+  assert.equal(r.summary.unpostedFindings, 1);
+  assert.equal(r.summary.unpostedImpactUsd, -11000);
+  assert.equal(r.summary.byParty[0].impactUsd, -2.5);
+  assert.equal(sc.countedImpacts(r.findings).get(draft), 0);
+});
+
 test("الأداء: 100,000 سطر أقل من 5 ثوانٍ", () => {
   const many = [];
   for (let i = 0; i < 100000; i += 1) many.push(line({ doc: i % 9000, price: i % 7 === 0 ? 10.5 : 11, partyId: `P${i % 300}` }));

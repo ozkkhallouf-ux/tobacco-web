@@ -394,6 +394,18 @@ const SUITES = {
       assert.equal(s.dims.party.find((x) => x.key === "880").confirmedImpactUsd, -84);
       assert.equal(s.dims.item.find((x) => x.key === "88").possibleImpactUsd, -20);
     });
+    test("53: فاتورة غير مرحّلة ⇒ المخالفة تبقى للمراجعة لكن أثرها خارج المؤكد/المحتمل وفي unpostedImpactUsd (Codex P1)", () => {
+      const dr = (n, extra) => fd(n, { docKey: "invoice:990", lineId: "1", partyId: "990", partyName: "زبون مسودة وهمي", itemId: "99", posted: false, ...extra });
+      ingest([dr(91, { type: "zero_price", impactUsd: -10000 }), dr(92, { type: "below_cost", impactUsd: -30 }),
+        dr(93, { lineId: "2", type: "below_approved", classification: "possible", impactUsd: -7 })], "2026-12-17T09:30:00Z");
+      const s = JSON.parse(asOwner(`select public.control_sales_summary(${lit({ party: "مسودة" })})`));
+      assert.equal(s.total, 3);
+      assert.equal(s.confirmedImpactUsd, 0);
+      assert.equal(s.possibleImpactUsd, 0);
+      assert.equal(s.dims.party.find((x) => x.key === "990").confirmedImpactUsd, 0);
+      assert.equal(s.unpostedFindings, 3);
+      assert.equal(s.unpostedImpactUsd, -10007);
+    });
   },
 
   54({ psql, asOwner, asStaff, asAnon, asWorker, asService }) {
