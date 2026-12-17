@@ -37,7 +37,8 @@ function ledgerByAccount(ledgerRaw, { includesUnposted }) {
 function invoiceBalanceProof(lines, { docId, effectUsd, officialBase }) {
   const list = lines || [];
   if (list.some((e) => !e.date)) return { proven: false, reason: "undated_ledger_line" };
-  const own = (e) => e.bill_kind !== 0 && s(e.bill_seq) === s(docId);
+  // سطر وحدة السندات (for_bill = 2) ليس من الفاتورة ولو صادف BillSeq رقمها (lib/edari-voucher-unit.js).
+  const own = (e) => e.bill_kind !== 0 && Number(e.for_bill) !== 2 && s(e.bill_seq) === s(docId);
   const first = list.findIndex(own);
   if (first < 0) return { proven: false, reason: "invoice_not_in_ledger" };
   let last = first;
@@ -81,7 +82,8 @@ function invoiceBalanceProofNative(lines, { docId, accountCurrency, currencyByCu
   const list = lines || [];
   const no = (reason, extra = {}) => ({ proven: false, currency: "SYP", reason, ...extra });
   if (list.some((e) => !e.date)) return no("undated_ledger_line");
-  const own = (e) => e.bill_kind !== 0 && s(e.bill_seq) === s(docId);
+  // سطر وحدة السندات (for_bill = 2) ليس من الفاتورة ولو صادف BillSeq رقمها (lib/edari-voucher-unit.js).
+  const own = (e) => e.bill_kind !== 0 && Number(e.for_bill) !== 2 && s(e.bill_seq) === s(docId);
   const first = list.findIndex(own);
   if (first < 0) return no("invoice_not_in_ledger");
   let last = first;

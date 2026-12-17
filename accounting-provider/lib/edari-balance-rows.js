@@ -19,6 +19,7 @@
 
 const { resolve, reverse } = require("./identity-map");
 const { MONEY_TOLERANCE } = require("./comparator");
+const { isVoucherLine } = require("./edari-voucher-unit");
 
 const s = (v) => String(v == null ? "" : v).trim();
 const r3 = (x) => Math.round(Number(x) * 1000) / 1000;
@@ -41,8 +42,8 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
   // سند = قيد يومية (BillKind 0)، أو سند قبض/دفع من «وحدة السندات» في الإداري: BillKind 1/2 وBillSeq بلا رأس فاتورة
   // (التعريف نفسه في adapter.receipts، #536). بلا قائمة الرؤوس (invoiceHeadIds = null) يبقى التعريف القديم (BillKind 0).
   const heads = invoiceHeadIds ? new Set([...invoiceHeadIds].map(s)) : null;
-  const isVoucher = (e) => e.billKind === 0
-    || (!!heads && (e.billKind === 1 || e.billKind === 2) && !!s(e.billSeq) && !heads.has(s(e.billSeq)));
+  // سطر وحدة السندات يُعرف بـForBill = 2 (lib/edari-voucher-unit.js)؛ الرؤوس احتياط للقطة بلا ForBill فقط.
+  const isVoucher = (e) => isVoucherLine(e, heads ? (seq) => heads.has(seq) : null);
   const partyById = new Map((parties || []).map((p) => [s(p.partyId), p]));
   const balById = new Map((balances || []).map((b) => [s(b.accountId), Number(b.balance)]));
   // الرصيد بعملة الحساب (getBalances: accountCurrency + balanceNative). غائب ⇒ الأعمدة null كما كانت.

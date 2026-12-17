@@ -10,6 +10,8 @@
 // runQuery(name) يُحقن: في الإنتاج يقرأ لقطة JSON كتبها سكربت PowerShell، وفي الاختبار بيانات وهمية.
 // mapping (config/edari-odbc.mapping.json): معنى رموز الدفاتر ومستويات الأسعار. كل قيمة null حتى دليل.
 
+const { isVoucherLine } = require("../../lib/edari-voucher-unit");
+
 const QUERY_COLUMNS = Object.freeze({
   items: ["item_id", "code", "name", "unit1_name", "unit2_name", "unit2_factor", "unit3_name", "unit3_factor"],
   prices: ["item_id", "level", "unit1_price", "unit2_price", "unit3_price"],
@@ -264,6 +266,7 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
       amount: num(e.amount, `ledger ${id} amount`), rate: optNum(e.rate, `ledger ${id} rate`) ?? 1,
       amountUsd: num(e.amount_usd, `ledger ${id} amount_usd`), currency: str(e.currency) || null,
       billKind: optNum(e.bill_kind, `ledger ${id} bill_kind`) ?? 0, billSeq: str(e.bill_seq) || null, billNo: str(e.bill_no) || null,
+      forBill: optNum(e.for_bill, `ledger ${id} for_bill`),
       remarks: str(e.remarks) || null, posted: bool(e.posted),
       createdAt: str(e.created_at) || null, updatedAt: str(e.updated_at) || null, cursor: str(e.cursor),
     };
@@ -295,10 +298,11 @@ function createEdariOdbcAdapter({ runQuery, mapping } = {}) {
   // صندوقاً، وإلا أول قيد مدين على صندوق في السند نفسه. لا صندوق ⇒ cashboxId = null (تسوية، لا قبض نقدي).
   // «سند» = قيد يومية (BillKind 0)، أو سند قبض/دفع من وحدة السندات في الإداري: BillKind 1/2 وBillSeq لا يقابل أي رأس
   // فاتورة في File15n (مثبت على OZK2026 2026-12-13: 58 سطراً منذ 08/12، منها سندا قبض اليوم إلى الصندوق 134
-  // كانا يسقطان من دفعات اليوم). سطر فاتورة شراء/مرتجع له رأس فيبقى فاتورة.
+  // كانا يسقطان من دفعات اليوم). سطر فاتورة شراء/مرتجع له رأس فيبقى فاتورة. منذ 2026-12-17 الحكم بـForBill = 2
+  // (lib/edari-voucher-unit.js): رقم السند صار يصادف رؤوس فواتير قديمة، فالتعريف بالرؤوس احتياط للقطة بلا ForBill.
   async function voucherTest() {
     const heads = new Set((await q("invoices_changed")).map((h) => str(h.doc_id)));
-    return (e) => e.billKind === 0 || ((e.billKind === 1 || e.billKind === 2) && !!e.billSeq && !heads.has(e.billSeq));
+    return (e) => isVoucherLine(e, (seq) => heads.has(seq));
   }
   async function receipts() {
     const { acc, entries } = await allEntries();

@@ -138,6 +138,8 @@ function ledger(raw) {
       account_id: str(r.Acc), contra_id: str(r.Two) || null, debit: truthy(r.Dept),
       amount, rate, amount_usd: Math.round(amount * rate * 1e6) / 1e6, currency: str(r.Curr) || null,
       bill_kind: numOr(r.BillKind, 0), bill_seq: str(r.BillSeq) || null, bill_no: str(r.BillNum) || null,
+      // ForBill: 1 سطر فاتورة، 2 سطر من وحدة السندات (BillSeq رقم السند لا رأس فاتورة). غائب ⇒ null.
+      for_bill: r.ForBill == null || str(r.ForBill) === "" ? null : numOr(r.ForBill, null),
       remarks: str(r.Exp1) || str(r.Remarks) || null, posted: !truthy(r.UnPosted),
       created_at: created, updated_at: modified, cursor: cur ? new Date(ms(cur)).toISOString() : "",
     };
