@@ -616,12 +616,29 @@ function lastJsonLine(stdout) {
 // قنوات الإيصال المقيمة تعيش مع عملية --serve عبر الدورات (مفتاحها جذر أداة الكاشير).
 let residentMode = false;
 const sharedStreams = new Map();
-function sharedStreamFor(root) {
-  if (sharedStreams.has(root)) return sharedStreams.get(root);
+// خيارات القناة من إعداد الطباعة التلقائية (receipt):
+// - streamSshPath: عميل ssh للقناة وحدها (مسار مطلق لملف موجود)، والمسار الفردي يبقى على عميله كما هو. ضُبط ولم
+//   يوجد ⇒ لا قناة. غائب ⇒ العميل الافتراضي كما كان.
+// - streamReplySeconds: مهلة رد الإطار (افتراضياً 20 ث، 5..120) بدل مهلة المسار الفردي (180 ث) التي كانت توقف الدورة.
+function streamOptionsFrom(rcfg) {
+  const r = rcfg || {};
+  const opts = { replyTimeoutMs: Math.max(5, Math.min(120, Number(r.streamReplySeconds) || 20)) * 1000 };
+  if (r.streamSshPath !== undefined && r.streamSshPath !== null && r.streamSshPath !== "") {
+    const p = String(r.streamSshPath);
+    if (!path.win32.isAbsolute(p) && !path.isAbsolute(p)) return null;
+    try { if (!fs.statSync(p).isFile()) return null; } catch { return null; }
+    opts.sshPath = p;
+  }
+  return opts;
+}
+function sharedStreamFor(root, rcfg = null) {
+  const opts = streamOptionsFrom(rcfg);
+  const key = `${root}|${(opts && opts.sshPath) || ""}`;
+  if (sharedStreams.has(key)) return sharedStreams.get(key);
   let st = null;
-  try { st = createReceiptStream(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8").replace(/^\uFEFF/, ""))); }
+  try { st = opts ? createReceiptStream(JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8").replace(/^\uFEFF/, "")), opts) : null; }
   catch { st = null; } // إعداد غير صالح ⇒ المسار الفردي (لا يغيّر أي حماية)
-  sharedStreams.set(root, st);
+  sharedStreams.set(key, st);
   return st;
 }
 function closeSharedStreams() { for (const st of sharedStreams.values()) if (st) st.close(); sharedStreams.clear(); }
@@ -634,14 +651,25 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
   const timeoutMs = Math.max(30, Math.min(600, Number(rcfg.timeoutSeconds) || 240)) * 1000;
   let streamer = null;
   let streamFallbacks = 0;
+  let streamRecoveries = 0;
   let streamTried = false;
+  // سؤال جهاز الطابعة عن المعرّف (قراءة فقط، أمر status الفردي). «not_received» وحده يعني يقيناً أنه لم يصل؛
+  // أي رد آخر أو تعذّر السؤال ⇒ يبقى غير مؤكد (in_doubt) كما كان.
+  const requestNeverArrived = (requestId) => {
+    const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Mode", "Status", "-Root", root, "-RequestId", requestId], { encoding: "utf8", timeout: 60000, windowsHide: true }) || {};
+    if (r.error) return false;
+    const reply = lastJsonLine(r.stdout) || {};
+    let expected = null;
+    try { expected = JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8").replace(/^\uFEFF/, "")).remoteExpectedHostName || null; } catch { expected = null; }
+    return Boolean(expected) && reply.Status === "not_received" && reply.Host === expected;
+  };
   const getStreamer = () => {
     if (streamer || streamTried) return streamer;
     streamTried = true;
     if (streamFactory) { streamer = streamFactory(); return streamer; }
     // القناة المقيمة لا معنى لها في عملية تنتهي بعد دورة واحدة (وعملية ssh حيّة تمنع خروجها): تُستعمل داخل --serve وحده.
     if (rcfg.stream !== true || !residentMode) return null;
-    streamer = sharedStreamFor(root);
+    streamer = sharedStreamFor(root, rcfg);
     return streamer;
   };
   const dispatch = async (artifact, meta = {}) => {
@@ -656,6 +684,11 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
       } catch (e) {
         if (!(e instanceof StreamError) || e.phase === "connect") {
           streamFallbacks += 1; // لم يُكتب شيء: المسار الفردي القديم كما كان (المعرّف نفسه، لم يصل أصلاً).
+        } else if (requestNeverArrived(requestId)) {
+          // كُتب الإطار ثم انقطعت القناة (وقُتل عميلها)، وجهاز الطابعة يؤكد أن المعرّف لم يصله ولا هو في طابور عامله ⇒
+          // لا شيء طُبع: المسار الفردي بالمعرّف نفسه. إن وصل الإطار القديم متأخراً يرفضه الخادم كمعرّف مكرر.
+          streamFallbacks += 1;
+          streamRecoveries += 1;
         } else {
           const err = new Error(`remote receipt stream_${e.reason || "unconfirmed"}: ${e.message}`.slice(0, 260));
           err.inDoubt = true;
@@ -687,7 +720,7 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
   // تسخين القناة قبل أول فاتورة (يفتح ssh ويتحقق من التحية فقط؛ لا يرسل شيئاً) وإغلاقها.
   dispatch.warm = async () => { const st = getStreamer(); if (st) { try { await st.warm(); } catch { /* يُفتح عند الحاجة */ } } };
   dispatch.close = () => { if (streamFactory && streamer) streamer.close(); };
-  dispatch.streamStats = () => ({ fallbacks: streamFallbacks, open: Boolean(streamer && streamer.isOpen()) });
+  dispatch.streamStats = () => ({ fallbacks: streamFallbacks, recoveries: streamRecoveries, open: Boolean(streamer && streamer.isOpen()) });
   return dispatch;
 }
 
@@ -810,7 +843,7 @@ async function warmReceiptStream(configFile) {
   const r = cfg.receipt;
   if (!r || r.dispatch !== "remote" || r.stream !== true) return null;
   const root = r.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
-  const st = sharedStreamFor(root);
+  const st = sharedStreamFor(root, r);
   if (!st) return false;
   await st.warm();
   return true;
@@ -895,4 +928,4 @@ if (require.main === module && process.argv.includes("--serve")) {
 }
 
 module.exports = {
-  createResidentRpc, serve, receiptPhases, queueBalanceAlert, BALANCE_ALERTS_FILE, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+  createResidentRpc, serve, receiptPhases, queueBalanceAlert, BALANCE_ALERTS_FILE, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, streamOptionsFrom, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
