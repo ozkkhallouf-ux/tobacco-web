@@ -205,13 +205,15 @@ async function buildDailySummary({ adapter, runQuery, mapping, date, options = {
     expMap.set(e.acc, x);
   }
   // الحسم والإضافات اليدويان (BillKind 0) على حسابي journalAdjustments: كما يحتسبهما الربح اليومي المعتمد.
+  // تُعرض بنوداً في جدول المصاريف ثم تُطرح من الربح، فقيمة البند = مدين − دائن للحسابين معاً: الحسم المدين
+  // يُنقص الربح، والإضافة الدائنة (التي يضيفها getDailyProfit إلى المبيعات) تصير مصروفاً سالباً فتزيد الربح.
   const ja = mapping.journalAdjustments || {};
-  for (const [codes, sign, label] of [[ja.discountAccountCodes, 1, "حسم ممنوح (سند يدوي)"], [ja.extraAccountCodes, -1, "إضافات الفواتير (سند يدوي)"]]) {
+  for (const [codes, label] of [[ja.discountAccountCodes, "حسم ممنوح (سند يدوي)"], [ja.extraAccountCodes, "إضافات الفواتير (سند يدوي)"]]) {
     if (!codes) continue;
     const ids = new Set([...acc.values()].filter((a) => codes.includes(a.code)).map((a) => a.id));
     const rows = dayEntries.filter((e) => e.billKind === 0 && ids.has(e.acc));
     if (!rows.length) continue;
-    const amt = rows.reduce((t, e) => t + sign * (e.debit ? e.usd : -e.usd), 0);
+    const amt = rows.reduce((t, e) => t + (e.debit ? e.usd : -e.usd), 0);
     expMap.set(`adj:${label}`, { Number: codes.join("/"), Name: label, amt, n: rows.length, notes: rows.map((e) => e.note) });
   }
   const exp = [...expMap.values()].filter((x) => r2(x.amt) !== 0)

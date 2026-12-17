@@ -73,6 +73,28 @@ test("الملخص من الإداري: المرحّل وحده، المرتجع
   assert.equal(t.bills.length, 2, "فاتورة البيع المرحّلة والمرتجع، بلا غير المرحّلة");
 });
 
+test("الحسم والإضافات اليدويان: الحسم المدين يُنقص الربح، والإضافة الدائنة تزيده كما في الربح المعتمد", async () => {
+  const { runQuery: base, adapter } = fixture();
+  const runQuery = async (name) => {
+    const rows = await base(name);
+    if (name === "accounts") return [...rows,
+      { account_id: "j1", code: "34", name: "الحسم الممنوح", master: "30" },
+      { account_id: "j2", code: "333", name: "إضافات الفواتير", master: "30" }];
+    if (name === "ledger") return [...rows,
+      { entry_id: "j1a", date: "2026-12-17", account_id: "j1", contra_id: "c2", debit: true, amount_usd: 4, posted: true, bill_kind: 0 },
+      { entry_id: "j2a", date: "2026-12-17", account_id: "j2", contra_id: "c2", debit: false, amount_usd: 10, posted: true, bill_kind: 0 }];
+    return rows;
+  };
+  // الربح المعتمد: 50 − 5 − 15 − 7 − 4 (حسم) + 10 (إضافة) = 29
+  adapter.getDailyProfit = async () => ({ sales_gross: 300, net_profit: 29 });
+  const r = await buildDailySummary({ adapter, runQuery, mapping: MAPPING, date: "2026-12-17" });
+  const byName = Object.fromEntries(r.tables.exp.map((x) => [x.Name, x.amt]));
+  assert.equal(byName["حسم ممنوح (سند يدوي)"], 4);
+  assert.equal(byName["إضافات الفواتير (سند يدوي)"], -10);
+  assert.equal(r.check.netAllExpenses, 29);
+  assert.equal(r.check.diff, 0);
+});
+
 function fakeEdge(outcomes) {
   const calls = [];
   return {
