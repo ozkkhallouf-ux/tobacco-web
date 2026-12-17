@@ -123,6 +123,35 @@ test("التدفق الكامل: أساس ← تعديل سعر وإضافة م�
   assert.deepEqual(s3.audit.events.map((e) => [e.docKey, e.eventType]), [["invoice:9002", "deleted"]]);
 });
 
+test("فاتورة وسند رُجّع تاريخهما خارج النافذة ⇒ حدث تغيّر تاريخ لا حذف، والسند يبقى منشوراً بتاريخه الجديد", () => {
+  const fromDay = "2026-11-17";
+  const back = (x) => {
+    x.invoice_heads_raw = x.invoice_heads_raw.map((h) => h.Seq === 9002 ? { ...h, Date: "2026-09-01T00:00:00" } : h);
+    x.invoice_lines_changed = x.invoice_lines_changed.map((l) => l.BillSeq === 9002 ? { ...l, Date: "2026-09-01T00:00:00" } : l);
+    x.ledger_raw = x.ledger_raw.map((e) => e.BillSeq === 12 ? { ...e, Date: "2026-09-02T00:00:00" } : e);
+    return x;
+  };
+  const s0 = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });
+  let state = { audit: s0.audit.state };
+  const events = [];
+  let s1 = null;
+  for (const t of ["2026-12-17T09:05:00.000Z", "2026-12-17T09:10:00.000Z", "2026-12-17T09:15:00.000Z"]) {
+    const s = scan.runControlScan({ raw: back(raw()), manifest, mapping, state, nowIso: t, fromDay });
+    if (!s1) s1 = s;
+    events.push(...s.audit.events);
+    state = { audit: s.audit.state };
+  }
+  assert.equal(events.filter((e) => e.eventType === "deleted").length, 0, JSON.stringify(events.map((e) => [e.docKey, e.eventType])));
+  const inv = events.filter((e) => e.docKey === "invoice:9002");
+  assert.equal(inv.length, 1);
+  assert.equal(inv[0].toVersion, 2);
+  assert.equal(events.filter((e) => e.docKey === "voucher:u1:12").length, 1);
+  assert.equal(state.audit.docs["invoice:9002"].doc.date, "2026-09-01");
+  // لا أسطر بيع من الفاتورة خارج النافذة، والسند ينشر بتاريخه الجديد.
+  assert.equal(s1.saleLines.filter((l) => l.docKey === "invoice:9002").length, 0);
+  assert.ok(s1.receipts.some((r) => r.voucherKey === "voucher:u1:12" && r.date === "2026-09-02"));
+});
+
 test("لقطة incremental لا تعلن حذفاً مهما غابت الوثيقة", () => {
   const fromDay = "2026-11-17";
   const s0 = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay });

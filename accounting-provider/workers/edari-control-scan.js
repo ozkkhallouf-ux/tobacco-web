@@ -63,7 +63,12 @@ function fromDayOf(nowIso, windowDays) {
 // النواة القابلة للاختبار: بلا ملفات ولا شبكة.
 function runControlScan({ raw, manifest, mapping, state, nowIso, fromDay, options = {} }) {
   const audit = globalThis.ozkControlAuditTrail;
-  const inputs = buildControlInputs(raw, manifest, { mapping, fromDay, nowIso });
+  // وثائق الحالة التي كانت داخل النافذة: إن رُجّع تاريخ إحداها خارجها تبقى في المرور (تغيّر تاريخ، لا حذف زائف).
+  const prevDocs = (state && state.audit && state.audit.docs) || {};
+  const trackedInWindow = Object.entries(prevDocs)
+    .filter(([, e]) => e && !e.deleted && e.doc && /^\d{4}-\d{2}-\d{2}$/.test(String(e.doc.date || "")) && e.doc.date >= fromDay)
+    .map(([k]) => k);
+  const inputs = buildControlInputs(raw, manifest, { mapping, fromDay, nowIso, trackedInWindow });
   const auditResult = audit.runAuditPass(state ? state.audit : null, inputs.pass, options.audit);
   const out = {
     nowIso, fromDay, complete: inputs.pass.complete, problems: inputs.problems,

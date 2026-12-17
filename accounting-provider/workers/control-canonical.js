@@ -75,7 +75,10 @@ function buildInvoices(raw, mapping, ctx) {
     const seq = s(h.Seq);
     const date = day(h.Date);
     if (!seq) continue;
-    if (ctx.fromDay && (!date || date < ctx.fromDay)) continue;
+    // خارج النافذة: يُستبعد، إلا وثيقة كانت متتبَّعة داخل النافذة في المرور السابق (رُجّع تاريخها): تبقى وثيقة تدقيق
+    // كي يُرى «تغيّر التاريخ» بدل اختفاء يُعلن «حذفاً» زائفاً. لا أسطر بيع منها (حقائق يوم قديم جزئية خارج النطاق).
+    const outOfWindow = Boolean(ctx.fromDay && (!date || date < ctx.fromDay));
+    if (outOfWindow && !ctx.trackedInWindow.has(`invoice:${seq}`)) continue;
     const book = `${n(h.Kind, -1)}:${n(h.Book, 0)}`;
     const bookInfo = (mapping && mapping.books && mapping.books[book]) || null;
     const currency = currencyOf(mapping, h.curr);
@@ -105,7 +108,7 @@ function buildInvoices(raw, mapping, ctx) {
         actor, actorEvidence: actor ? actorEvidence : null, channel: bookInfo ? bookInfo.channel : null
       }
     });
-    if (bookInfo && (bookInfo.kind === "sale" || bookInfo.kind === "sale_return")) {
+    if (!outOfWindow && bookInfo && (bookInfo.kind === "sale" || bookInfo.kind === "sale_return")) {
       if (!currency) problems.push({ code: "CURRENCY_UNMAPPED", docKey: `invoice:${seq}`, curr: s(h.curr) });
       const gross = ls.reduce((a, l) => a + n(l.Quant) * n(l.Price), 0);
       for (const l of ls) {
@@ -142,7 +145,9 @@ function buildVouchers(ledgerRows, ctx) {
   const problems = [];
   for (const [key, rows] of groups) {
     const date = rows.map((r) => r.date).filter(Boolean).sort()[0] || null;
-    if (ctx.fromDay && (!date || day(date) < ctx.fromDay)) continue;
+    // كالفواتير: سند رُجّع تاريخه خارج النافذة وكان متتبَّعاً داخلها يبقى وثيقة (تغيّر تاريخ لا حذف)، وسنداته تُنشر
+    // بتاريخها الجديد كي لا يُعلَّم السند «غائباً» في القاعدة وهو موجود (التعهدات تقرأ التاريخي منها).
+    if (ctx.fromDay && (!date || day(date) < ctx.fromDay) && !ctx.trackedInWindow.has(key)) continue;
     const unitKind = key.startsWith("voucher:u1:") ? "receipt" : key.startsWith("voucher:u2:") ? "payment" : "journal";
     // الطرف: في القبض الحساب الدائن غير النقدي، وفي الدفع المدين غير النقدي. القيد اليومي بلا طرف واحد.
     const side = unitKind === "receipt" ? rows.find((r) => !r.debit && !ctx.cashCodes.has(ctx.codeOf(r.account_id)))
@@ -193,7 +198,7 @@ function buildFxDocuments(raw, ctx) {
   });
 }
 
-// raw: لقطة normalize؛ manifest: manifest.json اللقطة؛ opts: { mapping, fromDay, nowIso }
+// raw: لقطة normalize؛ manifest: manifest.json اللقطة؛ opts: { mapping, fromDay, nowIso, trackedInWindow }
 function buildControlInputs(raw, manifest, opts) {
   const mapping = opts.mapping || {};
   const fromDay = opts.fromDay;
@@ -203,7 +208,9 @@ function buildControlInputs(raw, manifest, opts) {
   const codeById = new Map(accList.map((a) => [a.account_id, a.code]));
   const cashCodes = new Set(((mapping.dailyMovement && mapping.dailyMovement.cashboxGroups) || []).flatMap((g) => g.codes || []));
   const items = new Map((Array.isArray(raw.items_raw) ? normalize.items(raw) : []).map((i) => [i.item_id, i]));
-  const ctx = { fromDay, mapping, bodiesComplete: snapshotIsComplete(manifest, fromDay) && Array.isArray(raw.invoice_lines_changed), nowIso: opts.nowIso || new Date().toISOString(), accounts, items, cashCodes, codeOf: (id) => codeById.get(s(id)) || "" };
+  // وثائق كانت داخل النافذة في المرور السابق (من حالة التدقيق): opts.trackedInWindow (Set أو مصفوفة).
+  const trackedInWindow = new Set(opts.trackedInWindow || []);
+  const ctx = { fromDay, mapping, trackedInWindow, bodiesComplete: snapshotIsComplete(manifest, fromDay) && Array.isArray(raw.invoice_lines_changed), nowIso: opts.nowIso || new Date().toISOString(), accounts, items, cashCodes, codeOf: (id) => codeById.get(s(id)) || "" };
 
   const inv = buildInvoices(raw, mapping, ctx);
   const ledgerRows = Array.isArray(raw.ledger_raw) ? normalize.ledger(raw) : [];
