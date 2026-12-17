@@ -556,5 +556,105 @@
 
   view.registerTab("cash", renderCash, loadCash);
 
+  // --------------------------------------------------------------------------
+  // المشروع 5: الربحية والهوامش
+  // --------------------------------------------------------------------------
+  const DIM_LABELS = { party: "الزبون", item: "المادة", group: "المجموعة/الماركة", channel: "جملة/مفرق", kind: "نوع الوثيقة", day: "اليوم", week: "الأسبوع", month: "الشهر" };
+  const pct = (v) => (v === null || v === undefined ? "—" : `${fmt(v, 2)}%`);
+  const gpCell = (v) => (v === null || v === undefined ? '<span class="cc-pill cc-class-insufficient_data">ناقص</span>' : usd(v));
+
+  function profitRows(rows, limit = 30) {
+    return rows.slice(0, limit).map((r) => `<tr><td>${esc(r.label)}</td><td>${usd(r.salesGrossUsd)}</td><td>${usd(r.discountUsd)}</td><td>${usd(r.returnsUsd)}</td>
+      <td>${usd(r.netSalesUsd)}</td><td>${r.cogsUsd === null ? "—" : usd(r.cogsUsd)}</td><td>${gpCell(r.grossProfitUsd)}</td><td>${pct(r.marginPct)}</td>
+      <td>${r.missingCostLines ? fmt(r.missingCostLines, 0) : "—"}</td></tr>`).join("");
+  }
+
+  function matrixBox(title, m) {
+    if (!m || m.medianSalesUsd === null) return "";
+    const list = (label, rows) => `<div class="cc-dim"><h4>${esc(label)} (${rows.length})</h4><ul>${rows.slice(0, 8).map((r) => `<li>${esc(r.label)} — ${usd(r.netSalesUsd)} · ${pct(r.marginPct)}</li>`).join("") || '<li class="muted">لا شيء</li>'}</ul></div>`;
+    return `<h3 class="cc-subtitle">${esc(title)}</h3><p class="muted">حول الوسيط: مبيعات ${usd(m.medianSalesUsd)}، هامش ${pct(m.medianMarginPct)}. الصفوف الناقصة خارج المصفوفة.</p>
+      <div class="cc-dims">${list("مبيعات عالية بهامش منخفض", m.highSalesLowMargin)}${list("نجوم: مبيعات وهامش عاليان", m.star)}${list("هامش عالٍ بمبيعات منخفضة", m.highMarginLowSales)}${list("ضعيف", m.weak)}</div>`;
+  }
+
+  function renderProfit(ctx) {
+    const st = ctx.state;
+    if (st.error) return `<p class="cc-warning">${esc(st.error)}</p>`;
+    const r = st.result;
+    const f = st.filters || {};
+    const form = `<form class="cc-filters" data-cc-form="tab:profit-filters">
+      <label>من<input type="date" name="from" value="${esc(f.from || "")}"></label>
+      <label>إلى<input type="date" name="to" value="${esc(f.to || "")}"></label>
+      <label>التفصيل حسب<select name="dim">${Object.entries(DIM_LABELS).map(([k, v]) => `<option value="${k}" ${(f.dim || "item") === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
+      <div class="cc-filter-actions"><button class="button" type="submit">عرض</button></div></form>`;
+    if (!r) return `${form}<p class="muted">${st.loading ? "جارٍ التحميل…" : "لا بيانات بعد."}</p>`;
+    const t = r.totals;
+    const statusBox = `<div class="${r.final ? "cc-note" : "cc-warning"}"><strong>${esc(r.statusLabel)}</strong>${r.final ? "" : " — الأرقام أدناه إرشادية وليست نهائية."}
+      ${st.truncated ? " عدد الحقائق تجاوز الحد المعروض؛ ضيّق الفترة." : ""}${st.observedAt ? ` آخر قراءة من الإداري: ${esc(String(st.observedAt).replace("T", " ").slice(0, 16))}.` : ""}</div>`;
+    const cards = `<div class="cc-cards">
+      ${card("المبيعات الإجمالية", usd(t.salesGrossUsd), `حسم ${usd(t.discountUsd)} · مرتجع ${usd(t.returnsUsd)}`)}
+      ${card("صافي المبيعات", usd(t.netSalesUsd))}
+      ${card("كلفة البضاعة المباعة", t.cogsUsd === null ? "ناقصة" : usd(t.cogsUsd), t.missingCostLines ? `${t.missingCostLines} سطر بلا كلفة` : "كلفة وقت البيع")}
+      ${card("الربح الإجمالي", t.grossProfitUsd === null ? "—" : usd(t.grossProfitUsd), r.final ? "مؤكد" : "غير نهائي")}
+      ${card("الهامش", pct(t.marginPct), `متوسط هامش المواد ${pct(t.averageItemMarginPct)}`)}
+      ${card("صافي الربح (بعد المصاريف)", r.net ? usd(r.net.netProfitUsd) : "—", r.net ? `مصاريف ${usd(r.net.expensesUsd)} · تسويات يدوية ${usd(r.net.journalExtrasUsd - r.net.journalDiscountsUsd)}` : "يتطلب مطابقة كل الأيام مع تقرير الإداري")}
+    </div>`;
+    const vi = r.violationsImpact;
+    const viBox = `<p class="muted">أثر مخالفات البيع المؤكدة على الربح: ${usd(vi.lostProfitUsd)} (${fmt(vi.count, 0)} بند)${vi.grossProfitIfCompliantUsd === null ? "" : ` — الربح لو بيع بالسعر المعتمد ${usd(vi.grossProfitIfCompliantUsd)}`}.</p>`;
+    const dim = f.dim || "item";
+    const table = `<h3 class="cc-subtitle">حسب ${esc(DIM_LABELS[dim])}</h3><div class="cc-table-wrap"><table class="cc-table">
+      <thead><tr><th>${esc(DIM_LABELS[dim])}</th><th>إجمالي</th><th>حسم</th><th>مرتجع</th><th>صافٍ</th><th>الكلفة</th><th>الربح</th><th>الهامش</th><th>بلا كلفة</th></tr></thead>
+      <tbody>${profitRows(r.dims[dim] || []) || '<tr><td colspan="9" class="muted">لا بيانات في الفترة.</td></tr>'}</tbody></table></div>`;
+    const cust = r.customers;
+    const custBox = `<div class="cc-dims">
+      <div class="cc-dim"><h4>ربح عالٍ والتزام جيد بالسداد</h4><ul>${cust.goodPayers.slice(0, 10).map((p) => `<li>${esc(p.label)} — ${usd(p.grossProfitUsd)} · التزام ${fmt(p.keepRate * 100, 0)}%</li>`).join("") || '<li class="muted">لا يكفي سجل التعهدات للحكم</li>'}</ul></div>
+      <div class="cc-dim"><h4>ربح منخفض وذمم عالية (حسابات الدولار)</h4><ul>${cust.lowProfitHighReceivables.slice(0, 10).map((p) => `<li>${esc(p.label)} — ربح ${usd(p.grossProfitUsd)} · ذمة ${usd(p.receivableUsd)}</li>`).join("") || '<li class="muted">لا شيء</li>'}</ul></div>
+    </div>`;
+    const rec = `<details class="cc-exceptions"><summary>المطابقة اليومية مع تقرير الربح في الإداري (${r.reconciliation.length} يوماً)</summary><div class="cc-table-wrap"><table class="cc-table">
+      <thead><tr><th>اليوم</th><th>الحالة</th><th>إجمالي البيع</th><th>الكلفة</th><th>الفروق</th></tr></thead>
+      <tbody>${r.reconciliation.map((d) => `<tr><td>${esc(d.day)}</td><td>${esc({ confirmed: "مطابق", mismatch: "فرق", unreconciled: "بلا تقرير", incomplete: "ناقص" }[d.status] || d.status)}</td>
+        <td>${usd(d.ours.salesGrossUsd)}</td><td>${usd(d.ours.salesCogsUsd)}</td><td>${esc((d.diffs || []).map((x) => `${x.field}: ${fmt(x.ours)} مقابل ${x.theirs === null ? "—" : fmt(x.theirs)}`).join("؛ ") || d.reason || "")}</td></tr>`).join("")}</tbody></table></div></details>`;
+    return `${form}${statusBox}${cards}${viBox}${table}${matrixBox("مصفوفة المواد", r.matrix.items)}${matrixBox("مصفوفة الزبائن", r.matrix.customers)}${custBox}${rec}`;
+  }
+
+  async function loadProfit(ctx) {
+    const st = ctx.state;
+    const pf = window.ozkControlProfitability;
+    const core = window.ozkControlCore;
+    try {
+      if (!pf || !core) throw new Error("محرك الربحية غير محمّل.");
+      const today = core.damascusDay(new Date().toISOString());
+      st.filters = st.filters || { from: `${today.slice(0, 8)}01`, to: today, dim: "item" };
+      if (ctx.form && ctx.form.dataset.ccForm === "tab:profit-filters") {
+        const v = formValues(ctx.form);
+        const dimOnly = v.from === st.filters.from && v.to === st.filters.to && st.result;
+        st.filters = { from: v.from || st.filters.from, to: v.to || st.filters.to, dim: v.dim || "item" };
+        if (dimOnly) { ctx.render(); return; }
+      }
+      st.loading = true;
+      ctx.render();
+      const [data, promises, sales] = await Promise.all([
+        ctx.rpc("control_profit_data", { p_from: st.filters.from, p_to: st.filters.to }),
+        ctx.rpc("control_promises_data", {}).catch(() => null),
+        ctx.rpc("control_sales_summary", { p_filters: { fromDay: st.filters.from, toDay: st.filters.to } }).catch(() => null)
+      ]);
+      const evaluated = promises && window.ozkControlCollections ? window.ozkControlCollections.evaluate({ installments: promises.installments || [], receipts: promises.receipts || [], today }) : null;
+      const violations = (sales?.dims?.party || []).map((p) => ({ partyId: p.key, impactUsd: Number(p.confirmedImpactUsd) || 0, classification: "confirmed" }));
+      st.result = pf.analyze(data?.facts || [], {
+        from: st.filters.from, to: st.filters.to, reports: data?.reports || [],
+        customers: evaluated && evaluated.ok ? evaluated.customers : [], receivables: data?.receivables || [], violations
+      });
+      st.truncated = Boolean(data?.truncated);
+      st.observedAt = data?.observedAt || null;
+      st.error = "";
+    } catch (error) {
+      st.error = ctx.friendlyError(error, "56");
+    } finally {
+      st.loading = false;
+    }
+    ctx.render();
+  }
+
+  view.registerTab("profit", renderProfit, loadProfit);
+
   window.ozkControlCenterTabs = Object.freeze({ esc, fmt, usd, card, formValues });
 })();

@@ -96,6 +96,7 @@ create function public.notify_telegram(p_event_type text, p_message text, p_dedu
   returns void language sql security definer as $$ insert into public.fake_telegram (event_type, message, dedupe_key) values (p_event_type, p_message, p_dedupe_key) $$;
 create table public.customer_credit_limits (customer_guid text primary key, credit_limit numeric);
 create table public.price_change_log (id bigint generated always as identity primary key, item_key text, item_name text, old_price numeric, new_price numeric, changed_at timestamptz not null default now());
+create table public.inventory_reports (id uuid primary key default gen_random_uuid(), report_date date not null, source text not null, summary jsonb not null default '{}'::jsonb, items jsonb not null default '[]'::jsonb, created_at timestamptz not null default now());
 insert into public.accounting_provider_workers values ('00000000-0000-0000-0000-00000000aaaa');
 `;
 
@@ -534,6 +535,54 @@ const SUITES = {
       assert.equal(psql(`select domain from public.control_alert_outbox where dedupe_key = '${alert.dedupeKey}'`), "cash");
       asWorker(`select public.control_ingest_batch('cash_alerts', ${lit({ alerts: [{ ...alert, dedupeKey: "cash:EUR:x" }] })})`, { expectError: true });
       asService(`select public.control_ingest_cash_alerts(${lit({ alerts: [] })})`, { expectError: true });
+    });
+  },
+
+  56({ psql, asOwner, asStaff, asAnon, asWorker, asService }) {
+    const fact = (n, extra = {}) => ({ factKey: hex(5000 + n), day: "2026-12-15", partyId: "501", partyName: "زبون وهمي", itemId: String(n), itemName: `مادة وهمية ${n}`,
+      groupId: "1", groupName: "مجموعة وهمية", channel: "wholesale", kind: "sale", posted: true, lines: 1, qty: 10, bonusQty: 0, grossUsd: 50, discountUsd: 0, cogsUsd: 40,
+      costedLines: 1, missingCostLines: 0, missingFxLines: 0, ...extra });
+    const ingest = (facts, at) => JSON.parse(asWorker(`select public.control_ingest_batch('profit_facts', ${lit({ observedAt: at, facts })})`));
+    test("56: العامل يكتب الحقائق بمفتاح ثابت؛ إعادة الإرسال تحدّث لا تكرر، واللقطة الأقدم لا تكتب فوق الأحدث", () => {
+      assert.deepEqual(ingest([fact(1), fact(2)], "2026-12-17T09:00:00Z"), { inserted: 2, updated: 0 });
+      assert.deepEqual(ingest([fact(1, { qty: 12, grossUsd: 60 })], "2026-12-17T09:10:00Z"), { inserted: 0, updated: 1 });
+      ingest([fact(1, { qty: 1 })], "2026-12-17T08:00:00Z");
+      assert.equal(psql(`select qty from public.control_profit_facts where fact_key = '${hex(5001)}'`), "12");
+      asWorker(`select public.control_ingest_batch('profit_facts', ${lit({ observedAt: "2026-12-17T09:00:00Z", facts: [fact(3, { factKey: "x" })] })})`, { expectError: true });
+      asWorker(`select public.control_ingest_batch('profit_facts', ${lit({ observedAt: "2026-12-17T09:00:00Z", facts: [fact(3, { kind: "purchase" })] })})`, { expectError: true });
+    });
+    test("56: نطاق المرور: الناقص لا يغيّر شيئاً، والكامل يعلّم غير المرئي stale بلا حذف", () => {
+      const part = JSON.parse(asWorker(`select public.control_ingest_batch('profit_scope', ${lit({ observedAt: "2026-12-17T09:10:00Z", fromDay: "2026-11-17", complete: false })})`));
+      assert.equal(part.stale, 0);
+      const full = JSON.parse(asWorker(`select public.control_ingest_batch('profit_scope', ${lit({ observedAt: "2026-12-17T09:10:00Z", fromDay: "2026-11-17", complete: true })})`));
+      assert.equal(full.stale, 1);
+      assert.equal(psql("select count(*) from public.control_profit_facts"), "2");
+      psql("delete from public.control_profit_facts", { expectError: true });
+      ingest([fact(2)], "2026-12-17T09:20:00Z");
+      assert.equal(psql(`select status from public.control_profit_facts where fact_key = '${hex(5002)}'`), "active");
+    });
+    test("56: بيانات المالك: الحقائق النشطة في الفترة + أحدث تقرير ربح يومي لكل يوم (قراءة فقط)؛ غير المالك مرفوض", () => {
+      psql(`insert into public.inventory_reports (report_date, source, summary, created_at) values
+        ('2026-12-15', 'ameen_daily_profit', '{"source":"edari","sales_gross":1}', '2026-12-15T10:00:00Z'),
+        ('2026-12-15', 'ameen_daily_profit', '{"source":"edari","sales_gross":2}', '2026-12-15T12:00:00Z'),
+        ('2026-12-15', 'ameen_customer_balances', '{"x":1}', '2026-12-15T12:00:00Z')`);
+      const before = psql("select md5(string_agg(summary::text, ',' order by created_at)) from public.inventory_reports");
+      const d = JSON.parse(asOwner("select public.control_profit_data('2026-12-01', '2026-12-31')"));
+      assert.equal(d.facts.length, 2);
+      assert.equal(d.total, 2);
+      assert.equal(d.truncated, false);
+      assert.equal(d.reports.length, 1);
+      assert.equal(d.reports[0].sales_gross, 2);
+      assert.equal(d.reports[0].report_date, "2026-12-15");
+      assert.ok(d.receivables.some((r) => r.partyId === "901" && Number(r.balanceUsd) === 700), "ذمم الدولار من 54");
+      assert.ok(!d.receivables.some((r) => r.partyId === "902"), "حساب الليرة خارج الربط");
+      assert.equal(psql("select md5(string_agg(summary::text, ',' order by created_at)) from public.inventory_reports"), before);
+      asOwner("select public.control_profit_data('2026-12-31', '2026-12-01')", { expectError: true });
+      asOwner("select public.control_profit_data('2025-01-01', '2026-12-31')", { expectError: true });
+      assert.match(asStaff("select public.control_profit_data(null, null)", { expectError: true }), /owner_only/);
+      asAnon("select public.control_profit_data(null, null)", { expectError: true });
+      assert.equal(asStaff("select count(*) from public.control_profit_facts"), "0");
+      asService(`select public.control_ingest_profit_facts(${lit({ observedAt: "2026-12-17T09:00:00Z", facts: [] })})`, { expectError: true });
     });
   }
 };

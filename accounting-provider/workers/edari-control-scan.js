@@ -121,6 +121,7 @@ async function publish(rpc, result) {
       await rpc("control_ingest_batch", { p_kind: "profit_facts", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, facts: part } });
       sent.profit += part.length;
     }
+    await rpc("control_ingest_batch", { p_kind: "profit_scope", p_batch: { observedAt: result.nowIso, fromDay: result.fromDay, complete: result.complete === true } });
   }
   for (const part of chunks(result.parties || [], CHUNK)) {
     await rpc("control_ingest_batch", { p_kind: "parties", p_batch: { observedAt: result.nowIso, parties: part } });

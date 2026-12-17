@@ -216,3 +216,18 @@ test("المشروع 4 في الفحص: أرصدة الصناديق بعملته
   assert.equal(out.forecast.complete, false);
   assert.deepEqual(out.alerts, []);
 });
+
+test("المشروع 5 في الفحص: حقائق الربحية من أسطر الفاتورة (بيع ومرتجع منفصلان) ثم نطاقها بعد الإرسال", async () => {
+  const res = scan.runControlScan({ raw: raw(), manifest, mapping, state: null, nowIso: NOW, fromDay: "2026-11-17" });
+  assert.ok(res.profit && Array.isArray(res.profit.facts));
+  const kinds = res.profit.facts.map((f) => f.kind).sort();
+  assert.deepEqual(kinds, ["sale", "sale_return"]);
+  const sale = res.profit.facts.find((f) => f.kind === "sale");
+  assert.equal(sale.grossUsd, 275);
+  assert.equal(sale.cogsUsd, 205);
+  const ret = res.profit.facts.find((f) => f.kind === "sale_return");
+  assert.ok(ret.grossUsd < 0);
+  const calls = [];
+  await scan.publish(async (_n, a) => { calls.push(a.p_kind); return {}; }, res);
+  assert.ok(calls.indexOf("profit_scope") > calls.indexOf("profit_facts"));
+});

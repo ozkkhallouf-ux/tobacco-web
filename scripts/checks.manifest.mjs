@@ -56,6 +56,7 @@ export const CHECKS = [
   'check-control-cash-forecast.mjs',
   'check-control-center-ui.mjs',
   'check-control-collections.mjs',
+  'check-control-profitability.mjs',
   'check-control-sales-compliance.mjs',
   'check-control-sql.mjs',
   'check-cost-data-owner-only.mjs',

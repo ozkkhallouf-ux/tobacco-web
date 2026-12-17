@@ -530,6 +530,78 @@ await test("السيولة: صندوق بلا رصيد ⇒ «غير مكتمل»
   await fresh.page.close();
 });
 
+
+// ---------------------------------------------------------------------------
+// المشروع 5: تبويب الربحية
+// ---------------------------------------------------------------------------
+const pfFact = (n, extra = {}) => ({ factKey: String(n).padStart(64, "0"), day: dDay(-1), partyId: "501", partyName: "زبون تجريبي أ", itemId: String(n), itemName: `مادة تجريبية ${n}`,
+  groupId: "1", groupName: "مجموعة تجريبية", channel: "wholesale", kind: "sale", posted: true, lines: 1, qty: 10, bonusQty: 0, grossUsd: 100, discountUsd: 0, cogsUsd: 80,
+  costedLines: 1, missingCostLines: 0, missingFxLines: 0, ...extra });
+const PROFIT_DATA = (reports) => ({
+  facts: [pfFact(1), pfFact(2, { partyId: "502", partyName: "زبون تجريبي ب", grossUsd: 300, cogsUsd: 290, channel: "retail" }), pfFact(3, { kind: "sale_return", grossUsd: -20, cogsUsd: -16 })],
+  reports, receivables: [{ partyId: "502", balanceUsd: 4000 }], total: 3, truncated: false, observedAt: new Date().toISOString()
+});
+const PROFIT_REPORT = { report_date: dDay(-1), source: "edari", sales_gross: 400, sales_cost: 370, discounts_from_heads: 0, returns: 20, returns_cost: 16,
+  discounts_from_journal: 0, extras_from_journal: 0, gross_profit: 26, expenses: 6, net_profit: 20, missing_cost_lines: 0 };
+
+async function openProfit(reports) {
+  const ctx = await open();
+  await ctx.page.evaluate(({ data, promises }) => {
+    window.__controlFakeRpc = async (name) => {
+      if (name === "control_profit_data") return data;
+      if (name === "control_promises_data") return promises;
+      if (name === "control_sales_summary") return { dims: { party: [{ key: "501", confirmedImpactUsd: -7 }] } };
+      throw new Error(`unexpected ${name}`);
+    };
+  }, { data: PROFIT_DATA(reports), promises: PROMISE_DATA });
+  await ctx.page.click("[data-cc-tab='profit']");
+  await ctx.page.waitForSelector(".cc-cards");
+  return ctx;
+}
+
+await test("الربحية: مطابقة تقرير الإداري ⇒ «مؤكد» مع صافٍ بعد المصاريف؛ المرتجع والهامش وأثر المخالفات المؤكدة", async () => {
+  const { page, errors } = await openProfit([PROFIT_REPORT]);
+  const text = await page.$eval(".control-center", (el) => el.textContent.replace(/\s+/g, " "));
+  assert.ok(text.includes("مؤكد (مطابق لتقرير الإداري)"));
+  assert.ok(text.includes("380 $"), "صافي المبيعات 400 − 20");
+  assert.ok(text.includes("26 $"), "الربح الإجمالي");
+  assert.ok(text.includes("20 $"), "صافي الربح من التقرير");
+  assert.ok(text.includes("مبيعات عالية بهامش منخفض") || text.includes("مصفوفة المواد"));
+  assert.ok(text.includes("7 $"), "أثر المخالفات المؤكدة");
+  for (const bad of ["NaN", "undefined", "null", "[object Object]", "Infinity"]) assert.ok(!text.includes(bad), `نص معطوب «${bad}»`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/control-profit.png`, fullPage: true });
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+await test("الربحية: بلا تقرير مطابق ⇒ «غير مؤكد» بلا صافٍ؛ تغيير البعد لا يعيد التحميل؛ الفترة تصل للدالة", async () => {
+  const { page } = await openProfit([]);
+  const text = await page.$eval(".control-center", (el) => el.textContent.replace(/\s+/g, " "));
+  assert.ok(text.includes("غير مؤكد") && text.includes("ليست نهائية"));
+  assert.ok(text.includes("يتطلب مطابقة كل الأيام"));
+  const n = (await calls(page)).filter((c) => c.name === "control_profit_data").length;
+  await page.selectOption("[data-cc-form='tab:profit-filters'] [name='dim']", "channel");
+  await page.click("[data-cc-form='tab:profit-filters'] button[type='submit']");
+  await settle(page);
+  assert.equal((await calls(page)).filter((c) => c.name === "control_profit_data").length, n);
+  assert.ok((await page.$eval(".control-center", (el) => el.textContent)).includes("مفرق"));
+  await page.fill("[data-cc-form='tab:profit-filters'] [name='from']", "2026-11-01");
+  await page.click("[data-cc-form='tab:profit-filters'] button[type='submit']");
+  await settle(page);
+  const last = (await calls(page)).filter((c) => c.name === "control_profit_data").at(-1);
+  assert.equal(last.params.p_from, "2026-11-01");
+  await page.close();
+});
+
+await test("الربحية قبل تطبيق الهجرة 56: «غير مفعّلة» لا خطأ خام", async () => {
+  const { page } = await open();
+  await page.evaluate(() => { window.__controlFakeRpc = async () => { throw new Error("control_not_installed"); }; });
+  await page.click("[data-cc-tab='profit']");
+  await page.waitForSelector(".cc-warning");
+  assert.ok((await page.$eval(".control-center", (el) => el.textContent)).includes("الهجرة 56"));
+  await page.close();
+});
+
 await browser.close();
 server.close();
 console.log("حارس مركز الرقابة:");
