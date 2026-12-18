@@ -32,8 +32,14 @@ for (const p of [".serena/project.yml", ".serena/project.local.yml", ".serena/ca
 }
 
 // البوابة نفسها لم تُضعَف: فحص الشجرة النظيفة ما زال git status --porcelain كاملاً، بلا تصفية مسارات.
-const gate = readFileSync(path.join(root, "tools/deploy-gate/deploy-gate.ps1"), "utf8");
-const dirty = gate.match(/function Get-DirtyEntries[\s\S]*?\n}\n/);
+// نسخة العمل على Windows قد تكون CRLF (core.autocrlf=true) ⇒ طبّع النهايات قبل المطابقة.
+const gate = readFileSync(path.join(root, "tools/deploy-gate/deploy-gate.ps1"), "utf8").replace(/\r\n?/g, "\n");
+const findDirtyEntries = (src) => src.replace(/\r\n?/g, "\n").match(/function Get-DirtyEntries[\s\S]*?\n}(?:\n|$)/);
+{
+  const sample = "function Get-DirtyEntries {\n  & git @('status', '--porcelain')\n}\n";
+  if (!findDirtyEntries(sample.replace(/\n/g, "\r\n"))) failures.push("check-serena-project: مطابقة Get-DirtyEntries تفشل مع نهايات CRLF");
+}
+const dirty = findDirtyEntries(gate);
 if (!dirty) failures.push("deploy-gate.ps1: لم توجد Get-DirtyEntries");
 else {
   if (!/@\('status', '--porcelain'\)/.test(dirty[0])) failures.push("deploy-gate.ps1: Get-DirtyEntries لم تعد تستعمل git status --porcelain");
