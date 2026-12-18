@@ -165,6 +165,7 @@ export const CHECKS = [
   'check-sales-price-requests.mjs',
   'check-sales-return-ledger.mjs',
   'check-sales-return-master-invoice.mjs',
+  'check-serena-project.mjs',
   'check-service-worker-update-cycle.mjs',
   'check-shared-document-links-sql.mjs',
   'check-smart-inventory-bulk-recount.mjs',
