@@ -1,5 +1,6 @@
 "use strict";
-// عامل «تحليل المبيعات» للمالك (قراءة فقط من لقطة الإداري). **غير مجدول وغير مفعّل**: لا مهمة Windows تستدعيه.
+// عامل «تحليل المبيعات» للمالك (قراءة فقط من لقطة الإداري). يستدعيه tools/edari-read/run-edari-control-scan.ps1 على لقطة
+// دورة الرقابة نفسها (كل 15 دقيقة) فقط مع -Apply ووجود sales-analytics-apply-enabled.flag في مجلد حالة الرقابة.
 //
 //   node accounting-provider/workers/edari-sales-analytics.js --snapshot <مجلد لقطة full> --identity <identity-approved.json> \
 //        --out <مجلد> [--from-day 2026-01-01] [--state-dir <مجلد>] [--now ISO] [--apply]

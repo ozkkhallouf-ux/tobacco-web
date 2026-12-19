@@ -12,7 +12,10 @@
 #      no log, status or output;
 #   4. a failing scan -> non-zero exit, status.json keeps the last success and
 #      counts consecutive failures; an incomplete pass is a failure too;
-#   5. the lock is released when the process ends; a success resets the counter.
+#   5. the lock is released when the process ends; a success resets the counter;
+#   6. sales analytics step: only with -Apply and sales-analytics-apply-enabled.flag, on
+#      the same snapshot, with OZK_SALES_ANALYTICS_APPLY (not OZK_CONTROL_APPLY); a failing
+#      sales step is recorded in its own status block and never fails the control cycle.
 # node is replaced by a fake .cmd that runs a tiny JS stand-in, and the snapshot by
 # a fake script, so there is no Edari, no Ameen, no network and no Supabase.
 #
@@ -55,6 +58,17 @@ const fs = require("fs"), path = require("path");
 const argv = process.argv.slice(2);
 const val = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null; };
 const dir = path.dirname(process.argv[1]);
+if (/edari-sales-analytics\.js$/.test(argv[0] || "")) {
+  const smf = path.join(dir, "sales-mode.txt");
+  const smode = fs.existsSync(smf) ? fs.readFileSync(smf, "utf8").trim() : "ok";
+  fs.appendFileSync(path.join(dir, "sales-calls.txt"), JSON.stringify({ argv, identity: Boolean(process.env.ACCOUNTING_WORKER_PASSWORD), salesEnv: process.env.OZK_SALES_ANALYTICS_APPLY || null, controlEnv: process.env.OZK_CONTROL_APPLY || null }) + "\n");
+  if (smode === "fail") { console.error("edari-sales-analytics: rpc failed"); process.exit(1); }
+  const ss = { ok: true, complete: true, applied: argv.includes("--apply"), factCount: 7, sent: { passId: 11, daysChanged: 2, facts: 7 } };
+  fs.mkdirSync(val("--out"), { recursive: true });
+  fs.writeFileSync(path.join(val("--out"), "summary.json"), JSON.stringify(ss));
+  console.log(JSON.stringify(ss));
+  process.exit(0);
+}
 const mode = fs.readFileSync(path.join(dir, "mode.txt"), "utf8").trim();
 fs.appendFileSync(path.join(dir, "calls.txt"), JSON.stringify({ argv, identity: Boolean(process.env.ACCOUNTING_WORKER_PASSWORD), applyEnv: process.env.OZK_CONTROL_APPLY || null }) + "\n");
 if (mode === "fail") { console.error("edari-control-scan: rpc failed"); process.exit(1); }
@@ -69,8 +83,12 @@ $fakeNode = Join-Path $base 'fake-node.cmd'
 [IO.File]::WriteAllText($fakeNode, ('@echo off' + "`r`n" + 'node "' + $fakeJs + '" %*' + "`r`n" + 'exit /b %ERRORLEVEL%' + "`r`n"), (New-Object System.Text.ASCIIEncoding))
 $modeFile = Join-Path $base 'mode.txt'
 $callsFile = Join-Path $base 'calls.txt'
+$salesModeFile = Join-Path $base 'sales-mode.txt'
+$salesCallsFile = Join-Path $base 'sales-calls.txt'
 function Set-Mode([string]$m) { [IO.File]::WriteAllText($modeFile, $m, $utf8); if (Test-Path -LiteralPath $callsFile) { Remove-Item -LiteralPath $callsFile -Force } }
+function Set-SalesMode([string]$m) { [IO.File]::WriteAllText($salesModeFile, $m, $utf8); if (Test-Path -LiteralPath $salesCallsFile) { Remove-Item -LiteralPath $salesCallsFile -Force } }
 function Read-Calls { if (Test-Path -LiteralPath $callsFile) { return @([IO.File]::ReadAllLines($callsFile) | ForEach-Object { $_ | ConvertFrom-Json }) } return @() }
+function Read-SalesCalls { if (Test-Path -LiteralPath $salesCallsFile) { return @([IO.File]::ReadAllLines($salesCallsFile) | ForEach-Object { $_ | ConvertFrom-Json }) } return @() }
 function Read-Text([string]$Path) { if (Test-Path -LiteralPath $Path) { return [IO.File]::ReadAllText($Path) } return '' }
 function Read-Log([string]$StateDir) {
     $f = @(Get-ChildItem -LiteralPath $StateDir -Filter 'control-scan-*.log' -ErrorAction SilentlyContinue)
@@ -82,13 +100,15 @@ function Invoke-Wrapper([string]$StateDir, [string[]]$Extra) {
     # The child's stderr (a failed cycle throws) must not become a terminating error here under 5.1.
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 0
-    $a = @('-StateDir', $StateDir, '-NodeExe', $fakeNode, '-SnapshotScript', $fakeSnap, '-EnvFile', $envFile) + @($Extra)
+    $a = @('-StateDir', $StateDir, '-NodeExe', $fakeNode, '-SnapshotScript', $fakeSnap, '-EnvFile', $envFile, '-SalesIdentity', $identityFile) + @($Extra)
     $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $wrapper @a 2>&1 | ForEach-Object { [string]$_ }
     return @{ Code = $LASTEXITCODE; Out = ($out -join "`n") }
 }
 
 $secret = 'S3cr3t-Control-Never-Logged'
 $envFile = Join-Path $base 'worker.env'
+$identityFile = Join-Path $base 'identity-approved.json'
+[IO.File]::WriteAllText($identityFile, '[]', $utf8)
 [IO.File]::WriteAllText($envFile, ("TOBACCO_SUPABASE_PUBLIC_KEY=pk`r`nACCOUNTING_WORKER_EMAIL=w@example.invalid`r`nACCOUNTING_WORKER_PASSWORD=" + $secret + "`r`nOTHER_SECRET=nope`r`n"), $utf8)
 
 try {
@@ -119,6 +139,8 @@ try {
     $want = $(if ($expected -gt $floor) { $expected } else { $floor }).ToString('yyyy-MM-dd')
     Assert-True ($from -eq $want) "window = later of floor and today-60 ($from vs $want)"
     Assert-True ([string]$c[0].argv[[array]::IndexOf($c[0].argv, '--state-file') + 1] -eq (Join-Path $s2 'control-state.json')) 'state file inside the state directory'
+
+    Assert-True (@(Read-SalesCalls).Count -eq 0) 'no sales analytics step without its flag'
 
     Write-Host '3. -Apply with the flag -> publish'
     $s3 = Join-Path $base 'state3'
@@ -155,6 +177,45 @@ try {
     $r = Invoke-Wrapper $s3 @('-Apply')
     Assert-True ($r.Code -eq 0 -and $r.Out -notmatch 'BUSY') 'a run after failed runs is not BUSY and succeeds'
     Assert-True ([int](Read-Status $s3).consecutiveFailures -eq 0) 'success resets consecutive failures'
+    Assert-True (@(Read-SalesCalls).Count -eq 0 -and $r.Out -match 'sales=off') 'control flag alone never runs the sales step'
+
+    Write-Host '6. sales analytics step'
+    $s4 = Join-Path $base 'state4'
+    New-Item -ItemType Directory -Path $s4 -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $s4 'control-apply-enabled.flag'), 'test', $utf8)
+    [IO.File]::WriteAllText((Join-Path $s4 'sales-analytics-apply-enabled.flag'), 'test', $utf8)
+    Set-Mode 'ok'; Set-SalesMode 'ok'
+    $r = Invoke-Wrapper $s4 @()
+    Assert-True ($r.Code -eq 0 -and @(Read-SalesCalls).Count -eq 0) 'no sales step without -Apply even with its flag'
+    Set-Mode 'ok'; Set-SalesMode 'ok'
+    $r = Invoke-Wrapper $s4 @('-Apply')
+    $c = @(Read-Calls); $sc = @(Read-SalesCalls)
+    Assert-True ($r.Code -eq 0 -and $r.Out -match 'sales=ok') "sales step ok (got $($r.Code)) $($r.Out)"
+    Assert-True ($sc.Count -eq 1 -and ($sc[0].argv -contains '--apply')) 'sales worker called once with --apply'
+    $snapC = [string]$c[0].argv[[array]::IndexOf($c[0].argv, '--snapshot') + 1]
+    $snapS = $(if ($sc.Count -eq 1) { [string]$sc[0].argv[[array]::IndexOf($sc[0].argv, '--snapshot') + 1] } else { '' })
+    Assert-True ($snapS -ne '' -and $snapS -eq $snapC) 'sales step reads the same snapshot (no second Edari read)'
+    Assert-True ($sc.Count -eq 1 -and [string]$sc[0].argv[[array]::IndexOf($sc[0].argv, '--from-day') + 1] -eq '2026-01-01') 'sales window from 2026-01-01'
+    Assert-True ($sc.Count -eq 1 -and [string]$sc[0].argv[[array]::IndexOf($sc[0].argv, '--identity') + 1] -eq $identityFile) 'approved identity map passed'
+    Assert-True ($sc.Count -eq 1 -and [string]$sc[0].argv[[array]::IndexOf($sc[0].argv, '--state-dir') + 1] -eq $s4) 'state dir passed (worker checks its flag again)'
+    Assert-True ($sc.Count -eq 1 -and $sc[0].identity -and $sc[0].salesEnv -eq '1' -and $null -eq $sc[0].controlEnv) 'OZK_SALES_ANALYTICS_APPLY=1 only (no OZK_CONTROL_APPLY)'
+    $st = Read-Status $s4
+    Assert-True ([int]$st.salesAnalytics.daysChanged -eq 2 -and [int]$st.salesAnalytics.consecutiveFailures -eq 0 -and [string]$st.salesAnalytics.lastSuccessAt -ne '') 'status.json salesAnalytics block records the pass'
+    Assert-True ((Read-Log $s4) -match 'sales ok days_changed=2') 'sales cycle logged'
+    $okControl = [string]$st.lastSuccessAt; $okSales = [string]$st.salesAnalytics.lastSuccessAt
+    Start-Sleep -Seconds 1
+    Set-Mode 'ok'; Set-SalesMode 'fail'
+    $r = Invoke-Wrapper $s4 @('-Apply')
+    $st = Read-Status $s4
+    Assert-True ($r.Code -eq 0 -and $r.Out -match 'sales=fail') "failing sales step does not fail the control cycle (got $($r.Code))"
+    Assert-True ([int]$st.consecutiveFailures -eq 0 -and [string]$st.lastSuccessAt -ne $okControl) 'control success recorded despite the sales failure'
+    Assert-True ([int]$st.salesAnalytics.consecutiveFailures -eq 1 -and [string]$st.salesAnalytics.lastError -match 'sales exit=1' -and [string]$st.salesAnalytics.lastSuccessAt -eq $okSales) 'sales failure counted, last sales success kept'
+    Assert-True ((Read-Log $s4) -match 'SALES FAIL') 'sales failure logged'
+    Set-Mode 'ok'; Set-SalesMode 'ok'
+    $r = Invoke-Wrapper $s4 @('-Apply')
+    Assert-True ([int](Read-Status $s4).salesAnalytics.consecutiveFailures -eq 0) 'sales success resets its counter'
+    $all = (Read-Log $s4) + (Read-Text (Join-Path $s4 'status.json')) + $r.Out
+    Assert-True ($all -notmatch [regex]::Escape($secret)) 'no secret after sales cycles'
 } finally {
     Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
 }
