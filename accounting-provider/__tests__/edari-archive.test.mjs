@@ -74,7 +74,8 @@ function fakeLedger({ m43 = false } = {}) {
   return { rows, calls, rpc };
 }
 
-async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loaded = modes(), dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-archive-")), ledger = fakeLedger(), cfgExtra = {}, renderer = fakes.createFakeRenderer() } = {}) {
+async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loaded = modes(), dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-archive-")), ledger = fakeLedger(), cfgExtra = {}, renderer = fakes.createFakeRenderer(),
+  wrapDriveFetch = (f) => f, driveTimeoutMs = undefined, wrapEdgeFetch = (f) => f, edgeTimeoutMs = undefined } = {}) {
   const drive = fakes.createFakeDrive();
   const edgeFake = await fakes.createFakeEdge();
   let clock = Date.parse("2026-12-05T12:00:00Z");
@@ -84,8 +85,8 @@ async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loade
   const state = { loaded, flag };
   const build = () => {
     const store = createStore(dataDir, now);
-    const driveClient = createDrive({ credentials: { client_id: "cid.apps.googleusercontent.com", client_secret: "GOCSPX-test-secret-value", refresh_token: "1//refresh-token-for-tests-only" }, expectedEmail: cfg.expectedAccountEmail, fetchImpl: drive.fetchImpl, now });
-    const edge = createEdge({ url: edgeFake.url, secret: edgeFake.state.secret, fetchImpl: edgeFake.fetchImpl, host: "TEST" });
+    const driveClient = createDrive({ credentials: { client_id: "cid.apps.googleusercontent.com", client_secret: "GOCSPX-test-secret-value", refresh_token: "1//refresh-token-for-tests-only" }, expectedEmail: cfg.expectedAccountEmail, fetchImpl: wrapDriveFetch(drive.fetchImpl), now, ...(driveTimeoutMs ? { timeoutMs: driveTimeoutMs } : {}) });
+    const edge = createEdge({ url: edgeFake.url, secret: edgeFake.state.secret, fetchImpl: wrapEdgeFetch(edgeFake.fetchImpl), host: "TEST", ...(edgeTimeoutMs ? { timeoutMs: edgeTimeoutMs } : {}) });
     const ea = EA.createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), getDrive: () => driveClient, edge, rpc: ledger.rpc, log: (e) => logs.push(e), now,
       loadModesFile: () => state.loaded, flagPresent: () => state.flag, mapping: MAPPING });
     return { store, ea };
@@ -98,6 +99,7 @@ async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loade
     advance(sec) { clock += sec * 1000; },
     baseline(snap) { return env.ea.baseline(snap); },
     cycle(snap) { return env.ea.cycle({ snap, host: "TEST", version: "test" }); },
+    backlog(mode, telegramOn) { return env.ea.backlog(mode, telegramOn); },
     listSince(snap, from) { return env.ea.listSince(snap, from); },
     catchUp(snap, list) { return env.ea.catchUp({ snap, list, host: "TEST", version: "test" }); },
   };
@@ -1030,4 +1032,159 @@ test("13/12: a later payment by the same customer neither delays the pending inv
   const invoices = t.store.jobs().filter((j) => j.docType === "wholesale_invoice");
   assert.equal(invoices.length, 1, "no «فاتورة معدّلة» for a later payment");
   assert.equal(t.store.jobs().filter((j) => j.docType === "receipt").length, 1, "the payment is its own receipt, once");
+});
+
+// ─── حماية القفل العالق (حادثة 18/12: دورة علقت على اتصال بلا مهلة وأمسكت القفل ~16 ساعة) ───────────────
+// اتصال يصل إلى الخادم ثم لا يرد أبداً: لا ينتهي إلا بإلغاء المهلة (كما يفعل AbortSignal.timeout).
+function hangAfter(match) {
+  const state = { on: true, hung: 0 };
+  const wrap = (f) => async (url, init = {}) => {
+    if (!state.on || !match(String(url), init)) return f(url, init);
+    await f(url, init); // الخادم استلم الطلب (رُفع الملف أو أُرسلت الرسالة)
+    state.hung++;
+    return new Promise((_, reject) => {
+      const s = init.signal;
+      if (!s) return; // بلا مهلة: يعلق إلى الأبد (هذا ما حدث)
+      if (s.aborted) return reject(s.reason);
+      // مؤقّت AbortSignal.timeout لا يُبقي Node حياً (unref)؛ المقبس الحقيقي يُبقيه. هذا بديل المقبس هنا.
+      const socket = setInterval(() => {}, 1000);
+      s.addEventListener("abort", () => { clearInterval(socket); reject(s.reason); }, { once: true });
+    });
+  };
+  return { state, wrap };
+}
+
+test("19/12: a Drive upload whose reply never comes times out (the cycle ends); the retry finds the file — one file, one message", async () => {
+  const h = hangAfter((u, init) => u.includes("/upload/drive/v3/files") && (init.method || "GET") === "POST");
+  const t = await setup({ wrapDriveFetch: h.wrap, driveTimeoutMs: 50 });
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W]);
+  await t.cycle(snap);
+  t.advance(300);
+  const r = await t.cycle(snap);
+  assert.equal(r.status, "ok", "the cycle returns instead of hanging");
+  assert.equal(h.state.hung, 1);
+  assert.equal(t.drive.pdfFiles().length, 1, "the server stored the file");
+  assert.equal(t.store.jobs()[0].status, "rendered", "the worker did not see the reply");
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  h.state.on = false;
+  for (let i = 0; i < 3; i++) { t.advance(3600); await t.cycle(snap); }
+  assert.equal(t.drive.pdfFiles().length, 1, "no second file: found by its job id");
+  assert.equal(t.edgeFake.state.sent.length, 1, "sent once");
+  assert.equal(t.store.jobs()[0].status, "notified");
+});
+
+test("19/12: a Telegram send whose reply never comes times out; the retry after a restart does not repeat the message", async () => {
+  const h = hangAfter((u) => /\/notify$/.test(u));
+  const t = await setup({ wrapEdgeFetch: h.wrap, edgeTimeoutMs: 50 });
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W]);
+  await t.cycle(snap);
+  t.advance(300);
+  const r = await t.cycle(snap);
+  assert.equal(r.status, "ok", "the cycle returns instead of hanging");
+  assert.equal(h.state.hung, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1, "delivered once");
+  assert.notEqual(t.store.jobs()[0].status, "notified");
+  h.state.on = false;
+  t.restart(); // كأن المشغّل قتل العملية العالقة وبدأت دورة جديدة
+  for (let i = 0; i < 4; i++) { t.advance(3600); await t.cycle(snap); }
+  assert.equal(t.edgeFake.state.sent.length, 1, "no second message");
+  assert.equal(t.drive.pdfFiles().length, 1);
+  assert.equal(t.store.jobs()[0].status, "notified");
+});
+
+test("19/12: a cycle killed between detection and sending (timeout) leaves state the next cycle completes once", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W, { h: head(6), l: [line(6)] }]);
+  await t.cycle(snap);
+  t.advance(300);
+  t.edgeFake.state.down = true; // الدورة «تموت» بعد الرفع وقبل الإرسال
+  await t.cycle(snap);
+  assert.equal(t.drive.pdfFiles().length, 2);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  t.edgeFake.state.down = false;
+  t.restart();
+  for (let i = 0; i < 4; i++) { t.advance(3600); await t.cycle(snap); }
+  assert.equal(t.drive.pdfFiles().length, 2);
+  assert.equal(t.edgeFake.state.sent.length, 2, "each invoice once");
+  assert.equal(new Set(t.edgeFake.state.sent.map((m) => m.jobId || m.job_id || JSON.stringify(m))).size, 2);
+  assert.equal(t.ledger.calls.filter(([n, a]) => n === "accounting_emitter_claim" && a.p_emitter === "telegram").length, 2, "one telegram claim per invoice");
+});
+
+test("19/12: late unsent documents are reported in the cycle output (backlog) until they arrive; dry run reports nothing", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W]);
+  await t.cycle(snap);
+  t.edgeFake.state.down = true;
+  t.advance(300);
+  let r = await t.cycle(snap);
+  assert.equal(r.backlog.count, 0, "not late yet");
+  t.advance(20 * 60);
+  r = await t.cycle(snap);
+  assert.equal(r.backlog.count, 1);
+  assert.equal(r.backlog.items[0].number, "102");
+  assert.equal(r.backlog.items[0].stage, "uploaded");
+  assert.ok(r.backlog.oldestMinutes >= 15);
+  assert.ok(t.logs.some((e) => e.event === "edari_backlog" && e.numbers.includes("102")));
+  assert.equal(t.edgeFake.state.sent.length, 0, "reporting never sends");
+  t.edgeFake.state.down = false;
+  for (let i = 0; i < 3; i++) { t.advance(3600); r = await t.cycle(snap); }
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  assert.equal(r.backlog.count, 0, "cleared once delivered");
+  // Drive وحده (تيليغرام على الأمين): المرفوع واصل.
+  assert.equal(t.backlog("drive", false).count, 0);
+  assert.equal(t.backlog("dry-run", true), null);
+});
+
+test("19/12: an invoice waiting (stable, not yet archived) for longer than lateMinutes is late; one older than the window is not re-reported", async () => {
+  const t = await setup({ renderer: { render: async () => { throw Object.assign(new Error("renderer stuck"), { code: "RENDER" }); }, close: async () => {} } });
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W]);
+  await t.cycle(snap);
+  t.advance(20 * 60);
+  const r = await t.cycle(snap);
+  assert.equal(t.store.jobs().length, 0);
+  assert.equal(r.backlog.count, 1);
+  assert.equal(r.backlog.items[0].stage, "pending");
+  t.advance(4 * 86400);
+  assert.equal(t.backlog("live", true).count, 0, "outside the 3-day window");
+});
+
+test("19/12: watchdog fires once after the timeout and never after cancel", () => {
+  const timers = [];
+  const setTimer = (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length - 1; };
+  const clearTimer = (i) => { timers[i].cleared = true; };
+  let fired = 0;
+  const w = EA.armWatchdog(240, () => fired++, { setTimer, clearTimer });
+  assert.equal(timers[0].ms, 240000);
+  timers[0].fn();
+  assert.equal(fired, 1);
+  assert.equal(w.fired, true);
+  const w2 = EA.armWatchdog(240, () => fired++, { setTimer, clearTimer });
+  w2.cancel();
+  assert.equal(timers[1].cleared, true);
+  assert.equal(EA.EXIT_CYCLE_TIMEOUT, 124);
+  assert.equal(EA.edariConfig({ mode: "live", ledgerMode: "off", edgeUrl: "https://x" }).cycleTimeoutSeconds, 240);
+  assert.throws(() => EA.edariConfig({ mode: "live", ledgerMode: "off", edgeUrl: "https://x", cycleTimeoutSeconds: 5 }), /cycleTimeoutSeconds/);
+});
+
+test("19/12: the archive's ledger RPC gives up after its timeout; other workers keep the old behaviour (no signal)", async () => {
+  const { supabaseRpcFromEnv } = require("../workers/worker-rpc.js");
+  const env = { TOBACCO_SUPABASE_PUBLIC_KEY: "pk", ACCOUNTING_WORKER_EMAIL: "w@example.invalid", ACCOUNTING_WORKER_PASSWORD: "x" };
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    seen.push(Boolean(init.signal));
+    if (url.includes("/auth/")) return { ok: true, json: async () => ({ access_token: "jwt" }) };
+    const socket = setInterval(() => {}, 1000);
+    return new Promise((_, reject) => init.signal.addEventListener("abort", () => { clearInterval(socket); reject(init.signal.reason); }, { once: true }));
+  };
+  const rpc = await supabaseRpcFromEnv(env, fetchImpl, 50);
+  await assert.rejects(rpc("accounting_emitter_claim", {}), (e) => e.name === "TimeoutError");
+  assert.deepEqual(seen, [true, true]);
+  const seen2 = [];
+  await supabaseRpcFromEnv(env, async (url, init) => { seen2.push(Boolean(init.signal)); return { ok: true, json: async () => ({ access_token: "jwt" }) }; });
+  assert.deepEqual(seen2, [false]);
 });

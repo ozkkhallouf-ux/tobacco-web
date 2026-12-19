@@ -264,6 +264,13 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-EdariControlScanCycle.ps1
 
+      # أرشفة الإداري (حادثة 18–19/12: دورة علقت ~16 ساعة وأمسكت القفل، وكل دورة بعدها «نجحت» بلا معالجة):
+      # مهلة قصوى تقتل شجرة العامل العالق (124)، إيقاف الممسك العالق بالقفل وحده بعد التحقق من هويته وعمره،
+      # ممسك غريب لا يُقتل أبداً والتخطي الطويل فشل (3) لا نجاح، وتنبيهات التوقف والتأخر والعودة. node وتيليغرام مزيّفان.
+      - name: Edari archive runner - timeout, stuck lock and alerts test
+        shell: powershell
+        run: .\tools\tests\Test-EdariArchiveRunner.ps1
+
       # أداة A4 اليدوية (المرحلة A): تثبيت/تحديث من المستودع إلى ProgramData بنسخة احتياطية
       # وتحقق SHA256 واسترجاع، وحفظ config.json وملفات البيانات — في مجلد مؤقت على 5.1 تحديداً.
       - name: Manual A4 install/update - PowerShell 5.1 behavioural test
