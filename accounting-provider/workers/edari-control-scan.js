@@ -351,7 +351,7 @@ async function main(argv, { rpcFactory, now } = {}) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((s) => { console.log(JSON.stringify(s)); }, (e) => { console.error(`edari-control-scan: ${e.message}`); process.exit(1); });
+  main(process.argv.slice(2)).then((s) => { console.log(JSON.stringify(s)); }, (e) => { console.error(`edari-control-scan: ${require("./worker-rpc").describeError(e)}`); process.exit(1); });
 }
 
 module.exports = { parseArgs, parseDomains, ALL_DOMAINS, runControlScan, publish, publishAudit, pendingFileOf, promiseAlerts, cashForecast, main, fromDayOf };
