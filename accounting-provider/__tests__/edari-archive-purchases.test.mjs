@@ -359,3 +359,17 @@ function writeMapping(dir) {
   fs.writeFileSync(f, JSON.stringify(MAPPING));
   return f;
 }
+
+test("USD purchase stays outside the customer whole-dollar rule (#566): totals and balances keep cents", () => {
+  const T = require(path.join(DA, "..", "ameen-autoprint", "invoice-html.js"));
+  const inv = {
+    number: "88", date: "2026-12-19", customer: "مورد تجريبي", currencyIso: "USD", total: 1234.56, discount: 0, extra: 0,
+    firstPay: 0.75, customerBalanceFound: true, customerPreviousBalance: 10.4, customerBalance: -1223.41,
+    items: [{ name: "صنف تجريبي أزرق", qty: 2, unit: "كرتونة", unitPrice: 617.28, lineTotal: 1234.56 }],
+  };
+  const purchase = T.buildInvoiceHtml({ ...inv, docKind: "purchase" }, { ...EA.PURCHASE_HTML_OPTIONS });
+  for (const s of ["1,234.56", "1,233.81", "$ 10.40</span> · مدين (عليه)", "$ 1,223.41</span> · دائن (له)"]) assert.ok(purchase.includes(s), s);
+  // فاتورة بيع بالدولار للمقارنة: القاعدة تحذف الكسور من إجمالياتها.
+  const sale = T.buildInvoiceHtml(inv, { usdDetail: true, flowPages: true });
+  assert.ok(!sale.includes("1,233.81"));
+});

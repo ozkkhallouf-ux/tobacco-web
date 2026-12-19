@@ -12,6 +12,9 @@
 //   * الوصف نص عادي بلا parse_mode، فلا حقن تنسيق.
 // ============================================================================
 
+// مبالغ الزبائن بالدولار بلا كسور (طلب عمر 2026-12-19): الدالة المركزية نفسها للموقع والطباعة (نسخة src بايتاً ببايت).
+import "./customer-usd-money.js";
+
 // نصوص كل نوع بتذكيره وتأنيثه: «فاتورة جملة جديدة/معدّلة» و«سند قبض جديد/معدّل».
 export const DOC_TYPES = Object.freeze({
   wholesale_invoice: {
@@ -130,6 +133,18 @@ function damascusMinute(iso) {
   return `${d.slice(0, 10)} ${d.slice(11, 16)}`;
 }
 
+// مبلغ الوصف: فاتورة الجملة وسند القبض (مستندا زبون) بالدولار بلا كسور — حذف باتجاه الصفر، وما دون الدولار 0.
+// سند الدفع (مورد أو مصروف) والليرة كما كانا بمنزلتين.
+function captionAmount(v, t) {
+  if (v.amount === null || v.amount === undefined) return "—";
+  const currency = v.currency || "$";
+  const engine = globalThis.ozkCustomerUsdMoney;
+  if (engine && (v.doc_type === "wholesale_invoice" || v.doc_type === "receipt") && engine.isUsd(currency)) {
+    return `${t.LRI}${engine.format(v.amount, "0")}${t.PDI} $`;
+  }
+  return t.money(v.amount, currency, 2);
+}
+
 export function buildNotifyCaption(v) {
   const t = fmt();
   const type = DOC_TYPES[v.doc_type];
@@ -140,9 +155,7 @@ export function buildNotifyCaption(v) {
   const versionText = edited
     ? `${versionLabel} — تعديل؛ الإصدار ${tag(v.version - 1)} وما قبله محفوظ بلا تغيير`
     : `${versionLabel} — ${type.newVersion}`;
-  const amount = v.amount === null || v.amount === undefined
-    ? "—"
-    : t.money(v.amount, v.currency || "$", 2);
+  const amount = captionAmount(v, t);
   // العنوان بتنسيق اسم الملف على Drive: «اسم الزبون - فاتورة رقم 1151 - 31-10-2026».
   const [y, m, d] = v.doc_date.split("-"); // DATE_RE مُتحقَّق في validateNotifyFields
   const title = `${t.name(v.customer_name, "زبون غير محدد", 80)} - ${type.numberLabel} ${t.name(v.doc_number)} - ${t.LRI}${d}-${m}-${y}${t.PDI}${edited ? ` - ${versionLabel}` : ""}`;

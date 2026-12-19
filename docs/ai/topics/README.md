@@ -9,6 +9,7 @@
 | المخزون والجرد | [inventory.md](inventory.md) |
 | تنبيهات النفاد حسب أولوية المبيعات | [stock-priority-alerts.md](stock-priority-alerts.md) |
 | أرصدة الزبائن والدفعات | [customer-balances.md](customer-balances.md) |
+| مبالغ الزبائن بالدولار بلا كسور (الدالة المركزية، الهجرة 59 مقترحة) | [customer-usd-whole.md](customer-usd-whole.md) |
 | ذكاء الزبائن | [customer-intelligence.md](customer-intelligence.md) |
 | منظومة الرقابة المالية والإدارية (غير مفعّلة) | [control-suite.md](control-suite.md) |
 | تحليل المبيعات (كميات المجموعات والأصناف والمخزون، غير مفعّل) | [sales-analytics.md](sales-analytics.md) |

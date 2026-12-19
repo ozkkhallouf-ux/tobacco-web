@@ -65,6 +65,26 @@ function money(n) {
   return x.toLocaleString("en-US", { maximumFractionDigits: 3 });
 }
 
+// مبالغ الزبون بالدولار بلا كسور (طلب عمر 2026-12-19): المصدر الوحيد src/customer-usd-money.js، نفسه في الموقع
+// وتيليغرام، محمَّلاً عبر ./customer-usd-money.js. حزمة منشورة جزئياً بلا الملف ⇒ null، فتبقى
+// الصياغة القديمة كما كانت (لا تتوقف الطباعة).
+let customerUsdCache;
+function customerUsdMoney() {
+  if (customerUsdCache !== undefined) return customerUsdCache;
+  try {
+    customerUsdCache = require("./customer-usd-money.js").load();
+  } catch {
+    customerUsdCache = null;
+  }
+  return customerUsdCache;
+}
+
+// فاتورة بالدولار ⇒ إجمالياتها وأرصدتها ودفعاتها بلا كسور. أسعار الأسطر وإجمالياتها، والليرة، لا تتغيّر.
+function usdWholeEngine(inv) {
+  if (String(inv && inv.currencyIso || "").trim().toUpperCase() !== "USD") return null;
+  return customerUsdMoney();
+}
+
 // تسمية العملة الفعلية للفاتورة (my000.CurrencyISO) — لا نص «ل.س» ثابت.
 // USD → «$ 1,350»  ·  SYP أو مجهول → «1,350 ل.س»  ·  غيرهما → الرمز ISO.
 function amt(inv, value) {
@@ -163,7 +183,9 @@ const ROAD_MARK_HTML = `
 // صفوف الحساب لفاتورة الدولار التفصيلية (طلب المالك 2026-12-10): الرصيد السابق، المدفوع، المتبقي من هذه الفاتورة،
 // الرصيد الجديد. الرصيدان من دفتر الإداري عند الفاتورة وحده (customerPreviousBalance/customerBalance)، وإلا «غير متاح».
 // الحساب النقدي (customerBalanceHidden) بلا أي سطر رصيد، والمدفوع والمتبقي يبقيان.
-function detailAccountRows(inv, A, remaining) {
+// whole (فاتورة دولار بلا كسور): كل مبلغ يُحذف كسره وحده، فقد يخالف «السابق + المتبقي» المطبوعان «الجديد» المطبوع
+// بدولار؛ الرصيد الجديد يبقى رصيد الدفتر، والفرق سطر صريح «فرق الكسور» كما على الموقع.
+function detailAccountRows(inv, A, remaining, whole = null) {
   const na = `<b style="color:var(--muted)">غير متاح</b>`;
   const row = (label, value) => `<div class="row"><span>${label}</span>${value}</div>`;
   const prevOk = inv.customerBalanceFound === true && Number.isFinite(inv.customerPreviousBalance);
@@ -171,6 +193,10 @@ function detailAccountRows(inv, A, remaining) {
   if (inv.customerBalanceHidden !== true) parts.push(row("الرصيد السابق للزبون", prevOk ? `<b>${A(inv.customerPreviousBalance)}</b>` : na));
   parts.push(row("المدفوع من هذه الفاتورة", `<b>${A(inv.firstPay)}</b>`));
   parts.push(row("المتبقي من هذه الفاتورة", `<b>${A(remaining)}</b>`));
+  if (whole && prevOk && inv.customerBalanceHidden !== true) {
+    const drift = whole.printedDrift({ previous: inv.customerPreviousBalance, amount: remaining, next: inv.customerBalance });
+    if (drift !== 0 && Math.abs(drift) <= 3) parts.push(row("فرق الكسور", `<b>${drift > 0 ? "+ " : "− "}${A(Math.abs(drift))}</b>`));
+  }
   if (inv.customerBalanceHidden !== true) parts.push(row("الرصيد الجديد للزبون", prevOk ? `<b>${A(inv.customerBalance)}</b>` : na));
   return parts.join("\n      ");
 }
@@ -205,6 +231,13 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   // المبالغ: بلا usdDetail حرفياً كما كانت (amt)؛ معه بمنزلتين للعرض فقط.
   const A = detail ? (v) => amtWith(inv, money2(v)) : (v) => amt(inv, v);
   const U = detail ? (v) => amtWith(inv, unitPrice2(v)) : (v) => amt(inv, v);
+  // T: إجماليات الفاتورة وأرصدة الزبون ودفعته — بلا كسور لفاتورة الدولار (فاتورة الطريق مستند عرض بالليرة فلا تدخل).
+  // A يبقى لإجمالي كل سطر وU لسعر الوحدة: أسعار المواد لا تمسّها القاعدة.
+  // فاتورة المشتريات (2026-12-19) خارج قاعدة «بلا كسور» (للزبائن في فواتير البيع وحدها): تُطبع بسنتين كما هي في الإداري.
+  const whole = roadInvoice === true || purchase === true ? null : usdWholeEngine(inv);
+  const T = whole ? (v) => amtWith(inv, whole.format(v, "0")) : A;
+  // في وضع «بلا كسور» يُخفى سطر حسم/تدوير قيمته دون الدولار (يُطبع 0) كما يُخفى الصفر أصلاً.
+  const shows = (v) => (whole ? whole.truncate(v) !== 0 : Number(v) !== 0);
   const { extra, net, remaining } = invoiceSummary(inv);
   const priced = (linePrices === true || detail) && pricedItems(items);
   // بلا أعمدة أسعار (الطباعة اليدوية والتلقائية): مبلغ الفاتورة في آخر خانة كما كان قبل #455،
@@ -229,12 +262,20 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   // سطر الإجمالي يأخذ لون التناوب حين يقع في موضع زوجي من الجدول، كما كان بـnth-child.
   const totZ = (rowHtml.length + 1) % 2 === 0 ? " z" : "";
 
-  const earlyA = `${inv.discount > 0 ? `<div class="row"><span>الحسم</span><b>${A(inv.discount)}</b></div>` : ""}${extra !== 0 ? `<div class="row"><span>تدوير</span><b>${A(extra)}</b></div>` : ""}`;
-  const earlyB = `${inv.discount > 0 || extra !== 0 ? `<div class="row"><span>الصافي</span><b>${A(net)}</b></div>` : ""}`;
-  const acctHtml = `${detail ? detailAccountRows(inv, A, remaining) : accountRows ? `<div class="row"><span>المدفوع</span><b>${A(inv.firstPay)}</b></div>
-      <div class="row"><span>المتبقي من هذه الفاتورة</span><b>${A(remaining)}</b></div>
+  const showDisc = inv.discount > 0 && shows(inv.discount);
+  const showExtra = extra !== 0 && shows(extra);
+  // فاتورة الدولار بلا كسور: كل حدّ يُحذف كسره وحده، فقد لا يساوي «الإجمالي − الحسم + التدوير» المطبوعة «الصافي» المطبوع
+  // (3,000.98 + تدوير 0.02 ⇒ «3,000» و«3,001»). الفرق سطر صريح «فرق الكسور» ثم «الصافي»، كي لا تناقض الورقة نفسها.
+  const sumDrift = whole && (inv.discount > 0 || extra !== 0)
+    ? whole.printedDrift({ previous: inv.total, discount: showDisc ? inv.discount : 0, adjust: showExtra ? -extra : 0, next: net })
+    : 0;
+  const driftRow = sumDrift !== 0 ? `<div class="row"><span>فرق الكسور</span><b>${sumDrift > 0 ? "+ " : "− "}${T(Math.abs(sumDrift))}</b></div>` : "";
+  const earlyA = `${showDisc ? `<div class="row"><span>الحسم</span><b>${T(inv.discount)}</b></div>` : ""}${showExtra ? `<div class="row"><span>تدوير</span><b>${T(extra)}</b></div>` : ""}${driftRow}`;
+  const earlyB = `${showDisc || showExtra || driftRow ? `<div class="row"><span>الصافي</span><b>${T(net)}</b></div>` : ""}`;
+  const acctHtml = `${detail ? detailAccountRows(inv, T, remaining, whole) : accountRows ? `<div class="row"><span>المدفوع</span><b>${T(inv.firstPay)}</b></div>
+      <div class="row"><span>المتبقي من هذه الفاتورة</span><b>${T(remaining)}</b></div>
       ${inv.customerBalanceHidden === true ? "" : inv.customerBalanceFound
-        ? `<div class="row"><span>الرصيد الحالي للزبون</span><b>${A(inv.customerBalance)}</b></div>`
+        ? `<div class="row"><span>الرصيد الحالي للزبون</span><b>${T(inv.customerBalance)}</b></div>`
         : `<div class="row"><span>الرصيد الحالي للزبون</span><b style="color:var(--muted)">غير متاح</b></div>`
       }` : ""}`;
   const saleDescHtml = `    <div class="sale-desc">صفة البيع: من تاجر جملة الجملة إلى تاجر جملة ومفرق</div>`;
@@ -425,7 +466,7 @@ ${priced ? PRICE_CSS : ""}</head>
       </div>
       <div class="amount-box">
         <div class="lbl">إجمالي الفاتورة</div>
-        <div class="big">${A(inv.total)}</div>
+        <div class="big">${T(inv.total)}</div>
       </div>
     </div>
 
@@ -438,10 +479,10 @@ ${priced ? PRICE_CSS : ""}</head>
         <td colspan="2">إجمالي الفاتورة</td>
         <td>${qtyTotal}</td>
         <td class="num"></td>
-        <td class="num">${A(inv.total)}</td>`
+        <td class="num">${T(inv.total)}</td>`
         : `
         <td colspan="2">إجمالي الفاتورة${qtyTotal ? `<span class="tot-amt">${qtyTotal}</span>` : ""}</td>
-        <td>${A(inv.total)}</td>`}
+        <td>${T(inv.total)}</td>`}
       </tr>
 ${flow ? "" : `      <tr class="closing-row"><td colspan="${priced ? 5 : 3}" class="closing-cell">${closingHtml}
       </td></tr>`}
@@ -456,4 +497,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, customerPhoneText, money2, unitPrice2, TAIL_OPEN };
+module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };

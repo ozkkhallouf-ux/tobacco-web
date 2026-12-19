@@ -9,7 +9,7 @@
 //      نفسه الذي يستعمله القالب الرسمي. سطر ناقص أو مبلغ مقصوص أو قيمة مختلفة ⇒ رفض.
 
 const path = require("path");
-const { money2, unitPrice2, balanceSide } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
+const { money2, unitPrice2, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
 
 const TOL = 0.01;
 const money = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 3 }); // كمية القالب (money)
@@ -52,10 +52,21 @@ function invoiceExpectations(model, canonical) {
   const expect = [String(model.number)];
   if (flat(model.customer)) expect.push(flat(model.customer));
   for (const it of items) expect.push(flat(it.name), money(it.qty), unitPrice2(it.unitPrice), money2(it.lineTotal));
+  // فاتورة الدولار: إجمالياتها وأرصدتها بلا كسور كما يطبعها القالب (invoice-html.js، طلب عمر 2026-12-19)، بالدالة نفسها.
+  // فاتورة المشتريات خارج قاعدة «بلا كسور» (كما في القالب): بسنتين.
+  const whole = !purchase && String(model.currencyIso || "").trim().toUpperCase() === "USD" ? customerUsdMoney() : null;
+  const T = whole ? (v) => whole.format(v, "0") : money2;
+  const printed = (v) => (whole ? whole.truncate(v) !== 0 : Number(v) !== 0);
   // الإجمالي دائماً، والصافي حين يُطبع (حسم أو تدوير)، ثم المدفوع والمتبقي (صفوف الحساب في قالب الدولار).
-  expect.push(money2(model.total), money2(model.firstPay || 0), money2(remaining));
-  if (Number(model.discount) > 0 || extra !== 0) expect.push(money2(net));
-  if (shown && !purchase) expect.push(money2(model.customerPreviousBalance), money2(model.customerBalance));
+  expect.push(T(model.total), T(model.firstPay || 0), T(remaining));
+  // الصافي يُطبع مع حسم أو تدوير ظاهر، أو مع سطر «فرق الكسور» حين يُخفى حسم/تدوير دون الدولار ويختل الحساب المطبوع.
+  const showDisc = Number(model.discount) > 0 && printed(model.discount);
+  const showExtra = extra !== 0 && printed(extra);
+  const drift = whole && (Number(model.discount) > 0 || extra !== 0)
+    ? whole.printedDrift({ previous: model.total, discount: showDisc ? model.discount : 0, adjust: showExtra ? -extra : 0, next: net })
+    : 0;
+  if (showDisc || showExtra || drift !== 0) expect.push(T(net));
+  if (shown && !purchase) expect.push(T(model.customerPreviousBalance), T(model.customerBalance));
   if (shown && purchase) {
     for (const v of [model.customerPreviousBalance, model.customerBalance]) {
       const b = balanceSide(v);
@@ -70,11 +81,14 @@ function invoiceExpectations(model, canonical) {
 // voucher/balance: من classifyVouchers وvoucherBalance (أداة A4).
 function voucherExpectations(voucher, balance) {
   if (!(Number(voucher.amount) > 0)) throw fail("voucher_amount");
-  const expect = [String(voucher.number), flat(voucher.party && voucher.party.name), money2(voucher.amount)];
-  if (voucher.partyCurrencyIso !== voucher.currencyIso) expect.push(money2(voucher.partyAmount));
+  // سند زبون بالدولار بلا كسور كما يطبعه القالب (voucher-html.js)، والليرة والمورد والمصروف بمنزلتين كما كانت.
+  const whole = voucher.party && voucher.party.kind === "customer" && voucher.party.currency === "USD" ? customerUsdMoney() : null;
+  const M = (v, iso) => (whole && iso === "USD" ? whole.format(v, "0") : money2(v));
+  const expect = [String(voucher.number), flat(voucher.party && voucher.party.name), M(voucher.amount, voucher.currencyIso)];
+  if (voucher.partyCurrencyIso !== voucher.currencyIso) expect.push(M(voucher.partyAmount, voucher.partyCurrencyIso));
   if (balance && balance.found === true) {
     if (!close(Number(balance.current) - Number(balance.previous), balance.effect, 0.02)) throw fail("voucher_balance_chain");
-    expect.push(money2(Math.abs(balance.previous)), money2(Math.abs(balance.current)));
+    expect.push(M(Math.abs(balance.previous), "USD"), M(Math.abs(balance.current), "USD"));
   }
   return expect.filter(Boolean);
 }
