@@ -75,3 +75,9 @@ tools/drive-invoice-archive/config.json
 tools/drive-invoice-archive/client_secret*.json
 tools/drive-invoice-archive/*.secret
 tools/drive-invoice-archive/data/
+
+# إعدادات Serena (خادم MCP يشغّله Claude Code على كل جهاز) — محلية، لا تدخل Git.
+# أُدخلت سهواً في PR #499 (2026-12-12). منذ ذلك يعيد Serena غير المثبّت الإصدار (uvx من main) كتابة
+# project.yml عند بدء كل جلسة كلما أضاف قالبه مفتاحاً، وبنهايات CRLF على Windows، فيظهر ملف متتبَّع معدَّلاً
+# على OZK2026 وترفض بوابة النشر بـ«SKIP: uncommitted changes present». الفحص: scripts/check-serena-project.mjs
+/.serena/
