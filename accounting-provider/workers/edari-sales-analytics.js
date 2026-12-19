@@ -238,7 +238,7 @@ function countBy(list, fn) {
 if (require.main === module) {
   main(process.argv.slice(2)).then(
     (s) => { console.log(JSON.stringify({ ok: s.ok, complete: s.complete, fromDay: s.fromDay, toDay: s.toDay, factCount: s.factCount, items: s.items, problems: s.problems.length, recountDiffs: s.evidence.recountDiffs, applied: s.applied, sent: s.sent || null })); },
-    (e) => { console.error(`edari-sales-analytics: ${e.message}`); process.exit(1); }
+    (e) => { console.error(`edari-sales-analytics: ${require("./worker-rpc").describeError(e)}`); process.exit(1); }
   );
 }
 

@@ -1188,3 +1188,11 @@ test("19/12: the archive's ledger RPC gives up after its timeout; other workers 
   await supabaseRpcFromEnv(env, async (url, init) => { seen2.push(Boolean(init.signal)); return { ok: true, json: async () => ({ access_token: "jwt" }) }; });
   assert.deepEqual(seen2, [false]);
 });
+
+test("worker errors keep the network cause of Node's generic «fetch failed»", () => {
+  const { describeError } = createRequire(import.meta.url)("../workers/worker-rpc.js");
+  const reset = new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+  assert.equal(describeError(reset), "fetch failed (cause: ECONNRESET read ECONNRESET)");
+  assert.equal(describeError(new Error("control_ingest_batch: HTTP 500 x")), "control_ingest_batch: HTTP 500 x");
+  assert.equal(describeError("plain"), "plain");
+});

@@ -25,4 +25,15 @@ async function supabaseRpcFromEnv(env = process.env, fetchImpl = globalThis.fetc
   };
 }
 
-module.exports = { supabaseRpcFromEnv, RPC_TIMEOUT_MS };
+// Node's fetch reports every network failure as "fetch failed" and keeps the real reason (ECONNRESET,
+// UND_ERR_SOCKET, ETIMEDOUT, ENOTFOUND…) in error.cause. Print it so a failed cycle says what broke.
+function describeError(e) {
+  const msg = e && e.message ? e.message : String(e);
+  const c = e && e.cause;
+  if (!c) return msg;
+  const code = c.code || c.name || "";
+  const detail = c.message && c.message !== msg ? c.message : "";
+  return `${msg} (cause: ${[code, detail].filter(Boolean).join(" ")})`;
+}
+
+module.exports = { supabaseRpcFromEnv, RPC_TIMEOUT_MS, describeError };
