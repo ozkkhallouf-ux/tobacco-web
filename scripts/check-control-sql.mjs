@@ -21,7 +21,8 @@ const MIGRATIONS = [
   ["54", "supabase/proposed/54-control-payment-promises.sql", "supabase/proposed/54-control-payment-promises-rollback.sql"],
   ["55", "supabase/proposed/55-control-cash-forecast.sql", "supabase/proposed/55-control-cash-forecast-rollback.sql"],
   ["56", "supabase/proposed/56-control-profitability.sql", "supabase/proposed/56-control-profitability-rollback.sql"],
-  ["57", "supabase/proposed/57-control-integration.sql", "supabase/proposed/57-control-integration-rollback.sql"]
+  ["57", "supabase/proposed/57-control-integration.sql", "supabase/proposed/57-control-integration-rollback.sql"],
+  ["58", "supabase/proposed/58-control-sales-analytics.sql", "supabase/proposed/58-control-sales-analytics-rollback.sql"]
 ].filter(([, f]) => existsSync(f));
 
 test("الهجرات المقترحة: لا تطبيق على الإنتاج ولا حذف لجداول قائمة ولا تعديل أوضاع المزوّد", () => {
@@ -217,7 +218,7 @@ function runDbTests() {
 
 const MIG_NAMES = {
   52: "control_audit_trail", 53: "control_sales_compliance", 54: "control_payment_promises",
-  55: "control_cash_forecast", 56: "control_profitability", 57: "control_integration"
+  55: "control_cash_forecast", 56: "control_profitability", 57: "control_integration", 58: "control_sales_analytics"
 };
 
 const hex = (n) => n.toString(16).padStart(64, "0");
@@ -691,6 +692,122 @@ const SUITES = {
       asAnon("select public.control_doc_links('invoice:10')", { expectError: true });
     });
     test("57: العودة عن 52 مرفوضة ما دامت 57 مطبّقة", () => {
+      psqlFile("supabase/proposed/52-control-audit-trail-rollback.sql", { expectError: true });
+    });
+  },
+
+  58({ psql, psqlFile, asOwner, asStaff, asAnon, asWorker, asService }) {
+    const SYNC_OWNER = { sub: "00000000-0000-0000-0000-000000000003", role: "authenticated", app_metadata: { role: "owner" } };
+    const asSyncOwner = (sql, o = {}) => psql(sql, { claims: SYNC_OWNER, role: "authenticated", ...o });
+    const ing = (kind, batch, o = {}) => asWorker(`select public.control_ingest_batch('${kind}', ${lit(batch)})`, o);
+    const item = (k, extra = {}) => ({ itemKey: k, edariItemId: k.replace(/\D/g, ""), itemCode: `00${k.slice(-2)}`, itemName: `مادة وهمية ${k}`, groupId: "7", groupName: "مجموعة وهمية",
+      unit1Name: "كروز", unit2Name: "كرتونة", unit2Factor: 50, unitStatus: "ok", ...extra });
+    const fct = (n, day, extra = {}) => ({ factKey: hex(9000 + n), day, itemKey: "edari-item:11", channel: "wholesale", kind: "sale", posted: true, lines: 1, docs: 1,
+      qty: 100, bonusQty: 0, zeroPriceQty: 0, zeroPriceLines: 0, unit2InputLines: 0, negativeLines: 0, ...extra });
+    let pass = null;
+    test("58: القارئ الوحيد = المالك المدرج بمعرّفه؛ حساب بدور owner غير مدرج (مزامنة Windows) مرفوض", () => {
+      psql("insert into public.control_sales_readers (user_id, note) values ('00000000-0000-0000-0000-000000000001', 'test owner')");
+      assert.match(asSyncOwner("select public.control_sales_analytics_meta()", { expectError: true }), /owner_only/);
+      assert.match(asStaff("select public.control_sales_analytics_meta()", { expectError: true }), /owner_only/);
+      asAnon("select public.control_sales_analytics_meta()", { expectError: true });
+      assert.match(asWorker("select public.control_sales_analytics_meta()", { expectError: true }), /owner_only/);
+      asService("select public.control_sales_analytics_meta()", { expectError: true });
+      const meta = JSON.parse(asOwner("select public.control_sales_analytics_meta()"));
+      assert.equal(meta.lastPass, null);
+      assert.equal(meta.stock, null);
+    });
+    test("58: العامل وحده يفتح مروراً ويكتب؛ الموظف والمالك والمجهول وservice_role لا يكتبون", () => {
+      pass = JSON.parse(ing("sales_pass", { phase: "start", observedAt: "2026-12-19T10:00:00Z", snapshotAt: "2026-12-19T09:59:00Z", fromDay: "2026-01-01", toDay: "2026-12-19" })).passId;
+      assert.ok(pass > 0);
+      asStaff(`select public.control_ingest_batch('sales_pass', ${lit({ phase: "start", observedAt: "2026-12-19T10:00:00Z", snapshotAt: "2026-12-19T10:00:00Z", fromDay: "2026-01-01", toDay: "2026-01-02" })})`, { expectError: true });
+      asOwner(`select public.control_ingest_sales_pass(${lit({ phase: "start" })})`, { expectError: true });
+      asService(`select public.control_ingest_sales_day('{}'::jsonb)`, { expectError: true });
+      asOwner("insert into public.control_sales_facts (fact_key) values ('x')", { expectError: true });
+      const out = JSON.parse(ing("sales_items", { observedAt: "2026-12-19T10:00:00Z", items: [item("edari-item:11"), item("edari-item:12", { groupId: null, groupName: null })] }));
+      assert.deepEqual(out, { items: 2, unitChanges: 2 });
+    });
+    test("58: استبدال اليوم ذرّي وآمن من التكرار: إعادة الإرسال لا تضاعف، وما اختفى يصير stale (لا حذف)", () => {
+      const d1 = [fct(1, "2026-03-10"), fct(2, "2026-03-10", { kind: "sale_return", qty: 4 }), fct(3, "2026-03-10", { posted: false, qty: 7 })];
+      assert.equal(JSON.parse(ing("sales_day", { observedAt: "2026-12-19T10:00:00Z", passId: pass, day: "2026-03-10", digest: hex(1), facts: d1 })).facts, 3);
+      assert.equal(JSON.parse(ing("sales_day", { observedAt: "2026-12-19T10:00:00Z", passId: pass, day: "2026-03-10", digest: hex(1), facts: d1 })).stale, 0);
+      assert.equal(psql("select count(*) || ':' || sum(qty) from public.control_sales_facts where day = '2026-03-10' and status = 'active'"), "3:111");
+      // الفاتورة عُدّلت (100 ← 60) والمرتجع حُذف ونُقل تاريخه إلى 11/03.
+      const out = JSON.parse(ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-10", digest: hex(2), facts: [fct(1, "2026-03-10", { qty: 60 }), d1[2]] }));
+      assert.equal(out.stale, 1);
+      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-11", digest: hex(3), facts: [fct(4, "2026-03-11", { kind: "sale_return", qty: 4 })] });
+      assert.equal(psql("select sum(qty) from public.control_sales_facts where kind = 'sale_return' and status = 'active'"), "4");
+      assert.equal(psql("select count(*) from public.control_sales_facts"), "4");
+      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-12", digest: hex(0), facts: [] });
+      // يوم خارج نطاق المرور، أو حقيقة ليوم آخر، أو مفتاح غير سداسي: مرفوض.
+      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2027-01-01", digest: hex(0), facts: [] }, { expectError: true });
+      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-13", digest: hex(0), facts: [fct(5, "2026-03-14")] }, { expectError: true });
+      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-13", digest: hex(0), facts: [{ ...fct(6, "2026-03-13"), factKey: "bad" }] }, { expectError: true });
+    });
+    test("58: الحقائق والأيام لا تُحذف ولا تُفرَّغ حتى من مالك القاعدة", () => {
+      assert.match(psql("delete from public.control_sales_facts", { expectError: true }), /immutable/);
+      assert.match(psql("truncate public.control_sales_days cascade", { expectError: true }), /immutable/);
+      assert.match(psql("update public.control_sales_item_units set unit2_factor = 1", { expectError: true }), /immutable/);
+    });
+    test("58: إنهاء المرور يوثّق التغطية؛ بعده لا يقبل أياماً، ولا يُنهى مرور ناقص", () => {
+      ing("sales_pass", { phase: "finish", passId: pass, complete: false }, { expectError: true });
+      ing("sales_pass", { phase: "finish", passId: pass, complete: true, factCount: 4, daysChanged: 3, coverage: { months: [{ month: "2026-03", saleHeads: 2 }] }, problems: 0, warnings: [] });
+      ing("sales_day", { observedAt: "2026-12-19T10:06:00Z", passId: pass, day: "2026-03-15", digest: hex(0), facts: [] }, { expectError: true });
+      ing("sales_pass", { phase: "finish", passId: pass, complete: true }, { expectError: true });
+      const pull = JSON.parse(ing("sales_days_pull", { fromDay: "2026-03-01", toDay: "2026-03-31" }));
+      assert.deepEqual(pull.days.map((d) => d.day), ["2026-03-10", "2026-03-11", "2026-03-12"]);
+    });
+    test("58: تغيّر المعامل يُسجَّل تاريخياً (إضافة فقط) ويظهر للمالك", () => {
+      const out = JSON.parse(ing("sales_items", { observedAt: "2026-12-19T11:00:00Z", items: [item("edari-item:11", { unit2Factor: 40 }), item("edari-item:12", { groupId: null, groupName: null })] }));
+      assert.deepEqual(out, { items: 2, unitChanges: 1 });
+      const meta = JSON.parse(asOwner("select public.control_sales_analytics_meta()"));
+      assert.equal(meta.unitHistory.length, 2);
+      assert.deepEqual(meta.unitHistory.map((u) => Number(u.unit2Factor)), [50, 40]);
+      assert.equal(meta.lastPass.passId, pass);
+      assert.equal(meta.runningPass, null);
+      assert.equal(meta.coveredDays.count, 3);
+    });
+    test("58: مجاميع المالك: المرحّل وحده، غير المرحّل منفصل، الأيام الناقصة معلنة، وبلا أي حقل زبون أو مبلغ", () => {
+      const r = JSON.parse(asOwner("select public.control_sales_analytics_facts('2026-03-10', '2026-03-13', 'total')"));
+      assert.equal(r.days, 4);
+      assert.equal(r.coveredDays, 3);
+      assert.deepEqual(r.missingDays, ["2026-03-13"]);
+      assert.equal(Number(r.unposted.qty), 7);
+      const sale = r.rows.find((x) => x[3] === "sale");
+      assert.equal(Number(sale[4]), 60);
+      assert.equal(Number(r.rows.find((x) => x[3] === "sale_return")[4]), 4);
+      assert.doesNotMatch(JSON.stringify(r), /party|customer|usd|price|cost/i);
+      const m = JSON.parse(asOwner("select public.control_sales_analytics_facts('2026-01-01', '2026-12-31', 'month')"));
+      assert.ok(m.rows.every((x) => x[0] === "2026-03"));
+      asOwner("select public.control_sales_analytics_facts('2026-01-01', '2026-12-31', 'day')", { expectError: true });
+      asOwner("select public.control_sales_analytics_facts('2026-12-31', '2026-01-01', 'total')", { expectError: true });
+      asOwner("select public.control_sales_analytics_facts('2024-01-01', '2026-12-31', 'total')", { expectError: true });
+      assert.match(asSyncOwner("select public.control_sales_analytics_facts('2026-03-10', '2026-03-13', 'total')", { expectError: true }), /owner_only/);
+    });
+    test("58: الجداول عبر API: القارئ يرى، والموظف وحساب owner غير المدرج يرون صفراً، وanon/service_role مرفوضان", () => {
+      assert.equal(asOwner("select count(*) from public.control_sales_facts"), "4");
+      assert.equal(asStaff("select count(*) from public.control_sales_facts"), "0");
+      assert.equal(asSyncOwner("select count(*) from public.control_sales_facts"), "0");
+      assert.equal(asOwner("select count(*) from public.control_sales_readers"), "0");
+      asAnon("select count(*) from public.control_sales_facts", { expectError: true });
+      asService("select count(*) from public.control_sales_facts", { expectError: true });
+    });
+    test("58: المخزون من أحدث تقرير إداري فقط (مفتاح وكمية)، لا تقرير الأمين المجمّد ولا حقول أخرى", () => {
+      psql(`insert into public.inventory_reports (report_date, source, summary, items, created_at) values
+        ('2026-12-19', 'ameen_sql_agent', '{"provider":"edari"}', '[{"itemGuid":"edari-item:11","stockQty":250,"name":"س","stockQtyUnit2":5}]', '2026-12-19T09:00:00Z'),
+        ('2026-12-19', 'ameen_sql_agent', '{}', '[{"itemGuid":"edari-item:11","stockQty":999}]', '2026-12-19T09:30:00Z')`);
+      const meta = JSON.parse(asOwner("select public.control_sales_analytics_meta()"));
+      assert.equal(meta.stock.provider, "edari");
+      assert.deepEqual(meta.stock.items, [{ k: "edari-item:11", q: 250 }]);
+    });
+    test("58: الحارس — المالك القارئ يجب أن يوجد بدور owner إن وُجد auth.users", () => {
+      psqlFile("supabase/proposed/58-control-sales-analytics-rollback.sql");
+      psql("create table auth.users (id uuid primary key, raw_app_meta_data jsonb)");
+      assert.match(psqlFile("supabase/proposed/58-control-sales-analytics.sql", { expectError: true }), /owner reader/);
+      psql(`insert into auth.users values ('3e5f16bb-1cc5-4acd-ade0-7189e54d7dde', '{"role":"owner"}')`);
+      psqlFile("supabase/proposed/58-control-sales-analytics.sql");
+      psql("drop table auth.users");
+    });
+    test("58: العودة عن 52 مرفوضة ما دامت 58 مطبّقة", () => {
       psqlFile("supabase/proposed/52-control-audit-trail-rollback.sql", { expectError: true });
     });
   }
