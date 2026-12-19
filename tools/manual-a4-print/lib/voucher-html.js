@@ -7,15 +7,16 @@
 // على الحساب حين تختلف العملتان. الرصيد السابق والجديد بالدولار من دفتر الإداري عند السند، أو «غير متاح»، ولا سطر رصيد
 // للحسابات النقدية.
 
-const { officialFont, brandImages, money2 } = require("../../ameen-autoprint/invoice-html");
+const { officialFont, brandImages, money2, customerUsdMoney } = require("../../ameen-autoprint/invoice-html");
 const { amountInWords } = require("./arabic-words");
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 
-function amt(value, iso) {
-  const text = money2(value);
+// whole: سند زبون بالدولار بلا كسور (طلب عمر 2026-12-19) — المبلغ والرصيدان بالدولار وحدها؛ مبلغ الليرة كما هو.
+function amt(value, iso, whole = null) {
+  const text = whole && iso === "USD" ? whole.format(value, "0") : money2(value);
   if (iso === "USD") return `<span dir="ltr">$ ${text}</span>`;
   if (iso === "SYP") return `<span dir="ltr">${text}</span> ل.س`;
   return `<span dir="ltr">${text} ${esc(iso)}</span>`;
@@ -23,10 +24,15 @@ function amt(value, iso) {
 const CURRENCY_NAME = Object.freeze({ USD: "دولار أمريكي", SYP: "ليرة سورية" });
 
 // رصيد بإشارة مفهومة: موجب = على الحساب (مدين)، سالب = له (دائن).
-function balanceText(value) {
+function balanceText(value, whole = null) {
   const v = Number(value);
-  if (Math.abs(v) < 0.005) return `${amt(0, "USD")}`;
-  return `${amt(Math.abs(v), "USD")} <span class="side">${v > 0 ? "عليه (مدين)" : "له (دائن)"}</span>`;
+  if (Math.abs(v) < 0.005 || (whole && whole.truncate(v) === 0)) return `${amt(0, "USD", whole)}`;
+  return `${amt(Math.abs(v), "USD", whole)} <span class="side">${v > 0 ? "عليه (مدين)" : "له (دائن)"}</span>`;
+}
+
+// قاعدة «بلا كسور» تخص حساب زبون بالدولار (party.kind من دليل الإداري)؛ المورد والمصروف وحساب الليرة كما كانت.
+function voucherWhole(v) {
+  return v && v.party && v.party.kind === "customer" && v.party.currency === "USD" ? customerUsdMoney() : null;
 }
 
 // رقم السند الرسمي (قرار المالك 2026-12-13): سند «وحدة السندات» في الإداري يُطبع برقمه في الوحدة (R.V للقبض، P.V للدفع)
@@ -48,8 +54,10 @@ function buildVoucherHtml(voucher, balance) {
   const font = officialFont();
   const partyLabel = isReceipt ? "استلمنا من السيد / السادة" : "دفعنا إلى السيد / السادة";
   const boxLabel = isReceipt ? "إلى الصندوق" : "من الصندوق";
-  const words = amountInWords(v.amount, v.currencyIso);
   const showEquivalent = v.partyCurrencyIso !== v.currencyIso;
+  const whole = voucherWhole(v);
+  // المبلغ كتابةً يطابق المبلغ المطبوع رقماً (بلا كسور حين تنطبق القاعدة على مبلغ بالدولار).
+  const words = amountInWords(whole && v.currencyIso === "USD" ? whole.truncate(v.amount) : v.amount, v.currencyIso);
   const hidden = balance && balance.hidden === true;
   const found = balance && balance.found === true;
   const na = `<span class="na">غير متاح</span>`;
@@ -143,16 +151,16 @@ function buildVoucherHtml(voucher, balance) {
 
   <table class="f">
     <tr><th>${partyLabel}</th><td><b>${esc(v.party.name)}</b><span class="code">(${esc(v.party.code)})</span></td></tr>
-    <tr><th>المبلغ</th><td class="amount">${amt(v.amount, v.currencyIso)}</td></tr>
+    <tr><th>المبلغ</th><td class="amount">${amt(v.amount, v.currencyIso, whole)}</td></tr>
     <tr><th>المبلغ كتابةً</th><td class="words">${esc(words)}</td></tr>${showEquivalent ? `
-    <tr><th>يعادل على الحساب</th><td><b>${amt(v.partyAmount, v.partyCurrencyIso)}</b></td></tr>` : ""}
+    <tr><th>يعادل على الحساب</th><td><b>${amt(v.partyAmount, v.partyCurrencyIso, whole)}</b></td></tr>` : ""}
     <tr><th>${boxLabel}</th><td>${esc(v.box.name)}<span class="code">(${esc(v.box.code)})</span></td></tr>
     <tr class="rem"><th>البيان</th><td>${v.remarks ? esc(v.remarks) : "—"}</td></tr>
   </table>
 ${hidden ? "" : `
   <table class="bal">
     <tr><th>الرصيد السابق للحساب</th><th>${isReceipt ? "قيمة السند (دائن)" : "قيمة السند (مدين)"}</th><th>الرصيد الجديد بعد السند</th></tr>
-    <tr><td>${found ? balanceText(balance.previous) : na}</td><td>${amt(v.amountUsd, "USD")}</td><td>${found ? balanceText(balance.current) : na}</td></tr>
+    <tr><td>${found ? balanceText(balance.previous, whole) : na}</td><td>${amt(v.amountUsd, "USD", whole)}</td><td>${found ? balanceText(balance.current, whole) : na}</td></tr>
   </table>
   <div class="note">الأرصدة بالدولار من دفتر الإداري عند هذا السند.</div>`}
 

@@ -25,7 +25,7 @@
 // حساب بالليرة (Acur = 2): رصيده بعملته غير مثبت بعد ⇒ «غير متاح» بدل رقم بالدولار قد يُفهم بالليرة.
 // الحسابات النقدية (no-balance-parties) بلا أي سطر رصيد.
 
-const { ledger: normalizeLedger } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
+const { ledger: normalizeLedger, PARTY_MASTER } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
 const { ledgerByAccount, effectOf, EFFECT_TOLERANCE_USD } = require("../../../accounting-provider/adapters/edari-odbc/ledger-running");
 const { parseAmeenMigrationTag } = require("../../../accounting-provider/lib/ameen-migration-tag");
 const COMMITTED_MAPPING = require("../../../accounting-provider/config/edari-odbc.mapping.json");
@@ -172,6 +172,17 @@ function classifyVouchers(snap, { number, type = null, cutoverAt = null, fiscalY
     .map(([num, own]) => classifyEntry(num, own, ctx));
 }
 
+// نوع الحساب المقابل من سلسلة آبائه في دليل الإداري (82/83 زبائن، 31 موردون — PARTY_MASTER نفسه في المحوّل)، أو null.
+// يقرّر قاعدة «بلا كسور» في قالب السند (زبون بالدولار وحده؛ الموردون والمصاريف لا تُمسّ).
+function partyKindOf(accounts, seq) {
+  let cur = str((accounts.get(str(seq)) || {}).Master);
+  for (let i = 0; i < 32 && cur && cur !== "0"; i++) {
+    if (PARTY_MASTER[cur]) return PARTY_MASTER[cur];
+    cur = str((accounts.get(cur) || {}).Master);
+  }
+  return null;
+}
+
 // اسم الحساب المقابل (غير الصندوق) لعرضه حتى مع الرفض: الزبون أو الحساب الذي يخصّه القيد، بلا تخمين.
 function partyLabel(own, { accounts, cash }) {
   const names = [...new Set(own.map((r) => accounts.get(str(r.Acc))).filter((a) => a && !cash.has(str(a.Num))).map((a) => str(a.Name1)).filter(Boolean))];
@@ -235,7 +246,7 @@ function classifyEntry(num, own, ctx) {
       partyCurrencyIso: sides.partyCurrencyIso,
       amountUsd: round6(sides.partyUsd),
       box: { seq: str(box.Seq), code: str(box.Num), name: str(box.Name1) },
-      party: { seq: str(party.Seq), code: str(party.Num), name: str(party.Name1), currency: accountCurrency(party) },
+      party: { seq: str(party.Seq), code: str(party.Num), name: str(party.Name1), currency: accountCurrency(party), kind: partyKindOf(accounts, party.Seq) },
       remarks: [...new Set(lines.flatMap(remarksOf))].join(" — "),
     },
     // للخادم وحده: لا يصل الواجهة. entryIds = أسطر القيد نفسها (File12n.Seq) لإثبات الرصيد بلا مطابقة بالرقم.

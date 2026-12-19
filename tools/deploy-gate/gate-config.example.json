@@ -139,6 +139,8 @@
         "tools/ameen-autoprint/watcher.js",
         "tools/ameen-autoprint/config.js",
         "tools/ameen-autoprint/invoice-html.js",
+        "tools/ameen-autoprint/customer-usd-money.js",
+        "src/customer-usd-money.js",
         "tools/ameen-autoprint/ameen-sales-query.sql",
         "tools/ameen-autoprint/ameen-customer-balance-query.sql",
         "tools/ameen-autoprint/package.json",
