@@ -9,12 +9,13 @@
 //   (docs/ai/topics/customer-usd-whole.md).
 // يتحقق: الدوال المساعدة على المتجهات الذهبية نفسها لمحرك JS، التطبيق والرسائل الناتجة، عدم مسّ الليرة والموردين،
 // حارس البصمة وحارس عدد المراسي (رفض بلا أي تغيير)، والعودة إلى الأجسام الأصلية بايتاً ببايت.
-import { readFileSync, mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 
 const require = createRequire(import.meta.url);
 const results = [];
@@ -59,8 +60,8 @@ test("المحرك JS يعطي المتجهات الذهبية نفسها (مر�
 });
 
 test("نسخة tg_notify_credit_risk في الاختبار = بصمة الإنتاج المثبّتة", () => {
-  const md5 = spawnSync("md5sum", { input: CREDIT_SRC, encoding: "utf8" }).stdout.split(" ")[0];
-  if (md5) assert.equal(md5, CREDIT_PIN);
+  // البصمة داخل Node (لا md5sum: غير موجود على Windows).
+  assert.equal(createHash("md5").update(CREDIT_SRC, "utf8").digest("hex"), CREDIT_PIN);
 });
 
 function candidateDirs() {
@@ -212,7 +213,7 @@ function runDbTests() {
   try {
     const init = run("initdb", ["-D", data, "-U", "postgres", "-A", "trust", "--no-sync", "-E", "UTF8", "--locale=C"]);
     assert.equal(init.status, 0, init.stderr);
-    spawnSync("mkdir", ["-p", sock]);
+    mkdirSync(sock, { recursive: true });
     const st = run("pg_ctl", ["-D", data, "-o", `-k ${sock} -p ${port} -c listen_addresses='' -c fsync=off`, "-w", "-l", path.join(work, "log"), "start"]);
     assert.equal(st.status, 0, st.stderr + readLog());
     started = true;
