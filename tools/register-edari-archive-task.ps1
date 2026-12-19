@@ -17,7 +17,11 @@
 # Task: "TOBACCO Edari Archive", every 2 minutes by default (a full snapshot
 # takes ~12 s), LOQ S4U (no stored password), MultipleInstances IgnoreNew plus
 # the wrapper's own runner.lock, 6 minute limit, through the deploy-gate
-# launcher so deploying.flag applies. Starts again after a reboot or a network
+# launcher so deploying.flag applies. The 6 minute limit stops only the
+# launcher, not its children (incident 2026-12-18: an orphaned cycle held
+# runner.lock ~16 hours); the wrapper therefore bounds its own node calls
+# (-CycleTimeoutSeconds 300, below this limit) and stops stuck holders of the
+# lock older than -StaleLockMinutes itself. Starts again after a reboot or a network
 # outage by itself: queued documents wait in the local store and are sent on
 # the next cycle that reaches the network.
 #

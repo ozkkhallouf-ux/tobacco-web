@@ -92,7 +92,19 @@ const EDARI_DEFAULTS = Object.freeze({
   vouchersUnit: false,
   // كل نسخة معدّلة برسالة مستقلة مع ملفها (قرار المالك 2026-12-12): لا «تحديث جماعي» نصي بلا PDF كعامل الأمين.
   burstNotifyThreshold: 1000000,
+  // حماية القفل العالق (حادثة 18/12: دورة علقت ~16 ساعة فأمسكت القفل وتخطّت كل الدورات بعدها بنجاح ظاهري):
+  // الدورة الآلية تُنهي نفسها بعد هذه المهلة (رمز 124)، والمشغّل يقتلها بعد مهلته الأطول إن لم تنتهِ.
+  cycleTimeoutSeconds: 240,
+  // مستند جديد لم يصل (لم يُرسل، أو لم يُرفع حين تيليغرام ليس على الإداري) بعد هذه الدقائق يُبلَّغ عنه في مخرج
+  // الدورة (backlog) فيرسل المشغّل تنبيهاً. ما أقدم من النافذة لا يُعاد التبليغ عنه كل دورة.
+  lateMinutes: 15,
+  backlogWindowDays: 3,
 });
+
+// رمز خروج الدورة التي تجاوزت مهلتها (كـtimeout في GNU): المشغّل يعدّه فشلاً وينبّه.
+const EXIT_CYCLE_TIMEOUT = 124;
+// الوعد الرئيسي لم يُحسم ولا شيء يُبقي العملية حية: Node كان سيخرج بالرمز 0 بلا مخرج (نجاح كاذب).
+const EXIT_UNSETTLED = 125;
 
 // UUID ثابت بنمط الإصدار 5 من sha256 (كمعرّف سند القبض المشتق): جدول الأرشيف ودالة Edge يطلبان source_guid
 // وcustomer_guid بصيغة UUID، ومعرّفات الإداري أرقام (Seq). البادئة تمنع أي تصادم مع معرّف أمين.
@@ -121,6 +133,9 @@ function validateEdariConfig(cfg) {
   if (String(cfg.expectedAccountEmail || "").trim().toLowerCase() !== APPROVED_ACCOUNT) errors.push("expectedAccountEmail يجب أن يكون الحساب المعتمد وحده");
   if (!(Number(cfg.stableSeconds) >= 60)) errors.push("stableSeconds لا يقل عن 60");
   if (MODES[cfg.mode] && MODES[cfg.mode].notify && !cfg.edgeUrl) errors.push("live يتطلب edgeUrl");
+  if (!(Number(cfg.cycleTimeoutSeconds) >= 60 && Number(cfg.cycleTimeoutSeconds) <= 1800)) errors.push("cycleTimeoutSeconds بين 60 و1800");
+  if (!(Number(cfg.lateMinutes) >= 5)) errors.push("lateMinutes لا يقل عن 5");
+  if (!(Number(cfg.backlogWindowDays) >= 1)) errors.push("backlogWindowDays لا يقل عن 1");
   if (errors.length) throw new Error(`إعداد أرشيف الإداري غير صالح: ${errors.join("؛ ")}`);
   return cfg;
 }
@@ -610,6 +625,37 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return (id) => names.get(String(id).trim().toLowerCase());
   }
 
+  // المستندات المتأخرة (طلب المالك 2026-12-19): مستند رُصد ولم يصل إلى غايته (تيليغرام حين يتبع الإداري، وإلا
+  // Drive) بعد lateMinutes، أو ينتظر الأرشفة (مرحّل وثابت) منذ أكثر منها. الموقوف لإعادة المالك يُعدّ متأخراً أيضاً
+  // (held). قراءة فقط: لا يغيّر أي مهمة ولا يعيد إرسال شيء. dry-run ⇒ لا شيء متوقَّع وصوله ⇒ null.
+  function backlog({ mode, telegramOn }) {
+    const m = MODES[mode];
+    if (!m || !m.upload) return null;
+    const done = m.notify && telegramOn && edge ? [STATUS.NOTIFIED] : [STATUS.UPLOADED, STATUS.NOTIFIED];
+    const lateMs = cfg.lateMinutes * 60_000;
+    const windowMs = cfg.backlogWindowDays * 86_400_000;
+    const items = [];
+    const add = (since, entry) => {
+      const t = typeof since === "number" ? since : Date.parse(since || "");
+      if (!Number.isFinite(t)) return;
+      const age = now() - t;
+      if (age >= lateMs && age <= windowMs) items.push({ ...entry, ageMinutes: Math.floor(age / 60_000) });
+    };
+    for (const j of store.jobs()) {
+      if (j.provider !== "edari" || done.includes(j.status)) continue;
+      add(j.createdAt, { docType: j.docType, number: String(j.number), stage: j.status, held: Boolean(j.ownerRetryOnly), error: j.lastError ? String(j.lastError).slice(0, 60) : null });
+    }
+    const ed = edState();
+    for (const p of Object.values(ed.pending)) {
+      if (!p.reason && p.canonical) add(p.observedAt, { docType: DOC_TYPE, number: String(p.canonical.number), stage: "pending", held: false, error: p.lastError || null });
+    }
+    for (const [num, p] of Object.entries(ed.vouchers.pending)) {
+      if (!p.reason && p.voucher) add(p.observedAt, { docType: p.docType || "voucher", number: String(num), stage: "pending", held: false, error: p.lastError || null });
+    }
+    items.sort((a, b) => b.ageMinutes - a.ageMinutes || a.number.localeCompare(b.number));
+    return { count: items.length, oldestMinutes: items.length ? items[0].ageMinutes : 0, lateMinutes: cfg.lateMinutes, items: items.slice(0, 10) };
+  }
+
   async function cycle({ snap, ref = null, host = "", version = "dev" }) {
     const ctx = context();
     if (ctx.idle) return ctx.idle;
@@ -676,7 +722,10 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     store.saveState();
     syncState.saveState(syncFile, adv.state); // آخر خطوة: انقطاع قبلها يعيد الفرق نفسه، والبصمة تمنع أي تكرار
     const out = { status: "ok", mode, telegram: telegramOn, detect: { added: adv.added.length, changed: adv.changed.length, created, outcomes, vouchers: vOutcomes }, upload: null, notify: null, report: null };
-    return effects(out, { mode, telegramOn, archiver, host, version });
+    await effects(out, { mode, telegramOn, archiver, host, version });
+    out.backlog = backlog({ mode, telegramOn });
+    if (out.backlog && out.backlog.count) emit("edari_backlog", { count: out.backlog.count, oldestMinutes: out.backlog.oldestMinutes, numbers: out.backlog.items.map((x) => x.number) });
+    return out;
   }
 
   // ─── اللحاق ────────────────────────────────────────────────────────────────
@@ -824,7 +873,17 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return effects(out, { mode, telegramOn, archiver, host, version });
   }
 
-  return { cycle, baseline, catchUp, listSince, derivedGuid, ledgerDoc };
+  return { cycle, baseline, catchUp, listSince, derivedGuid, ledgerDoc, backlog: (mode = cfg.mode, telegramOn = true) => backlog({ mode, telegramOn }) };
+}
+
+// حارس المهلة للدورة كلها: لا يعتمد على مهلة كل اتصال وحدها (رسم Edge، دفتر، Drive، Edge...). عند انقضائها
+// onTimeout (في main: سطر سجل ثم process.exit(124)) — لا شيء يُحفظ بعدها، وكل ما سبقها محفوظ مهمةً مهمة،
+// فالدورة التالية تكمل: ملف Drive يُعثر عليه بمعرّف المهمة، وحجز Edge بمعرّف المهمة يمنع رسالة ثانية.
+function armWatchdog(seconds, onTimeout, { setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  const ms = Math.max(1, Number(seconds) || 0) * 1000;
+  let fired = false;
+  const handle = setTimer(() => { fired = true; onTimeout(); }, ms);
+  return { cancel: () => { if (!fired) clearTimer(handle); }, get fired() { return fired; } };
 }
 
 // نسخة واحدة: منفذ محلي يحرّره النظام لحظة موت العملية (نمط عامل الأمين، بمنفذ مختلف كي لا يتصادما).
@@ -876,6 +935,14 @@ async function main(argv) {
   const logDir = path.join(cfg.dataDir, "logs");
   fs.mkdirSync(logDir, { recursive: true });
   const log = (e) => { try { fs.appendFileSync(path.join(logDir, `edari-archive-${new Date().toISOString().slice(0, 10)}.jsonl`), `${JSON.stringify(e)}\n`); } catch { /* السجل لا يوقف العامل */ } };
+  // المهلة: للدورة الآلية دائماً (cycleTimeoutSeconds)، ولخط الأساس واللحاق اليدويين فقط إن طُلبت بـ--timeout-seconds.
+  const manual = argv.includes("--baseline") || argv.includes("--catch-up");
+  const timeoutSeconds = Number(arg("timeout-seconds", manual ? 0 : cfg.cycleTimeoutSeconds));
+  const watchdog = timeoutSeconds > 0 ? armWatchdog(timeoutSeconds, () => {
+    log({ at: new Date().toISOString(), event: "cycle_timeout", provider: "edari", seconds: timeoutSeconds });
+    console.error(`edari-archive: cycle timeout after ${timeoutSeconds}s`);
+    process.exit(EXIT_CYCLE_TIMEOUT);
+  }) : null;
   const host = `${os.hostname()}${HOST_SUFFIX}`.slice(0, 64);
   try {
     const snap = loadSnapshot(snapDir).raw;
@@ -894,7 +961,10 @@ async function main(argv) {
         if (!secret) throw new Error("سرّ دالة الإشعار غير محفوظ (set-secret.ps1 -Name notify)");
         deps.edge = require(path.join(DA, "edge")).createEdge({ url: cfg.edgeUrl, secret, host });
       }
-      if (cfg.ledgerMode !== "off") deps.rpc = await require("./worker-rpc").supabaseRpcFromEnv();
+      if (cfg.ledgerMode !== "off") {
+        const { supabaseRpcFromEnv, RPC_TIMEOUT_MS } = require("./worker-rpc");
+        deps.rpc = await supabaseRpcFromEnv(process.env, globalThis.fetch, RPC_TIMEOUT_MS);
+      }
     } else if (cfg.ledgerMode !== "off") {
       // تجربة جافة (بلا الملف المفعِّل) مع إعداد enforce: لا تسجيل دخول ولا اتصال. عميل الدفتر يرفض البدء بلا rpc
       // (حادثة B1 2026-12-13: «rpc required unless mode is off» أوقف خط الأساس). بديل يرفض كل استدعاء ⇒ مغلق عند
@@ -923,12 +993,19 @@ async function main(argv) {
       await renderer.close().catch(() => {});
     }
   } finally {
+    if (watchdog) watchdog.cancel();
     lock.close();
   }
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((r) => { console.log(JSON.stringify(r)); process.exit(0); }, (e) => { console.error(e && e.message); process.exit(1); });
+  let settled = false;
+  process.on("beforeExit", () => {
+    if (settled) return;
+    console.error("edari-archive: main never settled (nothing left to wait for)");
+    process.exit(EXIT_UNSETTLED);
+  });
+  main(process.argv.slice(2)).then((r) => { settled = true; console.log(JSON.stringify(r)); process.exit(0); }, (e) => { settled = true; console.error(e && e.message); process.exit(1); });
 }
 
-module.exports = { DOC_TYPE, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, derivedGuid, voucherVersionHashes, edariConfig, effectiveMode, createEdariArchive, main };
+module.exports = { DOC_TYPE, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, EXIT_CYCLE_TIMEOUT, EXIT_UNSETTLED, derivedGuid, voucherVersionHashes, edariConfig, effectiveMode, createEdariArchive, armWatchdog, main };

@@ -90,6 +90,8 @@ const EXECUTED_UNDER_PS51 = [
   "tools/edari-read/run-edari-control-scan.ps1",
   "tools/register-edari-control-scan-task.ps1",
   "tools/tests/Test-EdariControlScanCycle.ps1",
+  // حماية دورة أرشفة الإداري من القفل العالق (2026-12-19): اختبارها السلوكي.
+  "tools/tests/Test-EdariArchiveRunner.ps1",
 ];
 
 const ARABIC = /[؀-ۿ]/;

@@ -27,7 +27,16 @@ function qValue(s) {
   return String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
-function createDrive({ credentials, expectedEmail, fetchImpl = globalThis.fetch, now = () => Date.now() }) {
+// مهلة الطلب الواحد إلى Google (حادثة 18/12: دورة أرشفة علقت ~16 ساعة بلا مهلة على اتصال Drive فأمسكت القفل).
+// تشمل قراءة الجسم. بعدها يُعدّ الاتصال منقطعاً (OFFLINE) وتُعاد المحاولة في دورة لاحقة؛ الرفع لا يتكرر لأن
+// findArchived يجد الملف بمعرّف المهمة إن كان قد وصل.
+const REQUEST_TIMEOUT_MS = 90_000;
+
+function isTimeout(err) {
+  return Boolean(err && (err.name === "TimeoutError" || err.name === "AbortError"));
+}
+
+function createDrive({ credentials, expectedEmail, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = REQUEST_TIMEOUT_MS }) {
   if (!credentials || !credentials.client_id || !credentials.client_secret || !credentials.refresh_token) {
     throw new DriveError("NEEDS_REAUTH", "بيانات OAuth ناقصة");
   }
@@ -39,9 +48,19 @@ function createDrive({ credentials, expectedEmail, fetchImpl = globalThis.fetch,
 
   async function call(url, init) {
     try {
-      return await fetchImpl(url, init);
+      return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
-      throw new DriveError("OFFLINE", err && err.code ? String(err.code) : "network");
+      throw new DriveError("OFFLINE", isTimeout(err) ? "timeout" : err && err.code ? String(err.code) : "network");
+    }
+  }
+
+  // جسم الرد تحت المهلة نفسها: انقطاع أثناء القراءة ⇒ OFFLINE، لا رد فارغ يُفسَّر نجاحاً.
+  async function readJson(res) {
+    try {
+      return await res.json();
+    } catch (err) {
+      if (isTimeout(err)) throw new DriveError("OFFLINE", "timeout");
+      return {};
     }
   }
 
@@ -53,7 +72,7 @@ function createDrive({ credentials, expectedEmail, fetchImpl = globalThis.fetch,
       grant_type: "refresh_token",
     });
     const res = await call(TOKEN_URL, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body });
-    const data = await res.json().catch(() => ({}));
+    const data = await readJson(res);
     if (!res.ok || !data.access_token) {
       if (data.error === "invalid_grant" || data.error === "invalid_client" || data.error === "unauthorized_client") {
         throw new DriveError("NEEDS_REAUTH", data.error);
@@ -95,7 +114,7 @@ function createDrive({ credentials, expectedEmail, fetchImpl = globalThis.fetch,
       access = null;
       return api(method, url, options, true);
     }
-    const data = await res.json().catch(() => ({}));
+    const data = await readJson(res);
     if (res.ok) return data;
     throw apiError(res.status, data);
   }
@@ -214,4 +233,4 @@ function createDrive({ credentials, expectedEmail, fetchImpl = globalThis.fetch,
   return { verifyIdentity, ensurePath, checkRootPrivate, findArchived, upload, verifyUploaded };
 }
 
-module.exports = { SCOPE, DriveError, createDrive, qValue, FOLDER_MIME };
+module.exports = { REQUEST_TIMEOUT_MS, SCOPE, DriveError, createDrive, qValue, FOLDER_MIME };
