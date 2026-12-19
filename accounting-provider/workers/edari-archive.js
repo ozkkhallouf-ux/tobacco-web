@@ -49,6 +49,7 @@ const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/cano
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const syncState = require("./edari-sync-state");
 const { readNoBalanceParties } = require("./edari-print-preview");
+const { invoiceBalanceAt } = require("../lib/invoice-balance");
 const vouchers = require("./edari-archive-vouchers");
 const { invoiceExpectations, voucherExpectations, checkRenderedText } = require("./edari-archive-check");
 const { loadSnapshot } = require("./edari-shadow-sync");
@@ -63,12 +64,20 @@ const template = require(path.join(__dirname, "..", "..", "tools", "ameen-autopr
 const { edariOriginalInvoice } = require(path.join(__dirname, "..", "..", "tools", "manual-a4-print", "lib", "edari-source.js"));
 // خيارات قالب فاتورة الدولار الرسمي (server.js في أداة A4: edariInvoiceFor، الوضع «original»).
 const INVOICE_HTML_OPTIONS = Object.freeze({ usdDetail: true, flowPages: true });
+// فاتورة المشتريات (طلب المالك 2026-12-19): القالب الرسمي نفسه بعنوان «فاتورة مشتريات» وصفوف حساب الطرف بحالة الرصيد.
+const PURCHASE_HTML_OPTIONS = Object.freeze({ ...INVOICE_HTML_OPTIONS, purchase: true });
 const CATCH_UP_SCHEMA = "ozk.edari-archive-catchup.v1";
 // صف النبضة في document_archive_heartbeat مفتاحه اسم الجهاز: عامل الأمين يكتب «OZK2026»، فهذا العامل يكتب
 // «OZK2026-EDARI» كي لا يتناوب العاملان على الصف نفسه.
 const HOST_SUFFIX = "-EDARI";
 
 const DOC_TYPE = "wholesale_invoice"; // المجلد نفسه على Drive والنوع نفسه في جدول الأرشيف
+// فواتير المشتريات (2026-12-19): نوع مستقل في Drive وتيليغرام والجدول (الهجرة 60) ومفتاح دفتر مستقل (purchase:none:…).
+const PURCHASE_DOC_TYPE = "purchase_invoice";
+const KINDS_WITH_PURCHASES = Object.freeze(["sale", "sale_return", "purchase"]);
+// إشعار الإلغاء (حذف أو إلغاء ترحيل فاتورة مشتريات أُرسلت): يُعاد عرضه على المشغّل هذه المدة، ومفتاح منع التكرار على
+// الخادم (notify_telegram) يمنع الرسالة الثانية؛ انقطاع الإنترنت يؤخرها ولا يضيعها.
+const NOTICE_WINDOW_DAYS = 3;
 const HASH_SCHEMA = "edari-canonical-v2-a4"; // v2: قالب A4 الرسمي (usdDetail + flowPages)
 const VOUCHER_HASH_SCHEMA = "edari-voucher-v1";
 const PROGRAM_DATA = process.env.ProgramData || process.env.PROGRAMDATA || path.join(os.homedir(), ".ozk");
@@ -90,6 +99,9 @@ const EDARI_DEFAULTS = Object.freeze({
   // سندات «وحدة السندات» (R.V/P.V، ForBill=2) في الأرشفة وتيليغرام (قرار المالك 2026-12-14: الجديد فقط، بلا لحاق).
   // أول دورة بعد التفعيل خط أساس منفصل لها بلا إرسال؛ الإطفاء يمحو ذلك الأساس فيأخذ التفعيل التالي أساساً جديداً.
   vouchersUnit: false,
+  // فواتير المشتريات (طلب المالك 2026-12-19): مطفأة حتى الهجرة 60 ونشر document-archive-notify وموافقة المالك.
+  // أول دورة بعد التفعيل خط أساس لها بلا إرسال (لا إرسال تاريخي دفعة واحدة)؛ الإطفاء يمحو ذلك الأساس.
+  purchases: false,
   // كل نسخة معدّلة برسالة مستقلة مع ملفها (قرار المالك 2026-12-12): لا «تحديث جماعي» نصي بلا PDF كعامل الأمين.
   burstNotifyThreshold: 1000000,
   // حماية القفل العالق (حادثة 18/12: دورة علقت ~16 ساعة فأمسكت القفل وتخطّت كل الدورات بعدها بنجاح ظاهري):
@@ -171,6 +183,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     s.edari.pending = s.edari.pending || {};
     s.edari.skipped = s.edari.skipped || {};
     s.edari.vouchers = s.edari.vouchers || { baselinedAt: null, fingerprints: {}, pending: {}, skipped: {} };
+    s.edari.notices = s.edari.notices || {};
     return s.edari;
   }
 
@@ -238,8 +251,83 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   function archivableSale(c) {
     return c.kind === "sale" && c.channel === "wholesale";
   }
-  function invoiceDocType() { return DOC_TYPE; }
-  function latestInvoice(id) { return store.latestVersion(DOC_TYPE, derivedGuid("invoice", id)); }
+  // فاتورة مشتريات من الإداري، حين يُفعَّل مفتاحها وحده. البيع كما كان.
+  function archivablePurchase(c) {
+    return cfg.purchases === true && c.kind === "purchase";
+  }
+  function archivable(c) {
+    return archivableSale(c) || archivablePurchase(c);
+  }
+  function invoiceDocType(c) { return c && c.kind === "purchase" ? PURCHASE_DOC_TYPE : DOC_TYPE; }
+  // المعرّف المشتق ببادئة النوع: Seq الإداري فريد في File15n لكل الدفاتر، والبادئة ضمان إضافي ألا تلتقي فاتورة مشتريات
+  // بفاتورة بيع ولو تشابه الرقم (الرقم وحده لا يُستعمل هوية أبداً).
+  function invoiceGuid(c, id) { return derivedGuid(c && c.kind === "purchase" ? "purchase" : "invoice", id); }
+  function latestInvoice(id) {
+    return store.latestVersion(DOC_TYPE, derivedGuid("invoice", id)) || store.latestVersion(PURCHASE_DOC_TYPE, derivedGuid("purchase", id));
+  }
+
+  // ─── فواتير المشتريات: خط الأساس والإلغاء ─────────────────────────────────────────────────────────────────
+  const purchaseBooks = () => new Set(Object.entries((mapping && mapping.books) || {}).filter(([, b]) => b.kind === "purchase").map(([k]) => k));
+  function purchaseHeadIds(snap) {
+    const books = purchaseBooks();
+    return (snap.invoice_heads_raw || snap.invoice_heads_changed || [])
+      .filter((h) => books.has(`${String(h.Kind).trim()}:${String(h.Book).trim()}`))
+      .map((h) => String(h.Seq).trim().toLowerCase());
+  }
+  function purchaseState() {
+    const ed = edState();
+    ed.purchases = ed.purchases || { baselinedAt: null, historical: {} };
+    return ed.purchases;
+  }
+  // أول دورة بعد التفعيل: كل فاتورة مشتريات موجودة الآن تاريخية، لا تُرسل ولا يُرسل تعديلها (لم تُرسل أصلاً). يتطلب لقطة
+  // كاملة كي لا يفوت الأساس فاتورة قديمة. الإطفاء يمحوه، فالتفعيل التالي يأخذ أساساً جديداً (لا ما أُنشئ أثناء الإطفاء).
+  function purchaseBaseline(snap) {
+    if (cfg.purchases !== true) {
+      if (edState().purchases && edState().purchases.baselinedAt) { delete edState().purchases; emit("edari_purchases_disabled", {}); }
+      return null;
+    }
+    const ps = purchaseState();
+    if (ps.baselinedAt) return null;
+    if (!Array.isArray(snap.invoice_heads_raw)) return "needs_full";
+    ps.historical = Object.fromEntries(purchaseHeadIds(snap).map((id) => [id, true]));
+    ps.baselinedAt = new Date(now()).toISOString();
+    emit("edari_purchase_baseline", { historical: Object.keys(ps.historical).length });
+    return Object.keys(ps.historical).length;
+  }
+  const purchaseHistorical = (id) => Boolean(cfg.purchases === true && purchaseState().historical[id]);
+  // فاتورة مشتريات أُرسلت (أو رُفعت) ثم حُذفت أو أُلغي ترحيلها في الإداري: إشعار صريح للمالك مرة واحدة.
+  function noteCancellation(id, kind, latest) {
+    if (!latest || latest.docType !== PURCHASE_DOC_TYPE) return false;
+    if (![STATUS.UPLOADED, STATUS.NOTIFIED].includes(latest.status)) return false;
+    const ed = edState();
+    const key = `${latest.docType}:${latest.sourceGuid}:${kind}:v${latest.version}`;
+    if (ed.notices[key]) return false;
+    ed.notices[key] = { kind, docType: latest.docType, number: String(latest.number), date: latest.date, party: latest.customerName || "", version: latest.version, at: new Date(now()).toISOString() };
+    emit("edari_purchase_cancelled", { docId: id, number: latest.number, kind });
+    return true;
+  }
+  function cancelledVersion(latest) {
+    const key = `${latest.docType}:${latest.sourceGuid}:unposted:v${latest.version}`;
+    return Boolean(edState().notices[key]);
+  }
+  function noticeText(n) {
+    const what = n.kind === "deleted" ? "حُذفت من الإداري" : "أُلغي ترحيلها في الإداري";
+    return `⛔ فاتورة مشتريات رقم ${n.number} (${n.date}) — ${n.party || "طرف غير محدد"}: أُرسلت سابقاً (V${n.version}) ثم ${what}. اعتبر ملفها المرسل ملغى؛ الأرشيف على Drive باقٍ بلا تغيير.`;
+  }
+  function pendingNotices() {
+    const out = [];
+    for (const [key, n] of Object.entries(edState().notices)) {
+      const age = now() - Date.parse(n.at);
+      if (!(age <= NOTICE_WINDOW_DAYS * 86_400_000)) continue;
+      out.push({ key: `edari-purchase-${crypto.createHash("sha256").update(key).digest("hex").slice(0, 24)}`, text: noticeText(n) });
+    }
+    return out;
+  }
+  // فاتورة مشتريات لا يُرسل رصيدها إلا مثبتاً من الدفتر (طلب المالك): حساب كاش (بلا سطر رصيد) أو رصيدان مثبتان.
+  function purchaseBalanceReady(model) {
+    return Boolean(model && (model.customerBalanceHidden === true
+      || (model.customerBalanceFound === true && Number.isFinite(model.customerPreviousBalance) && Number.isFinite(model.customerBalance))));
+  }
   // دفتر مستند مرفوض من مصدر الطباعة («Kind:Book») مربوط بالمفرق ⇒ لا يظهر في القائمة (المفرق لا يُرسل أبداً).
   // دفتر غير مربوط يظهر بسببه (BOOK_UNMAPPED) كي لا تختفي فاتورة جملة محتملة.
   function retailBook(code) {
@@ -264,15 +352,23 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const ed = edState();
     if (ed.skipped[id]) return "skipped";
     const latest = latestInvoice(id);
+    // فاتورة مشتريات (مبنية، أو رفضها مصدر الطباعة من دفتر مشتريات): سابقة لتفعيلها ⇒ لا تُرسل ولا تعديلها (لم تُرسل
+    // أصلاً)، ولا «تعديل تاريخي» لها أبداً — بلا نسخة مرسلة هي جديدة أو تاريخية فقط.
+    const purchaseDoc = item ? item.canonical.kind === "purchase" : Boolean(refused && purchaseBooks().has(String(refused.book)));
+    if (purchaseDoc && !latest && purchaseHistorical(id)) {
+      delete ed.pending[id];
+      emit("edari_purchase_historical", { docId: id, number: item ? item.canonical.number : refused.number, kind });
+      return "purchase_historical";
+    }
     // تعديل فعلي بعد التفعيل لفاتورة سابقة لخط الأساس (قرار المالك 2026-12-13): يُرسل «فاتورة معدّلة» ولو أُنشئت
     // قبل 10/12. ما لم يتغيّر لا يظهر في الفرق أصلاً، فلا يُعاد إرسال الأرشيف القديم. المنقول من الأمين يبقى ممنوعاً.
     // مستند تاريخي يبقى تاريخياً في كل نسخه اللاحقة (V3...): الدفتر يرى وقت إنشاء النسخة لا الأصل (Codex P1 على 1913b970).
     const hist = latest ? Boolean(latest.historicalEdit)
-      : (kind === "changed" && !ed.pending[id]) || Boolean(ed.pending[id] && ed.pending[id].historicalEdit);
+      : !purchaseDoc && ((kind === "changed" && !ed.pending[id]) || Boolean(ed.pending[id] && ed.pending[id].historicalEdit));
     const setPending = (p) => { ed.pending[id] = hist ? { ...p, historicalEdit: true } : p; };
     if (!item) {
       if (refused) {
-        setPending({ reason: "refused", detail: String(refused.reason).slice(0, 120), observedAt: now() });
+        setPending({ reason: "refused", detail: String(refused.reason).slice(0, 120), observedAt: now(), ...(purchaseDoc ? { purchase: true, number: String(refused.number) } : {}) });
         emit("edari_invoice_refused", { docId: id, number: refused.number, reason: refused.reason });
         return "refused";
       }
@@ -286,7 +382,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       return "not_invoice";
     }
     const c = item.canonical;
-    if (!archivableSale(c)) { delete ed.pending[id]; return "not_archivable_sale"; }
+    if (!archivable(c)) { delete ed.pending[id]; return "not_archivable_sale"; }
+    // إلغاء ترحيل فاتورة مشتريات أُرسلت: إشعار صريح (الحذف في الدورة).
+    if (c.kind === "purchase" && latest && !c.posted) noteCancellation(id, "unposted", latest);
     if (hist && !latest && ed.contentRef && ed.contentRef[id] === fingerprint(c)) {
       delete ed.pending[id];
       emit("edari_historical_unchanged", { docId: id, number: c.number });
@@ -307,7 +405,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       model = invoiceModel(item, itemName);
     } catch (err) {
       if (!err || err.code !== "PRINT_REFUSED") throw err;
-      setPending({ reason: "print_refused", detail: String(err.message).slice(0, 120), observedAt: now() });
+      setPending({ reason: "print_refused", detail: String(err.message).slice(0, 120), observedAt: now(), ...(c.kind === "purchase" ? { purchase: true, number: String(c.number) } : {}) });
       emit("edari_invoice_print_refused", { docId: id, number: c.number, message: err.message });
       return "print_refused";
     }
@@ -368,14 +466,18 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   async function archiveInvoice(id, p, { catchUp = false } = {}) {
     const c = p.canonical;
     const docType = invoiceDocType(c);
-    const sourceGuid = derivedGuid("invoice", id);
+    const sourceGuid = invoiceGuid(c, id);
     const versionHash = fingerprint(c);
     const latest = store.latestVersion(docType, sourceGuid);
-    if (latest && latest.versionHash === versionHash) return catchUp ? adoptForCatchUp(latest) : "same";
+    // فاتورة مشتريات أُلغي ترحيلها بعد إرسالها ثم أُعيد ترحيلها بالمحتوى نفسه: نسخة جديدة كي يعرف المالك أنها عادت
+    // سارية بعد إشعار الإلغاء (لا صمت بعد «ملغاة»).
+    const reposted = latest && latest.versionHash === versionHash && cancelledVersion(latest);
+    if (latest && latest.versionHash === versionHash && !reposted) return catchUp ? adoptForCatchUp(latest) : "same";
     const expected = invoiceExpectations(p.model, c); // قبل الرسم: النموذج مقابل الإداري
     const version = versionFor(docType, sourceGuid, p);
     const jobId = jobIdFor(docType, sourceGuid, versionHash, version);
-    const checked = await renderChecked(template.buildInvoiceHtml(p.model, INVOICE_HTML_OPTIONS), expected, store.pdfPath(jobId));
+    const html = template.buildInvoiceHtml(p.model, c.kind === "purchase" ? PURCHASE_HTML_OPTIONS : INVOICE_HTML_OPTIONS);
+    const checked = await renderChecked(html, expected, store.pdfPath(jobId));
     const pdf = fs.readFileSync(store.pdfPath(jobId));
     store.saveJob(newJob({
       jobId, docType, sourceGuid,
@@ -482,6 +584,16 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       if (!due(p, p.canonical.updatedAt)) continue;
       try {
         if (settleInvoice(id, p, current) !== "ready") continue;
+        if (p.canonical.kind === "purchase" && !purchaseBalanceReady(p.model)) {
+          // لا رصيد خاطئ ولا رصيد ناقص: تبقى منتظرة وتُعاد محاولة الإثبات كل دورة من اللقطة الحالية، ويُبلَّغ المالك.
+          const item = current && current.byDoc ? current.byDoc.get(id) : null;
+          const bal = item ? invoiceBalanceAt(item, noBalance) : null;
+          p.lastError = "balance_unverified";
+          p.balanceReason = String((bal && bal.reason) || "balance_unproven").slice(0, 60);
+          p.unverifiedSince = p.unverifiedSince || now();
+          emit("edari_purchase_balance_unverified", { docId: id, number: p.canonical.number, reason: p.balanceReason });
+          continue;
+        }
         if ((await archiveInvoice(id, p)) === "created") created++;
         delete ed.pending[id];
       } catch (err) {
@@ -613,7 +725,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
 
   function buildInvoices(snap, refRaw) {
     try {
-      return buildCanonicalInvoices(snap, refRaw, mapping);
+      return buildCanonicalInvoices(snap, refRaw, mapping, cfg.purchases === true ? { kinds: KINDS_WITH_PURCHASES } : {});
     } catch (err) {
       if (err && err.code === "PRINT_UNMAPPED") { emit("edari_print_unmapped", { missing: err.missing }); return null; }
       throw err;
@@ -628,6 +740,16 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   // المستندات المتأخرة (طلب المالك 2026-12-19): مستند رُصد ولم يصل إلى غايته (تيليغرام حين يتبع الإداري، وإلا
   // Drive) بعد lateMinutes، أو ينتظر الأرشفة (مرحّل وثابت) منذ أكثر منها. الموقوف لإعادة المالك يُعدّ متأخراً أيضاً
   // (held). قراءة فقط: لا يغيّر أي مهمة ولا يعيد إرسال شيء. dry-run ⇒ لا شيء متوقَّع وصوله ⇒ null.
+  function purchaseHeld() {
+    const out = [];
+    for (const p of Object.values(edState().pending)) {
+      const c = p.canonical;
+      if (p.lastError === "balance_unverified" && c && c.kind === "purchase") out.push({ number: String(c.number), reason: p.balanceReason || "balance_unproven" });
+      else if (p.purchase && (p.reason === "refused" || p.reason === "print_refused")) out.push({ number: p.number || "?", reason: `${p.reason}: ${String(p.detail || "").slice(0, 60)}` });
+    }
+    return out.slice(0, 10);
+  }
+
   function backlog({ mode, telegramOn }) {
     const m = MODES[mode];
     if (!m || !m.upload) return null;
@@ -656,7 +778,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   function latePending() {
     const ed = edState();
     const entries = [
-      ...Object.values(ed.pending).filter((p) => !p.reason && p.canonical).map((p) => [p, DOC_TYPE, p.canonical.number]),
+      ...Object.values(ed.pending).filter((p) => !p.reason && p.canonical).map((p) => [p, invoiceDocType(p.canonical), p.canonical.number]),
       ...Object.entries(ed.vouchers.pending).filter(([, p]) => !p.reason && p.voucher).map(([num, p]) => [p, p.docType || "voucher", num]),
     ];
     const out = [];
@@ -678,6 +800,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     if (!built) return { status: "unmapped", mode };
     if (!edState().contentRefAt) emit("edari_content_ref_initialized", { invoices: setInvoiceContentRef(built) });
     const adv = syncState.advance(prev, snap, { now: new Date(now()).toISOString() });
+    // خط أساس المشتريات قبل النظر في الفرق: ما وُجد لحظة التفعيل تاريخي (لا إرسال تاريخي دفعة واحدة).
+    const pBase = purchaseBaseline(snap);
+    if (pBase === "needs_full") { emit("edari_purchase_needs_full", {}); }
     const byDoc = new Map(built.printable.map((x) => [x.canonical.docId, x]));
     const refusedByDoc = new Map(built.refused.map((x) => [String(x.docId).toLowerCase(), x]));
     const itemName = itemNames(refRaw);
@@ -685,6 +810,8 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     for (const [kind, ids] of [["added", adv.added], ["changed", adv.changed]]) {
       for (const raw of ids) {
         const id = String(raw).toLowerCase();
+        // قبل أخذ أساس المشتريات (لقطة غير كاملة): لا يُنظر في فاتورة مشتريات أبداً، كي لا تُعدّ «جديدة» قديمةٌ.
+        if (pBase === "needs_full" && byDoc.get(id) && byDoc.get(id).canonical.kind === "purchase") { outcomes.purchase_wait_baseline = (outcomes.purchase_wait_baseline || 0) + 1; continue; }
         const o = consider(id, kind, byDoc.get(id), refusedByDoc.get(id), cutoverAt, itemName);
         outcomes[o] = (outcomes[o] || 0) + 1;
       }
@@ -698,6 +825,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
         emit("edari_invoice_deleted_pending", { docId: id });
         outcomes.deleted_pending = (outcomes.deleted_pending || 0) + 1;
       }
+      if (noteCancellation(id, "deleted", latestInvoice(id))) outcomes.purchase_cancelled = (outcomes.purchase_cancelled || 0) + 1;
     }
     // السندات: خط أساس عند أول دورة بعد التحديث (عامل أُخذ أساسه قبل دعم السندات)، ثم الفرق بالبصمة.
     const vs = edState().vouchers;
@@ -735,6 +863,9 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const out = { status: "ok", mode, telegram: telegramOn, detect: { added: adv.added.length, changed: adv.changed.length, created, outcomes, vouchers: vOutcomes }, upload: null, notify: null, report: null };
     await effects(out, { mode, telegramOn, archiver, host, version });
     out.backlog = backlog({ mode, telegramOn });
+    // للمشغّل: إشعارات الإلغاء، وفواتير المشتريات المحجوزة لتعذّر إثبات الرصيد أو لرفض بنائها (تنبيه صريح للمالك).
+    out.notices = MODES[mode].upload ? pendingNotices() : [];
+    out.purchaseHeld = purchaseHeld();
     if (out.backlog && out.backlog.count) emit("edari_backlog", { count: out.backlog.count, oldestMinutes: out.backlog.oldestMinutes, numbers: out.backlog.items.map((x) => x.number) });
     return out;
   }
@@ -1019,4 +1150,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((r) => { settled = true; console.log(JSON.stringify(r)); process.exit(0); }, (e) => { settled = true; console.error(e && e.message); process.exit(1); });
 }
 
-module.exports = { DOC_TYPE, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, EXIT_CYCLE_TIMEOUT, EXIT_UNSETTLED, derivedGuid, voucherVersionHashes, edariConfig, effectiveMode, createEdariArchive, armWatchdog, main };
+module.exports = { DOC_TYPE, PURCHASE_DOC_TYPE, PURCHASE_HTML_OPTIONS, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, EXIT_CYCLE_TIMEOUT, EXIT_UNSETTLED, derivedGuid, voucherVersionHashes, edariConfig, effectiveMode, createEdariArchive, armWatchdog, main };

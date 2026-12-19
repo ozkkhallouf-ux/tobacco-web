@@ -95,8 +95,22 @@ function ameenMigration(remarks) {
 // opts.retailSypRateFallback: انظر resolveRetailSypRateFallback (مطفأ افتراضياً).
 // partyAccount.atInvoiceNative: الرصيد عند الفاتورة بعملة الحساب (ledger-running.js)، مرجعه رصيد الإداري الرسمي
 // بعملة الحساب كما هو (حساب الليرة CTot1 − CTot2).
+// أثر المستند على حساب الطرف بإشارته (Tot1 − Tot2 موجب = مدين): البيع يزيد ما على الطرف، والمرتجع يُنقصه، وشراء
+// بضاعة من الطرف يُنقص ما عليه (أو يزيد ما له) بقيمة الفاتورة ناقص ما دُفع له منها (طلب عمر 2026-12-19).
+const PARTY_EFFECT_SIGN = Object.freeze({ sale: 1, sale_return: -1, purchase: -1 });
+function partyEffectSign(kind) {
+  const sign = PARTY_EFFECT_SIGN[kind];
+  if (!sign) throw new Error(`no party effect sign for kind ${kind}`);
+  return sign;
+}
+
+// opts.kinds: أنواع الدفاتر المبنية. الافتراضي البيع ومرتجعه وحدهما كما كان (الطباعة الآلية واليدوية وإعادة الطباعة لا
+// تتغيّر). عامل الأرشيف يضيف "purchase" صراحةً حين تُفعَّل فواتير المشتريات.
+const DEFAULT_KINDS = Object.freeze(["sale", "sale_return"]);
 function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   const p = assertPrintMapping(mapping);
+  const kinds = Array.isArray(opts.kinds) && opts.kinds.length ? opts.kinds : DEFAULT_KINDS;
+  for (const k of kinds) partyEffectSign(k); // نوع بلا إشارة أثر معروفة لا يُبنى أبداً
   let fallback = null; // يُقرأ مرة واحدة وعند الحاجة فقط، فملف تالف لا يمسّ فواتير الجملة.
   const retailFallback = () => (fallback = fallback || resolveRetailSypRateFallback(opts.retailSypRateFallback, p.retailSypRate, opts.readFile));
   const itemsBySeq = new Map((ref.items_raw || []).map((r) => [str(r.Seq), r]));
@@ -115,7 +129,7 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   for (const h of heads) {
     const book = (mapping.books || {})[h.book_code];
     if (!book) { refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: "BOOK_UNMAPPED", code: "BOOK_UNMAPPED" }); continue; }
-    if (book.kind !== "sale" && book.kind !== "sale_return") continue;
+    if (!kinds.includes(book.kind)) continue;
     try {
       const rh = rawHeads.get(h.doc_id) || {};
       const migration = ameenMigration(rh.remarks);
@@ -213,7 +227,7 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       const balanceNative = accountCurrency === "USD" ? balance : accountCurrency === "SYP" && nativeCols ? num(party.CTot1) - num(party.CTot2) : NaN;
       let atInvoice = null, atInvoiceNative = null;
       if (ledger) {
-        const effect = (canonical.total - canonical.discount + canonical.extra - canonical.paid) * (canonical.kind === "sale_return" ? -1 : 1);
+        const effect = (canonical.total - canonical.discount + canonical.extra - canonical.paid) * partyEffectSign(canonical.kind);
         const invCcy = String(canonical.currency).toUpperCase();
         const effectUsd = invCcy === "USD" ? effect : canonical.rate > 0 ? effect / canonical.rate : NaN;
         const lines = ledger.get(str(party.Seq));
@@ -234,4 +248,4 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   return { printable, refused, suppressed };
 }
 
-module.exports = { cardPhone, REQUIRED, ROAD_RATE_SCHEMA, assertPrintMapping, resolveRetailSypRateFallback, buildCanonicalInvoices };
+module.exports = { partyEffectSign, DEFAULT_KINDS, cardPhone, REQUIRED, ROAD_RATE_SCHEMA, assertPrintMapping, resolveRetailSypRateFallback, buildCanonicalInvoices };

@@ -125,6 +125,7 @@ $MsgTimeout = U '\uD83D\uDEA8 \u0623\u0631\u0634\u0641\u0629 \u0641\u0648\u0627\
 $MsgFailing = U '\uD83D\uDEA8 \u0623\u0631\u0634\u0641\u0629 \u0641\u0648\u0627\u062A\u064A\u0631 \u0627\u0644\u0625\u062F\u0627\u0631\u064A \u0645\u062A\u0648\u0642\u0641\u0629: {0} \u062F\u0648\u0631\u0627\u062A \u0641\u0627\u0634\u0644\u0629 \u0645\u062A\u062A\u0627\u0644\u064A\u0629\u060C \u0641\u0644\u0627 \u062A\u064F\u0631\u0633\u0644 \u0627\u0644\u0641\u0648\u0627\u062A\u064A\u0631 \u0625\u0644\u0649 \u062A\u064A\u0644\u064A\u063A\u0631\u0627\u0645. \u0622\u062E\u0631 \u062E\u0637\u0623: {1}'
 $MsgBacklog = U '\u23F3 \u0645\u0633\u062A\u0646\u062F\u0627\u062A \u0645\u0646 \u0627\u0644\u0625\u062F\u0627\u0631\u064A \u0644\u0645 \u062A\u0635\u0644 \u0625\u0644\u0649 \u062A\u064A\u0644\u064A\u063A\u0631\u0627\u0645 \u0645\u0646\u0630 \u0623\u0643\u062B\u0631 \u0645\u0646 {0} \u062F\u0642\u064A\u0642\u0629 ({1}): {2}'
 $MsgRecovered = U '\u2705 \u0623\u0631\u0634\u0641\u0629 \u0641\u0648\u0627\u062A\u064A\u0631 \u0627\u0644\u0625\u062F\u0627\u0631\u064A \u0639\u0627\u062F\u062A \u0644\u0644\u0639\u0645\u0644.'
+$MsgPurchaseHeld = U '\u26A0\uFE0F \u0641\u0648\u0627\u062A\u064A\u0631 \u0645\u0634\u062A\u0631\u064A\u0627\u062A \u0645\u0646 \u0627\u0644\u0625\u062F\u0627\u0631\u064A \u0645\u062D\u062C\u0648\u0632\u0629 \u0648\u0644\u0645 \u062A\u064F\u0631\u0633\u0644 \u0625\u0644\u0649 \u062A\u064A\u0644\u064A\u063A\u0631\u0627\u0645 ({0}): {1}. \u0644\u0627 \u064A\u064F\u0631\u0633\u0644 \u0631\u0635\u064A\u062F \u063A\u064A\u0631 \u0645\u062B\u0628\u062A \u0645\u0646 \u062F\u0641\u062A\u0631 \u0627\u0644\u0625\u062F\u0627\u0631\u064A\u061B \u062A\u064F\u0639\u0627\u062F \u0645\u062D\u0627\u0648\u0644\u0629 \u0627\u0644\u062A\u062D\u0642\u0642 \u0643\u0644 \u062F\u0648\u0631\u0629. \u0631\u0627\u062C\u0639 \u0643\u0634\u0641 \u0627\u0644\u062D\u0633\u0627\u0628 \u0641\u064A \u0627\u0644\u0625\u062F\u0627\u0631\u064A.'
 
 # ---- status (runner-status.json) ----
 function Read-Status {
@@ -400,6 +401,36 @@ if ($result -and $result.PSObject.Properties['backlog'] -and $result.backlog) {
         $list = ($nums -join ', ')
         Write-RunnerLog ('BACKLOG count={0} oldest={1}m numbers={2}' -f $backlogCount, $result.backlog.oldestMinutes, $list)
         Send-Alert ($MsgBacklog -f [int]$result.backlog.lateMinutes, $backlogCount, $list) ('edari-archive-backlog-' + (($nums | Sort-Object) -join '-')) 360
+    }
+}
+# ---- purchase invoices (owner 2026-12-19): cancellation notices and held invoices ----
+# Notices (a sent purchase invoice deleted or unposted in Edari): the worker lists each for 3 days; the server
+# dedupe key (7 days) sends it once, and a local attempts file spaces retries to one per 30 minutes per key.
+if ($result -and $result.PSObject.Properties['notices'] -and $result.notices) {
+    $attemptsFile = Join-Path $StateDir 'notice-attempts.json'
+    $attempts = @{}
+    if (Test-Path -LiteralPath $attemptsFile -PathType Leaf) {
+        try { $o = [IO.File]::ReadAllText($attemptsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; foreach ($prop in $o.PSObject.Properties) { $attempts[$prop.Name] = [string]$prop.Value } } catch { $attempts = @{} }
+    }
+    $nowUtc = (Get-Date).ToUniversalTime()
+    foreach ($n in @($result.notices)) {
+        $k = [string]$n.key
+        if (-not $k -or -not $n.text) { continue }
+        if ($attempts.ContainsKey($k)) {
+            $last = [datetime]::MinValue
+            if ([datetime]::TryParse($attempts[$k], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$last) -and ($nowUtc - $last).TotalMinutes -lt 30) { continue }
+        }
+        Send-Alert ([string]$n.text) $k 10080
+        $attempts[$k] = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    try { [IO.File]::WriteAllText($attemptsFile, ($attempts | ConvertTo-Json -Depth 2), $utf8) } catch { Write-RunnerLog ('WARN notice attempts not written: ' + (Limit $_.Exception.Message 200)) }
+}
+if ($result -and $result.PSObject.Properties['purchaseHeld'] -and $result.purchaseHeld) {
+    $held = @($result.purchaseHeld)
+    if ($held.Count -gt 0) {
+        $hl = (@($held | ForEach-Object { [string]$_.number + ' (' + [string]$_.reason + ')' })) -join ', '
+        Write-RunnerLog ('PURCHASE_HELD count={0} {1}' -f $held.Count, (Limit $hl 200))
+        Send-Alert ($MsgPurchaseHeld -f $held.Count, $hl) ('edari-purchase-held-' + ((@($held | ForEach-Object { [string]$_.number }) | Sort-Object) -join '-')) 360
     }
 }
 Register-Success ('ok backlog=' + $backlogCount)

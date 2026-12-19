@@ -27,7 +27,8 @@ const round2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 // partyPhone: هاتف بطاقة الزبون كنص كما هو (الصفر البادئ محفوظ)؛ القالب يرسمه تحت الاسم أو لا يرسم شيئاً.
 function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null, balance = null } = {}) {
   if (!canonical || canonical.schema !== "ozk.canonical-invoice.v1") throw printError("canonical invoice v1 required");
-  if (canonical.kind !== "sale" && canonical.kind !== "sale_return") throw printError(`kind ${canonical.kind} is not printed`);
+  // فاتورة المشتريات (طلب عمر 2026-12-19) تُرسم لأرشيف تيليغرام وحده بقالبها؛ الطباعة الورقية لا تبني مشتريات أصلاً.
+  if (!["sale", "sale_return", "purchase"].includes(canonical.kind)) throw printError(`kind ${canonical.kind} is not printed`);
   if (typeof itemName !== "function") throw printError("itemName resolver required");
   if (!canonical.number) throw printError("invoice number required to print");
   const items = canonical.lines.map((l) => {
@@ -48,6 +49,7 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
     firstPay: round2(canonical.paid),
     extra: round2(canonical.extra),
     currencyIso: String(canonical.currency || "").trim().toUpperCase(),
+    ...(canonical.kind === "purchase" ? { docKind: "purchase" } : {}),
     items,
   };
   // نفس سلوك المراقب: رصيد غير موجود ⇒ «غير متاح» بدل رقم.
