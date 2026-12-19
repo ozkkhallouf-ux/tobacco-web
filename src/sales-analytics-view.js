@@ -557,10 +557,25 @@
     }, 250);
   }
 
+  // أزرار الغلاف (shell) التي يربطها render() الأصلي في src/app.js؛ هذه الصفحة تستبدل #app فتربطها بنفسها، وأهمها
+  // تسجيل الخروج (logout() يمسح الجلسة، ثم syncData هنا يمسح نتائج التحليل).
   function bindShell() {
+    const fn = (name) => (typeof globalThis[name] === "function" ? globalThis[name] : null);
     app.querySelectorAll("[data-route]").forEach((button) => button.addEventListener("click", (event) => { event.preventDefault(); setRoute(button.dataset.route); }));
     app.querySelector("[data-action='toggle-theme']")?.addEventListener("click", () => { state.darkMode = !state.darkMode; applyTheme(); render(); });
     app.querySelector("[data-action='retry-startup']")?.addEventListener("click", () => { window.location.reload(); });
+    const on = (selector, name) => { const handler = fn(name); if (handler) app.querySelector(selector)?.addEventListener("click", () => handler()); };
+    on("[data-action='logout']", "logout");
+    on("[data-action='install']", "installApp");
+    on("[data-action='enable-notif']", "requestNotifPermission");
+    on("[data-action='snooze-notif']", "snoozeNotifPrompt");
+    on("[data-action='reenable-push']", "reenableOwnerPush");
+    app.querySelector("[data-form='global-search']")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const q = String(event.currentTarget.elements.q?.value || "").trim();
+      state.globalSearch = q;
+      if (q) setRoute("search");
+    });
   }
 
   function addNav() {

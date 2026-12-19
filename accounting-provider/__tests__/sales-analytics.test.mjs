@@ -127,24 +127,35 @@ test("الوحدات: الإجمالي اليومي بالكرتونة = الك�
   assert.equal(d.find((x) => x.unit === "كيلو").basis, "unit1");
 });
 
-// قاعدة وهمية تطبّق دلالات الهجرة 58 (الاستبدال الذرّي لليوم وstale) لاختبار البروتوكول.
+// قاعدة وهمية تطبّق دلالات الهجرة 58: أيام المرور مرحلية، والإنهاء يطبّقها ذرّياً (استبدال اليوم وstale).
 function fakeDb() {
   const db = { days: new Map(), facts: new Map(), items: new Map(), passes: [], calls: [] };
+  const applyDay = (b) => {
+    const keys = new Set(b.facts.map((f) => f.factKey));
+    for (const [k, f] of db.facts) if (f.day === b.day && f.status === "active" && !keys.has(k)) f.status = "stale";
+    for (const f of b.facts) db.facts.set(f.factKey, { ...f, status: "active" });
+    db.days.set(b.day, b.digest);
+  };
   const rpc = async (name, { p_kind: kind, p_batch: b }) => {
     assert.equal(name, "control_ingest_batch");
     db.calls.push(kind);
-    if (kind === "sales_pass" && b.phase === "start") { db.passes.push({ id: db.passes.length + 1, open: true, from: b.fromDay, to: b.toDay }); return { passId: db.passes.length }; }
-    if (kind === "sales_pass" && b.phase === "finish") { const p = db.passes[b.passId - 1]; assert.ok(p.open); p.open = false; p.coverage = b.coverage; return { finished: true }; }
+    if (kind === "sales_pass" && b.phase === "start") { db.passes.push({ id: db.passes.length + 1, open: true, from: b.fromDay, to: b.toDay, stage: new Map() }); return { passId: db.passes.length }; }
+    if (kind === "sales_pass" && b.phase === "finish") {
+      const p = db.passes[b.passId - 1];
+      assert.ok(p.open);
+      assert.equal(p.stage.size, b.daysChanged, "daysChanged = الأيام المرحلية");
+      for (const day of [...p.stage.keys()].sort()) applyDay(p.stage.get(day));
+      p.open = false; p.coverage = b.coverage;
+      return { finished: true };
+    }
     if (kind === "sales_items") { for (const i of b.items) db.items.set(i.itemKey, i); return { items: b.items.length }; }
     if (kind === "sales_days_pull") return { days: [...db.days].filter(([d]) => d >= b.fromDay && d <= b.toDay).map(([day, digest]) => ({ day, digest })) };
     if (kind === "sales_day") {
       const p = db.passes[b.passId - 1];
       assert.ok(p.open && b.day >= p.from && b.day <= p.to);
-      const keys = new Set(b.facts.map((f) => f.factKey));
-      for (const [k, f] of db.facts) if (f.day === b.day && f.status === "active" && !keys.has(k)) f.status = "stale";
-      for (const f of b.facts) { assert.ok(db.items.has(f.itemKey), "المادة قبل حقائقها"); db.facts.set(f.factKey, { ...f, status: "active" }); }
-      db.days.set(b.day, b.digest);
-      return { facts: b.facts.length };
+      for (const f of b.facts) assert.ok(db.items.has(f.itemKey), "المادة قبل حقائقها");
+      p.stage.set(b.day, b);
+      return { facts: b.facts.length, staged: true };
     }
     throw new Error(`unknown kind ${kind}`);
   };

@@ -170,12 +170,26 @@ create policy control_sales_facts_reader on public.control_sales_facts for selec
 create trigger control_sales_facts_no_delete before delete on public.control_sales_facts for each row execute function public.control_forbid_mutation();
 create trigger control_sales_facts_no_truncate before truncate on public.control_sales_facts for each statement execute function public.control_forbid_mutation();
 
+-- أيام مرور غير منتهٍ: تُخزَّن هنا ولا تمسّ الحقائق المعروضة. إنهاء المرور يطبّقها كلها في معاملة واحدة، فلا يرى المالك أبداً
+-- خليطاً من مرورين (فاتورة نُقل تاريخها بين يومين لا تظهر مرتين ولا تختفي)، ومرور فشل في منتصفه لا يغيّر شيئاً معروضاً.
+-- لا سياسة قراءة: لا يراها أحد عبر الـAPI.
+create table public.control_sales_day_stage (
+  pass_id bigint not null references public.control_sales_passes (pass_id),
+  day date not null,
+  digest text not null check (digest ~ '^[0-9a-f]{64}$'),
+  facts jsonb not null check (jsonb_typeof(facts) = 'array'),
+  observed_at timestamptz not null,
+  primary key (pass_id, day)
+);
+alter table public.control_sales_day_stage enable row level security;
+
 -- ---------------------------------------------------------------------------
 -- العامل (تُستدعى عبر control_ingest_batch الذي يتحقق من accounting_provider_assert_worker()).
 -- ---------------------------------------------------------------------------
 create function public.control_ingest_sales_pass(p_batch jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$
-declare v_phase text := p_batch ->> 'phase'; v_id bigint; v_from date; v_to date;
+declare v_phase text := p_batch ->> 'phase'; v_id bigint; v_from date; v_to date; v_staged integer := 0; v_facts integer := 0; v_stale integer := 0;
+  v_row record; v_res jsonb;
 begin
   if v_phase = 'start' then
     v_from := (p_batch ->> 'fromDay')::date; v_to := (p_batch ->> 'toDay')::date;
@@ -183,6 +197,8 @@ begin
        or (p_batch ->> 'observedAt') is null or (p_batch ->> 'snapshotAt') is null then
       raise exception 'bad_batch: observedAt, snapshotAt, fromDay ≤ toDay required' using errcode = '22023';
     end if;
+    -- مرور سابق لم يُنهَ (فشل العامل): أيامه المرحلية تُهمل، فلم تُعرض أصلاً.
+    delete from public.control_sales_day_stage s using public.control_sales_passes p where p.pass_id = s.pass_id and p.finished_at is null;
     insert into public.control_sales_passes (observed_at, snapshot_at, from_day, to_day)
     values ((p_batch ->> 'observedAt')::timestamptz, (p_batch ->> 'snapshotAt')::timestamptz, v_from, v_to)
     returning pass_id into v_id;
@@ -192,14 +208,26 @@ begin
     if coalesce((p_batch ->> 'complete')::boolean, false) is not true then
       raise exception 'bad_batch: only a complete pass can be finished' using errcode = '22023';
     end if;
+    perform 1 from public.control_sales_passes where pass_id = v_id and finished_at is null
+       and pass_id = (select max(pass_id) from public.control_sales_passes) for update;
+    if not found then raise exception 'bad_batch: pass % unknown or already finished', v_id using errcode = '22023'; end if;
+    select count(*) into v_staged from public.control_sales_day_stage where pass_id = v_id;
+    if (p_batch ->> 'daysChanged') is not null and v_staged <> (p_batch ->> 'daysChanged')::integer then
+      raise exception 'bad_batch: % days staged but daysChanged = %', v_staged, p_batch ->> 'daysChanged' using errcode = '22023';
+    end if;
+    for v_row in select day, digest, facts, observed_at from public.control_sales_day_stage where pass_id = v_id order by day loop
+      v_res := public.control_sales_apply_day(v_id, v_row.day, v_row.digest, v_row.facts, v_row.observed_at);
+      v_facts := v_facts + (v_res ->> 'facts')::integer;
+      v_stale := v_stale + (v_res ->> 'stale')::integer;
+    end loop;
+    delete from public.control_sales_day_stage where pass_id = v_id;
     update public.control_sales_passes set finished_at = now(), complete = true,
       fact_count = (p_batch ->> 'factCount')::integer, days_changed = (p_batch ->> 'daysChanged')::integer,
       problems = coalesce((p_batch ->> 'problems')::integer, 0),
       coverage = case when jsonb_typeof(p_batch -> 'coverage') = 'object' then p_batch -> 'coverage' else null end,
       warnings = case when jsonb_typeof(p_batch -> 'warnings') = 'array' then p_batch -> 'warnings' else '[]'::jsonb end
     where pass_id = v_id and finished_at is null;
-    if not found then raise exception 'bad_batch: pass % unknown or already finished', v_id using errcode = '22023'; end if;
-    return jsonb_build_object('passId', v_id, 'finished', true);
+    return jsonb_build_object('passId', v_id, 'finished', true, 'daysApplied', v_staged, 'facts', v_facts, 'stale', v_stale);
   end if;
   raise exception 'bad_batch: phase start|finish' using errcode = '22023';
 end; $$;
@@ -245,28 +273,19 @@ begin
     from public.control_sales_days where day between v_from and v_to), '[]'::jsonb));
 end; $$;
 
--- استبدال ذرّي لحقائق يوم واحد: كل حقائق اليوم في الدفعة؛ ما كان نشطاً ولم يرد ⇒ stale (فاتورة حُذفت أو نُقل تاريخها
--- أو تغيّر ترحيلها أو مادتها). المجموع يُستبدل بالمفتاح، فإعادة الإرسال لا تضاعف شيئاً.
-create function public.control_ingest_sales_day(p_batch jsonb)
+-- تطبيق يوم واحد (داخلية، يستدعيها إنهاء المرور وحده؛ ليست control_ingest_* فلا تصلها control_ingest_batch): كل حقائق
+-- اليوم في الدفعة؛ ما كان نشطاً ولم يرد ⇒ stale (فاتورة حُذفت أو نُقل تاريخها أو تغيّر ترحيلها أو مادتها). المجموع
+-- يُستبدل بالمفتاح، فإعادة الإرسال لا تضاعف شيئاً.
+create function public.control_sales_apply_day(p_pass bigint, p_day date, p_digest text, p_facts jsonb, p_at timestamptz)
 returns jsonb language plpgsql security definer set search_path = '' as $$
-declare v_day date := (p_batch ->> 'day')::date; v_at timestamptz := (p_batch ->> 'observedAt')::timestamptz;
-  v_pass bigint := (p_batch ->> 'passId')::bigint; v_digest text := p_batch ->> 'digest'; f jsonb; v_keys text[] := '{}'; n integer := 0; n_stale integer;
+declare f jsonb; v_keys text[] := '{}'; n integer := 0; n_stale integer;
 begin
-  if v_day is null or v_at is null or v_pass is null or v_digest !~ '^[0-9a-f]{64}$'
-     or jsonb_typeof(p_batch -> 'facts') is distinct from 'array' or jsonb_array_length(p_batch -> 'facts') > 5000 then
-    raise exception 'bad_batch: day, observedAt, passId, digest and facts[] (≤5000) required' using errcode = '22023';
-  end if;
-  if not exists (select 1 from public.control_sales_passes where pass_id = v_pass and finished_at is null and v_day between from_day and to_day) then
-    raise exception 'bad_batch: pass % is not open or day % is outside its range', v_pass, v_day using errcode = '22023';
-  end if;
-  for f in select * from jsonb_array_elements(p_batch -> 'facts') loop
-    if (f ->> 'day')::date is distinct from v_day then raise exception 'bad_batch: fact of another day' using errcode = '22023'; end if;
-    if (f ->> 'qty') is null or (f ->> 'posted') is null then raise exception 'bad_batch: qty and posted required' using errcode = '22023'; end if;
+  for f in select * from jsonb_array_elements(p_facts) loop
     insert into public.control_sales_facts as t (fact_key, day, item_key, channel, kind, posted, lines, docs, qty, bonus_qty, zero_price_qty, zero_price_lines,
       unit2_input_lines, negative_lines, status, pass_id, first_seen_at, last_seen_at)
-    values (f ->> 'factKey', v_day, f ->> 'itemKey', f ->> 'channel', f ->> 'kind', (f ->> 'posted')::boolean, (f ->> 'lines')::integer, (f ->> 'docs')::integer,
+    values (f ->> 'factKey', p_day, f ->> 'itemKey', f ->> 'channel', f ->> 'kind', (f ->> 'posted')::boolean, (f ->> 'lines')::integer, (f ->> 'docs')::integer,
       (f ->> 'qty')::numeric, coalesce((f ->> 'bonusQty')::numeric, 0), coalesce((f ->> 'zeroPriceQty')::numeric, 0), coalesce((f ->> 'zeroPriceLines')::integer, 0),
-      coalesce((f ->> 'unit2InputLines')::integer, 0), coalesce((f ->> 'negativeLines')::integer, 0), 'active', v_pass, v_at, v_at)
+      coalesce((f ->> 'unit2InputLines')::integer, 0), coalesce((f ->> 'negativeLines')::integer, 0), 'active', p_pass, p_at, p_at)
     on conflict (fact_key) do update set lines = excluded.lines, docs = excluded.docs, qty = excluded.qty, bonus_qty = excluded.bonus_qty,
       zero_price_qty = excluded.zero_price_qty, zero_price_lines = excluded.zero_price_lines, unit2_input_lines = excluded.unit2_input_lines,
       negative_lines = excluded.negative_lines, status = 'active', pass_id = excluded.pass_id, last_seen_at = excluded.last_seen_at
@@ -274,12 +293,49 @@ begin
     v_keys := v_keys || (f ->> 'factKey');
     n := n + 1;
   end loop;
-  update public.control_sales_facts set status = 'stale', last_seen_at = v_at, pass_id = v_pass
-   where day = v_day and status = 'active' and not (fact_key = any (v_keys));
+  update public.control_sales_facts set status = 'stale', last_seen_at = p_at, pass_id = p_pass
+   where day = p_day and status = 'active' and not (fact_key = any (v_keys));
   get diagnostics n_stale = row_count;
-  insert into public.control_sales_days as d (day, digest, fact_count, pass_id, updated_at) values (v_day, v_digest, n, v_pass, v_at)
+  insert into public.control_sales_days as d (day, digest, fact_count, pass_id, updated_at) values (p_day, p_digest, n, p_pass, p_at)
   on conflict (day) do update set digest = excluded.digest, fact_count = excluded.fact_count, pass_id = excluded.pass_id, updated_at = excluded.updated_at;
-  return jsonb_build_object('day', v_day, 'facts', n, 'stale', n_stale);
+  return jsonb_build_object('day', p_day, 'facts', n, 'stale', n_stale);
+end; $$;
+revoke all on function public.control_sales_apply_day(bigint, date, text, jsonb, timestamptz) from public, anon, authenticated, service_role;
+
+-- يوم من مرور مفتوح: يُتحقق منه كاملاً الآن (فيُرفض الخطأ فوراً) ثم يُخزَّن مرحلياً؛ لا يتغيّر شيء معروض حتى إنهاء المرور.
+-- إعادة إرسال اليوم نفسه في المرور نفسه تستبدل نسخته المرحلية.
+create function public.control_ingest_sales_day(p_batch jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare v_day date := (p_batch ->> 'day')::date; v_at timestamptz := (p_batch ->> 'observedAt')::timestamptz;
+  v_pass bigint := (p_batch ->> 'passId')::bigint; v_digest text := p_batch ->> 'digest'; f jsonb; v_keys text[] := '{}'; n integer := 0;
+begin
+  if v_day is null or v_at is null or v_pass is null or v_digest !~ '^[0-9a-f]{64}$'
+     or jsonb_typeof(p_batch -> 'facts') is distinct from 'array' or jsonb_array_length(p_batch -> 'facts') > 5000 then
+    raise exception 'bad_batch: day, observedAt, passId, digest and facts[] (≤5000) required' using errcode = '22023';
+  end if;
+  -- المرور المفتوح الأحدث وحده: مرور قديم تُرك مفتوحاً (عامل فشل) لا يقبل أياماً ولا يُنهى بعد بدء مرور أحدث.
+  if not exists (select 1 from public.control_sales_passes where pass_id = v_pass and finished_at is null and v_day between from_day and to_day
+                  and pass_id = (select max(pass_id) from public.control_sales_passes)) then
+    raise exception 'bad_batch: pass % is not open or day % is outside its range', v_pass, v_day using errcode = '22023';
+  end if;
+  for f in select * from jsonb_array_elements(p_batch -> 'facts') loop
+    if (f ->> 'day')::date is distinct from v_day then raise exception 'bad_batch: fact of another day' using errcode = '22023'; end if;
+    if (f ->> 'qty') is null or (f ->> 'posted') is null then raise exception 'bad_batch: qty and posted required' using errcode = '22023'; end if;
+    if coalesce(f ->> 'factKey', '') !~ '^[0-9a-f]{64}$' or (f ->> 'factKey') = any (v_keys) then
+      raise exception 'bad_batch: factKey must be unique 64-hex' using errcode = '22023';
+    end if;
+    if (f ->> 'channel') not in ('wholesale', 'retail') or (f ->> 'kind') not in ('sale', 'sale_return') then
+      raise exception 'bad_batch: channel wholesale|retail, kind sale|sale_return' using errcode = '22023';
+    end if;
+    if not exists (select 1 from public.control_sales_items where item_key = f ->> 'itemKey') then
+      raise exception 'bad_batch: unknown itemKey %', f ->> 'itemKey' using errcode = '22023';
+    end if;
+    v_keys := v_keys || (f ->> 'factKey');
+    n := n + 1;
+  end loop;
+  insert into public.control_sales_day_stage (pass_id, day, digest, facts, observed_at) values (v_pass, v_day, v_digest, p_batch -> 'facts', v_at)
+  on conflict (pass_id, day) do update set digest = excluded.digest, facts = excluded.facts, observed_at = excluded.observed_at;
+  return jsonb_build_object('day', v_day, 'facts', n, 'staged', true);
 end; $$;
 
 -- ---------------------------------------------------------------------------

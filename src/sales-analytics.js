@@ -148,9 +148,10 @@
     if (!at) return { factor: list[0].factor > 1 ? list[0].factor : null, warning: "factor_before_first_observation" };
     return { factor: at.factor > 1 ? at.factor : null, warning: changedInside ? "factor_changed_in_period" : null };
   }
-  // كمية بالوحدة الأولى ← وحدة العرض. unitMode: unit1 | unit2.
+  // كمية بالوحدة الأولى ← وحدة العرض. unitMode: unit1 | unit2. أي تحذير تاريخي للمعامل (تغيّر داخل الفترة، أو فترة تسبق
+  // أول رصد) يرجع فعلياً إلى الوحدة الأولى: لا قسمة كمية فترة كاملة على معامل لم يكن سارياً على كل أيامها.
   function displayUnit(item, unitMode, factorInfo) {
-    if (unitMode === "unit2" && convertible(item) && factorInfo && factorInfo.factor > 1) return { unit: item.unit2Name, factor: factorInfo.factor, converted: true };
+    if (unitMode === "unit2" && convertible(item) && factorInfo && !factorInfo.warning && factorInfo.factor > 1) return { unit: item.unit2Name, factor: factorInfo.factor, converted: true };
     return { unit: (item && item.unit1Name) || "وحدة غير معروفة", factor: 1, converted: false };
   }
 

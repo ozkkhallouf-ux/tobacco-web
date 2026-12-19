@@ -12,7 +12,7 @@
 
 ## نطاق الملفات
 - عامل: `accounting-provider/workers/sales-analytics-canonical.js` (نقي) و`accounting-provider/workers/edari-sales-analytics.js` (CLI؛ جاف افتراضياً ويكتب أدلة مستقلة: `group-months.json`، `daily-unit-totals.json`، `evidence.json`).
-- SQL: `supabase/proposed/58-control-sales-analytics.sql` + `58-control-sales-analytics-rollback.sql` (قائمة قرّاء بمعرّف المالك؛ حقائق يومية بمفتاح sha256 واستبدال ذري لكل يوم ببصمة).
+- SQL: `supabase/proposed/58-control-sales-analytics.sql` + `58-control-sales-analytics-rollback.sql` (قائمة قرّاء بمعرّف المالك؛ حقائق يومية بمفتاح sha256؛ أيام المرور مرحلية في `control_sales_day_stage` ويطبّقها إنهاء المرور في معاملة واحدة، فلا يرى المالك خليط مرورين، ومرور فشل لا يغيّر شيئاً).
 - واجهة: `src/sales-analytics.js` (محرك نقي)، `src/sales-analytics-view.js`، `src/sales-analytics.css`، `public/vendor/echarts-6.1.0/` (Apache-2.0، يُحمَّل كسولاً بـSRI).
 
 ## قيود ثابتة
@@ -20,6 +20,8 @@
 - لا جمع لوحدات مختلفة؛ الكرتونة فقط لمادة معاملها > 1 ووحدتاها باسمين مختلفين؛ تغيّر المعامل يُسجَّل تاريخياً ويُسقط المقارنة إلى الوحدة الأولى.
 - فترة ناقصة التغطية ⇒ «المقارنة غير متاحة»؛ شهر بلا تغطية = غير متاح لا صفر؛ الشهر الجاري أيامه المكتملة فقط مقابل المدة نفسها.
 - `is_owner()` وحده لا يكفي (حساب مزامنة Windows دوره owner): القراءة لقائمة `control_sales_readers` فقط، والكتابة لعامل المحاسبة عبر `control_ingest_batch`.
+- تحذير تاريخي للمعامل (تغيّر داخل الفترة) ⇒ العرض بالوحدة الأولى فعلاً.
+- الصفحة تستبدل #app فتربط أزرار الغلاف بنفسها (تسجيل الخروج خصوصاً).
 - لا تخزين دائم للنتائج (لا localStorage/sessionStorage، وSupabase خارج كاش الـSW)، وتُمسح عند الخروج أو تبديل الحساب.
 - ECharts ليس في `index.html` ولا في التحميل المسبق للـSW؛ ترقيته = مجلد إصدار جديد + بصمة SRI جديدة.
 - التصنيف بالمجموعة الحالية للمادة (لا تاريخ لتغيّر المجموعة في المصدر). لا يوجد «شركة» في الإداري؛ المجموعة هي المستوى الأعلى.

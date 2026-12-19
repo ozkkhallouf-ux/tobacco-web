@@ -726,22 +726,49 @@ const SUITES = {
       const out = JSON.parse(ing("sales_items", { observedAt: "2026-12-19T10:00:00Z", items: [item("edari-item:11"), item("edari-item:12", { groupId: null, groupName: null })] }));
       assert.deepEqual(out, { items: 2, unitChanges: 2 });
     });
-    test("58: استبدال اليوم ذرّي وآمن من التكرار: إعادة الإرسال لا تضاعف، وما اختفى يصير stale (لا حذف)", () => {
+    test("58: أيام المرور مرحلية لا تُعرض؛ الإنهاء يطبّقها ذرّياً، وإعادة الإرسال لا تضاعف، وما اختفى يصير stale (لا حذف)", () => {
+      const day = (b, o) => ing("sales_day", { observedAt: "2026-12-19T10:00:00Z", passId: pass, ...b }, o);
       const d1 = [fct(1, "2026-03-10"), fct(2, "2026-03-10", { kind: "sale_return", qty: 4 }), fct(3, "2026-03-10", { posted: false, qty: 7 })];
-      assert.equal(JSON.parse(ing("sales_day", { observedAt: "2026-12-19T10:00:00Z", passId: pass, day: "2026-03-10", digest: hex(1), facts: d1 })).facts, 3);
-      assert.equal(JSON.parse(ing("sales_day", { observedAt: "2026-12-19T10:00:00Z", passId: pass, day: "2026-03-10", digest: hex(1), facts: d1 })).stale, 0);
+      assert.equal(JSON.parse(day({ day: "2026-03-10", digest: hex(1), facts: d1 })).facts, 3);
+      day({ day: "2026-03-10", digest: hex(1), facts: d1 });
+      day({ day: "2026-03-12", digest: hex(0), facts: [] });
+      // قبل الإنهاء: لا شيء معروض ولا مقروء للمالك.
+      assert.equal(psql("select count(*) from public.control_sales_facts"), "0");
+      assert.equal(JSON.parse(asOwner("select public.control_sales_analytics_facts('2026-03-10', '2026-03-12', 'total')")).coveredDays, 0);
+      // يوم خارج النطاق، حقيقة ليوم آخر، مفتاح غير سداسي أو مكرر، مادة مجهولة، قناة خاطئة: مرفوضة فوراً.
+      day({ day: "2027-01-01", digest: hex(0), facts: [] }, { expectError: true });
+      day({ day: "2026-03-13", digest: hex(0), facts: [fct(5, "2026-03-14")] }, { expectError: true });
+      day({ day: "2026-03-13", digest: hex(0), facts: [{ ...fct(6, "2026-03-13"), factKey: "bad" }] }, { expectError: true });
+      day({ day: "2026-03-13", digest: hex(0), facts: [fct(6, "2026-03-13"), fct(6, "2026-03-13")] }, { expectError: true });
+      day({ day: "2026-03-13", digest: hex(0), facts: [fct(6, "2026-03-13", { itemKey: "edari-item:99" })] }, { expectError: true });
+      day({ day: "2026-03-13", digest: hex(0), facts: [fct(6, "2026-03-13", { channel: "online" })] }, { expectError: true });
+      // عدد الأيام المرحلية يجب أن يطابق ما أرسله العامل.
+      ing("sales_pass", { phase: "finish", passId: pass, complete: true, daysChanged: 3 }, { expectError: true });
+      const fin = JSON.parse(ing("sales_pass", { phase: "finish", passId: pass, complete: true, factCount: 3, daysChanged: 2, problems: 0, warnings: [] }));
+      assert.deepEqual([fin.daysApplied, fin.facts, fin.stale], [2, 3, 0]);
       assert.equal(psql("select count(*) || ':' || sum(qty) from public.control_sales_facts where day = '2026-03-10' and status = 'active'"), "3:111");
-      // الفاتورة عُدّلت (100 ← 60) والمرتجع حُذف ونُقل تاريخه إلى 11/03.
-      const out = JSON.parse(ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-10", digest: hex(2), facts: [fct(1, "2026-03-10", { qty: 60 }), d1[2]] }));
-      assert.equal(out.stale, 1);
+      // مرور ثانٍ: الفاتورة عُدّلت (100 ← 60) والمرتجع نُقل تاريخه إلى 11/03. أثناء المرور يبقى المعروض القديم كما هو.
+      pass = JSON.parse(ing("sales_pass", { phase: "start", observedAt: "2026-12-19T10:05:00Z", snapshotAt: "2026-12-19T10:04:00Z", fromDay: "2026-01-01", toDay: "2026-12-19" })).passId;
+      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-10", digest: hex(2), facts: [fct(1, "2026-03-10", { qty: 60 }), d1[2]] });
+      assert.equal(psql("select sum(qty) from public.control_sales_facts where status = 'active' and posted"), "104", "لا خليط أثناء المرور");
       ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-11", digest: hex(3), facts: [fct(4, "2026-03-11", { kind: "sale_return", qty: 4 })] });
+      assert.equal(psql("select sum(qty) from public.control_sales_facts where kind = 'sale_return' and status = 'active'"), "4", "المرتجع لا يظهر مرتين أثناء المرور");
+      const fin2 = JSON.parse(ing("sales_pass", { phase: "finish", passId: pass, complete: true, factCount: 3, daysChanged: 2, coverage: { months: [{ month: "2026-03", saleHeads: 2 }] }, problems: 0, warnings: [] }));
+      assert.equal(fin2.stale, 1);
       assert.equal(psql("select sum(qty) from public.control_sales_facts where kind = 'sale_return' and status = 'active'"), "4");
+      assert.equal(psql("select string_agg(day::text, ',' order by day) from public.control_sales_facts where kind = 'sale_return' and status = 'active'"), "2026-03-11");
       assert.equal(psql("select count(*) from public.control_sales_facts"), "4");
-      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-12", digest: hex(0), facts: [] });
-      // يوم خارج نطاق المرور، أو حقيقة ليوم آخر، أو مفتاح غير سداسي: مرفوض.
-      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2027-01-01", digest: hex(0), facts: [] }, { expectError: true });
-      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-13", digest: hex(0), facts: [fct(5, "2026-03-14")] }, { expectError: true });
-      ing("sales_day", { observedAt: "2026-12-19T10:05:00Z", passId: pass, day: "2026-03-13", digest: hex(0), facts: [{ ...fct(6, "2026-03-13"), factKey: "bad" }] }, { expectError: true });
+      // مرور فشل في منتصفه: أيامه المرحلية تُهمل عند بدء المرور التالي، والمعروض لم يتغيّر.
+      const broken = JSON.parse(ing("sales_pass", { phase: "start", observedAt: "2026-12-19T10:10:00Z", snapshotAt: "2026-12-19T10:09:00Z", fromDay: "2026-01-01", toDay: "2026-12-19" })).passId;
+      ing("sales_day", { observedAt: "2026-12-19T10:10:00Z", passId: broken, day: "2026-03-12", digest: hex(5), facts: [fct(7, "2026-03-12", { qty: 999 })] });
+      pass = JSON.parse(ing("sales_pass", { phase: "start", observedAt: "2026-12-19T10:15:00Z", snapshotAt: "2026-12-19T10:14:00Z", fromDay: "2026-01-01", toDay: "2026-12-19" })).passId;
+      assert.equal(psql("select count(*) from public.control_sales_day_stage"), "0");
+      assert.equal(psql("select count(*) from public.control_sales_facts where qty = 999"), "0");
+      ing("sales_day", { observedAt: "2026-12-19T10:15:00Z", passId: broken, day: "2026-03-12", digest: hex(5), facts: [] }, { expectError: true });
+      ing("sales_pass", { phase: "finish", passId: broken, complete: true, daysChanged: 0 }, { expectError: true });
+      // الدالة الداخلية لا تُستدعى مباشرة ولا عبر control_ingest_batch.
+      asWorker(`select public.control_sales_apply_day(1, '2026-03-12', '${hex(0)}', '[]'::jsonb, now())`, { expectError: true });
+      ing("sales_apply_day", {}, { expectError: true });
     });
     test("58: الحقائق والأيام لا تُحذف ولا تُفرَّغ حتى من مالك القاعدة", () => {
       assert.match(psql("delete from public.control_sales_facts", { expectError: true }), /immutable/);
@@ -750,8 +777,8 @@ const SUITES = {
     });
     test("58: إنهاء المرور يوثّق التغطية؛ بعده لا يقبل أياماً، ولا يُنهى مرور ناقص", () => {
       ing("sales_pass", { phase: "finish", passId: pass, complete: false }, { expectError: true });
-      ing("sales_pass", { phase: "finish", passId: pass, complete: true, factCount: 4, daysChanged: 3, coverage: { months: [{ month: "2026-03", saleHeads: 2 }] }, problems: 0, warnings: [] });
-      ing("sales_day", { observedAt: "2026-12-19T10:06:00Z", passId: pass, day: "2026-03-15", digest: hex(0), facts: [] }, { expectError: true });
+      ing("sales_pass", { phase: "finish", passId: pass, complete: true, factCount: 3, daysChanged: 0, coverage: { months: [{ month: "2026-03", saleHeads: 2 }] }, problems: 0, warnings: [] });
+      ing("sales_day", { observedAt: "2026-12-19T10:16:00Z", passId: pass, day: "2026-03-15", digest: hex(0), facts: [] }, { expectError: true });
       ing("sales_pass", { phase: "finish", passId: pass, complete: true }, { expectError: true });
       const pull = JSON.parse(ing("sales_days_pull", { fromDay: "2026-03-01", toDay: "2026-03-31" }));
       assert.deepEqual(pull.days.map((d) => d.day), ["2026-03-10", "2026-03-11", "2026-03-12"]);

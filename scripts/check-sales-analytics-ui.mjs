@@ -106,7 +106,8 @@ async function open({ width = 1280, height = 900, owner = true, installed = true
     window.__delay = null;
     window.state = { session: { id: session }, route: "salesAnalytics", darkMode: theme === "dark" };
     window.app = document.getElementById("app");
-    window.shell = (html) => `<div class="app-shell route-${window.state.route}"><aside class="sidebar"><nav><button class="nav-link" data-route="overview">الرئيسية</button><button class="nav-link" data-route="control">مركز الرقابة</button></nav></aside><main class="main">${html}</main></div>`;
+    window.shell = (html) => `<div class="app-shell route-${window.state.route}"><aside class="sidebar"><nav><button class="nav-link" data-route="overview">الرئيسية</button><button class="nav-link" data-route="control">مركز الرقابة</button></nav></aside><main class="main"><button data-action="logout">تسجيل الخروج</button>${html}</main></div>`;
+    window.logout = async () => { window.__loggedOut = (window.__loggedOut || 0) + 1; window.state.session = null; window.state.route = "login"; window.render(); };
     window.render = () => { window.app.innerHTML = window.shell("<p>صفحة أخرى</p>"); };
     window.allowedRoutes = new Set();
     window.setRoute = (r) => { window.state.route = r; window.render(); };
@@ -318,6 +319,17 @@ await test("الخروج ثم دخول حساب آخر: تُمسح البيان�
   const after = (await calls(page)).slice(before).map((c) => c.name);
   assert.ok(after.includes("control_sales_analytics_meta"));
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+  await page.close();
+});
+
+await test("زر تسجيل الخروج في صفحة التحليل يستدعي logout() فعلاً، وتُمسح البيانات والرسوم", async () => {
+  const { page } = await open();
+  await ready(page);
+  await page.click("[data-action='logout']");
+  assert.equal(await page.evaluate(() => window.__loggedOut), 1);
+  assert.equal(await page.evaluate(() => window.ozkSalesAnalyticsView._state().hasData), false);
+  assert.equal(await page.evaluate(() => window.ozkSalesAnalyticsView._state().charts), 0);
+  assert.ok(!(await text(page)).includes("ماستر"));
   await page.close();
 });
 

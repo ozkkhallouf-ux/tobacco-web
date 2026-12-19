@@ -16,9 +16,11 @@ delete from public.control_rpc_registry where proname in ('control_sales_analyti
 drop function public.control_sales_analytics_facts(date, date, text);
 drop function public.control_sales_analytics_meta();
 drop function public.control_ingest_sales_day(jsonb);
+drop function public.control_sales_apply_day(bigint, date, text, jsonb, timestamptz);
 drop function public.control_ingest_sales_days_pull(jsonb);
 drop function public.control_ingest_sales_items(jsonb);
 drop function public.control_ingest_sales_pass(jsonb);
+drop table public.control_sales_day_stage;
 drop table public.control_sales_facts;
 drop table public.control_sales_days;
 drop table public.control_sales_item_units;

@@ -165,6 +165,16 @@ const aH = res.items.find((x) => x.itemKey === "A");
 assert.equal(aH.unit, "كروز", "معاملان مختلفان بين الفترتين ⇒ المقارنة بالوحدة الأولى");
 assert.equal(aH.cur, 1000); assert.equal(aH.prev, 800);
 assert.ok(aH.flags.includes("factor_history"));
+// بلا مقارنة: تغيّر المعامل داخل الفترة نفسها يرجع إلى الوحدة الأولى فعلاً (لا قسمة كل الفترة على آخر معامل)
+const pNone = S.periods({ mode: "month", year: 2026, month: 11, compare: "none", today: "2026-12-19" });
+const aN = S.analyze({ items, unitHistory: hist, stock, unitMode: "unit2", cur, prev: null, last30, p: pNone }).items.find((x) => x.itemKey === "A");
+assert.equal(aN.unit, "كروز"); assert.equal(aN.cur, 1000); assert.ok(aN.flags.includes("factor_history"));
+// فترتان تنتهيان بالمعامل نفسه لكن التغيّر داخل إحداهما: وحدة أولى كذلك
+const hist2 = [hist[0], { ...hist[1], observedAt: "2026-10-15T00:00:00Z" }];
+const aS = S.analyze({ items, unitHistory: hist2, stock, unitMode: "unit2", cur, prev, last30, p }).items.find((x) => x.itemKey === "A");
+assert.equal(aS.unit, "كروز"); assert.equal(aS.prev, 800);
+// الاتجاه الشهري: شهر التغيّر بالوحدة الأولى، والأشهر الأخرى بمعاملها
+assert.equal(S.displayUnit(items[0], "unit2", S.factorFor(items[0], S.historyIndex(hist), { from: "2026-11-01", to: "2026-11-30" })).converted, false);
 
 // 6) الاتجاه الشهري: شهر بلا تغطية = null، المستقبل = null، الخريطة رمادية
 const yearResp = { from: "2026-01-01", to: "2026-12-18", grain: "month", truncated: false,
