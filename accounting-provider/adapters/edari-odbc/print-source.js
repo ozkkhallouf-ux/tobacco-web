@@ -212,7 +212,8 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
           }
           return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(bonusEntry), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true };
         };
-        const withBonus = (main) => (l.bonus ? [main, bonusLine()] : [main]);
+        // سطر هدية خالص (كمية مشتراة صفر، مثبت في الإداري: فاتورتا مشتريات قديمتان): يُطبع سطر الهدية وحده، لا سطر كمية صفر.
+        const withBonus = (main) => (!l.bonus ? [main] : num(l.qty) === 0 ? [bonusLine()] : [main, bonusLine()]);
         // قرار المالك (2026-12-02): وحدة الإدخال الأصلية إن عُرفت؛ والإداري يحفظ كل أسطر البيع بالوحدة الأولى
         // (OUnt=0 في 65,575 سطراً، phase N)، فتُعرض بالكرتونة حين تكون الكمية عدداً صحيحاً من الكراتين
         // حسب عامل المادة نفسها، وإلا بالوحدة الأولى. إجمالي السطر لا يتغيّر (كمية/عامل × سعر×عامل).

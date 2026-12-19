@@ -535,3 +535,13 @@ test("a new purchase edited after it was sent (quantity and total): one «edited
   await t.cycle(snap([SALE_HIST, E], [ACC(700, { Tot1: 1000, Tot2: 800 })], [...L0, ...purchaseLedger(95, 700, 800)]));
   assert.equal(t.edgeFake.state.sent.length, 2, "no third send");
 });
+
+test("pure gift line (purchased quantity 0, bonus only): printed as the gift row alone; a purchase return with a gift stays refused", () => {
+  const P = { h: head(74, { Two: 710, Total: 800 }), l: [line(74, { Quant: 2, Price: 400 }), { ...line(74, { Quant: 0, Price: 400, OBonus: 3 }), Seq: 741 }] };
+  const s = snap([P], [ACC(710)], []);
+  const c = buildCanonicalInvoices(s, s, MAPPING, { kinds: ["purchase"] }).printable[0].canonical;
+  assert.deepEqual(c.lines.map((l) => [l.qty, l.price, l.bonus === true]), [[2, 400, false], [3, 0, true]]);
+  const R = doc(75, { Kind: 2, Book: 0, Two: 710, Total: 300 }, { Kind: 2, Book: 0, Quant: 1, Price: 300, OBonus: 1 });
+  const sr = snap([R], [ACC(710)], []);
+  assert.equal(buildCanonicalInvoices(sr, sr, MAPPING, { kinds: ["purchase_return"] }).refused[0].code, "BONUS_UNSUPPORTED");
+});
