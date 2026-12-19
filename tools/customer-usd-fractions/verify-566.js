@@ -79,7 +79,7 @@ function compareUsd(oldHtml, newHtml, { expectNet = null } = {}) {
     // تشخيص بلا أسماء: سطور الملخص وحدها، وهل كان الصافي مطبوعاً في النسخة القديمة أصلاً.
     const SUM = /الإجمالي|إجمالي|الحسم|الصافي|التدوير|الإضافة|فرق الكسور|المدفوع|المتبقي|الرصيد|المجموع/;
     const oldNet = o.some((l) => nums(l).some((v) => Math.abs(Math.abs(v) - Math.abs(expectNet)) < 0.006));
-    violations.push({ kind: "net_missing", expected: trunc(expectNet), net: expectNet, oldHadNet: oldNet,
+    (oldNet ? violations : changes).push({ kind: oldNet ? "net_missing" : "net_not_printed_before_or_after", expected: trunc(expectNet), net: expectNet, oldHadNet: oldNet,
       oldSummary: o.filter((l) => SUM.test(l)), newSummary: n.filter((l) => SUM.test(l)) });
   }
   return { violations, changes };
@@ -123,7 +123,10 @@ function renderAll(lib, snap, { noBalance, cutoverAt }) {
     let docs;
     try { docs = lib.preview.renderDocuments(item, { itemName: (id) => names.get(id), noBalance, requireProof: true }); }
     catch (e) { out.set(`inv:${c.key}`, { error: String(e.message || e) }); continue; }
-    const net = Number(c.total) - Number(c.discount || 0) + Number(c.extra || 0);
+    // الصافي كما يبنيه نموذج الطباعة (lib/print-model.js: الإجمالي والحسم مقرّبان للسنت، سلوك قائم قبل #566):
+    // 2,367.436 − 0.44 ⇒ 2,367.00 لا 2,366.996، فحذف الكسر يعطي 2,367 كما يطبعها الإداري بالسنت.
+    const r2 = (v) => Math.round(Number(v || 0) * 100) / 100;
+    const net = r2(r2(c.total) - r2(c.discount) + r2(c.extra));
     out.set(`inv:${c.key}`, { type: "invoice", number: c.number, currency: String(c.currency || "").toUpperCase(), channel: c.channel, kind: c.kind, net, a4: docs.a4Html, receipt: docs.receipt ? JSON.stringify(docs.receipt) : null });
   }
   for (const num of lib.vouchers.voucherRows(snap, { unit: true }).keys()) {
