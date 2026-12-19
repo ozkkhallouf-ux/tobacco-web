@@ -102,7 +102,7 @@ function New-State([string]$Name) { $d = Join-Path $base $Name; New-Item -ItemTy
 function Invoke-Runner([string]$StateDir, [string[]]$Extra) {
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 0
-    $a = @('-StateDir', $StateDir, '-NodeExe', $fakeNode, '-SnapshotScript', $fakeSnap, '-NotifyScript', $fakeNotify, '-ExpectedHost', '', '-EnvFile', (Join-Path $base 'none.env')) + @($Extra)
+    $a = @('-StateDir', $StateDir, '-NodeExe', $fakeNode, '-SnapshotScript', $fakeSnap, '-NotifyScript', $fakeNotify, '-ExpectedHost', $env:COMPUTERNAME, '-EnvFile', (Join-Path $base 'none.env')) + @($Extra)
     $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $wrapper @a 2>&1 | ForEach-Object { [string]$_ }
     return @{ Code = $LASTEXITCODE; Out = ($out -join "`n") }
 }
