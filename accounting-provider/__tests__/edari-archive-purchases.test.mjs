@@ -545,3 +545,17 @@ test("pure gift line (purchased quantity 0, bonus only): printed as the gift row
   const sr = snap([R], [ACC(710)], []);
   assert.equal(buildCanonicalInvoices(sr, sr, MAPPING, { kinds: ["purchase_return"] }).refused[0].code, "BONUS_UNSUPPORTED");
 });
+
+test("bonus purchase with a header discount (Codex P2): total is before the discount, so it is built and the net reflects the discount", async () => {
+  const t = await setup();
+  const L0 = [opening(710, 0, false)];
+  t.baseline(snap([SALE_HIST], [ACC(710)], L0));
+  await t.cycle(snap([SALE_HIST], [ACC(710)], L0));
+  const P = doc(76, { Two: 710, Total: 800, DisCnt: 10 }, { Quant: 2, Price: 400, OBonus: 1 });
+  const s = snap([SALE_HIST, P], [ACC(710, { Tot2: 790 })], [...L0, ...purchaseLedger(76, 710, 790)]);
+  const built = buildCanonicalInvoices(s, s, MAPPING, { kinds: ["purchase"] });
+  assert.equal(built.refused.length, 0, JSON.stringify(built.refused));
+  const r = await t.settle(s);
+  assert.equal(r.detect.created, 1);
+  assert.match(t.texts.at(-1), /الرصيد الجديد بعد الفاتورة \$ 790\.00 · دائن \(له\)/);
+});

@@ -8,7 +8,7 @@
 // الكمية) يأتي من قسم print في edari-odbc.mapping.json، وكل قيمة فيه مثبتة بقراءة على OZK2026
 // ومطابقة مع فاتورة مطبوعة من الإداري. قيمة فارغة ⇒ الطباعة مرفوضة بخطأ PRINT_UNMAPPED.
 
-const { toCanonical, consistencyIssues } = require("../../lib/canonical-invoice");
+const { toCanonical, CONSISTENCY_TOLERANCE } = require("../../lib/canonical-invoice");
 const { invoices } = require("./normalize");
 const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
 const fs = require("fs");
@@ -235,9 +235,13 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       });
       // فاتورة بهدية: إجمالي الإداري يجب أن يساوي مجموع الأسطر المسعّرة وحدها (الهدية بلا قيمة)؛ أي فرق يعني أن
       // الهدية دخلت القيمة بطريقة لا يعرضها القالب ⇒ رفض صريح بدل طباعة إجمالي لا يطابق أسطره.
+      // إجمالي الإداري (Total) قبل الحسم والإضافة، كما يفحصه edari-archive-check (مجموع الأسطر = الإجمالي)؛ فالمقارنة
+      // بمجموع الأسطر وحده، والحسم يدخل الصافي فقط (Codex P2، 2026-12-19).
       if (canonical.lines.some((l) => l.bonus)) {
-        const mismatch = consistencyIssues(canonical).find((i) => i.code === "TOTAL_MISMATCH");
-        if (mismatch) throw refusal("BONUS_TOTAL_MISMATCH", `lines ${mismatch.expected} vs total ${mismatch.total}`);
+        const linesSum = canonical.lines.reduce((a, l) => a + l.qty * l.price - l.discount + l.extra, 0);
+        if (Math.abs(linesSum - canonical.total) > CONSISTENCY_TOLERANCE) {
+          throw refusal("BONUS_TOTAL_MISMATCH", `lines ${Math.round(linesSum * 100) / 100} vs total ${canonical.total}`);
+        }
       }
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
