@@ -1188,3 +1188,69 @@ test("19/12: the archive's ledger RPC gives up after its timeout; other workers 
   await supabaseRpcFromEnv(env, async (url, init) => { seen2.push(Boolean(init.signal)); return { ok: true, json: async () => ({ access_token: "jwt" }) }; });
   assert.deepEqual(seen2, [false]);
 });
+
+test("worker errors keep the network cause of Node's generic «fetch failed»", () => {
+  const { describeError } = createRequire(import.meta.url)("../workers/worker-rpc.js");
+  const reset = new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+  assert.equal(describeError(reset), "fetch failed (cause: ECONNRESET read ECONNRESET)");
+  assert.equal(describeError(new Error("control_ingest_batch: HTTP 500 x")), "control_ingest_batch: HTTP 500 x");
+  assert.equal(describeError("plain"), "plain");
+});
+
+test("19/12 NordVPN reconnect: worker RPC retries network drops without double-sending non-idempotent calls", async () => {
+  const W = createRequire(import.meta.url)("../workers/worker-rpc.js");
+  const env = { TOBACCO_SUPABASE_PUBLIC_KEY: "pk", ACCOUNTING_WORKER_EMAIL: "w@example.invalid", ACCOUNTING_WORKER_PASSWORD: "x" };
+  const netErr = (code, syscall) => new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code, syscall }) });
+  const ok = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
+  const slept = [];
+  const retry = { sleep: async (ms) => { slept.push(ms); }, onRetry: () => {} };
+
+  // Connect-phase failures: retried for any call (nothing reached the server), including sign-in.
+  let n = 0;
+  const calls = [];
+  const rpc = await W.supabaseRpcFromEnv(env, async (url, init) => {
+    calls.push(url.replace(/^.*\/(auth|rpc)\//, "$1/"));
+    if (n++ < 2) throw netErr("ENOTFOUND", "getaddrinfo");
+    return url.includes("/auth/") ? ok({ access_token: "jwt" }) : ok({ done: true });
+  }, 0, retry);
+  assert.deepEqual(await rpc("accounting_emitter_claim", {}), { done: true });
+  assert.deepEqual(slept, [2000, 5000]);
+
+  // Mid-request failure (may have reached the server): re-sent only for idempotent control kinds.
+  const flaky = (failures) => {
+    let left = failures; const sent = [];
+    const f = async (url, init) => {
+      if (url.includes("/auth/")) return ok({ access_token: "jwt" });
+      sent.push(JSON.parse(init.body).p_kind || "other");
+      if (left-- > 0) throw netErr("ECONNRESET", "read");
+      return ok({ passId: 7 });
+    };
+    return { f, sent };
+  };
+  let t = flaky(1);
+  let call = await W.supabaseRpcFromEnv(env, t.f, 0, retry);
+  await call("control_ingest_batch", { p_kind: "doc_versions", p_batch: {} });
+  assert.deepEqual(t.sent, ["doc_versions", "doc_versions"]);
+  t = flaky(1);
+  call = await W.supabaseRpcFromEnv(env, t.f, 0, retry);
+  await assert.rejects(call("control_ingest_batch", { p_kind: "sales_pass", p_batch: { phase: "start" } }), /fetch failed/);
+  assert.deepEqual(t.sent, ["sales_pass"]);
+  t = flaky(1);
+  call = await W.supabaseRpcFromEnv(env, t.f, 0, retry);
+  await assert.rejects(call("accounting_emitter_claim", {}), /fetch failed/);
+  assert.equal(t.sent.length, 1);
+
+  // HTTP errors, timeouts and a drop longer than the retry budget are not hidden.
+  let httpCalls = 0;
+  call = await W.supabaseRpcFromEnv(env, async (url) => (url.includes("/auth/") ? ok({ access_token: "jwt" }) : (httpCalls++, { ok: false, status: 503, text: async () => "down" })), 0, retry);
+  await assert.rejects(call("control_ingest_batch", { p_kind: "parties", p_batch: {} }), /HTTP 503/);
+  assert.equal(httpCalls, 1);
+  const timeout = Object.assign(new Error("aborted"), { name: "TimeoutError" });
+  let tries = 0;
+  await assert.rejects(W.withNetworkRetry(async () => { tries++; throw timeout; }, { mayResend: true, sleep: async () => {} }), /aborted/);
+  assert.equal(tries, 1);
+  tries = 0;
+  await assert.rejects(W.withNetworkRetry(async () => { tries++; throw netErr("ECONNREFUSED", "connect"); }, { sleep: async () => {} }), /fetch failed/);
+  assert.equal(tries, W.RETRY_DELAYS_MS.length + 1);
+  assert.equal(W.RETRY_DELAYS_MS.reduce((a, b) => a + b, 0), 67000);
+});
