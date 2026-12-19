@@ -39,7 +39,7 @@ function compareUsd(oldHtml, newHtml, { expectNet = null } = {}) {
   for (const [i, j] of pairs) {
     if (o[i] === n[j]) continue;
     const a = nums(o[i]), b = nums(n[j]);
-    const ok = a.length === b.length && a.every((x, k) => b[k] === x || (Number.isInteger(b[k]) && b[k] === trunc(x)) || (Number.isInteger(b[k]) && Math.abs(b[k]) === trunc(Math.abs(x))));
+    const ok = !/ل\.س/.test(o[i] + n[j]) && a.length === b.length && a.every((x, k) => b[k] === x || (Number.isInteger(b[k]) && b[k] === trunc(x)) || (Number.isInteger(b[k]) && Math.abs(b[k]) === trunc(Math.abs(x))));
     (ok ? changes : violations).push({ kind: "changed", old: o[i], new: n[j] });
   }
   const newNums = new Set(n.flatMap(nums).map(Math.abs));
@@ -60,7 +60,28 @@ function compareUsd(oldHtml, newHtml, { expectNet = null } = {}) {
     violations.splice(violations.indexOf(h), 1); violations.splice(violations.indexOf(a), 1);
     changes.push({ kind: "words_cents_dropped", old: h.old, new: a.new });
   }
-  if (expectNet != null && !n.some((l) => nums(l).includes(Math.abs(trunc(expectNet))))) violations.push({ kind: "net_missing", expected: trunc(expectNet) });
+  // سطر رصيد فقد «عليه (مدين)/له (دائن)» لأن قيمته صارت 0 بعد الحذف: يقارن بلا كلمتي الجهة، وكل رقم = حذف كسر القديم،
+  // وعدد الجهات المحذوفة لا يتجاوز عدد القيم القديمة التي صارت 0.
+  const SIDE = /عليه \(مدين\)|له \(دائن\)/g;
+  const sideless = (l) => label(l).replace(SIDE, "").replace(/\s+/g, " ").trim();
+  for (const h of violations.filter((v) => v.kind === "hidden")) {
+    const a = violations.find((v) => v.kind === "added" && sideless(v.new) === sideless(h.old));
+    if (!a || /ل\.س/.test(h.old + a.new)) continue;
+    const x = nums(h.old), y = nums(a.new);
+    const numsOk = x.length === y.length && x.every((v, k) => Number.isInteger(y[k]) && Math.abs(y[k]) === trunc(Math.abs(v)));
+    const lost = (h.old.match(SIDE) || []).length - (a.new.match(SIDE) || []).length;
+    const zeroed = x.filter((v) => trunc(Math.abs(v)) === 0 && Math.abs(v) !== 0).length;
+    if (!numsOk || lost < 0 || lost > zeroed) continue;
+    violations.splice(violations.indexOf(h), 1); violations.splice(violations.indexOf(a), 1);
+    changes.push({ kind: "changed_side_dropped", old: h.old, new: a.new });
+  }
+  if (expectNet != null && !n.some((l) => nums(l).includes(Math.abs(trunc(expectNet))))) {
+    // تشخيص بلا أسماء: سطور الملخص وحدها، وهل كان الصافي مطبوعاً في النسخة القديمة أصلاً.
+    const SUM = /الإجمالي|إجمالي|الحسم|الصافي|التدوير|الإضافة|فرق الكسور|المدفوع|المتبقي|الرصيد|المجموع/;
+    const oldNet = o.some((l) => nums(l).some((v) => Math.abs(Math.abs(v) - Math.abs(expectNet)) < 0.006));
+    violations.push({ kind: "net_missing", expected: trunc(expectNet), net: expectNet, oldHadNet: oldNet,
+      oldSummary: o.filter((l) => SUM.test(l)), newSummary: n.filter((l) => SUM.test(l)) });
+  }
   return { violations, changes };
 }
 
@@ -73,6 +94,12 @@ function load(root) {
     vouchers: r("accounting-provider/workers/edari-archive-vouchers.js"),
     mapping: JSON.parse(fs.readFileSync(path.join(root, "accounting-provider/config/edari-odbc.mapping.json"), "utf8")),
   };
+}
+
+function partyCurrencyFromSnap(snap, seq) {
+  const a = (snap.accounts_raw || []).find((r) => String(r.Seq).trim() === String(seq == null ? "" : seq).trim());
+  const c = a ? Number(a.Acur) : NaN;
+  return c === 0 ? "USD" : c === 2 ? "SYP" : null;
 }
 
 function partyKindFromSnap(snap, seq) {
@@ -105,7 +132,7 @@ function renderAll(lib, snap, { noBalance, cutoverAt }) {
     catch (e) { out.set(`v:${num}`, { error: String(e.message || e) }); continue; }
     if (!r.printable) continue;
     // نوع الطرف من دليل الإداري في اللقطة نفسها (سلسلة الآباء حتى 82/83 زبائن، 31 موردون)، مستقلاً عن الكود المقارَن.
-    out.set(`v:${num}`, { type: "voucher", number: num, kind: r.kind, currency: String(r.voucher.currency || r.voucher.currencyIso || "").toUpperCase(), partyKind: partyKindFromSnap(snap, r.voucher.party && r.voucher.party.seq), a4: r.html });
+    out.set(`v:${num}`, { type: "voucher", number: num, kind: r.kind, currency: String(r.voucher.currency || r.voucher.currencyIso || "").toUpperCase(), partyKind: partyKindFromSnap(snap, r.voucher.party && r.voucher.party.seq), partyCurrency: partyCurrencyFromSnap(snap, r.voucher.party && r.voucher.party.seq), a4: r.html });
   }
   return out;
 }
@@ -124,11 +151,12 @@ function main(argv) {
     const a = A.get(key), b = B.get(key);
     const row = { key };
     if (!a || !b || a.error || b.error) { row.status = "ERROR"; row.detail = { old: a && a.error || !!a, new: b && b.error || !!b }; sum.errors++; rows.push(row); continue; }
-    Object.assign(row, { type: a.type, number: a.number, currency: a.currency, kind: a.kind, partyKind: a.partyKind });
+    Object.assign(row, { type: a.type, number: a.number, currency: a.currency, kind: a.kind, partyKind: a.partyKind, partyCurrency: a.partyCurrency });
     a.type === "invoice" ? sum.invoices++ : sum.vouchers++;
     if (a.type === "invoice") { if (a.receipt === b.receipt) sum.receiptsIdentical++; else { sum.receiptsDiffer++; row.receiptDiffers = true; } }
     if (a.a4 === b.a4) { row.status = "IDENTICAL"; sum.identical++; if (a.currency === "USD") sum.usdUnchanged++; }
-    else if (a.currency !== "USD" || (a.type === "voucher" && a.partyKind !== "customer")) { row.status = "VIOLATION_NOT_CUSTOMER_USD_CHANGED"; sum.nonUsdDiffer++; sum.violations++; }
+    // الفاتورة: عملتها. السند: حساب زبون بالدولار (قد يُقبض بالليرة: مبلغ الليرة يبقى كما هو، والمعادل والرصيدان يُحذف كسرهما).
+    else if (a.type === "invoice" ? a.currency !== "USD" : !(a.partyKind === "customer" && a.partyCurrency === "USD")) { row.status = "VIOLATION_NOT_CUSTOMER_USD_CHANGED"; sum.nonUsdDiffer++; sum.violations++; }
     else {
       const r = compareUsd(a.a4, b.a4, { expectNet: a.type === "invoice" && a.kind === "sale" ? a.net : null });
       row.changes = r.changes; row.violations = r.violations;
@@ -143,7 +171,7 @@ function main(argv) {
   const verdict = sum.violations === 0 && sum.errors === 0 && sum.receiptsDiffer === 0 ? "PASS" : "FAIL";
   const md = [`# تحقق #566 — ${verdict}`, "", "```", JSON.stringify(sum, null, 1), "```", "",
     "| المستند | العملة | الحالة | أمثلة التغيير |", "|---|---|---|---|",
-    ...rows.filter((r) => r.status !== "IDENTICAL").slice(0, 400).map((r) => `| ${r.type || ""} ${r.number || r.key} | ${r.currency || ""} | ${r.status} | ${(r.violations && r.violations.length ? r.violations : r.changes || []).slice(0, 4).map((c) => (c.old || "") + " ⇐ " + (c.new || "")).join(" ؛ ").replace(/\|/g, "/")} |`)];
+    ...rows.filter((r) => r.status !== "IDENTICAL").slice(0, 400).map((r) => `| ${r.type || ""} ${r.number || r.key} | ${r.currency || ""} | ${r.status} | ${(r.violations && r.violations.length ? r.violations : r.changes || []).slice(0, 4).map((c) => c.kind === "net_missing" ? `صافي متوقع ${c.expected} (قديم فيه الصافي: ${c.oldHadNet}) قديم[${c.oldSummary.join(" / ")}] جديد[${c.newSummary.join(" / ")}]` : (c.old || "") + " ⇐ " + (c.new || "")).join(" ؛ ").replace(/\|/g, "/")} |`)];
   fs.writeFileSync(path.join(outDir, "verify-566.md"), md.join("\n") + "\n");
   return { verdict, ...sum };
 }
