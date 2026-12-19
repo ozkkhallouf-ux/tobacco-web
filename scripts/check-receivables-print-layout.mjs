@@ -40,6 +40,11 @@ const ENGINE = [
   grab(/function customerBalanceTotals\(items\) \{[\s\S]*?\n\}\n/, "customerBalanceTotals"),
   grab(/const RECEIVABLES_NATIVE_SETTLED_BELOW = [^;]+;/, "threshold"),
   grab(/function receivablesNativeBalance\(item\) \{[\s\S]*?\n\}\n/, "receivablesNativeBalance"),
+  // مبالغ الزبائن بالدولار بلا كسور (2026-12-19): المحرك الحقيقي، فيُقاس التخطيط بالأرقام كما تُطبع فعلاً.
+  readFileSync(new URL("../src/customer-usd-money.js", import.meta.url), "utf8"),
+  grab(/function formatMoney\(value\) \{[\s\S]*?\n\}\n/, "formatMoney"),
+  grab(/function formatCustomerUsd\(value\) \{[\s\S]*?\n\}\n/, "formatCustomerUsd"),
+  grab(/function customerUsdWholeApplies\(item\) \{[\s\S]*?\n\}\n/, "customerUsdWholeApplies"),
   grab(/function receivablesReportGroups\(items\) \{[\s\S]*?\n\}\n/, "receivablesReportGroups"),
   grab(/const RECEIVABLES_PAGE_SAFETY_PX = [\s\S]*?\nfunction receivablesPdfMarkup\(mode = "print"\) \{[\s\S]*?\n\}\n/, "receivablesReport")
 ].join("\n");

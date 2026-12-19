@@ -514,11 +514,12 @@ test("الإداري: «الفاتورة الأصلية» بالدولار بق�
   assert.equal(p.mode, "original");
   const text = visibleText(box.html);
   assert.doesNotMatch(text, /فاتورة طريق|ل\.س/, "لا تحويل إلى الليرة");
-  assert.match(text, /إجمالي الفاتورة \$ 682\.00/, "إجمالي الفاتورة بالدولار كما في الإداري، بمنزلتين");
+  // إجماليات فاتورة الدولار وأرصدتها بلا كسور (طلب عمر 2026-12-19)؛ أسعار الأسطر وإجمالياتها بمنزلتين كما هي.
+  assert.match(text, /إجمالي الفاتورة \$ 682 /, "إجمالي الفاتورة بالدولار كما في الإداري، بلا كسور");
   // فاتورة الدولار التفصيلية (طلب المالك 2026-12-10): سعر الوحدة وإجمالي كل صنف من أسطر الإداري نفسها.
   assert.match(text, /دخان تجريبي أزرق 2 كرتونة \$ 310\.00 \$ 620\.00/, "كرتونتان × 310 $ = 620 $");
   assert.match(text, /دخان تجريبي أحمر 10 كروز \$ 6\.20 \$ 62\.00/, "10 كروز × 6.2 $ = 62 $");
-  assert.match(text, /الرصيد السابق للزبون \$ -182\.00 المدفوع من هذه الفاتورة \$ 0\.00 المتبقي من هذه الفاتورة \$ 682\.00 الرصيد الجديد للزبون \$ 500\.00/,
+  assert.match(text, /الرصيد السابق للزبون \$ -182 المدفوع من هذه الفاتورة \$ 0 المتبقي من هذه الفاتورة \$ 682 الرصيد الجديد للزبون \$ 500 /,
     "السابق (500 − 682) + المتبقي 682 = الجديد 500 من دفتر الإداري (Tot1 − Tot2)");
   assert.doesNotMatch(text, /الرصيد الحالي للزبون/, "تسمية الرصيد الجديد بدل الحالي");
   for (const k of MONEY_KEYS) assert.equal(k in p.invoice, false, `المعاينة لا تحمل ${k}`);
@@ -539,7 +540,7 @@ test("الإداري: «الفاتورة الأصلية» للحساب النق�
   await app.preview("edari:11", "A4", "original");
   assert.doesNotMatch(visibleText(box.html), /الرصيد الحالي للزبون \$ 500/);
   assert.doesNotMatch(visibleText(box.html), /الرصيد (السابق|الجديد)/, "الحساب النقدي بلا أي سطر رصيد");
-  assert.match(visibleText(box.html), /المدفوع من هذه الفاتورة \$ 0\.00 المتبقي من هذه الفاتورة \$ 682\.00/, "المدفوع والمتبقي يبقيان");
+  assert.match(visibleText(box.html), /المدفوع من هذه الفاتورة \$ 0 المتبقي من هذه الفاتورة \$ 682 /, "المدفوع والمتبقي يبقيان");
   fs.writeFileSync(nb, "{bad");
   await assert.rejects(app.preview("edari:11", "A4", "original"), (e) => e.status === 409 && /الحسابات النقدية/.test(e.message));
   await assert.rejects(app.preview("edari:11", "A4", "usd"), (e) => e.status === 400);
@@ -556,8 +557,9 @@ test("حسم الإداري السالب (جبر إلى الأعلى، الفا�
   const html = buildInvoiceHtml({ number: 1, date: "d", customer: "c", currencyIso: "USD", firstPay: 0, customerBalanceFound: false,
     items: [{ name: "x", qty: 1, unit: "u", unitPrice: 351.97, lineTotal: 351.97 }], ...m }, { usdDetail: true, flowPages: true });
   const t = html.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  assert.match(t, /تدوير \$ 0\.03 الصافي \$ 352\.00/);
-  assert.match(t, /المتبقي من هذه الفاتورة \$ 352\.00/);
+  // بلا كسور (طلب عمر 2026-12-19): التدوير 0.03 يُطبع 0 فيُخفى، و351 + فرق الكسور 1 = الصافي 352 على الورقة نفسها.
+  assert.match(t, /فرق الكسور \+ \$ 1 الصافي \$ 352 /);
+  assert.match(t, /المتبقي من هذه الفاتورة \$ 352 /);
   assert.doesNotMatch(t, /الحسم/);
 });
 
@@ -728,7 +730,7 @@ test("جهاز المحاسب: فاتورة الدولار عبر OZK2026 تطا
     await searchAndRemember(r.app, 500);
     await r.app.preview("edari:11", "A4", "original");
     assert.equal(r.box.html, local.box.html, "فاتورة الدولار نفسها حرفياً بالأرصدة");
-    assert.match(visibleText(r.box.html), /الرصيد الجديد للزبون \$ 500\.00/);
+    assert.match(visibleText(r.box.html), /الرصيد الجديد للزبون \$ 500 /);
   });
   // 700 حساب نقدي في قائمة OZK2026 ⇒ بلا أي سطر رصيد.
   await withRemoteServer({ lookup, noBalance: () => new Set(["700"]) }, async ({ url }) => {

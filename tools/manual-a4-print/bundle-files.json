@@ -3,10 +3,12 @@
   "schema": "ozk.manual-a4-print.bundle.v1",
   "files": [
     "src/ozk-font.js",
+    "src/customer-usd-money.js",
     "public/fonts/cairo/",
     "public/icons/ozk-logo-2026-lockup.png",
     "public/icons/ozk-watermark-2026.png",
     "tools/ameen-autoprint/invoice-html.js",
+    "tools/ameen-autoprint/customer-usd-money.js",
     "tools/ameen-autoprint/ameen-customer-balance-query.sql",
     "tools/manual-a4-print/server.js",
     "tools/manual-a4-print/lib/",

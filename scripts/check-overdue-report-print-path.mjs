@@ -64,6 +64,7 @@ try {
     const overdueCustomers = () => Array.from({ length: ${COUNT} }, (_, i) =>
       ({ customer_name: names[i % names.length] + " " + (i + 1), daysSince: i % 7 === 0 ? null : 3 + i, bal: 1200 + i * 37.5 }));
     const customerBalance = (x) => x.bal;
+    const customerAmountText = (item, v) => formatMoney(v); // مبالغ الزبائن بالدولار بلا كسور تُفحص في check-customer-usd-money.mjs
     ${ENGINE}
     await printOverdueReport();
     return calls;

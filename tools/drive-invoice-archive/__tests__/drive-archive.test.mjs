@@ -290,11 +290,13 @@ test("live: رفع خاص إلى المسار الصحيح ثم إشعار ال�
 test("المبلغ يحتسب التدوير والحسم ويطابق الـPDF وتيليغرام والموقع، والبصمة ومنع التكرار كما هما", async () => {
   const { invoiceVersionHash, HASH_SCHEMA } = require(path.join(dir, "lib", "fingerprint.js"));
   const cases = [
-    { guid: G1, number: 601, total: 3000.98, discount: 0, totalExtra: 0.02, firstPay: 1000, net: 3001, label: "3,001 $" },
-    { guid: G2, number: 602, total: 100.03, discount: 0, totalExtra: -0.03, firstPay: 0, net: 100, label: "100 $" },
-    { guid: G3, number: 603, total: 250.5, discount: 0, totalExtra: 0, firstPay: 50, net: 250.5, label: "250.5 $" },
-    { guid: G4, number: 604, total: 100.7, discount: 5, totalExtra: 0.3, firstPay: 0, net: 96, label: "96 $" },
-    { guid: "55555555-5555-4555-8555-555555555555", number: 605, total: 111.51, discount: 0, totalExtra: 20.4906, firstPay: 50, net: 132, label: "132 $" },
+    // مبالغ الزبائن بالدولار بلا كسور (طلب عمر 2026-12-19): الـPDF ووصف تيليغرام بلا كسور، والمبلغ المخزَّن (الصافي) خام
+    // كما هو. حسم/تدوير دون الدولار يُخفى، وما يصنعه حذف الكسور سطر «فرق الكسور» قبل الصافي.
+    { guid: G1, number: 601, total: 3000.98, discount: 0, totalExtra: 0.02, firstPay: 1000, net: 3001, label: "3,001 $", pdf: "فرق الكسور + $ 1 الصافي $ 3,001", rem: "2,001" },
+    { guid: G2, number: 602, total: 100.03, discount: 0, totalExtra: -0.03, firstPay: 0, net: 100, label: "100 $", pdf: "إجمالي الفاتورة $ 100 ", rem: "100" },
+    { guid: G3, number: 603, total: 250.5, discount: 0, totalExtra: 0, firstPay: 50, net: 250.5, label: "250 $", pdf: "إجمالي الفاتورة $ 250 ", rem: "200" },
+    { guid: G4, number: 604, total: 100.7, discount: 5, totalExtra: 0.3, firstPay: 0, net: 96, label: "96 $", pdf: "الحسم $ 5 فرق الكسور + $ 1 الصافي $ 96", rem: "96" },
+    { guid: "55555555-5555-4555-8555-555555555555", number: 605, total: 111.51, discount: 0, totalExtra: 20.4906, firstPay: 50, net: 132, label: "132 $", pdf: "تدوير $ 20 فرق الكسور + $ 1 الصافي $ 132", rem: "82" },
   ];
   const t = await setup();
   const html = new Map();
@@ -314,12 +316,10 @@ test("المبلغ يحتسب التدوير والحسم ويطابق الـPDF
     const job = jobs.find((j) => j.number === c.number);
     assert.equal(job.status, "notified", `${c.number}`);
     assert.equal(job.amount, c.net, `${c.number}: مبلغ المهمة = الصافي`);
-    // الـPDF: الصافي (أو إجمالي الفاتورة حين لا حسم ولا تدوير) والمتبقي = الصافي − المدفوع.
+    // الـPDF: الصافي (أو إجمالي الفاتورة حين لا حسم ولا تدوير ظاهر) والمتبقي = الصافي − المدفوع، بلا كسور.
     const text = html.get(c.number);
-    const money = (n) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
-    const shown = c.discount > 0 || c.totalExtra !== 0 ? "الصافي" : "إجمالي الفاتورة";
-    assert.ok(text.includes(`${shown} $ ${money(c.net)}`), `${c.number}: الـPDF يطبع ${shown} ${c.net}`);
-    assert.ok(text.includes(`المتبقي من هذه الفاتورة $ ${money(c.net - c.firstPay)}`), `${c.number}: المتبقي`);
+    assert.ok(text.includes(c.pdf), `${c.number}: الـPDF يطبع «${c.pdf}»`);
+    assert.ok(text.includes(`المتبقي من هذه الفاتورة $ ${c.rem} `), `${c.number}: المتبقي`);
     if (c.totalExtra === 0) assert.ok(!/تدوير/.test(text), `${c.number}: لا سطر تدوير`);
     // تيليغرام: «المبلغ» في الوصف.
     const msg = t.edgeFake.state.sent.find((m) => m.messageId === job.telegram.messageId);
@@ -521,8 +521,9 @@ test("PDF الأرشيف: «تدوير» TotalExtra سطر مستقل يدخل �
   await t.cycle();
   assert.equal(htmls.length, 2);
   const text = (n) => htmls.find((h) => h.includes(`رقم: ${n} `)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  assert.match(text(601), /تدوير \$ 20\.49 الصافي \$ 132 المدفوع \$ 50 المتبقي من هذه الفاتورة \$ 82/);
-  assert.match(text(601), /إجمالي الفاتورة \$ 111\.51/);
+  // بلا كسور (طلب عمر 2026-12-19): 111 + 20 = 131 مطبوعة والصافي 132 ⇒ «فرق الكسور +1» صريحاً.
+  assert.match(text(601), /تدوير \$ 20 فرق الكسور \+ \$ 1 الصافي \$ 132 المدفوع \$ 50 المتبقي من هذه الفاتورة \$ 82 /);
+  assert.match(text(601), /إجمالي الفاتورة \$ 111 /);
   assert.ok(!/تدوير|الصافي/.test(text(602)), "فاتورة بلا تدوير ولا حسم كما كانت");
   assert.match(fs.readFileSync(path.join(dir, "lib", "changed-invoices-query.sql"), "utf8"),
     /CAST\(ISNULL\(u\.TotalExtra, 0\) AS decimal\(28,6\)\)\s+AS total_extra,/, "استعلام الأرشفة لا يقرأ TotalExtra");
@@ -1250,8 +1251,9 @@ test("الأرشيف بالأسعار + حسم + تدوير: الأعمدة صح
   assert.match(htmls.get("611"), /<td>2 كرتونة<\/td><td class="num"><span dir="ltr">\$ 286<\/span><\/td><td class="num"><span dir="ltr">\$ 572<\/span><\/td>/);
   assert.match(htmls.get("611"), /<td>30 علبة<\/td><td class="num"><span dir="ltr">\$ 1.5<\/span><\/td><td class="num"><span dir="ltr">\$ 45<\/span><\/td>/);
   assert.ok(a.includes("إجمالي الفاتورة $ 617"), "إجمالي البضاعة = مجموع الأسطر");
-  assert.match(a, /الحسم \$ 17 تدوير \$ 0\.4 الصافي \$ 600\.4 المدفوع \$ 100 المتبقي من هذه الفاتورة \$ 500\.4/);
-  assert.match(text("612"), /تدوير \$ -0\.4 الصافي \$ 616\.6/);
+  // بلا كسور (طلب عمر 2026-12-19): التدوير 0.4 يُطبع 0 فيُخفى، و617 − 17 = 600 = الصافي المطبوع؛ وفي 612: 617 ≠ 616 ⇒ «فرق الكسور −1».
+  assert.match(a, /الحسم \$ 17 الصافي \$ 600 المدفوع \$ 100 المتبقي من هذه الفاتورة \$ 500 /);
+  assert.match(text("612"), /فرق الكسور − \$ 1 الصافي \$ 616 /);
   assert.match(htmls.get("612"), /سعر الوحدة/);
   const byNumber = (n) => t.store.jobs().find((j) => j.number === n);
   assert.equal(byNumber(611).amount, 600.4, "المبلغ = الصافي المطبوع");

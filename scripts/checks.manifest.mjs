@@ -68,6 +68,8 @@ export const CHECKS = [
   'check-customer-intelligence.mjs',
   'check-customer-invoice-identity.mjs',
   'check-customer-payment-rule.mjs',
+  'check-customer-usd-money-sql.mjs',
+  'check-customer-usd-money.mjs',
   'check-daily-profit-recompute.mjs',
   'check-daily-profit-source.mjs',
   'check-daily-pull-not-silently-stuck.mjs',
