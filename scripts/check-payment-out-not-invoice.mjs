@@ -54,6 +54,12 @@ const PATTERNS = {
   customerPaymentRowAmount: /function customerPaymentRowAmount\(row\) \{[\s\S]*?\n\}\n/,
   shortDateTime: /function shortDateTime\(value\) \{[\s\S]*?\n\}\n/,
   balanceText: /function balanceText\(bal, cur, money = formatMoney\) \{[\s\S]*?\n\}\n/,
+  // مبالغ الزبائن بالدولار بلا كسور (2026-12-19): بلا المحرك (src/customer-usd-money.js) في هذا الصندوق تبقى الصياغة
+  // القديمة حرفياً، فيُفحص هنا التصنيف والمعادلة؛ قاعدة «بلا كسور» نفسها في check-customer-usd-money.mjs.
+  formatCustomerUsd: /function formatCustomerUsd\(value\) \{[\s\S]*?\n\}\n/,
+  voucherIsCustomerDoc: /function voucherIsCustomerDoc\(v\) \{[\s\S]*?\n\}\n/,
+  voucherMoney: /function voucherMoney\(v, currency, fallback\) \{[\s\S]*?\n\}\n/,
+  pushCustomerUsdFractionDrift: /function pushCustomerUsdFractionDrift\(rows, v, cur, isRet\) \{[\s\S]*?\n\}\n/,
   voucherSingleBalanceRows: /function voucherSingleBalanceRows\(rows, v, cur, balCur, isInv, isRet, balLabel\) \{[\s\S]*?\n\}\n/
 };
 

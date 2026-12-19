@@ -303,21 +303,34 @@ await test("تدوير ١: فاتورة بلا تدوير ⇒ ناتج main نف
     [sumInv({ number: 3, customer: "", currencyIso: "SYP", currencyVal: 0.00007547, total: 1350000, firstPay: 350000,
       customerBalanceFound: true, customerBalance: -15000, items: [] }), "e9668edda83b04022659628b9471ad3f0c96a5fcddd0e2fb1e9ac5db19057f6b"],
   ];
+  // فواتير الدولار بلا كسور (طلب عمر 2026-12-19): الإجمالي والحسم والصافي والمتبقي تُطبع بلا كسور، ومع الحسم المحذوف
+  // كسره سطر «فرق الكسور». تُعاد هذه المقاطع وحدها حرفياً إلى نصّها القديم، فأي فرق آخر في الناتج يُسقط البصمة.
+  const usdLegacy = {
+    1: (h) => h.replaceAll('<span dir="ltr">$ 177</span>', '<span dir="ltr">$ 177.86</span>'),
+    2: (h) => h.replace('<div class="row"><span>فرق الكسور</span><b>− <span dir="ltr">$ 1</span></b></div>', "")
+      .replace('<span>الحسم</span><b><span dir="ltr">$ 1</span>', '<span>الحسم</span><b><span dir="ltr">$ 1.83</span>')
+      .replace('<span>الصافي</span><b><span dir="ltr">$ 98</span>', '<span>الصافي</span><b><span dir="ltr">$ 98.17</span>')
+      .replace('<span>المتبقي من هذه الفاتورة</span><b><span dir="ltr">$ 48</span>', '<span>المتبقي من هذه الفاتورة</span><b><span dir="ltr">$ 48.17</span>'),
+    3: (h) => h
+  };
   for (const [inv, hash] of goldens) {
     for (const extra of [undefined, 0, -0, null, "0", NaN]) {
       const html = buildInvoiceHtml(extra === undefined ? inv : { ...inv, extra });
-      assert.equal(sha(legacyTotalRow(noFont(html))), hash, `فاتورة ${inv.number} extra=${String(extra)}: تغيّر الناتج`);
+      assert.equal(sha(legacyTotalRow(noFont(usdLegacy[inv.number](html)))), hash, `فاتورة ${inv.number} extra=${String(extra)}: تغيّر الناتج`);
+      if (inv.currencyIso === "USD") assert.doesNotMatch(html, /<div class="big"><span dir="ltr">\$ [\d,]+\.\d/, "إجمالي الدولار بلا كسور");
       assert.ok(!html.includes("تدوير"), "سطر تدوير بلا تدوير");
     }
   }
   assert.ok(!closingRows(buildInvoiceHtml(sumInv({}))).some(([k]) => k === "الصافي"), "الصافي يظهر بلا حسم ولا تدوير");
 });
 
-await test("تدوير ٢: تدوير وحده (3000.98 + 0.02) ⇒ سطر «تدوير» و«الصافي» 3,001، وإجمالي البضاعة 3,000.98 بلا تغيير", () => {
+// الدولار بلا كسور (طلب عمر 2026-12-19): تدوير دون الدولار يُطبع 0 فيُخفى كالحسم الصفري، والفرق الذي يصنعه حذف الكسور
+// يظهر سطراً صريحاً «فرق الكسور» قبل «الصافي»، فتبقى الورقة متسقة: 3,000 + 1 = 3,001.
+await test("تدوير ٢: تدوير وحده (3000.98 + 0.02) ⇒ «فرق الكسور +1» و«الصافي» 3,001، وإجمالي البضاعة 3,000 بلا كسور", () => {
   const html = buildInvoiceHtml(sumInv({ total: 3000.98, extra: 0.02 }));
-  assert.deepEqual(closingRows(html).slice(0, 4), [["تدوير", "$ 0.02"], ["الصافي", "$ 3,001"], ["المدفوع", "$ 0"], ["المتبقي من هذه الفاتورة", "$ 3,001"]]);
-  assert.match(html, /<div class="big"><span dir="ltr">\$ 3,000.98<\/span><\/div>/, "صندوق إجمالي الفاتورة تغيّر");
-  assert.match(html, /<td colspan="2">إجمالي الفاتورة<span class="tot-amt">2 كرتونة \+ 1.5 علبة<\/span><\/td>\s*<td><span dir="ltr">\$ 3,000.98<\/span><\/td>/, "سطر مجموع الأسطر تغيّر");
+  assert.deepEqual(closingRows(html).slice(0, 4), [["فرق الكسور", "+ $ 1"], ["الصافي", "$ 3,001"], ["المدفوع", "$ 0"], ["المتبقي من هذه الفاتورة", "$ 3,001"]]);
+  assert.match(html, /<div class="big"><span dir="ltr">\$ 3,000<\/span><\/div>/, "صندوق إجمالي الفاتورة");
+  assert.match(html, /<td colspan="2">إجمالي الفاتورة<span class="tot-amt">2 كرتونة \+ 1.5 علبة<\/span><\/td>\s*<td><span dir="ltr">\$ 3,000<\/span><\/td>/, "سطر مجموع الأسطر");
 });
 
 // ===== إجمالي الكميات في سطر «إجمالي الفاتورة» (2026-11-28) =====
@@ -352,11 +365,12 @@ await test("إجمالي الكميات ٣: كمية غير رقمية في أي
 });
 
 await test("إجمالي الكميات ٤: بلا أسعار ⇒ (التسمية والكمية | المبلغ في آخر خانة كما قبل #455)؛ بالأسعار ⇒ الكمية تحت عمودها وسعر الوحدة فارغ", () => {
+  // إجمالي فاتورة الدولار بلا كسور (طلب عمر 2026-12-19): 177.86 ⇒ 177.
   const plain = totRow(buildInvoiceHtml(sumInv({ total: 177.86 })));
-  assert.deepEqual(plain, [['colspan="2"', 'إجمالي الفاتورة<span class="tot-amt">2 كرتونة + 1.5 علبة</span>'], ["", '<span dir="ltr">$ 177.86</span>']]);
+  assert.deepEqual(plain, [['colspan="2"', 'إجمالي الفاتورة<span class="tot-amt">2 كرتونة + 1.5 علبة</span>'], ["", '<span dir="ltr">$ 177</span>']]);
   const priced = totRow(buildInvoiceHtml(sumInv({ total: 177.86, items: ITEMS.map((it) => ({ ...it, unitPrice: 1, lineTotal: 1 })) }), { linePrices: true }));
   assert.deepEqual(priced, [['colspan="2"', "إجمالي الفاتورة"], ["", "2 كرتونة + 1.5 علبة"], ['class="num"', ""],
-    ['class="num"', '<span dir="ltr">$ 177.86</span>']]);
+    ['class="num"', '<span dir="ltr">$ 177</span>']]);
 });
 
 await test("إجمالي الكميات ٥: لا يمسّ أي مبلغ — الإجمالي والصافي والمتبقي والرصيد كما هي", () => {
@@ -380,14 +394,16 @@ await test("هاتف الزبون: تحت الاسم بنصّه كما هو (ا�
 
 await test("تدوير ٣: تدوير مع مدفوع (9.99 + 0.01 − 5 ⇒ 5) وتدوير كبير بخانتين (111.51 + 20.49 − 50 ⇒ 82)", () => {
   assert.deepEqual(closingRows(buildInvoiceHtml(sumInv({ total: 9.99, extra: 0.01, firstPay: 5 }))).slice(0, 4),
-    [["تدوير", "$ 0.01"], ["الصافي", "$ 10"], ["المدفوع", "$ 5"], ["المتبقي من هذه الفاتورة", "$ 5"]]);
-  assert.deepEqual(closingRows(buildInvoiceHtml(sumInv({ total: 111.51, extra: 20.49, firstPay: 50 }))).slice(0, 4),
-    [["تدوير", "$ 20.49"], ["الصافي", "$ 132"], ["المدفوع", "$ 50"], ["المتبقي من هذه الفاتورة", "$ 82"]]);
+    [["فرق الكسور", "+ $ 1"], ["الصافي", "$ 10"], ["المدفوع", "$ 5"], ["المتبقي من هذه الفاتورة", "$ 5"]]);
+  // 111 + 20 = 131 مطبوعة، والصافي 132 ⇒ «فرق الكسور +1».
+  assert.deepEqual(closingRows(buildInvoiceHtml(sumInv({ total: 111.51, extra: 20.49, firstPay: 50 }))).slice(0, 5),
+    [["تدوير", "$ 20"], ["فرق الكسور", "+ $ 1"], ["الصافي", "$ 132"], ["المدفوع", "$ 50"], ["المتبقي من هذه الفاتورة", "$ 82"]]);
 });
 
 await test("تدوير ٤: حسم وتدوير معاً (حالة اصطناعية) ⇒ الحسم ثم التدوير ثم الصافي = Total − Disc + Extra", () => {
   assert.deepEqual(closingRows(buildInvoiceHtml(sumInv({ total: 100, discount: 1.83, extra: 0.83, firstPay: 9 }))).slice(0, 5),
-    [["الحسم", "$ 1.83"], ["تدوير", "$ 0.83"], ["الصافي", "$ 99"], ["المدفوع", "$ 9"], ["المتبقي من هذه الفاتورة", "$ 90"]]);
+    // الدولار بلا كسور: الحسم 1، والتدوير 0.83 يُطبع 0 فيُخفى، و100 − 1 = 99 = الصافي ⇒ لا فرق كسور.
+    [["الحسم", "$ 1"], ["الصافي", "$ 99"], ["المدفوع", "$ 9"], ["المتبقي من هذه الفاتورة", "$ 90"], ["الرصيد الحالي للزبون", "غير متاح"]]);
 });
 
 await test("تدوير ٥: الليرة ⇒ التدوير بعملة الفاتورة كالحسم (مقسوماً على CurrencyVal كبقية المبالغ)", () => {

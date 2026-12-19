@@ -56,6 +56,12 @@ const PATTERNS = {
   voucherAccountBalanceRow: /function voucherAccountBalanceRow\(rows, v, balCur\) \{[\s\S]*?\n\}\n/,
   voucherInvoiceBalanceRows: /function voucherInvoiceBalanceRows\(rows, v, cur, balCur, isRet\) \{[\s\S]*?\n\}\n/,
   pushInvoiceRoundingDrift: /function pushInvoiceRoundingDrift\(rows, v, cur, balCur, isRet\) \{[\s\S]*?\n\}\n/,
+  // مبالغ الزبائن بالدولار بلا كسور (2026-12-19): بلا المحرك (src/customer-usd-money.js) في هذا الصندوق تبقى الصياغة
+  // القديمة حرفياً، فيُفحص هنا التصنيف والمعادلة؛ قاعدة «بلا كسور» نفسها في check-customer-usd-money.mjs.
+  formatCustomerUsd: /function formatCustomerUsd\(value\) \{[\s\S]*?\n\}\n/,
+  voucherIsCustomerDoc: /function voucherIsCustomerDoc\(v\) \{[\s\S]*?\n\}\n/,
+  voucherMoney: /function voucherMoney\(v, currency, fallback\) \{[\s\S]*?\n\}\n/,
+  pushCustomerUsdFractionDrift: /function pushCustomerUsdFractionDrift\(rows, v, cur, isRet\) \{[\s\S]*?\n\}\n/,
   voucherSingleBalanceRows: /function voucherSingleBalanceRows\(rows, v, cur, balCur, isInv, isRet, balLabel\) \{[\s\S]*?\n\}\n/
 };
 
@@ -217,9 +223,10 @@ test("التقريب المحاسبي نصف-للأعلى بمنزلتين، ب�
 });
 
 test("فاتورة البيع وحدها بمنزلتين: القيمة الكبيرة في القالبين، والمرتجع على formatMoney", () => {
-  assert.match(appJs, /amountText: \(kind === "invoice" \? formatInvoiceMoney : formatMoney\)\(v\.amount \|\| 0\),/);
-  assert.match(appJs, /escapeHtml\(\(isInv \? formatInvoiceMoney : formatMoney\)\(v\.amount \|\| 0\)\)/);
-  assert.match(appJs, /const money = isRet \? formatMoney : formatInvoiceMoney;/);
+  // منذ 2026-12-19 يمرّ الاختيار نفسه عبر voucherMoney: مستند زبون بالدولار ⇒ بلا كسور، وإلا الاختيار القديم حرفياً.
+  assert.match(appJs, /amountText: voucherMoney\(v, v\.cur \|\| "ل\.س", kind === "invoice" \? formatInvoiceMoney : formatMoney\)\(v\.amount \|\| 0\),/);
+  assert.match(appJs, /escapeHtml\(voucherMoney\(v, cur, isInv \? formatInvoiceMoney : formatMoney\)\(v\.amount \|\| 0\)\)/);
+  assert.match(appJs, /const base = isRet \? formatMoney : formatInvoiceMoney;\n  const money = voucherMoney\(v, cur, base\);/);
 });
 
 // مراجعة Codex (P1): تقريب كل مبلغ وحده قد يجعل الفاتورة تناقض معادلتها بسنت.

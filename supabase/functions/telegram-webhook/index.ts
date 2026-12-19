@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { GROK_URL, buildGrokRequestBody, parseGrokOutput } from "./grok-ask.mjs";
 import { profitDisplayState, frozenProfitText, PROFIT_PENDING_TEXT } from "../_shared/daily-profit-source.mjs";
+import "../_shared/customer-usd-money.js";
 
 const SUPA_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -209,6 +210,7 @@ function extractCustomerQuery(text: string): { kind: "balance" | "statement"; na
 type CustomerEntry = {
   key?: string; name?: string; balance?: number; creditLimit?: number; remainingLimit?: number;
   lastPaymentDate?: string;
+  accountCurrencyIsBase?: boolean; accountClass?: string; isSupplier?: boolean;
   recentPayments?: { date?: string; amount?: number; notes?: string }[];
   recentMovements?: { date?: string; debit?: number; credit?: number; notes?: string }[];
 };
@@ -281,6 +283,27 @@ function fmtUSD(amount: unknown): string {
   if (!isFinite(n)) return "—";
   return `${n.toLocaleString("en-US", { maximumFractionDigits: 2 })} $`;
 }
+// مبالغ الزبائن بالدولار بلا كسور (طلب عمر 2026-12-19): حذف باتجاه الصفر، بلا «.00»، بفواصل الآلاف، وما دون الدولار
+// صفر. المصدر الوحيد _shared/customer-usd-money.js (نسخة src/customer-usd-money.js بايتاً ببايت). لا يُستعمل للأسعار
+// ولا المبيعات والأرباح ولا الموردين ولا حسابات الليرة (تبقى على fmtUSD).
+// deno-lint-ignore no-explicit-any
+const customerUsd = (globalThis as any).ozkCustomerUsdMoney as { format(v: unknown, f?: string): string; truncate(v: unknown): number | null };
+function fmtCustomerUSD(amount: unknown): string {
+  const n = Number(amount);
+  if (!isFinite(n)) return "—";
+  return `${customerUsd.format(n, "0")} $`;
+}
+// زبون بالدولار؟ حساب الليرة (accountCurrencyIsBase === false) والمورد يبقيان على fmtUSD كما كانا.
+function customerUsdApplies(c: { accountCurrencyIsBase?: boolean; accountClass?: string; isSupplier?: boolean } | null | undefined): boolean {
+  if (!c) return true;
+  if (c.accountCurrencyIsBase === false) return false;
+  const cls = String(c.accountClass ?? "").trim();
+  if (cls) return cls === "customer";
+  return c.isSupplier !== true;
+}
+function fmtPartyUSD(c: Parameters<typeof customerUsdApplies>[0], amount: unknown): string {
+  return customerUsdApplies(c) ? fmtCustomerUSD(amount) : fmtUSD(amount);
+}
 function fmtCashAmount(amount: unknown, currency?: string): string {
   const n = Number(amount);
   if (!isFinite(n)) return "—";
@@ -292,29 +315,31 @@ function fmtDate(s?: string): string {
   if (!s) return "—";
   return String(s).slice(0, 10);
 }
-function balanceLine(balance: number | undefined): string {
+function balanceLine(balance: number | undefined, c?: Parameters<typeof customerUsdApplies>[0]): string {
   const b = Number(balance ?? 0);
-  if (b > 0) return `${fmtUSD(b)} — عليه (مدين) 🔴`;
-  if (b < 0) return `${fmtUSD(Math.abs(b))} — له (دائن) 🟢`;
+  // زبون بالدولار: ما دون الدولار الواحد صفر (قاعدة «بلا كسور»).
+  if (customerUsdApplies(c) && customerUsd.truncate(b) === 0) return "صفر ✅";
+  if (b > 0) return `${fmtPartyUSD(c, b)} — عليه (مدين) 🔴`;
+  if (b < 0) return `${fmtPartyUSD(c, Math.abs(b))} — له (دائن) 🟢`;
   return "صفر ✅";
 }
 
 function buildBalanceReply(c: CustomerEntry, reportDate: string): string {
   let msg = `💳 رصيد: ${c.name ?? c.key}\n`;
-  msg += `الرصيد: ${balanceLine(c.balance)}\n`;
+  msg += `الرصيد: ${balanceLine(c.balance, c)}\n`;
   if (Number(c.creditLimit ?? 0) > 0) {
-    msg += `حد الائتمان: ${fmtUSD(c.creditLimit)}\n`;
-    msg += `المتبقي من الحد: ${fmtUSD(c.remainingLimit)}\n`;
+    msg += `حد الائتمان: ${fmtPartyUSD(c, c.creditLimit)}\n`;
+    msg += `المتبقي من الحد: ${fmtPartyUSD(c, c.remainingLimit)}\n`;
   }
   const lastPay = c.recentPayments?.[0];
-  if (lastPay) msg += `آخر دفعة: ${fmtUSD(lastPay.amount)} بتاريخ ${fmtDate(lastPay.date)}\n`;
+  if (lastPay) msg += `آخر دفعة: ${fmtPartyUSD(c, lastPay.amount)} بتاريخ ${fmtDate(lastPay.date)}\n`;
   msg += `\n📅 بيانات الأمين بتاريخ ${reportDate}`;
   return msg;
 }
 
 function buildStatementReply(c: CustomerEntry, reportDate: string): string {
   let msg = `📋 كشف حساب: ${c.name ?? c.key}\n`;
-  msg += `الرصيد الحالي: ${balanceLine(c.balance)}\n`;
+  msg += `الرصيد الحالي: ${balanceLine(c.balance, c)}\n`;
   const movs = (c.recentMovements ?? []).slice(0, 10);
   if (movs.length) {
     msg += `\n🔄 آخر الحركات:\n`;
@@ -322,8 +347,8 @@ function buildStatementReply(c: CustomerEntry, reportDate: string): string {
       const debit = Number(m.debit ?? 0);
       const credit = Number(m.credit ?? 0);
       let line = `• ${fmtDate(m.date)} — `;
-      if (debit > 0) line += `مدين ${fmtUSD(debit)}`;
-      else if (credit > 0) line += `دائن ${fmtUSD(credit)}`;
+      if (debit > 0) line += `مدين ${fmtPartyUSD(c, debit)}`;
+      else if (credit > 0) line += `دائن ${fmtPartyUSD(c, credit)}`;
       else line += `0`;
       if (m.notes) line += ` (${String(m.notes).slice(0, 40)})`;
       msg += line + "\n";
@@ -335,7 +360,7 @@ function buildStatementReply(c: CustomerEntry, reportDate: string): string {
   if (pays.length) {
     msg += `\n💵 آخر الدفعات:\n`;
     for (const p of pays) {
-      msg += `• ${fmtDate(p.date)} — ${fmtUSD(p.amount)}${p.notes ? ` (${String(p.notes).slice(0, 40)})` : ""}\n`;
+      msg += `• ${fmtDate(p.date)} — ${fmtPartyUSD(c, p.amount)}${p.notes ? ` (${String(p.notes).slice(0, 40)})` : ""}\n`;
     }
   }
   msg += `\n📅 بيانات الأمين بتاريخ ${reportDate}`;
@@ -362,7 +387,7 @@ async function handleCustomerQuery(chatId: number, kind: "balance" | "statement"
   if (kind === "balance" && matches.length <= 5) {
     // عدة نتائج للرصيد: اعرضها كلها باختصار + أزرار لكشف الحساب
     let msg = `🔍 لقيت ${matches.length} زبائن مطابقين:\n\n`;
-    for (const c of matches) msg += `• ${c.name ?? c.key}: ${balanceLine(c.balance)}\n`;
+    for (const c of matches) msg += `• ${c.name ?? c.key}: ${balanceLine(c.balance, c)}\n`;
     msg += `\n📅 بيانات الأمين بتاريخ ${report.reportDate}`;
     await tg("sendMessage", { chat_id: chatId, text: msg });
     return;
@@ -581,8 +606,8 @@ async function handleDebts(chatId: number) {
     return;
   }
   const total = debtors.reduce((s, c) => s + Number(c.balance ?? 0), 0);
-  let msg = `💰 الديون — ${debtors.length} زبون مدين\nالإجمالي: ${fmtUSD(total)}\n\nأعلى 10:\n`;
-  debtors.slice(0, 10).forEach((c, i) => { msg += `${i + 1}. ${c.name ?? c.key}: ${fmtUSD(c.balance)}\n`; });
+  let msg = `💰 الديون — ${debtors.length} زبون مدين\nالإجمالي: ${fmtCustomerUSD(total)}\n\nأعلى 10:\n`;
+  debtors.slice(0, 10).forEach((c, i) => { msg += `${i + 1}. ${c.name ?? c.key}: ${fmtPartyUSD(c, c.balance)}\n`; });
   msg += `\n📅 بيانات الأمين بتاريخ ${report.reportDate}`;
   await tg("sendMessage", { chat_id: chatId, text: msg });
 }
@@ -605,7 +630,7 @@ async function handleDailyCash(chatId: number) {
   const reportAge = ageMinutes(report.createdAt);
 
   let summary = `💵 دفعات وحركة الصناديق — ${report.reportDate}\n`;
-  summary += `دفعات الزبائن: ${payments.length} — الإجمالي ${fmtUSD(paymentTotal)}\n`;
+  summary += `دفعات الزبائن: ${payments.length} — الإجمالي ${fmtCustomerUSD(paymentTotal)}\n`;
   summary += `آخر تحديث: ${ageLabel(reportAge)}`;
   if (reportAge > 10) summary += " ⚠️";
   await tg("sendMessage", { chat_id: chatId, text: summary });
@@ -620,7 +645,7 @@ async function handleDailyCash(chatId: number) {
       for (const payment of part) {
         const amount = Number(payment.amount ?? payment.paid ?? 0);
         const note = String(payment.notes ?? "").trim();
-        msg += `• ${payment.customer ?? "غير محدد"} — ${fmtUSD(amount)}`;
+        msg += `• ${payment.customer ?? "غير محدد"} — ${fmtCustomerUSD(amount)}`;
         if (note) msg += ` (${note.slice(0, 60)})`;
         msg += "\n";
       }

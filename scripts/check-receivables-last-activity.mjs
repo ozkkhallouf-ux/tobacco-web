@@ -267,6 +267,10 @@ test("استخراج دوال آخر فاتورة/آخر دفعة ومستند �
     sorts: /const LAST_ACTIVITY_SORTS = \{[\s\S]*?\n\};\n/,
     sortCustomerItems: /function sortCustomerItems\(items, sort\) \{[\s\S]*?\n\}\n/,
     customerBalance: /function customerBalance\(item\) \{[\s\S]*?\n\}\n/,
+    // مبالغ الزبائن بالدولار بلا كسور (2026-12-19): بلا المحرك في هذا الصندوق تبقى الصياغة القديمة حرفياً؛
+    // قاعدة «بلا كسور» نفسها في check-customer-usd-money.mjs.
+    formatCustomerUsd: /function formatCustomerUsd\(value\) \{[\s\S]*?\n\}\n/,
+    customerUsdWholeApplies: /function customerUsdWholeApplies\(item\) \{[\s\S]*?\n\}\n/,
     customerRemainingLimit: /function customerRemainingLimit\(item\) \{[\s\S]*?\n\}\n/,
     customerLimit: /function customerLimit\(item\) \{[\s\S]*?\n\}\n/,
     customerLastPaymentAmount: /function customerLastPaymentAmount\(item\) \{[\s\S]*?\n\}\n/,

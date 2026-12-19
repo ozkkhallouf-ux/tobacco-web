@@ -2794,7 +2794,7 @@ async function printOverdueReport() {
     <tr style="background:${i % 2 === 0 ? "#fff" : "#fdf8ee"}">
       <td style="padding:8px 10px;border:1px solid #d8c890;text-align:center">${i + 1}</td>
       <td style="padding:8px 10px;border:1px solid #d8c890">${escapeHtml(item.customer_name || item.name || "—")}</td>
-      <td style="padding:8px 10px;border:1px solid #d8c890;direction:ltr;text-align:left;font-family:var(--ozk-font,monospace);font-variant-numeric:tabular-nums">${formatMoney(customerBalance(item))}</td>
+      <td style="padding:8px 10px;border:1px solid #d8c890;direction:ltr;text-align:left;font-family:var(--ozk-font,monospace);font-variant-numeric:tabular-nums">${escapeHtml(customerAmountText(item, customerBalance(item)))}</td>
       <td style="padding:8px 10px;border:1px solid #d8c890;text-align:center;color:${item.daysSince === null ? "#888" : item.daysSince >= 7 ? "#b00" : "#9a6000"};font-weight:bold">${item.daysSince === null ? "—" : item.daysSince + " يوم"}</td>
     </tr>`).join("");
   const html = `
@@ -6003,7 +6003,7 @@ function customerBalance(item) {
 function customerBalanceDisplay(item) {
   const own = receivablesNativeBalance(item);
   if (own && own.currency !== "$") return receivablesMoney(own.amount, own.currency);
-  return formatMoney(customerBalance(item));
+  return customerAmountText(item, customerBalance(item));
 }
 
 function customerKey(item) {
@@ -6320,6 +6320,28 @@ function formatMoney(value) {
   return new Intl.NumberFormat("en-US", {
     maximumFractionDigits: 3
   }).format(Number(value || 0));
+}
+
+// مبالغ الزبائن بالدولار بلا كسور (طلب عمر 2026-12-19): حذف باتجاه الصفر، بلا «.00»، بفواصل الآلاف، وما دون
+// الدولار صفر. المصدر الوحيد src/customer-usd-money.js (نفسه للطباعة وتيليغرام). عرض فقط: القيم الخام لا تُمسّ.
+// لا يُستعمل لأسعار المواد ولا الكلفة ولا الكميات ولا الموردين ولا الصناديق ولا حسابات الليرة.
+function formatCustomerUsd(value) {
+  const engine = globalThis.ozkCustomerUsdMoney;
+  return engine ? engine.format(value, "0") : formatMoney(value);
+}
+
+// هل تُطبَّق قاعدة «بلا كسور» على هذا الحساب؟ زبون (لا مورد ولا حساب آخر) بالدولار. حساب بعملة غير الدولار
+// (receivablesNativeBalance، المصدر الوحيد لحقول عملة الحساب) يبقى على صياغته كما كانت حرفياً.
+function customerUsdWholeApplies(item) {
+  if (!item) return true;
+  const own = receivablesNativeBalance(item);
+  if (own && own.currency !== "$") return false;
+  return receivablesAccountSection(item) === "customer";
+}
+
+// مبلغ يخص حساب زبون: بلا كسور إن كان زبوناً بالدولار، وإلا الصياغة القديمة نفسها.
+function customerAmountText(item, value) {
+  return customerUsdWholeApplies(item) ? formatCustomerUsd(value) : formatMoney(value);
 }
 
 // مبالغ فاتورة البيع النهائية وأرصدتها بمنزلتين كما يعرضها الأمين (قرار العمل 2026-09-23،
@@ -7172,9 +7194,9 @@ function customerBalanceRow(item) {
       <div class="customer-row-title">
         <button class="customer-name-btn" type="button" data-customer-details="${escapeHtml(key)}">${escapeHtml(item.name)}</button>
       </div>
-      <span>الرصيد: ${escapeHtml(customerBalanceDisplay(item))} / الحد: ${escapeHtml(limit > 0 ? formatMoney(limit) : "غير محدد")}</span>
-      <span>المتبقي من الحد: ${escapeHtml(limit > 0 ? formatMoney(remaining) : "غير محدد")} / الحالة: ${escapeHtml(customerStatusLabel(item.status))} / المصدر: ${escapeHtml(customerLimitSourceLabel(item.limitSource))}</span>
-      <span>آخر دفعة: ${escapeHtml(customerLastPaymentAmount(item) > 0 ? formatMoney(customerLastPaymentAmount(item)) : "غير متوفر")} / التاريخ: ${escapeHtml(customerLastPaymentDate(item) ? formatDate(customerLastPaymentDate(item)) : "غير متوفر")}</span>
+      <span>الرصيد: ${escapeHtml(customerBalanceDisplay(item))} / الحد: ${escapeHtml(limit > 0 ? customerAmountText(item, limit) : "غير محدد")}</span>
+      <span>المتبقي من الحد: ${escapeHtml(limit > 0 ? customerAmountText(item, remaining) : "غير محدد")} / الحالة: ${escapeHtml(customerStatusLabel(item.status))} / المصدر: ${escapeHtml(customerLimitSourceLabel(item.limitSource))}</span>
+      <span>آخر دفعة: ${escapeHtml(customerLastPaymentAmount(item) > 0 ? customerAmountText(item, customerLastPaymentAmount(item)) : "غير متوفر")} / التاريخ: ${escapeHtml(customerLastPaymentDate(item) ? formatDate(customerLastPaymentDate(item)) : "غير متوفر")}</span>
       ${customerLastActivityRow(item)}
       <form class="customer-limit-editor" data-form="customer-limit" data-customer-key="${escapeHtml(key)}" data-customer-guid="${escapeHtml(normGuid(item.customerGuid))}" data-customer-name="${escapeHtml(item.name || "")}">
         <label>
@@ -8110,7 +8132,7 @@ function customerStatementPdfMarkup(item) {
     </div>
     <div class="balbox"><div><div class="nm">${escapeHtml(item.name || "")}</div>
       <div class="muted">آخر دفعة: ${lastD ? escapeHtml(String(lastD).slice(0, 10)) : "لا يوجد"}${phone}</div></div>
-      <div style="text-align:left"><div class="muted">الرصيد المستحق</div><div class="big">${escapeHtml(formatMoney(customerBalance(item)))}</div></div></div>`;
+      <div style="text-align:left"><div class="muted">الرصيد المستحق</div><div class="big">${escapeHtml(customerAmountText(item, customerBalance(item)))}</div></div></div>`;
 
   const footer = `
     <div class="rfoot">
@@ -8131,18 +8153,18 @@ function customerStatementPdfMarkup(item) {
     const fromDate = report?.summary?.fromDate || "";
     const rows = [];
     let running = Number(full.openingBalance || 0);
-    rows.push(`<tr class="open"><td>${escapeHtml(fromDate || "—")}</td><td colspan="2">رصيد أول المدة</td><td></td><td>${escapeHtml(formatMoney(running))}</td></tr>`);
+    rows.push(`<tr class="open"><td>${escapeHtml(fromDate || "—")}</td><td colspan="2">رصيد أول المدة</td><td></td><td>${escapeHtml(customerAmountText(item, running))}</td></tr>`);
     full.movements.forEach((m) => {
       const d = Number(m.debit || 0), c = Number(m.credit || 0);
       // نستعمل الرصيد المُخزَّن من الأمين إن توفّر (الأدقّ)، وإلا نحسبه تراكمياً.
       running = (m.balance !== undefined && m.balance !== null) ? Number(m.balance) : roundPrice(running + d - c);
-      rows.push(`<tr><td>${m.date ? escapeHtml(String(m.date).slice(0, 10)) : "—"}</td><td class="deb">${d > 0 ? escapeHtml(formatMoney(d)) : "—"}</td><td class="cred">${c > 0 ? escapeHtml(formatMoney(c)) : "—"}</td><td>${escapeHtml(m.notes || "—")}</td><td>${escapeHtml(formatMoney(running))}</td></tr>`);
+      rows.push(`<tr><td>${m.date ? escapeHtml(String(m.date).slice(0, 10)) : "—"}</td><td class="deb">${d > 0 ? escapeHtml(customerAmountText(item, d)) : "—"}</td><td class="cred">${c > 0 ? escapeHtml(customerAmountText(item, c)) : "—"}</td><td>${escapeHtml(m.notes || "—")}</td><td>${escapeHtml(customerAmountText(item, running))}</td></tr>`);
     });
     const closing = Number(full.closingBalance || running);
     const truncNote = full.truncated ? `<p class="muted">ملاحظة: الكشف يعرض آخر الحركات ضمن الفترة لكثرتها.</p>` : "";
     const liveBalance = customerBalance(item);
     const liveNote = Math.abs(liveBalance - closing) > 0.01
-      ? `<p class="muted">${escapeHtml(cardBalanceLabel("الرصيد الحالي"))} بعد آخر مزامنة: ${escapeHtml(formatMoney(liveBalance))}</p>`
+      ? `<p class="muted">${escapeHtml(cardBalanceLabel("الرصيد الحالي"))} بعد آخر مزامنة: ${escapeHtml(customerAmountText(item, liveBalance))}</p>`
       : "";
     return `${REPORT_STYLE}<div class="ozk-rpt">
       ${header}
@@ -8151,7 +8173,7 @@ function customerStatementPdfMarkup(item) {
         <thead><tr><th>التاريخ</th><th>مدين (بضاعة)</th><th>دائن (دفع)</th><th>البيان</th><th>الرصيد</th></tr></thead>
         <tbody>
         ${rows.join("")}
-        <tr class="open closing"><td></td><td colspan="2">الرصيد في نهاية الفترة</td><td></td><td><b>${escapeHtml(formatMoney(closing))}</b></td></tr>
+        <tr class="open closing"><td></td><td colspan="2">الرصيد في نهاية الفترة</td><td></td><td><b>${escapeHtml(customerAmountText(item, closing))}</b></td></tr>
         </tbody>
       </table>
       ${truncNote}${liveNote}
@@ -8166,12 +8188,12 @@ function customerStatementPdfMarkup(item) {
   const payments = [...ameenP, ...manualP].sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)).slice(0, 25);
   const movements = (Array.isArray(item.recentMovements) ? [...item.recentMovements] : []).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)).slice(0, 25);
   const pr = payments.length
-    ? payments.map((p) => `<tr><td>${p.date ? escapeHtml(String(p.date).slice(0, 10)) : "—"}</td><td class="cred">${escapeHtml(formatMoney(p.amount || 0))}</td><td>${escapeHtml(p.notes || "—")}</td></tr>`).join("")
+    ? payments.map((p) => `<tr><td>${p.date ? escapeHtml(String(p.date).slice(0, 10)) : "—"}</td><td class="cred">${escapeHtml(customerAmountText(item, p.amount || 0))}</td><td>${escapeHtml(p.notes || "—")}</td></tr>`).join("")
     : `<tr><td colspan="3" class="muted">لا توجد دفعات مسجّلة</td></tr>`;
   const mv = movements.length
     ? movements.map((m) => {
         const d = Number(m.debit || 0), c = Number(m.credit || 0);
-        return `<tr><td>${m.date ? escapeHtml(String(m.date).slice(0, 10)) : "—"}</td><td class="deb">${d > 0 ? escapeHtml(formatMoney(d)) : "—"}</td><td class="cred">${c > 0 ? escapeHtml(formatMoney(c)) : "—"}</td><td>${escapeHtml(m.notes || "—")}</td></tr>`;
+        return `<tr><td>${m.date ? escapeHtml(String(m.date).slice(0, 10)) : "—"}</td><td class="deb">${d > 0 ? escapeHtml(customerAmountText(item, d)) : "—"}</td><td class="cred">${c > 0 ? escapeHtml(customerAmountText(item, c)) : "—"}</td><td>${escapeHtml(m.notes || "—")}</td></tr>`;
       }).join("")
     : `<tr><td colspan="4" class="muted">لا توجد حركة مسجّلة</td></tr>`;
   return `${REPORT_STYLE}<div class="ozk-rpt">
@@ -8205,7 +8227,22 @@ async function exportCustomerStatementPdf() {
 function balanceText(bal, cur, money = formatMoney) {
   const b = roundPrice(bal);
   if (Math.abs(b) < 0.01) return "مسدّد (صفر)";
-  return `${money(Math.abs(b))} ${cur} ${b > 0 ? "(عليكم)" : "(لكم)"}`;
+  const shown = money(Math.abs(b));
+  // رصيد دولار دون الدولار الواحد يُطبع صفراً بقاعدة «بلا كسور» (طلب عمر 2026-12-19) ⇒ مسدّد.
+  if (money === formatCustomerUsd && shown === "0") return "مسدّد (صفر)";
+  return `${shown} ${cur} ${b > 0 ? "(عليكم)" : "(لكم)"}`;
+}
+
+// مستند يخص دفتر زبون (فاتورة بيع، مرتجع، سند قبض، أو صرف معلَّم customerLedger). سند الصرف العام (مورد،
+// مصروف) لا يدخل قاعدة «بلا كسور».
+function voucherIsCustomerDoc(v) {
+  return v.type === "invoice" || v.type === "return" || v.type === "receipt" || v.customerLedger === true;
+}
+
+// صياغة مبلغ في مستند: زبون + دولار ⇒ بلا كسور (formatCustomerUsd)، وإلا الصياغة القديمة fallback حرفياً.
+function voucherMoney(v, currency, fallback) {
+  const engine = globalThis.ozkCustomerUsdMoney;
+  return voucherIsCustomerDoc(v) && engine && engine.isUsd(currency) ? formatCustomerUsd : fallback;
 }
 
 // بناء أسطر «دفتر» المستند (التاريخ، الأرصدة، الحسم، دفعة الزبون، التسوية)
@@ -8243,7 +8280,7 @@ function voucherLedgerRows(v) {
 // فاتورة إداري رصيدها غير مثبت: الحسم والدفعة من رأس الفاتورة نفسها يُطبعان بلا أي سطر رصيد
 // (لا سابق ولا جديد)، كي لا تخرج نسخة الزبون ناقصة مالياً.
 function voucherHeaderAmountRows(rows, v, cur, isRet) {
-  const money = isRet ? formatMoney : formatInvoiceMoney;
+  const money = voucherMoney(v, cur, isRet ? formatMoney : formatInvoiceMoney);
   if (Number(v.discount || 0) > 0.009) {
     rows.push({ label: isRet ? "حسم على المرتجع" : "الحسم", value: `${money(v.discount)} ${cur}` });
   }
@@ -8261,7 +8298,7 @@ function voucherAccountBalanceRow(rows, v, balCur) {
   const asOf = shortDateTime(v.accountBalanceAt);
   rows.push({
     label: "رصيد الحساب الحالي",
-    value: balanceText(v.accountBalance, balCur, v.type === "invoice" ? formatInvoiceMoney : formatMoney),
+    value: balanceText(v.accountBalance, balCur, voucherMoney(v, balCur, v.type === "invoice" ? formatInvoiceMoney : formatMoney)),
     suffixHtml: ` <small>(رصيد حساب الزبون، مستقل عن هذه الفاتورة${asOf ? " — حتى " + escapeHtml(asOf) : ""})</small>`
   });
 }
@@ -8270,8 +8307,11 @@ function voucherAccountBalanceRow(rows, v, balCur) {
 // `voucherLedgerRows` كما هو: لا شرط ولا صياغة ولا ترتيب تغيّر فيه.
 function voucherInvoiceBalanceRows(rows, v, cur, balCur, isRet) {
   // فاتورة البيع بمنزلتين كعرض الأمين؛ المرتجع باقٍ على صياغة Phase 2 حرفياً.
-  const money = isRet ? formatMoney : formatInvoiceMoney;
-  rows.push({ label: "الرصيد السابق", value: balanceText(v.prevBalance, balCur, money) });
+  // بلا كسور لمبالغ الدولار (طلب عمر 2026-12-19): المبلغ بعملة المستند والرصيد بعملة الحساب، كلٌّ بقاعدته.
+  const base = isRet ? formatMoney : formatInvoiceMoney;
+  const money = voucherMoney(v, cur, base);
+  const balMoney = voucherMoney(v, balCur, base);
+  rows.push({ label: "الرصيد السابق", value: balanceText(v.prevBalance, balCur, balMoney) });
   rows.push({ label: isRet ? "قيمة هذا المرتجع" : "قيمة هذه الفاتورة", value: `${money(v.amount || 0)} ${cur}` });
   // إن سُجّلت الفاتورة على الحساب بمبلغ أقل/أكثر من قيمتها (حسم أو تسوية) نُظهر الفرق
   // ليبقى الحساب شفافاً: السابق + الفاتورة − الحسم = الجديد.
@@ -8282,7 +8322,7 @@ function voucherInvoiceBalanceRows(rows, v, cur, balCur, isRet) {
     // حسم المرتجع عكس حسم البيع: قيده مدين على الزبون (مقابل «الحسم الممنوح»)، فيرفع
     // الرصيد — الجديد = السابق − قيمة المرتجع + حسمه (مُثبت من قيد #32).
     rows.push(isRet
-      ? { label: "حسم على المرتجع", value: `+ ${formatMoney(v.discount)} ${cur}`, tone: "deb" }
+      ? { label: "حسم على المرتجع", value: `+ ${money(v.discount)} ${cur}`, tone: "deb" }
       : { label: "الحسم", value: `− ${money(v.discount)} ${cur}`, tone: "cred" });
   }
   if (Number(v.payment || 0) > 0.009) {
@@ -8297,8 +8337,9 @@ function voucherInvoiceBalanceRows(rows, v, cur, balCur, isRet) {
   } else if (Number(v.adjust || 0) < -0.009) {
     rows.push({ label: "إضافة / تسوية", value: `+ ${money(Math.abs(v.adjust))} ${cur}`, tone: "deb" });
   }
-  pushInvoiceRoundingDrift(rows, v, cur, balCur, isRet);
-  rows.push({ label: "الرصيد الجديد", value: balanceText(v.newBalance, balCur, money), strong: true });
+  if (money === formatCustomerUsd && balMoney === formatCustomerUsd) pushCustomerUsdFractionDrift(rows, v, cur, isRet);
+  else pushInvoiceRoundingDrift(rows, v, cur, balCur, isRet);
+  rows.push({ label: "الرصيد الجديد", value: balanceText(v.newBalance, balCur, balMoney), strong: true });
 }
 
 // فاتورة البيع تُقرِّب كل مبلغ لمنزلتين وحده، فقد يخالف مجموعُ المطبوع الرصيدَ الجديد
@@ -8307,6 +8348,24 @@ function voucherInvoiceBalanceRows(rows, v, cur, balCur, isRet) {
 // المطبوعة نفسها (والرصيد دون السنت يُطبع «مسدّد» أي صفراً). لا سطر للمرتجع (صياغته
 // باقية)، ولا إن تطابقت، أو اختلفت العملتان (لا معادلة أصلاً)، أو تجاوز الفرق ما يصنعه
 // التقريب — ذاك ليس فرق تقريب.
+// قاعدة «بلا كسور» (طلب عمر 2026-12-19): كل مبلغ يُحذف كسره وحده، فقد يخالف مجموعُ المطبوع الرصيدَ الجديد
+// المطبوع بدولارات قليلة (10.6 + 10.6 = 21.2 ⇒ «10 + 10 = 21»). الرصيد الجديد يبقى رصيد الدفتر نفسه، والفرق سطر
+// صريح «فرق الكسور» كي لا تناقض الورقة معادلتها. يُحسب من الأرقام المطبوعة نفسها (printedDrift)، والمرتجع
+// بإشارته (الجديد = السابق − القيمة + حسمه). فرق أكبر من عدد الحدود ليس فرق كسور ⇒ لا سطر.
+function pushCustomerUsdFractionDrift(rows, v, cur, isRet) {
+  const engine = globalThis.ozkCustomerUsdMoney;
+  if (!engine) return;
+  const shownCredit = (x) => (Number(x || 0) > 0.009 ? Number(x) : 0);
+  const adjust = Math.abs(Number(v.adjust || 0)) > 0.009 ? Number(v.adjust) : 0;
+  const drift = isRet
+    ? engine.printedDrift({ previous: v.prevBalance, amount: -engine.truncate(v.amount || 0), discount: -engine.truncate(shownCredit(v.discount)), adjust, next: v.newBalance })
+    : engine.printedDrift({ previous: v.prevBalance, amount: v.amount || 0, discount: shownCredit(v.discount), payment: shownCredit(v.payment), adjust, next: v.newBalance });
+  if (drift === 0 || Math.abs(drift) > 5) return;
+  rows.push(drift > 0
+    ? { label: "فرق الكسور", value: `+ ${formatCustomerUsd(drift)} ${cur}`, tone: "deb" }
+    : { label: "فرق الكسور", value: `− ${formatCustomerUsd(-drift)} ${cur}`, tone: "cred" });
+}
+
 function pushInvoiceRoundingDrift(rows, v, cur, balCur, isRet) {
   if (isRet || cur !== balCur) return;
   const cents = (x) => Math.round(Number(formatInvoiceMoney(x).replace(/,/g, "")) * 100);
@@ -8328,7 +8387,7 @@ function pushInvoiceRoundingDrift(rows, v, cur, balCur, isRet) {
 function voucherSingleBalanceRows(rows, v, cur, balCur, isInv, isRet, balLabel) {
   const lbl = v.balanceLabel || balLabel;
   const asCustomer = isInv || isRet || v.type === "receipt" || v.customerLedger === true;
-  const balTxt = asCustomer ? balanceText(v.balance, balCur, isInv ? formatInvoiceMoney : formatMoney) : `${formatMoney(v.balance)} ${cur}`;
+  const balTxt = asCustomer ? balanceText(v.balance, balCur, voucherMoney(v, balCur, isInv ? formatInvoiceMoney : formatMoney)) : `${formatMoney(v.balance)} ${cur}`;
   rows.push({ label: lbl, value: balTxt });
   // إن تحرّك الحساب بعد هذا القيد (فواتير لاحقة مثلاً) نعرض الرصيد الحالي أيضاً:
   // سطر واحد لا يكفي — الزبون يقارن السند برصيده اليوم فيظنّ الفرق خطأً.
@@ -8339,7 +8398,7 @@ function voucherSingleBalanceRows(rows, v, cur, balCur, isInv, isRet, balLabel) 
     const asOf = shortDateTime(v.currentBalanceAt);
     rows.push({
       label: v.currentBalanceLabel || "الرصيد الحالي",
-      value: balanceText(v.currentBalance, balCur),
+      value: balanceText(v.currentBalance, balCur, voucherMoney(v, balCur, formatMoney)),
       suffixHtml: ` <small>(بعد حركات لاحقة${asOf ? " — حتى " + escapeHtml(asOf) : ""})</small>`
     });
   }
@@ -8386,7 +8445,7 @@ function saleInvoiceDocument(v) {
     cur: v.cur || "ل.س",
     party: v.name || "",
     partyMeta: v.phone ? "هاتف: " + escapeHtml(v.phone) : "",
-    amountText: (kind === "invoice" ? formatInvoiceMoney : formatMoney)(v.amount || 0),
+    amountText: voucherMoney(v, v.cur || "ل.س", kind === "invoice" ? formatInvoiceMoney : formatMoney)(v.amount || 0),
     lines: lines.map((line) => ({
       material: line.material || "",
       qtyParts: invoiceLineQtyParts(line),
@@ -8445,7 +8504,7 @@ function voucherPdfMarkup(v) {
       <div><div class="nm">${escapeHtml(v.name || "")}</div>
         <div class="muted">${isPay ? "جهة الصرف / المستفيد" : (v.phone ? "هاتف: " + escapeHtml(v.phone) : "")}</div></div>
       <div style="text-align:left"><div class="muted">${amtLabel}</div>
-        <div class="big" style="color:${amtColor}">${escapeHtml((isInv ? formatInvoiceMoney : formatMoney)(v.amount || 0))} ${escapeHtml(cur)}</div></div>
+        <div class="big" style="color:${amtColor}">${escapeHtml(voucherMoney(v, cur, isInv ? formatInvoiceMoney : formatMoney)(v.amount || 0))} ${escapeHtml(cur)}</div></div>
     </div>
     ${((isInv || isRet) && Array.isArray(v.lines) && v.lines.length) ? `
     <div class="sec">${isRet ? "أصناف المرتجع" : "أصناف الفاتورة"}</div>
@@ -8610,9 +8669,16 @@ function receivablesAccountSection(item) {
 
 // المبلغ للعرض فقط: الدولار $ قبل الرقم بمنزلتين كحد أقصى، والليرة بلا كسور بعد الرقم،
 // والإشارة قبل كل شيء. dir="ltr" يعزل المقطع فلا يقلب خوارزم الاتجاه ترتيبه.
-function receivablesMoney(amount, currency = "$") {
+// whole: حسابات الزبائن بالدولار بلا كسور (طلب عمر 2026-12-19) عبر formatCustomerUsd؛ الموردون والحسابات الأخرى
+// والليرة على الصياغة القديمة نفسها.
+function receivablesMoney(amount, currency = "$", { whole = false } = {}) {
   const value = Number(amount || 0);
   const usd = !currency || currency === "$";
+  // بلا المحرك (ملف لم يُحمَّل) تبقى الصياغة القديمة حرفياً، لا formatMoney.
+  if (usd && whole && globalThis.ozkCustomerUsdMoney) {
+    const t = formatCustomerUsd(value);
+    return t.startsWith("-") ? `-$${t.slice(1)}` : `$${t}`;
+  }
   const abs = Math.abs(value);
   const cents = usd && Math.round(abs * 100) % 100 !== 0;
   const digits = new Intl.NumberFormat("en-US", { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 }).format(abs);
@@ -8622,8 +8688,8 @@ function receivablesMoney(amount, currency = "$") {
 
 // المقطع كله LTR معزول («-2,000 ل.س.» و«-$1,121.50»): الإشارة أقصى اليسار ملاصقة للرقم،
 // فلا تلتصق برمز العملة العربي فتُقرأ «2,000-». رمز الليرة نفسه معزول RTL داخله.
-function receivablesMoneyHtml(amount, currency, cls = "") {
-  const text = receivablesMoney(amount, currency);
+function receivablesMoneyHtml(amount, currency, cls = "", { whole = false } = {}) {
+  const text = receivablesMoney(amount, currency, { whole });
   const usd = !currency || currency === "$";
   const number = usd ? text : text.slice(0, text.length - String(currency).length - 1);
   return `<span class="amt${cls ? ` ${cls}` : ""}" dir="ltr">${escapeHtml(number)}${usd ? "" : ` <span dir="rtl">${escapeHtml(currency)}</span>`}</span>`;
@@ -8643,7 +8709,8 @@ function receivablesActivityLines(row, extraHtml = "") {
 function receivablesPaymentCellHtml(item, withActivity) {
   const amount = customerLastPaymentAmount(item);
   const paidOn = String(customerLastPaymentDate(item) || "").slice(0, 10);
-  const amountHtml = amount > 0 ? `<span class="pay-amt" dir="ltr">${escapeHtml(receivablesMoney(amount, "$"))}</span>` : "";
+  const whole = customerUsdWholeApplies(item);
+  const amountHtml = amount > 0 ? `<span class="pay-amt" dir="ltr">${escapeHtml(receivablesMoney(amount, "$", { whole }))}</span>` : "";
   if (!withActivity) {
     if (!paidOn) return `<span class="ln">لا توجد دفعات</span>`;
     const cell = lastActivityCell(paidOn, "لا توجد دفعات", true);
@@ -8721,13 +8788,15 @@ function receivablesReportModel(items, mode = "print") {
           seq += 1;
           const value = shown(e);
           const tone = e.amount > 0 ? "deb" : "cred";
+          // زبائن الدولار بلا كسور (طلب عمر 2026-12-19)؛ الموردون والحسابات الأخرى والليرة كما كانت.
+          const whole = key === "customer" && currency === "$";
           blocks.push({
             kind: "row",
             name: String(e.item.name || ""),
             amount: e.amount,
             currency,
             html: `<tr><td class="n">${escapeHtml(seq)}</td><td class="nm">${text(e.item.name || "")}${key === "other" ? `<span class="nature">${escapeHtml(RECEIVABLES_CLASS_LABELS[e.item.accountClass] || "حساب")}</span>` : ""}</td>`
-              + `<td class="${tone}">${receivablesMoneyHtml(value, currency)}${key === "other" ? `<span class="nature">${e.amount > 0 ? "مدين (عليه)" : "دائن (له)"}</span>` : ""}</td>`
+              + `<td class="${tone}">${receivablesMoneyHtml(value, currency, "", { whole })}${key === "other" ? `<span class="nature">${e.amount > 0 ? "مدين (عليه)" : "دائن (له)"}</span>` : ""}</td>`
               + `<td>${receivablesInvoiceCellHtml(e.item, withActivity)}</td>`
               + `<td>${receivablesPaymentCellHtml(e.item, withActivity)}</td><td class="notes"></td></tr>`
           });
@@ -8739,7 +8808,7 @@ function receivablesReportModel(items, mode = "print") {
         totalsOut.push({ opposite, currency, count: rows.length, amount: raw });
         blocks.push({
           kind: "total",
-          html: `<tr class="closing"><td></td><td>${text(label)}</td><td class="${raw > 0 ? "deb" : "cred"}">${receivablesMoneyHtml(sum, currency)}</td><td colspan="3">${text(detail)}</td></tr>`
+          html: `<tr class="closing"><td></td><td>${text(label)}</td><td class="${raw > 0 ? "deb" : "cred"}">${receivablesMoneyHtml(sum, currency, "", { whole: key === "customer" && currency === "$" })}</td><td colspan="3">${text(detail)}</td></tr>`
         });
       });
     };
@@ -9838,7 +9907,7 @@ function customerDetailsPanel(item) {
     && Number(x.docPrev) === Number(m?.docPrev) && Number(x.docNew) === Number(m?.docNew));
   const invoiceDiscountNote = (m) => {
     const disc = invoiceDiscountOf(m);
-    return disc ? `<small class="payment-note">حسم على الفاتورة: ${escapeHtml(formatMoney(Number(disc.credit || 0)))}</small>` : "";
+    return disc ? `<small class="payment-note">حسم على الفاتورة: ${escapeHtml(customerAmountText(item, Number(disc.credit || 0)))}</small>` : "";
   };
 
   return `
@@ -9857,9 +9926,9 @@ function customerDetailsPanel(item) {
 
       <div class="inventory-metrics customer-detail-metrics">
         ${inventoryMetric(cardBalanceLabel(), customerBalanceDisplay(item), customerStatusLabel(item.status))}
-        ${inventoryMetric("الحد المسموح", customerLimit(item) > 0 ? formatMoney(customerLimit(item)) : "غير محدد", customerLimitSourceLabel(item.limitSource))}
-        ${inventoryMetric("المتبقي من الحد", customerLimit(item) > 0 ? formatMoney(customerRemainingLimit(item)) : "غير محدد", "من الحد الفعال")}
-        ${inventoryMetric("آخر دفعة", customerLastPaymentAmount(item) > 0 ? formatMoney(customerLastPaymentAmount(item)) : "غير متوفر", customerLastPaymentDate(item) ? formatDate(customerLastPaymentDate(item)) : "لا يوجد تاريخ")}
+        ${inventoryMetric("الحد المسموح", customerLimit(item) > 0 ? customerAmountText(item, customerLimit(item)) : "غير محدد", customerLimitSourceLabel(item.limitSource))}
+        ${inventoryMetric("المتبقي من الحد", customerLimit(item) > 0 ? customerAmountText(item, customerRemainingLimit(item)) : "غير محدد", "من الحد الفعال")}
+        ${inventoryMetric("آخر دفعة", customerLastPaymentAmount(item) > 0 ? customerAmountText(item, customerLastPaymentAmount(item)) : "غير متوفر", customerLastPaymentDate(item) ? formatDate(customerLastPaymentDate(item)) : "لا يوجد تاريخ")}
         ${customerLastActivityMetrics(item)}
       </div>
 
@@ -9889,7 +9958,7 @@ function customerDetailsPanel(item) {
                 <div class="payment-entry" data-live-pending-invoice="${escapeHtml(String(inv.guid || ""))}">
                   <div class="payment-entry-dot movement-dot"></div>
                   <div class="payment-entry-body">
-                    <strong class="payment-amount">فاتورة ${escapeHtml(String(inv.number || ""))}: ${escapeHtml(formatMoney(Number(inv.total || 0)))}</strong>
+                    <strong class="payment-amount">فاتورة ${escapeHtml(String(inv.number || ""))}: ${escapeHtml(customerAmountText(item, Number(inv.total || 0)))}</strong>
                     <span class="payment-date">${escapeHtml(inv.date ? formatDate(inv.date) : "بلا تاريخ")}</span>
                     <small class="payment-note">⚡ وصلت من الأمين للتو. قيدها بدفتر الحساب يصل خلال دقائق، وبعدها يظهر زر PDF.</small>
                   </div>
@@ -9899,7 +9968,7 @@ function customerDetailsPanel(item) {
                 <div class="payment-entry">
                   <div class="payment-entry-dot movement-dot"></div>
                   <div class="payment-entry-body">
-                    <strong class="payment-amount">فاتورة: ${escapeHtml(formatMoney(Number(m?.debit || 0)))}</strong>
+                    <strong class="payment-amount">فاتورة: ${escapeHtml(customerAmountText(item, Number(m?.debit || 0)))}</strong>
                     <span class="payment-date">${escapeHtml(m?.date ? formatDate(m.date) : "بلا تاريخ")}</span>
                     ${m?.notes ? `<small class="payment-note">${escapeHtml(m.notes)}</small>` : ""}
                     ${invoiceDiscountNote(m)}
@@ -9920,7 +9989,7 @@ function customerDetailsPanel(item) {
                 <div class="payment-entry">
                   <div class="payment-entry-dot movement-dot"></div>
                   <div class="payment-entry-body">
-                    <strong class="payment-amount">مرتجع: ${escapeHtml(formatMoney(Number(m?.credit || 0)))}</strong>
+                    <strong class="payment-amount">مرتجع: ${escapeHtml(customerAmountText(item, Number(m?.credit || 0)))}</strong>
                     <span class="payment-date">${escapeHtml(m?.date ? formatDate(m.date) : "بلا تاريخ")}</span>
                     ${m?.notes ? `<small class="payment-note">${escapeHtml(m.notes)}</small>` : ""}
                     ${m?._retKind === "return" ? `<button class="button secondary mini-button" type="button" data-action="gen-movement-doc" data-debit="0" data-credit="${escapeHtml(String(m?.credit || 0))}" data-date="${escapeHtml(m?.date || "")}" data-notes="${escapeHtml(m?.notes || "")}" data-balance="${optionalDataValue(m?.balance)}" data-balance-chrono="${optionalDataValue(m?.balanceChrono)}" data-doc-new="${optionalDataValue(m?.docNew)}" data-doc-prev="${optionalDataValue(m?.docPrev)}" data-bill-guid="${escapeHtml(String(m?.billGuid || ""))}" data-ledger-linked="${rowsLinked ? "1" : ""}" style="margin-top:6px">📄 فاتورة مرتجع PDF</button>`
@@ -9941,7 +10010,7 @@ function customerDetailsPanel(item) {
                 <div class="payment-entry">
                   <div class="payment-entry-dot"></div>
                   <div class="payment-entry-body">
-                    <strong class="payment-amount">دفعة: ${escapeHtml(formatMoney(customerPaymentRowAmount(m)))}</strong>
+                    <strong class="payment-amount">دفعة: ${escapeHtml(customerAmountText(item, customerPaymentRowAmount(m)))}</strong>
                     <span class="payment-date">${escapeHtml(m?.date ? formatDate(m.date) : "بلا تاريخ")}</span>
                     ${m?.notes ? `<small class="payment-note">${escapeHtml(m.notes)}</small>` : ""}
                     ${customerReceiptDocButton(m, rowsLinked)}
@@ -9987,7 +10056,7 @@ function customerBalanceSection(report) {
         ${overdue.slice(0, 20).map((item) => `
           <div class="overdue-row">
             <span class="overdue-name">${escapeHtml(item.customer_name || item.name || "—")}</span>
-            <span class="overdue-balance">${formatMoney(customerBalance(item))}</span>
+            <span class="overdue-balance">${escapeHtml(customerAmountText(item, customerBalance(item)))}</span>
             <span class="overdue-days ${item.daysSince === null ? "overdue-unknown" : item.daysSince >= 7 ? "overdue-critical" : "overdue-warn"}">
               ${item.daysSince === null ? "تاريخ دفع غير معروف" : `${item.daysSince} يوم`}
             </span>
@@ -10600,7 +10669,7 @@ function reportsPage() {
                     ${(inv.lines || []).map((l) => `<tr><td>${escapeHtml(l.material || "")}</td><td>${escapeHtml(invoiceLineQty(l))}</td><td>${escapeHtml(invoiceLinePrice(l, inv))}</td></tr>`).join("")}
                   </tbody>
                 </table>
-                <p class="muted" style="margin:6px 2px 0">${inv.isReturn ? "إجمالي المرتجع" : "إجمالي الفاتورة"}: <b>${escapeHtml(formatMoney(inv.total || 0))} $</b></p>
+                <p class="muted" style="margin:6px 2px 0">${inv.isReturn ? "إجمالي المرتجع" : "إجمالي الفاتورة"}: <b>${escapeHtml(customerAmountText(selectedCustomerItem, inv.total || 0))} $</b></p>
                 <button class="button secondary mini-button" type="button" data-action="gen-invoice-doc" data-inv-guid="${escapeHtml(String(inv.guid || ""))}" data-inv-number="${escapeHtml(String(inv.number || ""))}" data-inv-date="${escapeHtml(String(inv.date || ""))}" data-customer="${escapeHtml(selectedCustomerName)}" style="margin-top:8px">📄 ${inv.isReturn ? "تصدير فاتورة المرتجع PDF" : "تصدير الفاتورة PDF (مع الأصناف)"}</button>
               </div>
             </details>`).join("")}
