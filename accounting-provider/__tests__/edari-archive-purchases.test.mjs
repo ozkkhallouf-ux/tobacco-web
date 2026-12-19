@@ -123,7 +123,8 @@ test("print-source: purchases are built only when asked; party effect sign is ne
   assert.equal(partyEffectSign("sale"), 1);
   assert.equal(partyEffectSign("sale_return"), -1);
   assert.equal(partyEffectSign("purchase"), -1);
-  assert.throws(() => buildCanonicalInvoices(s, s, MAPPING, { kinds: ["purchase_return"] }), /no party effect sign/);
+  assert.equal(partyEffectSign("purchase_return"), 1);
+  assert.throws(() => partyEffectSign("other"), /no party effect sign/);
 });
 
 test("purchases off (default): no purchase is ever archived or sent; sales unchanged", async () => {
@@ -352,6 +353,23 @@ test("evidence script (read only): printed balances equal an independent re-deri
   const p2 = ev.invoices.find((x) => x.docId === "53");
   assert.deepEqual([p2.printed.previous, p2.printed.current], [2_000_000, 1_000_000]);
   assert.ok(p2.cases.includes("currency:SYP") && p2.cases.includes("credit+linked_payment"));
+  // فاتورة هدية قديمة (قبل --from) تُضمّ بـ--include، ومرتجع بسطره: الإجمالي يطابق الأسطر المسعّرة، والسلسلة صفر.
+  const G = doc(54, { Two: 700, Total: 400, Date: "2026-12-01T00:00:00+03:00" }, { Quant: 1, Price: 400, OBonus: 2, DtCreated: "2026-12-01T09:00:00+03:00" });
+  const RT = doc(55, { Kind: 2, Book: 0, Two: 700, Total: 100 }, { Kind: 2, Book: 0, Quant: 1, Price: 100 });
+  const ledger2 = [opening(700, 500, true, { Date: "2026-11-30T00:00:00+03:00" }), ...purchaseLedger(54, 700, 400, 0, { Date: "2026-12-01T00:00:00+03:00" }),
+    LG({ Acc: 700, Am: 100, Dept: true, BillKind: 2, BillSeq: 55, BillNum: 155 })];
+  const raw2 = snap([G, RT], [ACC(700, { Tot1: 600, Tot2: 400 })], ledger2);
+  for (const [k, v] of Object.entries(raw2)) fs.writeFileSync(path.join(snapDir, `${k}.json`), JSON.stringify(v));
+  const out2 = path.join(dir, "out2");
+  const r2 = await EV.main(["--snap", snapDir, "--from", "2026-12-06T00:00:00+03:00", "--out", out2, "--no-balance", nb, "--mapping", writeMapping(dir), "--include", "154"]);
+  assert.deepEqual([r2.count, r2.matched, r2.bonusInvoices, r2.bonusTotalsOk], [2, 2, 1, true]);
+  assert.deepEqual(r2.kinds, { purchase: 1, purchase_return: 1 });
+  const ev2 = JSON.parse(fs.readFileSync(path.join(out2, "purchase-evidence.json"), "utf8"));
+  const g = ev2.invoices.find((x) => x.docId === "54");
+  // كرتونة مشتراة + كرتونتا هدية (OUnt 1، عامل 50): 150 كروزاً، وكلفة الكروز الفعلية 400 ÷ 150.
+  assert.deepEqual([g.bonus.rawBonus, g.bonus.printedBonusBase, g.bonus.effectiveUnitCostBase, g.chain], [100, 100, Math.round((400 / 150) * 1e6) / 1e6, 0]);
+  const rt = ev2.invoices.find((x) => x.docId === "55");
+  assert.deepEqual([rt.kind, rt.printed.previous, rt.printed.current, rt.chain], ["purchase_return", 100, 200, 0]);
 });
 
 function writeMapping(dir) {
@@ -372,4 +390,148 @@ test("USD purchase stays outside the customer whole-dollar rule (#566): totals a
   // فاتورة بيع بالدولار للمقارنة: القاعدة تحذف الكسور من إجمالياتها.
   const sale = T.buildInvoiceHtml(inv, { usdDetail: true, flowPages: true });
   assert.ok(!sale.includes("1,233.81"));
+});
+
+// ——— المرحلة الثانية (طلب عمر 2026-12-19 18:31Z): الهدايا، المرتجع، مصفوفة العملات، التعديل ———
+
+test("bonus line in a purchase: a separate gift row (zero value), totals and balances unchanged; sale bonus still refused", async () => {
+  const t = await setup();
+  const L0 = [opening(710, 500, false)];
+  t.baseline(snap([SALE_HIST], [ACC(710, { Tot2: 500 })], L0));
+  await t.cycle(snap([SALE_HIST], [ACC(710, { Tot2: 500 })], L0));
+  // كرتونتان بـ400 + كرتونة هدية: الإجمالي 800 كما يحفظه الإداري.
+  const P = doc(70, { Two: 710, Total: 800 }, { Quant: 2, Price: 400, OBonus: 1 });
+  const s = snap([SALE_HIST, P], [ACC(710, { Tot2: 1300 })], [...L0, ...purchaseLedger(70, 710, 800)]);
+  const built = buildCanonicalInvoices(s, s, MAPPING, { kinds: ["purchase"] });
+  const c = built.printable[0].canonical;
+  assert.deepEqual(c.lines.map((l) => [l.qty, l.price, l.bonus === true]), [[2, 400, false], [1, 0, true]]);
+  const r = await t.settle(s);
+  assert.equal(r.detect.created, 1);
+  const text = t.texts.at(-1);
+  assert.match(text, /صنف تجريبي أزرق \(هدية\)/);
+  assert.match(text, /الرصيد السابق قبل الفاتورة \$ 500\.00 · دائن \(له\)/);
+  assert.match(text, /الرصيد الجديد بعد الفاتورة \$ 1,300\.00 · دائن \(له\)/);
+  assert.equal(purchaseJobs(t)[0].amount, 800);
+  // تعديل كمية الهدية وحدها بعد الإرسال ⇒ نسخة «معدّلة» واحدة.
+  const P2 = { h: P.h, l: [line(70, { Quant: 2, Price: 400, OBonus: 2, DtModified: "2026-12-06T14:00:00+03:00" })] };
+  t.advance(120);
+  await t.settle(snap([SALE_HIST, P2], [ACC(710, { Tot2: 1300 })], [...L0, ...purchaseLedger(70, 710, 800)]));
+  assert.deepEqual(purchaseJobs(t).map((j) => j.version).sort(), [1, 2]);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  assert.match(t.edgeFake.state.sent[1].caption, /فاتورة مشتريات معدّلة/);
+  // البيع بهدية يبقى مرفوضاً كما كان.
+  const S = doc(71, { Kind: 4, Book: 1, Total: 620 }, { Kind: 4, Book: 1, Price: 310, OBonus: 1 });
+  const sb = snap([S], [ACC(700)], []);
+  assert.equal(buildCanonicalInvoices(sb, sb, MAPPING).refused[0].code, "BONUS_UNSUPPORTED");
+});
+
+test("bonus valued inside the Edari total: refused (BONUS_TOTAL_MISMATCH), held with an alert, never sent", async () => {
+  const t = await setup();
+  const L0 = [opening(710, 0, false)];
+  t.baseline(snap([SALE_HIST], [ACC(710)], L0));
+  await t.cycle(snap([SALE_HIST], [ACC(710)], L0));
+  const P = doc(72, { Two: 710, Total: 1200 }, { Quant: 2, Price: 400, OBonus: 1 });
+  const s = snap([SALE_HIST, P], [ACC(710, { Tot2: 1200 })], [...L0, ...purchaseLedger(72, 710, 1200)]);
+  assert.equal(buildCanonicalInvoices(s, s, MAPPING, { kinds: ["purchase"] }).refused[0].code, "BONUS_TOTAL_MISMATCH");
+  const r = await t.settle(s);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  assert.equal(r.purchaseHeld.length, 1);
+  assert.match(r.purchaseHeld[0].reason, /BONUS_TOTAL_MISMATCH|lines 800/);
+});
+
+test("purchase return: own type, title and folder; effect +1 on the party (creditor supplier owed less)", async () => {
+  const t = await setup();
+  const L0 = [opening(710, 1000, false)];
+  t.baseline(snap([SALE_HIST], [ACC(710, { Tot2: 1000 })], L0));
+  await t.cycle(snap([SALE_HIST], [ACC(710, { Tot2: 1000 })], L0));
+  // «مرتجع مشتريات» Kind 2 Book 0: 300 تُنقص ما للمورد 1000 ⇒ 700 له.
+  const R = doc(73, { Kind: 2, Book: 0, Two: 710, Total: 300 }, { Kind: 2, Book: 0, Quant: 1, Price: 300 });
+  const ledger = [...L0, LG({ Acc: 710, Am: 300, Dept: true, BillKind: 2, BillSeq: 73, BillNum: 173 })];
+  const s = snap([SALE_HIST, R], [ACC(710, { Tot1: 300, Tot2: 1000 })], ledger);
+  const r = await t.settle(s);
+  assert.equal(r.detect.created, 1);
+  const [job] = t.store.jobs().filter((j) => j.docType === "purchase_return");
+  assert.equal(job.status, "notified");
+  assert.equal(job.sourceGuid, EA.derivedGuid("purchase_return", "73"));
+  assert.match(t.drive.pathOf(t.drive.pdfFiles()[0]), /^OZK Tobacco Archive\/مرتجعات المشتريات\/2026\/12\/.*مرتجع مشتريات رقم 173/);
+  const text = t.texts.at(-1);
+  assert.match(text, /مرتجع مشتريات/);
+  assert.match(text, /الرصيد السابق قبل المرتجع \$ 1,000\.00 · دائن \(له\)/);
+  assert.match(text, /الرصيد الجديد بعد المرتجع \$ 700\.00 · دائن \(له\)/);
+  assert.match(t.edgeFake.state.sent[0].caption, /مرتجع مشتريات جديد/);
+  const keys = t.ledger.calls.filter(([n, a]) => n === "accounting_emitter_claim" && a.p_emitter === "telegram").map(([, a]) => `${a.p_doc_type}:${a.p_doc_key}`);
+  assert.deepEqual(keys, ["purchase_return:purchase_return:none:173:2026-12-06"]);
+});
+
+// المصفوفة: نقدي/آجل × دولار/ليرة × زبون (مدين)/مورد (دائن). الحساب بعملة الفاتورة نفسها.
+for (const ccy of ["USD", "SYP"]) {
+  for (const party of ["customer", "supplier"]) {
+    for (const pay of ["cash", "credit"]) {
+      test(`matrix: ${pay} ${ccy} purchase from a ${party}`, async () => {
+        const t = await setup();
+        const syp = ccy === "SYP";
+        const k = syp ? 1000 : 1; // مبالغ الليرة ×1000
+        const seq = syp ? 720 : party === "customer" ? 700 : 710;
+        const open = (party === "customer" ? 900 : -900) * k;
+        const total = 400 * k, paid = pay === "cash" ? total : 0;
+        const ext = syp ? { Curr: 2, Equal: 1 / 16000 } : {};
+        const acc = (d, c) => [syp ? ACC(seq, { Acur: 2, CTot1: d, CTot2: c }) : ACC(seq, { Tot1: d, Tot2: c })];
+        const openRow = [opening(seq, Math.abs(open), open > 0, syp ? { Curr: 2, Equal: 1 / 15500 } : {})];
+        const o1 = open > 0 ? open : 0, o2 = open < 0 ? -open : 0;
+        t.baseline(snap([SALE_HIST], acc(o1, o2), openRow));
+        await t.cycle(snap([SALE_HIST], acc(o1, o2), openRow));
+        const P = doc(80, { Two: seq, Total: total, Payment: paid, ...(syp ? { curr: 2, Equa: 1 / 16000 } : {}) }, { Quant: 1, Price: total });
+        const s = snap([SALE_HIST, P], acc(o1 + paid, o2 + total), [...openRow, ...purchaseLedger(80, seq, total, paid, ext)]);
+        const r = await t.settle(s);
+        assert.equal(r.detect.created, 1);
+        const after = open - total + paid;
+        const side = (v) => (Math.abs(v) < 0.005 ? "رصيد صفري" : v > 0 ? "مدين (عليه)" : "دائن (له)");
+        const fmt = (v) => `${syp ? "" : "$ "}${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2 })}${syp ? " ل.س" : ""}`;
+        const text = t.texts.at(-1);
+        assert.ok(text.includes(`الرصيد السابق قبل الفاتورة ${fmt(open)} · ${side(open)}`), text);
+        assert.ok(text.includes(`الرصيد الجديد بعد الفاتورة ${fmt(after)} · ${side(after)}`), text);
+        assert.equal(purchaseJobs(t)[0].currencyIso, ccy);
+      });
+    }
+  }
+}
+
+test("account currency differs from the invoice: USD purchase on a SYP account is held (no assumed rate); SYP purchase on a USD account proven in USD", async () => {
+  const t = await setup();
+  const sypOpen = [opening(720, 1_000_000, false, { Curr: 2, Equal: 1 / 15500 })];
+  const usdOpen = [opening(710, 500, false)];
+  const accs0 = [ACC(720, { Acur: 2, CTot2: 1_000_000 }), ACC(710, { Tot2: 500 })];
+  t.baseline(snap([SALE_HIST], accs0, [...sypOpen, ...usdOpen]));
+  await t.cycle(snap([SALE_HIST], accs0, [...sypOpen, ...usdOpen]));
+  const U = doc(90, { Two: 720, Total: 100 }, { Quant: 1, Price: 100 }); // دولار على حساب ليرة
+  const S = doc(91, { Two: 710, curr: 2, Equa: 1 / 16000, Total: 1_600_000 }, { Quant: 1, Price: 1_600_000 }); // ليرة على حساب دولار
+  const ledger = [...sypOpen, ...usdOpen, ...purchaseLedger(90, 720, 100), ...purchaseLedger(91, 710, 1_600_000, 0, { Curr: 2, Equal: 1 / 16000 })];
+  const accs = [ACC(720, { Acur: 2, CTot2: 2_550_000 }), ACC(710, { Tot2: 600 })];
+  const r = await t.settle(snap([SALE_HIST, U, S], accs, ledger));
+  assert.deepEqual(r.purchaseHeld.map((h) => h.number), ["190"], "USD on SYP account never sent with a guessed rate");
+  const sent = purchaseJobs(t).filter((j) => j.status === "notified").map((j) => j.number);
+  assert.deepEqual(sent, ["191"]);
+  const text = t.texts.at(-1);
+  // كقاعدة البيع المعتمدة (عمر 2026-12-15): رصيد حساب الدولار على مستند بالليرة × سعر الفاتورة نفسها (16,000)، لا سعر اليوم:
+  // 500$ ⇒ 8,000,000 ل.س، و600$ ⇒ 9,600,000 ل.س.
+  assert.match(text, /الرصيد السابق قبل الفاتورة 8,000,000\.00 ل\.س · دائن \(له\)/);
+  assert.match(text, /الرصيد الجديد بعد الفاتورة 9,600,000\.00 ل\.س · دائن \(له\)/);
+});
+
+test("a new purchase edited after it was sent (quantity and total): one «edited» version with the new balance", async () => {
+  const t = await setup();
+  const L0 = [opening(700, 1000, true)];
+  t.baseline(snap([SALE_HIST], [ACC(700, { Tot1: 1000 })], L0));
+  await t.cycle(snap([SALE_HIST], [ACC(700, { Tot1: 1000 })], L0));
+  const P = doc(95, { Total: 400 }, { Quant: 1, Price: 400 });
+  await t.settle(snap([SALE_HIST, P], [ACC(700, { Tot1: 1000, Tot2: 400 })], [...L0, ...purchaseLedger(95, 700, 400)]));
+  const E = { h: { ...P.h, Total: 800 }, l: [line(95, { Quant: 2, Price: 400, DtModified: "2026-12-06T15:00:00+03:00" })] };
+  t.advance(120);
+  await t.settle(snap([SALE_HIST, E], [ACC(700, { Tot1: 1000, Tot2: 800 })], [...L0, ...purchaseLedger(95, 700, 800)]));
+  assert.deepEqual(purchaseJobs(t).map((j) => j.version).sort(), [1, 2]);
+  assert.match(t.texts.at(-1), /الرصيد الجديد بعد الفاتورة \$ 200\.00 · مدين \(عليه\)/);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  t.advance(300);
+  await t.cycle(snap([SALE_HIST, E], [ACC(700, { Tot1: 1000, Tot2: 800 })], [...L0, ...purchaseLedger(95, 700, 800)]));
+  assert.equal(t.edgeFake.state.sent.length, 2, "no third send");
 });

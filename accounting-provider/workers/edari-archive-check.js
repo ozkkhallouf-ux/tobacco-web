@@ -34,6 +34,8 @@ function invoiceExpectations(model, canonical) {
   // كل سطر مقابل سطره في الإداري بالترتيب نفسه: الكمية والسعر كما خُزّنا (لا أسعار الموقع ولا أسعار اليوم).
   canonical.lines.forEach((l, i) => {
     if (!close(items[i].qty, l.qty, 0.0005) || !close(items[i].unitPrice, l.price, 1e-6)) throw fail("line_vs_source", String(i + 1));
+    // سطر الهدية (مشتريات): بلا قيمة، واسمه يحمل «(هدية)» فلا يُقرأ كبضاعة مسعّرة بصفر.
+    if (l.bonus && (Number(l.price) !== 0 || !String(items[i].name).endsWith("(هدية)"))) throw fail("bonus_line", String(i + 1));
   });
   const extra = Number(model.extra) || 0;
   const net = Number(model.total) - Number(model.discount || 0) + extra;
@@ -44,8 +46,8 @@ function invoiceExpectations(model, canonical) {
   const remaining = net - Number(model.firstPay || 0);
   // فاتورة المشتريات (2026-12-19): أثرها على حساب الطرف سالب، فالقيد السابق − المتبقي = الجديد، والرصيدان يُطبعان
   // بقيمتهما المطلقة مع حالتهما (مدين/دائن/صفري) — balanceSide في القالب نفسه.
-  const purchase = canonical.kind === "purchase";
-  const sign = purchase ? -1 : 1;
+  const purchase = canonical.kind === "purchase" || canonical.kind === "purchase_return";
+  const sign = canonical.kind === "purchase" ? -1 : 1;
   const shown = model.customerBalanceHidden !== true && model.customerBalanceFound === true && Number.isFinite(model.customerPreviousBalance);
   if (shown && !close(Number(model.customerPreviousBalance) + sign * remaining, model.customerBalance, 0.02)) throw fail("balance_chain");
 

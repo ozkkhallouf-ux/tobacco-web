@@ -28,7 +28,7 @@ const round2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null, balance = null } = {}) {
   if (!canonical || canonical.schema !== "ozk.canonical-invoice.v1") throw printError("canonical invoice v1 required");
   // فاتورة المشتريات (طلب عمر 2026-12-19) تُرسم لأرشيف تيليغرام وحده بقالبها؛ الطباعة الورقية لا تبني مشتريات أصلاً.
-  if (!["sale", "sale_return", "purchase"].includes(canonical.kind)) throw printError(`kind ${canonical.kind} is not printed`);
+  if (!["sale", "sale_return", "purchase", "purchase_return"].includes(canonical.kind)) throw printError(`kind ${canonical.kind} is not printed`);
   if (typeof itemName !== "function") throw printError("itemName resolver required");
   if (!canonical.number) throw printError("invoice number required to print");
   const items = canonical.lines.map((l) => {
@@ -36,7 +36,8 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
     if (!name) throw printError(`no name for item ${l.itemId} (line ${l.lineNo})`);
     // سعر الوحدة وإجمالي السطر لنسخة الأرشيف ذات أعمدة الأسعار (buildInvoiceHtml بـlinePrices)؛
     // القالب العادي لا يطبعهما، فالورقة الحالية لا تتغيّر.
-    return { name, unit: l.unit, qty: round3(l.qty), unitPrice: l.price, lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
+    // سطر الهدية (مشتريات): اسم المادة مع «(هدية)»، سعره وإجماليه صفر.
+    return { name: l.bonus ? `${name} (هدية)` : name, unit: l.unit, qty: round3(l.qty), unitPrice: l.price, lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
   });
   const model = {
     guid: canonical.key,
@@ -49,7 +50,7 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
     firstPay: round2(canonical.paid),
     extra: round2(canonical.extra),
     currencyIso: String(canonical.currency || "").trim().toUpperCase(),
-    ...(canonical.kind === "purchase" ? { docKind: "purchase" } : {}),
+    ...(canonical.kind === "purchase" || canonical.kind === "purchase_return" ? { docKind: canonical.kind } : {}),
     items,
   };
   // نفس سلوك المراقب: رصيد غير موجود ⇒ «غير متاح» بدل رقم.

@@ -8,7 +8,7 @@
 // الكمية) يأتي من قسم print في edari-odbc.mapping.json، وكل قيمة فيه مثبتة بقراءة على OZK2026
 // ومطابقة مع فاتورة مطبوعة من الإداري. قيمة فارغة ⇒ الطباعة مرفوضة بخطأ PRINT_UNMAPPED.
 
-const { toCanonical } = require("../../lib/canonical-invoice");
+const { toCanonical, consistencyIssues } = require("../../lib/canonical-invoice");
 const { invoices } = require("./normalize");
 const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
 const fs = require("fs");
@@ -97,7 +97,8 @@ function ameenMigration(remarks) {
 // بعملة الحساب كما هو (حساب الليرة CTot1 − CTot2).
 // أثر المستند على حساب الطرف بإشارته (Tot1 − Tot2 موجب = مدين): البيع يزيد ما على الطرف، والمرتجع يُنقصه، وشراء
 // بضاعة من الطرف يُنقص ما عليه (أو يزيد ما له) بقيمة الفاتورة ناقص ما دُفع له منها (طلب عمر 2026-12-19).
-const PARTY_EFFECT_SIGN = Object.freeze({ sale: 1, sale_return: -1, purchase: -1 });
+// مرتجع المشتريات يعكس المشتريات: يُنقص ما للطرف (أو يزيد ما عليه)، فأثره +1 كالبيع.
+const PARTY_EFFECT_SIGN = Object.freeze({ sale: 1, sale_return: -1, purchase: -1, purchase_return: 1 });
 function partyEffectSign(kind) {
   const sign = PARTY_EFFECT_SIGN[kind];
   if (!sign) throw new Error(`no party effect sign for kind ${kind}`);
@@ -185,7 +186,7 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       const party = accounts.get(str(rh.Two));
       if (!party) throw new Error(`party account ${str(rh.Two)} not found`);
       const docLines = (linesByDoc.get(h.doc_id) || []).sort((a, b) => a.line_no - b.line_no);
-      const canonLines = docLines.map((l) => {
+      const canonLines = docLines.flatMap((l) => {
         const item = itemsBySeq.get(l.item_id);
         if (!item) throw new Error(`item ${l.item_id} not found`);
         const which = p.unitByOUnt[str(l.unit)];
@@ -196,18 +197,31 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         if (!unitName) throw new Error(`item ${l.item_id}: unit name missing`);
         // البونص (OBonus) لا مكان له في ورقة الفاتورة الحالية؛ إسقاطه يُخفي كمية مسلّمة، وإضافته
         // للكمية تكسر «الكمية × السعر = الإجمالي». فالفاتورة ذات البونص تُرفض حتى قرار المالك.
-        if (l.bonus) throw refusal("BONUS_UNSUPPORTED", `line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
+        // فاتورة المشتريات (طلب عمر 2026-12-19): الهدية سطر مستقل بعد سطرها، بسعر صفر وإجمالي صفر وعلامة bonus؛
+        // كميتها تُطبع كما سُلّمت، وإجمالي الفاتورة لا يتغيّر (يُتحقق منه بعد بناء الأسطر). البيع يبقى مرفوضاً.
+        if (l.bonus && (book.kind !== "purchase" || !(num(l.bonus) > 0))) {
+          throw refusal("BONUS_UNSUPPORTED", `line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
+        }
         const qtyEntry = p.qtyIn === "base" ? l.qty / factor : l.qty;
         const priceEntry = p.qtyIn === "base" ? l.price * factor : l.price;
+        const bonusLine = () => {
+          const bonusEntry = p.qtyIn === "base" ? num(l.bonus) / factor : num(l.bonus);
+          const cf = num(item.UFactor2), bc = bonusEntry / cf;
+          if (p.displayCarton === true && which === "unit1" && cf > 1 && str(item.Unt2) && Math.abs(bc - Math.round(bc)) < 1e-9) {
+            return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cf, qty: Math.round(bc), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true };
+          }
+          return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(bonusEntry), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true };
+        };
+        const withBonus = (main) => (l.bonus ? [main, bonusLine()] : [main]);
         // قرار المالك (2026-12-02): وحدة الإدخال الأصلية إن عُرفت؛ والإداري يحفظ كل أسطر البيع بالوحدة الأولى
         // (OUnt=0 في 65,575 سطراً، phase N)، فتُعرض بالكرتونة حين تكون الكمية عدداً صحيحاً من الكراتين
         // حسب عامل المادة نفسها، وإلا بالوحدة الأولى. إجمالي السطر لا يتغيّر (كمية/عامل × سعر×عامل).
         const cartonF = num(item.UFactor2);
         const cartons = qtyEntry / cartonF;
         if (p.displayCarton === true && which === "unit1" && cartonF > 1 && str(item.Unt2) && qtyEntry > 0 && Math.abs(cartons - Math.round(cartons)) < 1e-9) {
-          return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost };
+          return withBonus({ itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost });
         }
-        return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost };
+        return withBonus({ itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost });
       });
       const canonical = toCanonical("edari", {
         docId: h.doc_id, number: h.number, kind: book.kind, channel: book.channel,
@@ -218,6 +232,12 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         posted: h.posted, createdAt: h.created_at, updatedAt: h.updated_at, lines: canonLines,
         ...migration.fields,
       });
+      // فاتورة بهدية: إجمالي الإداري يجب أن يساوي مجموع الأسطر المسعّرة وحدها (الهدية بلا قيمة)؛ أي فرق يعني أن
+      // الهدية دخلت القيمة بطريقة لا يعرضها القالب ⇒ رفض صريح بدل طباعة إجمالي لا يطابق أسطره.
+      if (canonical.lines.some((l) => l.bonus)) {
+        const mismatch = consistencyIssues(canonical).find((i) => i.code === "TOTAL_MISMATCH");
+        if (mismatch) throw refusal("BONUS_TOTAL_MISMATCH", `lines ${mismatch.expected} vs total ${mismatch.total}`);
+      }
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);

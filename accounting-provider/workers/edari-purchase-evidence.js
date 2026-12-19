@@ -18,7 +18,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
+const { buildCanonicalInvoices, partyEffectSign } = require("../adapters/edari-odbc/print-source");
 const { ledger: normalizeLedger, invoices: normalizeInvoices } = require("../adapters/edari-odbc/normalize");
 const { invoiceBalanceAt } = require("../lib/invoice-balance");
 const { invoiceExpectations, checkRenderedText } = require("./edari-archive-check");
@@ -51,8 +51,27 @@ function independentBalance(ledgerRaw, { accountSeq, docId, accountCurrency, off
   return { derived: true, previous, current: run, ownLines: own.length, linesBetween: own[own.length - 1] - own[0] + 1 - own.length, laterLines: rows.length - own[own.length - 1] - 1 };
 }
 
+// أسطر الهدية: الكمية المطبوعة مقابل OBonus الخام، ومجموع الأسطر المسعّرة مقابل إجمالي الإداري، وكلفة الوحدة الفعلية
+// (الإجمالي ÷ كل الكمية المستلمة مع الهدية) — قراءة فقط.
+function bonusEvidence(c, raw, baseOf) {
+  const bonusLines = c.lines.filter((l) => l.bonus);
+  if (!bonusLines.length) return null;
+  const priced = c.lines.filter((l) => !l.bonus).reduce((a, l) => a + l.qty * l.price, 0);
+  // بالوحدة الأولى (الأساس) في الطرفين: المطبوع كمية × عامل وحدته، والخام حسب qtyIn في الربط.
+  const rawBonus = raw.reduce((a, l) => a + baseOf(l, l.OBonus), 0);
+  const rawQty = raw.reduce((a, l) => a + baseOf(l, l.Quant), 0);
+  const rawPriced = raw.reduce((a, l) => a + Number(l.Quant || 0) * Number(l.Price || 0), 0);
+  return {
+    lines: bonusLines.length, printedBonusBase: bonusLines.reduce((a, l) => a + l.qty * l.unitFactor, 0), rawBonus,
+    pricedLinesTotal: r2(priced), rawPricedTotal: r2(rawPriced), total: c.total, totalMatches: Math.abs(priced - c.total) < 0.011,
+    effectiveUnitCostBase: rawQty + rawBonus > 0 ? Math.round((c.total / (rawQty + rawBonus)) * 1e6) / 1e6 : null,
+  };
+}
+
 function caseTags(c, bal, collisions) {
   const tags = [];
+  tags.push(`kind:${c.kind}`);
+  if (c.lines.some((l) => l.bonus)) tags.push("bonus");
   const net = c.total - c.discount + c.extra;
   tags.push(String(c.currency).toUpperCase() === "SYP" ? "currency:SYP" : "currency:USD");
   tags.push(c.paid >= net - 0.005 ? "cash(paid_in_full)" : c.paid > 0 ? "credit+linked_payment" : "credit");
@@ -60,6 +79,7 @@ function caseTags(c, bal, collisions) {
     const side = (v) => (Math.abs(v) < 0.005 ? "zero" : v > 0 ? "debtor" : "creditor");
     tags.push(`before:${side(bal.previous)}`, `after:${side(bal.current)}`);
     if (side(bal.previous) === "debtor" && side(bal.current) === "creditor") tags.push("debtor→creditor");
+    if (side(bal.previous) === "creditor" && side(bal.current) === "debtor") tags.push("creditor→debtor");
     if (side(bal.current) === "zero") tags.push("zero_after");
   } else if (bal && bal.hidden) tags.push("cash_account(no_balance_rows)");
   else tags.push("balance_unverified");
@@ -84,9 +104,24 @@ async function main(argv) {
   if (!Array.isArray(raw.invoice_heads_raw) || !Array.isArray(raw.ledger_raw)) throw new Error("a full snapshot is required (invoice_heads_raw + ledger_raw)");
   fs.mkdirSync(out, { recursive: true });
 
-  const built = buildCanonicalInvoices(raw, raw, mapping, { kinds: ["sale", "sale_return", "purchase"] });
+  const PURCHASE_KINDS = ["purchase", "purchase_return"];
+  const built = buildCanonicalInvoices(raw, raw, mapping, { kinds: ["sale", "sale_return", ...PURCHASE_KINDS] });
+  // --include 5,48,...: أرقام تُضمّ مهما كان تاريخ إنشائها (فواتير الهدايا القديمة مثلاً)، للقراءة فقط.
+  const factorOf = new Map((raw.items_raw || []).map((r) => [s(r.Seq).toLowerCase(), Number(r.UFactor2) || 0]));
+  const baseOf = (l, v) => {
+    const x = Number(v || 0);
+    if (mapping.print.qtyIn === "base") return x;
+    return mapping.print.unitByOUnt[s(l.OUnt)] === "unit2" ? x * (factorOf.get(s(l.Mat).toLowerCase()) || NaN) : x;
+  };
+  const include = new Set(s(arg("include")).split(",").map(s).filter(Boolean));
+  const rawLines = new Map();
+  for (const l of raw.invoice_lines_changed || raw.invoice_lines_raw || []) {
+    const k = s(l.BillSeq).toLowerCase();
+    if (!rawLines.has(k)) rawLines.set(k, []);
+    rawLines.get(k).push(l);
+  }
   const { heads } = normalizeInvoices(raw);
-  const purchaseBooks = new Set(Object.entries(mapping.books).filter(([, b]) => b.kind === "purchase").map(([k]) => k));
+  const purchaseBooks = new Set(Object.entries(mapping.books).filter(([, b]) => PURCHASE_KINDS.includes(b.kind)).map(([k]) => k));
   const byNumber = new Map();
   for (const h of heads) {
     const k = s(h.number);
@@ -109,7 +144,8 @@ async function main(argv) {
   const createdOk = (c) => { const t = Date.parse(c.createdAt || ""); return Number.isFinite(t) ? t >= fromAt : c.date >= new Date(fromAt + 3 * 3600e3).toISOString().slice(0, 10); };
   for (const item of built.printable) {
     const c = item.canonical;
-    if (c.kind !== "purchase" || !createdOk(c)) continue;
+    if (!PURCHASE_KINDS.includes(c.kind) || !(createdOk(c) || include.has(s(c.number)))) continue;
+    const sign = partyEffectSign(c.kind);
     const pa = item.partyAccount;
     const bal = invoiceBalanceAt(item, noBalance);
     const official = pa.currency === "SYP" ? pa.balanceNative : pa.balanceBase;
@@ -125,14 +161,17 @@ async function main(argv) {
       officialBalanceNow: official,
       printed: bal.found ? { previous: bal.previous, current: bal.current, accountCurrency: bal.accountCurrency } : bal.hidden ? { hidden: true } : { unverified: true, reason: bal.reason },
       independent: indep, match,
-      chain: bal.found ? r2(bal.previous - (c.total - c.discount + c.extra - c.paid) - bal.current) : null,
+      kind: c.kind,
+      accountCurrencyDiffers: !sameAccCcy,
+      chain: bal.found ? r2(bal.previous + sign * (c.total - c.discount + c.extra - c.paid) - bal.current) : null,
+      bonus: bonusEvidence(c, rawLines.get(s(c.docId).toLowerCase()) || [], baseOf),
       collisions, cases: caseTags(c, bal, collisions),
     };
     if (renderer) {
       try {
         const model = edariOriginalInvoice({ edari: { canonical: c, partyAccount: pa, itemName } }, { noBalance });
         const expected = invoiceExpectations(model, c);
-        const file = path.join(out, `purchase-${s(c.number)}-${c.date}.pdf`);
+        const file = path.join(out, `${c.kind === "purchase_return" ? "purchase-return" : "purchase"}-${s(c.number)}-${c.date}.pdf`);
         const res = await renderer.render(template.buildInvoiceHtml(model, PURCHASE_HTML_OPTIONS), paper, file);
         row.pdf = { file: path.basename(file), pages: res.pages, fontOk: res.fontOk, check: checkRenderedText(res.text, expected) };
       } catch (err) {
@@ -142,16 +181,21 @@ async function main(argv) {
     rows.push(row);
   }
   const refused = built.refused.filter((x) => purchaseBooks.has(s(x.book)));
+  // ملخص فواتير الهدايا: كل فاتورة مشتريات فيها هدية (من أي تاريخ) مبنية الآن أو مرفوضة وسببها.
+  const bonusDocs = built.printable.filter((x) => PURCHASE_KINDS.includes(x.canonical.kind) && x.canonical.lines.some((l) => l.bonus))
+    .map((x) => ({ number: x.canonical.number, docId: x.canonical.docId, kind: x.canonical.kind, bonus: bonusEvidence(x.canonical, rawLines.get(s(x.canonical.docId).toLowerCase()) || [], baseOf) }));
   if (renderer) await renderer.close();
   rows.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || Number(a.number) - Number(b.number));
   const result = {
     schema: "ozk.edari-purchase-evidence.v1", generatedAt: new Date().toISOString(), from, snapshot: path.basename(snapDir),
     count: rows.length, matched: rows.filter((x) => x.match === true).length, mismatched: rows.filter((x) => x.match === false).length,
     unverified: rows.filter((x) => x.printed.unverified).length, refusedPurchasesSinceFrom: refused.length, refused: refused.map((x) => ({ number: x.number, docId: x.docId, reason: x.code || String(x.reason).slice(0, 120) })),
+    bonusInvoices: bonusDocs,
+    kinds: Object.fromEntries(PURCHASE_KINDS.map((k) => [k, rows.filter((x) => x.kind === k).length])),
     invoices: rows,
   };
   fs.writeFileSync(path.join(out, "purchase-evidence.json"), JSON.stringify(result, null, 2));
-  return { status: "ok", count: result.count, matched: result.matched, mismatched: result.mismatched, unverified: result.unverified, refused: refused.length, out };
+  return { status: "ok", bonusInvoices: bonusDocs.length, bonusTotalsOk: bonusDocs.every((x) => x.bonus.totalMatches), kinds: result.kinds, count: result.count, matched: result.matched, mismatched: result.mismatched, unverified: result.unverified, refused: refused.length, out };
 }
 
 if (require.main === module) {

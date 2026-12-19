@@ -217,10 +217,13 @@ function purchaseAccountRows(inv, A, remaining) {
   const ok = inv.customerBalanceFound === true && Number.isFinite(inv.customerPreviousBalance) && Number.isFinite(inv.customerBalance);
   const shown = (v) => { const b = balanceSide(v); return `<b>${A(b.abs)} · ${b.label}</b>`; };
   const parts = [];
-  if (inv.customerBalanceHidden !== true) parts.push(row("الرصيد السابق قبل الفاتورة", ok ? shown(inv.customerPreviousBalance) : na));
-  parts.push(row("المدفوع من قيمة الفاتورة", `<b>${A(inv.firstPay)}</b>`));
-  parts.push(row("المتبقي لحسابه من الفاتورة", `<b>${A(remaining)}</b>`));
-  if (inv.customerBalanceHidden !== true) parts.push(row("الرصيد الجديد بعد الفاتورة", ok ? shown(inv.customerBalance) : na));
+  // مرتجع المشتريات: المقبوض من الطرف نقداً، والباقي يُنقص ما له (أو يزيد ما عليه).
+  const ret = inv.docKind === "purchase_return";
+  const doc = ret ? "المرتجع" : "الفاتورة";
+  if (inv.customerBalanceHidden !== true) parts.push(row(`الرصيد السابق قبل ${doc}`, ok ? shown(inv.customerPreviousBalance) : na));
+  parts.push(row(ret ? "المقبوض من قيمة المرتجع" : "المدفوع من قيمة الفاتورة", `<b>${A(inv.firstPay)}</b>`));
+  parts.push(row(ret ? "المتبقي على حسابه من المرتجع" : "المتبقي لحسابه من الفاتورة", `<b>${A(remaining)}</b>`));
+  if (inv.customerBalanceHidden !== true) parts.push(row(`الرصيد الجديد بعد ${doc}`, ok ? shown(inv.customerBalance) : na));
   return parts.join("\n      ");
 }
 
@@ -296,6 +299,7 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   // تسبق الكتلة إن كان فيها ثلاثة أسطر رصيد على الأقل، وإلا دخلت الكتلة معها (فاتورة الطريق والحساب النقدي).
   // فاتورة المشتريات: صفوف حساب الطرف بحالة الرصيد، وبلا «صفة البيع». بلا الخيار الناتج كما كان بايتاً ببايت.
   const isPurchase = purchase === true;
+  const purchaseTitle = inv.docKind === "purchase_return" ? "مرتجع مشتريات" : "فاتورة مشتريات";
   const acctRows = isPurchase ? purchaseAccountRows(inv, A, remaining) : acctHtml;
   const descHtml = isPurchase ? "" : saleDescHtml;
   const splitEarly = flow && (acctRows.match(/<div class="row">/g) || []).length >= 3;
@@ -340,7 +344,7 @@ ${footHtml}
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="UTF-8">
-<title>${isPurchase ? "فاتورة مشتريات" : "فاتورة"} رقم ${esc(inv.number)}</title>
+<title>${isPurchase ? purchaseTitle : "فاتورة"} رقم ${esc(inv.number)}</title>
 <style>${officialFont().css}</style>
 <style>
   :root {
@@ -452,7 +456,7 @@ ${priced ? PRICE_CSS : ""}</head>
         </div>
       </div>
       <div class="title">
-        <h1>${roadInvoice === true ? "فاتورة طريق" : isPurchase ? "فاتورة مشتريات" : "فاتورة"}</h1>
+        <h1>${roadInvoice === true ? "فاتورة طريق" : isPurchase ? purchaseTitle : "فاتورة"}</h1>
         <span>رقم: ${esc(inv.number)} · ${esc(inv.date)}</span>
       </div>
     </div>

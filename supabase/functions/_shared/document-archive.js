@@ -35,6 +35,10 @@ export const DOC_TYPES = Object.freeze({
     label: "فاتورة مشتريات", numberLabel: "فاتورة مشتريات رقم", icon: "🛒", partyLabel: "الطرف (مورد/زبون)",
     isNew: "جديدة", isEdited: "معدّلة", newVersion: "فاتورة مشتريات جديدة", amountLabel: "قيمة الفاتورة", editedPhrase: "فاتورة مشتريات معدّلة",
   },
+  purchase_return: {
+    label: "مرتجع مشتريات", numberLabel: "مرتجع مشتريات رقم", icon: "↩️", partyLabel: "الطرف (مورد/زبون)",
+    isNew: "جديد", isEdited: "معدّل", newVersion: "مرتجع مشتريات جديد", amountLabel: "قيمة المرتجع", editedPhrase: "مرتجع مشتريات معدّل",
+  },
 });
 
 // حد تيليغرام لوصف المرفق 1024 محرفاً؛ هامش للأمان.

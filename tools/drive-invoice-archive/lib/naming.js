@@ -12,6 +12,7 @@ const DOC_TYPES = Object.freeze({
   payment_voucher: { folder: "سندات الدفع", label: "سند دفع", numberLabel: "سند دفع رقم" },
   // فواتير المشتريات من الإداري (2026-12-19، الهجرة 60): مجلد ونوع مستقلان؛ الطرف مورد أو زبون.
   purchase_invoice: { folder: "فواتير المشتريات", label: "فاتورة مشتريات", numberLabel: "فاتورة مشتريات رقم" },
+  purchase_return: { folder: "مرتجعات المشتريات", label: "مرتجع مشتريات", numberLabel: "مرتجع مشتريات رقم" },
 });
 
 // محارف ممنوعة في أسماء الملفات على Windows/Drive، ومحارف التحكم والاتجاه.

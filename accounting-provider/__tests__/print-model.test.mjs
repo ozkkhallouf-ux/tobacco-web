@@ -45,7 +45,7 @@ test("print model: refuses instead of guessing (no item name, no number, unsuppo
   assert.throws(() => toPrintModel(canonical, { itemName: () => "" }), /no name for item item-a/);
   assert.throws(() => toPrintModel(canonical, {}), /itemName resolver required/);
   assert.throws(() => toPrintModel({ ...canonical, number: null }, { itemName }), /invoice number required/);
-  assert.throws(() => toPrintModel({ ...canonical, kind: "purchase_return" }, { itemName }), /not printed/);
+  assert.throws(() => toPrintModel({ ...canonical, kind: "other" }, { itemName }), /not printed/);
   // فاتورة المشتريات تُرسم لأرشيف تيليغرام وحده (2026-12-19) وتحمل نوعها؛ الطباعة الورقية لا تبنيها أصلاً
   // (print-source يقتصر افتراضياً على sale/sale_return — edari-archive-purchases.test.mjs).
   assert.equal(toPrintModel({ ...canonical, kind: "purchase" }, { itemName }).docKind, "purchase");
