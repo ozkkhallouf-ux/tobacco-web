@@ -632,28 +632,39 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     const m = MODES[mode];
     if (!m || !m.upload) return null;
     const done = m.notify && telegramOn && edge ? [STATUS.NOTIFIED] : [STATUS.UPLOADED, STATUS.NOTIFIED];
-    const lateMs = cfg.lateMinutes * 60_000;
-    const windowMs = cfg.backlogWindowDays * 86_400_000;
-    const items = [];
-    const add = (since, entry) => {
-      const t = typeof since === "number" ? since : Date.parse(since || "");
-      if (!Number.isFinite(t)) return;
-      const age = now() - t;
-      if (age >= lateMs && age <= windowMs) items.push({ ...entry, ageMinutes: Math.floor(age / 60_000) });
-    };
-    for (const j of store.jobs()) {
-      if (j.provider !== "edari" || done.includes(j.status)) continue;
-      add(j.createdAt, { docType: j.docType, number: String(j.number), stage: j.status, held: Boolean(j.ownerRetryOnly), error: j.lastError ? String(j.lastError).slice(0, 60) : null });
-    }
-    const ed = edState();
-    for (const p of Object.values(ed.pending)) {
-      if (!p.reason && p.canonical) add(p.observedAt, { docType: DOC_TYPE, number: String(p.canonical.number), stage: "pending", held: false, error: p.lastError || null });
-    }
-    for (const [num, p] of Object.entries(ed.vouchers.pending)) {
-      if (!p.reason && p.voucher) add(p.observedAt, { docType: p.docType || "voucher", number: String(num), stage: "pending", held: false, error: p.lastError || null });
-    }
+    const items = [...lateJobs(done), ...latePending()];
     items.sort((a, b) => b.ageMinutes - a.ageMinutes || a.number.localeCompare(b.number));
     return { count: items.length, oldestMinutes: items.length ? items[0].ageMinutes : 0, lateMinutes: cfg.lateMinutes, items: items.slice(0, 10) };
+  }
+  // عمر المستند بالدقائق إن كان متأخراً وضمن النافذة، وإلا null.
+  function lateAge(since) {
+    const t = typeof since === "number" ? since : Date.parse(since || "");
+    const age = now() - t;
+    if (!Number.isFinite(age) || age < cfg.lateMinutes * 60_000 || age > cfg.backlogWindowDays * 86_400_000) return null;
+    return Math.floor(age / 60_000);
+  }
+  function lateJobs(done) {
+    const out = [];
+    for (const j of store.jobs()) {
+      const ageMinutes = j.provider === "edari" && !done.includes(j.status) ? lateAge(j.createdAt) : null;
+      if (ageMinutes === null) continue;
+      out.push({ docType: j.docType, number: String(j.number), stage: j.status, held: Boolean(j.ownerRetryOnly), error: j.lastError ? String(j.lastError).slice(0, 60) : null, ageMinutes });
+    }
+    return out;
+  }
+  // المنتظر للأرشفة وحده (مرحّل وبلا سبب توقف)؛ غير المرحّل والمرفوض ليسا تأخراً من العامل.
+  function latePending() {
+    const ed = edState();
+    const entries = [
+      ...Object.values(ed.pending).filter((p) => !p.reason && p.canonical).map((p) => [p, DOC_TYPE, p.canonical.number]),
+      ...Object.entries(ed.vouchers.pending).filter(([, p]) => !p.reason && p.voucher).map(([num, p]) => [p, p.docType || "voucher", num]),
+    ];
+    const out = [];
+    for (const [p, docType, number] of entries) {
+      const ageMinutes = lateAge(p.observedAt);
+      if (ageMinutes !== null) out.push({ docType, number: String(number), stage: "pending", held: false, error: p.lastError || null, ageMinutes });
+    }
+    return out;
   }
 
   async function cycle({ snap, ref = null, host = "", version = "dev" }) {
