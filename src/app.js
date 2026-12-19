@@ -1195,7 +1195,7 @@ function dailySalesChartSection() {
 
 // التكلفة للمدير فقط — تُجلب من جدول item_costs المحمي (RLS = is_owner)
 const OWNER_EMAILS = ["ozkkhallouf@gmail.com", "ozkkhalouf@gmail.com"];
-const OWNER_ONLY_ROUTES = new Set(["decision", "command", "customerIntel", "dailySummary", "control"]);
+const OWNER_ONLY_ROUTES = new Set(["decision", "command", "customerIntel", "dailySummary", "control", "salesAnalytics"]);
 const SMART_INVENTORY_ROLES = new Set(["owner", "inventory_counter"]);
 function isOwner() {
   const email = String(state.session?.email || "").trim().toLowerCase();
@@ -5577,6 +5577,7 @@ const NAV_HINTS = {
   decision: "ملخص تنفيذي للتحصيل والموردين",
   dashboard: "الذمم وكشوف الحساب والمخزون",
   dailySummary: "مبيعات اليوم ودفعاته وسيولة الصناديق",
+  salesAnalytics: "كميات المبيعات حسب المجموعة والصنف والنمو والمخزون",
   login: "دخول الموظفين والإدارة",
   ameen: "مخزون وتقارير من نظام الأمين",
   balances: "أرصدة وحدود ائتمانية للزبائن",
@@ -5618,6 +5619,7 @@ function pageTitle() {
     smartInventory: "الجرد الذكي",
     dashboard: "التقارير",
     dailySummary: "الملخص اليومي",
+    salesAnalytics: "تحليل المبيعات",
     staff: "إدارة الموظفين",
     search: `نتائج: ${escapeHtml(state.globalSearch)}`
   }[state.route];

@@ -11,6 +11,7 @@
 | أرصدة الزبائن والدفعات | [customer-balances.md](customer-balances.md) |
 | ذكاء الزبائن | [customer-intelligence.md](customer-intelligence.md) |
 | منظومة الرقابة المالية والإدارية (غير مفعّلة) | [control-suite.md](control-suite.md) |
+| تحليل المبيعات (كميات المجموعات والأصناف والمخزون، غير مفعّل) | [sales-analytics.md](sales-analytics.md) |
 | المشتريات والموردون | [purchases-suppliers.md](purchases-suppliers.md) |
 | مزامنة الأمين | [ameen-sync.md](ameen-sync.md) |
 | نبض مزامنة الأسعار (الموقع ← الأمين) | [price-sync-heartbeat.md](price-sync-heartbeat.md) |

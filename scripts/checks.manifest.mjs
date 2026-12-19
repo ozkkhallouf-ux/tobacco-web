@@ -157,6 +157,8 @@ export const CHECKS = [
   'check-receivables-print-layout.mjs',
   'check-replace-path-item-guid.mjs',
   'check-run-checks-shard.mjs',
+  'check-sales-analytics-ui.mjs',
+  'check-sales-analytics.mjs',
   'check-sales-invoice-pdf-bidi.mjs',
   'check-sales-invoice-print-grace.mjs',
   'check-sales-line-items-pipeline.mjs',
