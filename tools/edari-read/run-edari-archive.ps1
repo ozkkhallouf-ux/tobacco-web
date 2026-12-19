@@ -237,7 +237,7 @@ function Get-ArchiveHolders {
             if ($cmd -match 'run-repo-task\.ps1') { $role = 'launcher' } else { $role = 'runner' }
         }
         if (-not $role -or $null -eq $p.CreationDate) { continue }
-        $out += [pscustomobject]@{ Pid = $id; Role = $role; Started = $p.CreationDate; AgeMinutes = [math]::Round(($now - $p.CreationDate).TotalMinutes, 1) }
+        $out += [pscustomobject]@{ Pid = $id; Role = $role; Started = $p.CreationDate; AgeMinutes = ($now - $p.CreationDate).TotalMinutes }
     }
     return $out
 }
@@ -252,12 +252,12 @@ if (-not $script:cycleLock) {
     $holders = @()
     try { $holders = @(Get-ArchiveHolders) } catch { Write-RunnerLog ('WARN holders not listed: ' + (Limit $_.Exception.Message 200)) }
     $stale = @($holders | Where-Object { $_.AgeMinutes -ge $StaleLockMinutes })
-    $desc = (@($holders | ForEach-Object { '{0}:{1}:{2}m' -f $_.Role, $_.Pid, $_.AgeMinutes })) -join ','
+    $desc = (@($holders | ForEach-Object { '{0}:{1}:{2}m' -f $_.Role, $_.Pid, [math]::Round($_.AgeMinutes, 1) })) -join ','
     if ($stale.Count -gt 0) {
-        $oldest = [int](($stale | Measure-Object -Property AgeMinutes -Maximum).Maximum)
+        $oldest = [int][math]::Floor(($stale | Measure-Object -Property AgeMinutes -Maximum).Maximum)
         $order = @{ launcher = 0; runner = 1; worker = 2 }
         foreach ($h in @($stale | Sort-Object { $order[$_.Role] })) {
-            Write-RunnerLog ('KILL stuck {0} pid={1} started={2} age={3}m' -f $h.Role, $h.Pid, $h.Started.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $h.AgeMinutes)
+            Write-RunnerLog ('KILL stuck {0} pid={1} started={2} age={3}m' -f $h.Role, $h.Pid, $h.Started.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), [math]::Round($h.AgeMinutes, 1))
             Stop-Tree $h.Pid
         }
         for ($i = 0; $i -lt 15 -and -not $script:cycleLock; $i++) {
