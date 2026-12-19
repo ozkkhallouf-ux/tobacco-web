@@ -11,6 +11,10 @@
 #   2. scan     : accounting-provider/workers/edari-control-scan.js
 #                 --state-file <StateDir>\control-state.json --from-day <window> --domains <list>
 #                 [--apply]  -> control_ingest_batch (migrations 52-57) as the accounting worker.
+#   3. sales    : accounting-provider/workers/edari-sales-analytics.js on the SAME snapshot (no
+#                 second Edari read), only with -Apply and "$StateDir\sales-analytics-apply-enabled.flag"
+#                 -> control_ingest_batch (migration 58). Its own status block; a failure here is
+#                 logged and counted but never fails the control cycle. Rollback = delete that flag.
 #
 # Safety:
 #   1. Nothing is written to Edari or Ameen: the snapshot is read once into JSON files.
@@ -42,6 +46,9 @@ param(
     # Tests only: a stand-in for edari-snapshot.ps1 (same parameters, prints the snapshot folder last).
     [string]$SnapshotScript = '',
     [int]$KeepRuns = 3,
+    # Sales analytics (migration 58): approved identity map shared with the report publisher.
+    [string]$SalesIdentity = 'C:\ProgramData\OZK-TOBACCO\EdariReportPublisher\reference\identity-approved.json',
+    [string]$SalesFromDay = '2026-01-01',
     [switch]$Apply
 )
 
@@ -50,6 +57,7 @@ Set-StrictMode -Version 2.0
 
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $scanner = Join-Path $repoRoot 'accounting-provider\workers\edari-control-scan.js'
+$salesWorker = Join-Path $repoRoot 'accounting-provider\workers\edari-sales-analytics.js'
 $snapScript = $(if ($SnapshotScript) { $SnapshotScript } else { Join-Path $PSScriptRoot 'edari-snapshot.ps1' })
 foreach ($f in @($scanner, $snapScript)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari control scan: missing ' + (Split-Path -Leaf $f)) }
@@ -57,6 +65,7 @@ foreach ($f in @($scanner, $snapScript)) {
 if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari control scan: invalid alias' }
 if ($Domains -notmatch '^[a-z]+(,[a-z]+)*$') { throw 'edari control scan: invalid domain list' }
 if ($FloorDay -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'edari control scan: FloorDay must be YYYY-MM-DD' }
+if ($SalesFromDay -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'edari control scan: SalesFromDay must be YYYY-MM-DD' }
 if ($KeepRuns -lt 1) { $KeepRuns = 1 }
 
 if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
@@ -64,6 +73,7 @@ $logFile = Join-Path $StateDir ('control-scan-{0}.log' -f (Get-Date).ToUniversal
 $statusFile = Join-Path $StateDir 'status.json'
 $stateFile = Join-Path $StateDir 'control-state.json'
 $applyFlag = Join-Path $StateDir 'control-apply-enabled.flag'
+$salesFlag = Join-Path $StateDir 'sales-analytics-apply-enabled.flag'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Write-ScanLog([string]$Text) {
@@ -110,7 +120,7 @@ $status['domains'] = $Domains
 Write-Status $status
 
 $allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTING_WORKER_PASSWORD')
-function Import-WorkerEnv {
+function Import-WorkerEnv([string]$ApplyVar = 'OZK_CONTROL_APPLY') {
     if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw 'edari control scan: worker env file missing' }
     foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
         $l = $raw.Trim()
@@ -124,10 +134,10 @@ function Import-WorkerEnv {
     foreach ($k in $allowed) {
         if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($k, 'Process'))) { throw "edari control scan: $k missing in env file" }
     }
-    [Environment]::SetEnvironmentVariable('OZK_CONTROL_APPLY', '1', 'Process')
+    [Environment]::SetEnvironmentVariable($ApplyVar, '1', 'Process')
 }
 function Clear-WorkerEnv {
-    foreach ($k in @($allowed) + @('OZK_CONTROL_APPLY')) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') }
+    foreach ($k in @($allowed) + @('OZK_CONTROL_APPLY', 'OZK_SALES_ANALYTICS_APPLY')) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') }
 }
 function Invoke-Node([string[]]$NodeArgs) {
     # Under 5.1 a native command's stderr redirected with 2>&1 becomes a terminating
@@ -197,6 +207,57 @@ $s['lastCounts'] = $counts
 Write-Status $s
 Write-ScanLog ('cycle apply={0} from={1} domains={2} events={3} seconds={4}' -f $doApply, $fromDay, $Domains, $counts['events'], $s['lastSuccessSeconds'])
 
+# ---- 3. sales analytics on the same snapshot (isolated: never fails the control cycle) ----
+$salesResult = 'off'
+if ($Apply -and (Test-Path -LiteralPath $salesFlag -PathType Leaf)) {
+    $salesStart = (Get-Date).ToUniversalTime()
+    $sa = Read-Status
+    $prev = $(if ($sa.Contains('salesAnalytics') -and $null -ne $sa['salesAnalytics']) { $sa['salesAnalytics'] } else { $null })
+    $block = [ordered]@{}
+    if ($null -ne $prev) { foreach ($p in $prev.PSObject.Properties) { $block[$p.Name] = $p.Value } }
+    $block['lastStartAt'] = $salesStart.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    try {
+        foreach ($f in @($salesWorker, $SalesIdentity)) {
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('sales analytics: missing ' + (Split-Path -Leaf $f)) }
+        }
+        $salesDir = Join-Path $runDir 'sales-analytics'
+        Import-WorkerEnv 'OZK_SALES_ANALYTICS_APPLY'
+        try {
+            $sr = Invoke-Node @($salesWorker, '--snapshot', $snapDir, '--identity', $SalesIdentity, '--out', $salesDir, '--from-day', $SalesFromDay, '--state-dir', $StateDir, '--apply')
+        } finally {
+            Clear-WorkerEnv
+        }
+        if ($sr.Code -ne 0) { throw ('sales exit=' + $sr.Code + ' ' + (Limit $sr.Last 250)) }
+        $ssPath = Join-Path $salesDir 'summary.json'
+        if (-not (Test-Path -LiteralPath $ssPath -PathType Leaf)) { throw 'sales analytics: no summary.json' }
+        $ss = [IO.File]::ReadAllText($ssPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($ss.ok -ne $true -or $ss.complete -ne $true -or $ss.applied -ne $true) { throw 'sales analytics: pass not ok/complete/applied' }
+        $block['lastSuccessAt'] = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $block['lastSuccessSeconds'] = [int]((Get-Date).ToUniversalTime() - $salesStart).TotalSeconds
+        $block['consecutiveFailures'] = 0
+        $block['fromDay'] = $SalesFromDay
+        $block['factCount'] = $ss.factCount
+        $sent = $(if ($ss.PSObject.Properties.Name -contains 'sent') { $ss.sent } else { $null })
+        if ($null -ne $sent) {
+            $block['passId'] = $sent.passId
+            $block['daysChanged'] = $sent.daysChanged
+            $block['factsSent'] = $sent.facts
+        }
+        $salesResult = 'ok'
+        Write-ScanLog ('sales ok days_changed={0} facts={1} seconds={2}' -f $block['daysChanged'], $block['factsSent'], $block['lastSuccessSeconds'])
+    } catch {
+        $msg = Limit $_.Exception.Message 300
+        $block['lastErrorAt'] = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $block['lastError'] = $msg
+        $block['consecutiveFailures'] = 1 + [int]$(if ($block.Contains('consecutiveFailures')) { $block['consecutiveFailures'] } else { 0 })
+        $salesResult = 'fail'
+        Write-ScanLog ('SALES FAIL ' + $msg)
+    }
+    $sa = Read-Status
+    $sa['salesAnalytics'] = $block
+    Write-Status $sa
+}
+
 # ---- retention: run folders and snapshots hold customer data; keep only the latest few ----
 foreach ($root in @((Join-Path $StateDir 'runs'), $snapRoot)) {
     if (-not (Test-Path -LiteralPath $root)) { continue }
@@ -204,5 +265,5 @@ foreach ($root in @((Join-Path $StateDir 'runs'), $snapRoot)) {
     foreach ($o in $old) { Remove-Item -LiteralPath $o.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-Write-Output ('OK apply={0} events={1}' -f $doApply, $counts['events'])
+Write-Output ('OK apply={0} events={1} sales={2}' -f $doApply, $counts['events'], $salesResult)
 exit 0

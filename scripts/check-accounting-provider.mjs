@@ -109,7 +109,7 @@ const ALLOWED_LAUNCHERS = {
   "tools/edari-read/run-edari-autoprint.ps1": ["accounting-provider/workers/edari-autoprint.js"],
   "tools/edari-read/run-edari-shadow.ps1": ["accounting-provider/workers/edari-shadow-run.js"],
   // منظومة الرقابة (2026-12-17): لقطة قراءة فقط ثم الفحص، والنشر إلى control_ingest_batch فقط مع العلم.
-  "tools/edari-read/run-edari-control-scan.ps1": ["accounting-provider/workers/edari-control-scan.js"],
+  "tools/edari-read/run-edari-control-scan.ps1": ["accounting-provider/workers/edari-control-scan.js", "accounting-provider/workers/edari-sales-analytics.js"],
   // أرشفة مستندات الإداري PDF إلى Drive وتيليغرام (2026-12-12): خامل ما لم يكن مجال الأرشفة على الإداري.
   "tools/edari-read/run-edari-archive.ps1": ["accounting-provider/workers/edari-archive.js"],
   // مراقب إعدادات الإداري (2026-12-15): قراءة فقط، تنبيه تيليغرام عند تغيّر السعر الأساسي أو سعر يومي غير منطقي أو «آخر سعر».
