@@ -179,6 +179,7 @@ try {
     $keys = @(Read-Alerts | ForEach-Object { [string]$_.key })
     Assert-True (($keys -contains 'edari-archive-stuck') -and @($keys | Where-Object { $_ -like 'edari-archive-recovered-*' }).Count -eq 1) "stuck then recovered alerts ($($keys -join ','))"
     Assert-True ((Read-Log $s5) -match ('KILL stuck runner pid=' + $holder.Id)) 'the stopped process is logged with its pid'
+    Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue # isolation if the check above failed
 
     Write-Host '6. young holder -> BUSY, untouched'
     $s6 = New-State 'state6'
