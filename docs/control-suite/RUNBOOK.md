@@ -51,6 +51,11 @@ node accounting-provider/workers/edari-control-scan.js --snapshot <مجلد لق
 خطأ `doc version conflict` = القاعدة تحمل نسخة بالرقم نفسه وبصمة أخرى (حالة العامل ضاعت أو استُبدلت): النشر يتوقف كلياً حتى
 مراجعة المالك؛ لا تحذف ملف الحالة ولا النسخ لتجاوزه.
 
+**تحليل المبيعات (الهجرة 58، 2026-12-19):** خطوة ثالثة في الدورة نفسها على اللقطة نفسها (لا قراءة إداري إضافية)، تعمل فقط مع
+`-Apply` وملف `sales-analytics-apply-enabled.flag` في مجلد الحالة: `edari-sales-analytics.js --apply --from-day 2026-01-01` بخريطة
+الهوية المعتمدة (`EdariReportPublisher\reference\identity-approved.json`) وبمتغير `OZK_SALES_ANALYTICS_APPLY` وحده. حالتها في
+`status.json` → `salesAnalytics`، وفشلها `SALES FAIL` في السجل ولا يُفشل دورة الرقابة. **الرجوع:** حذف علمها.
+
 ## 5. التنبيهات
 `control_settings_set(true, 'high', null)` ثم جدولة `control_alerts_flush()` بـpg_cron (ملخص واحد مرتب بالخطورة بمفتاح منع تكرار).
 **الرجوع:** `control_settings_set(false, null, null)` — الطابور يتجمع بلا إرسال.
