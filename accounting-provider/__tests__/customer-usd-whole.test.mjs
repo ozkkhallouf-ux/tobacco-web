@@ -10,7 +10,8 @@ const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html.j
 const { buildVoucherHtml } = require("../../tools/manual-a4-print/lib/voucher-html.js");
 
 // نص الصفحة كما يقرؤه المتصفح (تقريب innerText: بلا وسوم ولا أنماط).
-const visible = (html) => flat(html.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<script[\s\S]*?<\/script>/g, " ").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&"));
+const { visibleText } = require("../../scripts/lib/visible-text.cjs");
+const visible = (html) => flat(visibleText(html));
 const OPTIONS = { usdDetail: true, flowPages: true };
 
 function invoicePair({ currencyIso = "USD", discount = 0.75, firstPay = 300.5, prev = 6050.748 } = {}) {

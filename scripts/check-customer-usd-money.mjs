@@ -147,7 +147,11 @@ test("app.js: voucherMoney — مستند زبون بالدولار فقط", () 
   assert.equal(run(`voucherMoney({ type: "payment" }, "$", formatMoney) === formatMoney`), true, "سند صرف عام (مورد/مصروف) كما كان");
   assert.equal(run(`voucherMoney({ type: "payment", customerLedger: true }, "$", formatMoney) === formatCustomerUsd`), true);
 });
-const rowsOf = (v, cur, balCur, isRet) => run(`(() => { const rows = []; voucherInvoiceBalanceRows(rows, ${JSON.stringify(v)}, ${JSON.stringify(cur)}, ${JSON.stringify(balCur)}, ${isRet}); return JSON.stringify(rows); })()`);
+// المدخلات تمرّ عبر السياق لا عبر نص الكود.
+const rowsOf = (v, cur, balCur, isRet) => {
+  app.__rowsArgs = [v, cur, balCur, isRet];
+  return run("(() => { const rows = []; const [v, c, b, r] = __rowsArgs; voucherInvoiceBalanceRows(rows, v, c, b, r); return JSON.stringify(rows); })()");
+};
 test("app.js: فاتورة دولار — كل المبالغ بلا كسور وسطر «فرق الكسور» يغلق المعادلة المطبوعة", () => {
   const rows = JSON.parse(rowsOf({ type: "invoice", prevBalance: 10.6, amount: 10.6, newBalance: 21.2 }, "$", "$", false));
   const byLabel = Object.fromEntries(rows.map((r) => [r.label, r.value]));
@@ -198,7 +202,8 @@ const invoice = (over = {}) => ({
   items: [{ name: "صنف تجريبي", unit: "كرتونة", qty: 2, unitPrice: 775.375, lineTotal: 1550.75 }],
   ...over
 });
-const textOf = (html) => html.replace(/<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const { visibleText } = require("./lib/visible-text.cjs");
+const textOf = (html) => visibleText(html).replace(/\s+/g, " ");
 test("A4 دولار: الإجمالي والمدفوع والمتبقي والرصيد بلا كسور، وحسم دون الدولار مخفي", () => {
   const t = textOf(buildInvoiceHtml(invoice()));
   assert.match(t, /إجمالي الفاتورة \$ 1,550 /);
