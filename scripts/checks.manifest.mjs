@@ -129,6 +129,7 @@ export const CHECKS = [
   'check-overdue-report-print-path.mjs',
   'check-owner-authorization-behavior.mjs',
   'check-ozk-official-font.mjs',
+  'check-ozk-ui2-nav.mjs',
   'check-payment-out-not-invoice.mjs',
   'check-portable-pdf-official-font.mjs',
   'check-post-deploy-smoke-console-gate.mjs',

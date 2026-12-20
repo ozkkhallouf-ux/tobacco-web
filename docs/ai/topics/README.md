@@ -13,6 +13,7 @@
 | ذكاء الزبائن | [customer-intelligence.md](customer-intelligence.md) |
 | منظومة الرقابة المالية والإدارية (غير مفعّلة) | [control-suite.md](control-suite.md) |
 | تحليل المبيعات (كميات المجموعات والأصناف والمخزون، غير مفعّل) | [sales-analytics.md](sales-analytics.md) |
+| واجهة الكمبيوتر OZK UI 2.0 (الشريط العلوي، البحث السريع، التبديل للكلاسيكي) | [ozk-ui2.md](ozk-ui2.md) |
 | المشتريات والموردون | [purchases-suppliers.md](purchases-suppliers.md) |
 | مزامنة الأمين | [ameen-sync.md](ameen-sync.md) |
 | نبض مزامنة الأسعار (الموقع ← الأمين) | [price-sync-heartbeat.md](price-sync-heartbeat.md) |
