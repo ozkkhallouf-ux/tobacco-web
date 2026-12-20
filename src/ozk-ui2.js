@@ -370,6 +370,16 @@
     }
   }
 
+  // بطاقات «بدء سريع»: أيقونة Tabler بدل الإيموجي (على الكمبيوتر فقط؛ app.js يعيد رسمها كل مرة).
+  function decorateQuickCards() {
+    appEl.querySelectorAll(".route-overview .quick-card[data-route] .quick-label").forEach((label) => {
+      if (label.querySelector(".ozk-icon")) return;
+      const meta = ITEM_META[label.closest("[data-route]").dataset.route];
+      if (!meta) return;
+      label.innerHTML = `${icon(meta.icon, 18)}<span>${esc(cleanLabel(label.textContent))}</span>`;
+    });
+  }
+
   function sync() {
     scheduled = false;
     if (!appEl) appEl = document.getElementById("app");
