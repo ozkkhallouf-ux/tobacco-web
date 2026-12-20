@@ -2583,6 +2583,18 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   assert.equal(jasemUninvoiced.creditLimit, null, "test 89: لا حد آلي بلا فواتير تسند المبيعات");
   assert.ok(!jasemUninvoiced.autoCredit.dualRole, "test 89: لا ملاحظة مزدوج على حساب محال للمراجعة");
 
+  // مراجعة Codex: مقاصّة معكوسة (شراء ثم مرتجعه كاملاً) لا تُعدّ خدمةً للدين المتأخر.
+  {
+    const lateSale = tag(debit(80, 10000), "sale");
+    const reversed = at89(build89([...mixed89, { id: 126, name: "شاهد مقاصة معكوسة", accountClass: "customer",
+      movements: [lateSale, tag(pay(3, 6000), "purchase"), tag(debit(2, 6000), "purchase_return")] }]), 126);
+    assert.equal(reversed.autoCredit.offsetInOverdueSpan, 0, "test 89: المقاصّة المعكوسة صافيها صفر");
+    assert.equal(reversed.creditStatus, "delinquent", "test 89: شراء ومرتجعه لا يُخفيان التعثّر");
+    const kept = at89(build89([...mixed89, { id: 127, name: "شاهد مقاصة باقية", accountClass: "customer",
+      movements: [lateSale, tag(pay(3, 6000), "purchase")] }]), 127);
+    assert.equal(kept.autoCredit.offsetInOverdueSpan, 6000, "test 89: المقاصّة الباقية تُحتسب");
+  }
+
   // 89b) طلب المالك (2026-12-20) — مشتريات من الزبون، تفسير الحالات، ومصدر البيانات.
   {
     // شراء نقدي (فاتورة مشتريات ودفعتها في اليوم نفسه): صافيه صفر، فدفتر FIFO وسلوك السداد كما بلا مشتريات.

@@ -906,6 +906,8 @@
       } else if (offset.day !== null && offset.net < -tolerance) {
         ledgerAddDebit(acc, { day: offset.day, index: Infinity, debit: -offset.net, credit: 0, lineKind: PURCHASE_OFFSET_KIND }, span);
         offset.added -= offset.net;
+        // سالباً: مرتجع/سداد شراء لاحق يعكس مقاصّة سابقة، فيُطرح من خدمة الدين في اختبار التعثّر.
+        offset.byDay.push({ day: offset.day, amount: offset.net });
       }
       offset.day = null;
       offset.net = 0;
@@ -1064,9 +1066,10 @@
       .reduce((sum, payment) => sum + payment.amount, 0);
     // مقاصّة مشترياتنا منه في المدة نفسها خدمةٌ فعلية لدينه (طلب المالك 2026-12-20): تُحسب مع الدفعات في اختبار
     // التعثّر وحده — وتبقى خارج التغطية والقدرة وسقف الدفعات (ليست نقداً).
-    const offsetInOverdueSpan = (facts.purchaseOffsetsByDay || [])
+    // المبالغ موقّعة: المقاصّة المعكوسة لاحقاً (مرتجع مشتريات أو سداد لها) تُلغي أثرها، والصافي لا ينزل تحت الصفر.
+    const offsetInOverdueSpan = Math.max(0, (facts.purchaseOffsetsByDay || [])
       .filter((entry) => entry.day > referenceDay - overdueAfterDays)
-      .reduce((sum, entry) => sum + entry.amount, 0);
+      .reduce((sum, entry) => sum + entry.amount, 0));
     return { overdueAfterDays, overdueAmount, paidInOverdueSpan, offsetInOverdueSpan };
   }
 
