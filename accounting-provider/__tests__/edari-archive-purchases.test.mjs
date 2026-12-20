@@ -824,3 +824,29 @@ test("evidence script --kinds returns (read only): all historical returns, whole
   assert.deepEqual([pr.printed.previous, pr.printed.current, pr.match], [-900, -800, true]);
   await assert.rejects(EV.main(["--snap", snapDir, "--from", "2000-01-01T00:00:00Z", "--out", out, "--no-balance", nb, "--mapping", writeMapping(dir), "--kinds", "sale"]), /--kinds/);
 });
+
+test("SYP return with lira fractions: balances printed rounded to the lira (2026-12-15 rule) pass the content check and are sent", async () => {
+  const acc = (c1, c2) => [ACC(720, { Acur: 2, CTot1: c1, CTot2: c2 })];
+  const openRow = [opening(720, 1000.6, true, { Curr: 2, Equal: 1 / 15500 })];
+  const t = await armed({}, acc(1000.6, 0), openRow);
+  const R = SR(230, { Two: 720, curr: 2, Equa: 1 / 16000, Total: 300.3 }, { Quant: 1, Price: 300.3 });
+  const r = await t.settle(snap([SALE_HIST, R], acc(1000.6, 300.3), [...openRow, ...saleReturnLedger(230, 720, 300.3, 0, { Curr: 2, Equal: 1 / 16000 })]));
+  assert.equal(r.detect.created, 1, JSON.stringify(t.logs.filter((e) => /fail|error|check/i.test(e.event)).slice(-3)));
+  const text = t.texts.at(-1);
+  assert.match(text, /الرصيد السابق قبل المرتجع 1,001(\.00)? ل\.س · مدين \(عليه\)/);
+  assert.match(text, /الرصيد الجديد بعد المرتجع 700(\.00)? ل\.س · مدين \(عليه\)/);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+test("evidence: SYP account with a USD line before the return is derived backward from the official balance; a USD line after it is not", () => {
+  const EV = require("../workers/edari-purchase-evidence.js");
+  const usdOld = LG({ Acc: 720, Am: 10, Dept: true, Curr: 1, Equal: 1, BillKind: 0, Date: "2026-11-01T00:00:00+03:00" });
+  const sypOpen = opening(720, 1_000_000, true, { Curr: 2, Equal: 1 / 15500, Date: "2026-11-02T00:00:00+03:00" });
+  const own = saleReturnLedger(231, 720, 300_000, 0, { Curr: 2, Equal: 1 / 16000 });
+  const later = LG({ Acc: 720, Am: 50_000, Dept: true, Curr: 2, Equal: 1 / 16000, BillKind: 0, Date: "2026-12-07T00:00:00+03:00" });
+  const b = EV.independentBalance([usdOld, sypOpen, ...own, later], { accountSeq: 720, docId: 231, accountCurrency: "SYP", official: 750_000, includesUnposted: false });
+  assert.deepEqual([b.derived, b.method, b.previous, b.current, b.foreignLinesBefore], [true, "backward_from_official", 1_000_000, 700_000, 1]);
+  const usdAfter = LG({ Acc: 720, Am: 5, Dept: true, Curr: 1, Equal: 1, BillKind: 0, Date: "2026-12-08T00:00:00+03:00" });
+  const n = EV.independentBalance([sypOpen, ...own, usdAfter], { accountSeq: 720, docId: 231, accountCurrency: "SYP", official: 700_000, includesUnposted: false });
+  assert.deepEqual([n.derived, n.reason], [false, "non_syp_line_in_or_after_invoice"]);
+});

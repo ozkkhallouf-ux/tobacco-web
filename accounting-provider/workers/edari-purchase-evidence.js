@@ -42,10 +42,21 @@ function independentBalance(ledgerRaw, { accountSeq, docId, accountCurrency, off
     .filter((e) => s(e.account_id) === s(accountSeq) && (e.posted || includesUnposted))
     .sort((a, b) => (s(a.date) < s(b.date) ? -1 : s(a.date) > s(b.date) ? 1 : Number(a.entry_id) - Number(b.entry_id)));
   const syp = accountCurrency === "SYP";
-  if (syp && rows.some((e) => s(e.currency) !== "2")) return { derived: false, reason: "non_syp_line_on_syp_account" };
   const val = (e) => (e.debit ? 1 : -1) * (syp ? Number(e.amount) : Number(e.amount_usd));
   const own = rows.map((e, i) => (e.bill_kind !== 0 && Number(e.for_bill) !== 2 && s(e.bill_seq) === s(docId) ? i : -1)).filter((i) => i >= 0);
   if (!own.length) return { derived: false, reason: "invoice_not_in_ledger" };
+  const foreign = syp ? rows.map((e, i) => (s(e.currency) !== "2" ? i : -1)).filter((i) => i >= 0) : [];
+  if (foreign.some((i) => i >= own[0])) return { derived: false, reason: "non_syp_line_in_or_after_invoice" };
+  if (foreign.length) {
+    // حساب ليرة فيه أسطر بعملة أخرى قبل المستند وحده (منقولة أو قديمة): لا افتتاحي بالليرة يمكن اشتقاقه، فالرصيدان
+    // من الرسمي رجوعاً: الحالي = الرسمي − كل ما بعد المستند، والسابق = الحالي − أسطر المستند وما بينها.
+    let back = Number(official);
+    for (let i = rows.length - 1; i > own[own.length - 1]; i--) back -= val(rows[i]);
+    const current = back;
+    for (let i = own[own.length - 1]; i >= own[0]; i--) back -= val(rows[i]);
+    return { derived: true, method: "backward_from_official", previous: back, current, foreignLinesBefore: foreign.length, ownLines: own.length,
+      linesBetween: own[own.length - 1] - own[0] + 1 - own.length, laterLines: rows.length - own[own.length - 1] - 1 };
+  }
   const total = rows.reduce((a, e) => a + val(e), 0);
   const openingBal = Number(official) - total;
   let run = openingBal;
@@ -162,6 +173,7 @@ async function main(argv) {
     const collisions = (byNumber.get(s(c.number)) || []).filter((x) => x.docId !== c.docId).map((x) => `${x.kind}:${x.book}:${x.docId}`)
       .concat(voucherNums.has(s(c.number)) ? [`voucher_num:${c.number}`] : []);
     const row = {
+      ...(bal.found || bal.hidden ? {} : { unverifiedReason: bal.reason }),
       number: c.number, docId: c.docId, date: c.date, createdAt: c.createdAt, posted: c.posted, migrated: c.migratedFromAmeen,
       party: { seq: pa.seq, name: pa.name, accountCurrency: pa.currency, cashAccount: noBalance.has(s(pa.seq)) },
       currency: c.currency, rate: c.rate, total: c.total, discount: c.discount, extra: c.extra, paid: c.paid, remaining: r2(c.total - c.discount + c.extra - c.paid),
@@ -189,6 +201,22 @@ async function main(argv) {
     rows.push(row);
   }
   const refused = built.refused.filter((x) => purchaseBooks.has(s(x.book)));
+  // منقولة من الأمين لا تُبنى للطباعة أصلاً (مفرق دولار بلا سعر ليرة): تُذكر صراحة كي لا يغيب أي مستند عن العدّ.
+  const suppressed = (built.suppressed || []).filter((x) => purchaseBooks.has(s(x.book)))
+    .map((x) => ({ number: x.number, docId: x.docId, book: x.book, code: x.code || x.reason }));
+  // ملخص لكل نوع/قناة: المطابق، المخفي (حساب كاش)، غير المثبت بسببه، وغير المشتق مستقلاً بسببه.
+  const summary = {};
+  for (const x of rows) {
+    const k = `${x.kind}:${x.channel || "none"}`;
+    const g = summary[k] || (summary[k] = { count: 0, matched: 0, mismatched: 0, hidden: 0, unverified: {}, notDerived: {}, pdfFailed: 0, lines: 0 });
+    g.count++; g.lines += x.rawLines;
+    if (x.match === true) g.matched++;
+    else if (x.match === false) g.mismatched++;
+    else if (x.printed.hidden) g.hidden++;
+    else if (x.printed.unverified) g.unverified[x.unverifiedReason || "unknown"] = (g.unverified[x.unverifiedReason || "unknown"] || 0) + 1;
+    else { const r = x.accountCurrencyDiffers ? "account_currency_differs" : (x.independent && x.independent.reason) || "unknown"; g.notDerived[r] = (g.notDerived[r] || 0) + 1; }
+    if (x.pdf && (x.pdf.error || (x.pdf.check && x.pdf.check.ok === false))) g.pdfFailed++;
+  }
   // ملخص فواتير الهدايا: كل فاتورة مشتريات فيها هدية (من أي تاريخ) مبنية الآن أو مرفوضة وسببها.
   const bonusDocs = built.printable.filter((x) => PURCHASE_KINDS.includes(x.canonical.kind) && x.canonical.lines.some((l) => l.bonus))
     .map((x) => ({ number: x.canonical.number, docId: x.canonical.docId, kind: x.canonical.kind, bonus: bonusEvidence(x.canonical, rawLines.get(s(x.canonical.docId).toLowerCase()) || [], baseOf) }));
@@ -198,7 +226,7 @@ async function main(argv) {
     schema: "ozk.edari-purchase-evidence.v1", generatedAt: new Date().toISOString(), from, snapshot: path.basename(snapDir),
     count: rows.length, matched: rows.filter((x) => x.match === true).length, mismatched: rows.filter((x) => x.match === false).length,
     unverified: rows.filter((x) => x.printed.unverified).length, refusedPurchasesSinceFrom: refused.length, refused: refused.map((x) => ({ number: x.number, docId: x.docId, reason: x.code || String(x.reason).slice(0, 120) })),
-    bonusInvoices: bonusDocs,
+    bonusInvoices: bonusDocs, suppressed, summary,
     kinds: Object.fromEntries(PURCHASE_KINDS.map((k) => [k, rows.filter((x) => x.kind === k).length])),
     byChannel: rows.reduce((a, x) => { const k = `${x.kind}:${x.channel || "none"}`; a[k] = (a[k] || 0) + 1; return a; }, {}),
     lines: rows.reduce((a, x) => a + x.rawLines, 0),
@@ -206,7 +234,7 @@ async function main(argv) {
     invoices: rows,
   };
   fs.writeFileSync(path.join(out, "purchase-evidence.json"), JSON.stringify(result, null, 2));
-  return { status: "ok", bonusInvoices: bonusDocs.length, bonusTotalsOk: bonusDocs.every((x) => x.bonus.totalMatches), kinds: result.kinds, byChannel: result.byChannel, lines: result.lines, chainNonZero: result.chainNonZero, count: result.count, matched: result.matched, mismatched: result.mismatched, unverified: result.unverified, refused: refused.length, out };
+  return { status: "ok", bonusInvoices: bonusDocs.length, bonusTotalsOk: bonusDocs.every((x) => x.bonus.totalMatches), kinds: result.kinds, byChannel: result.byChannel, lines: result.lines, suppressed: suppressed.length, summary, chainNonZero: result.chainNonZero, count: result.count, matched: result.matched, mismatched: result.mismatched, unverified: result.unverified, refused: refused.length, out };
 }
 
 if (require.main === module) {

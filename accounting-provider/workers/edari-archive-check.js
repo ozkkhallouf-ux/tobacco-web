@@ -51,7 +51,10 @@ function invoiceExpectations(model, canonical) {
   const saleReturn = canonical.kind === "sale_return";
   const sign = canonical.kind === "purchase" || saleReturn ? -1 : 1;
   const shown = model.customerBalanceHidden !== true && model.customerBalanceFound === true && Number.isFinite(model.customerPreviousBalance);
-  if (shown && !close(Number(model.customerPreviousBalance) + sign * remaining, model.customerBalance, 0.02)) throw fail("balance_chain");
+  // رصيد مستند الليرة يُطبع مقرَّباً لأقرب ليرة (balanceForPrint، قرار عمر 2026-12-15): السابق والجديد يُقرَّبان كلٌّ وحده
+  // فقد يبتعد القيد عن المتبقي بكسوره حتى ليرة واحدة (نصف ليرة من كلٍّ). الدولار بسنتين كما كان.
+  const chainTol = String(model.currencyIso || "").trim().toUpperCase() === "SYP" ? 1.02 : 0.02;
+  if (shown && !close(Number(model.customerPreviousBalance) + sign * remaining, model.customerBalance, chainTol)) throw fail("balance_chain");
 
   const expect = [String(model.number)];
   if (flat(model.customer)) expect.push(flat(model.customer));
