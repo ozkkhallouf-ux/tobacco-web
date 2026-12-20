@@ -2613,7 +2613,7 @@ if (!process.env.OZK_CI_TZ_CHILD) {
 
     // مصدر البيانات: ختم الناشر summary.provider = edari على المصادر الثلاثة ⇒ «الإداري».
     assert.equal(rc89.dataProvider.provider, "ameen", "test 89b: بلا ختم = الأمين");
-    const stamp = (report) => ({ ...report, summary: { ...(report.summary || {}), provider: "edari" } });
+    const stamp = (report) => ({ ...report, summary: { ...report.summary, provider: "edari" } });
     const edari = engine.build({ ...reports, now: NOW, invoicesReport: stamp(reports.invoicesReport), balancesReport: stamp(reports.balancesReport), movementsReport: stamp(reports.movementsReport) });
     assert.equal(edari.dataProvider.provider, "edari");
     assert.equal(edari.dataProvider.label, "الإداري");
