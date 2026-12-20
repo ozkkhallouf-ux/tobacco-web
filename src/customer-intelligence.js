@@ -723,6 +723,8 @@
       const take = Math.min(advance.remaining, debit.remaining);
       advance.remaining -= take;
       debit.remaining -= take;
+      // فائض مقاصّة مشتريات: يُسجَّل من سدّده ليُعاد فتحه بعمره إن عُكست المقاصّة لاحقاً.
+      if (advance.consumers) advance.consumers.push({ debit, take });
       if (debit.remaining <= tolerance) debit.settledDay = advance.day;
       if (advance.remaining <= tolerance) advanceQueue.shift();
     }
@@ -910,6 +912,8 @@
           .map((item) => ({ debit: item.debit, take: item.remaining - item.debit.remaining })),
         advance: acc.advanceQueue.length > advances ? acc.advanceQueue[acc.advanceQueue.length - 1] : null
       });
+      const created = offsetLog[offsetLog.length - 1].advance;
+      if (created) created.consumers = [];
     };
     // يعكس أحدث المقاصّات أولاً (الفائض المقدَّم ثم الديون الأحدث تسويةً)؛ يعيد ما لم يجد مقاصّةً يعكسها.
     const reverseOffsets = (amount) => {
@@ -920,6 +924,17 @@
           const take = Math.min(left, entryLog.advance.remaining);
           entryLog.advance.remaining -= take;
           left -= take;
+          continue;
+        }
+        // فائض استهلكته مبيعات لاحقة: يُعاد فتح تلك المبيعات بأعمارها (الأحدث أولاً).
+        const consumer = entryLog.advance?.consumers?.[entryLog.advance.consumers.length - 1];
+        if (consumer) {
+          const take = Math.min(left, consumer.take);
+          consumer.debit.remaining += take;
+          consumer.debit.settledDay = null;
+          consumer.take -= take;
+          left -= take;
+          if (consumer.take <= tolerance) entryLog.advance.consumers.pop();
           continue;
         }
         const last = entryLog.settled[entryLog.settled.length - 1];
@@ -934,10 +949,14 @@
         left -= take;
         if (last.take <= tolerance) entryLog.settled.pop();
       }
-      // طابور FIFO بترتيبه الأصلي: الديون المستعادة تعود إلى مواضعها بأعمارها.
-      acc.openQueue.splice(0, acc.openQueue.length, ...acc.debits.filter((debit) => debit.remaining > tolerance));
+      // طابور FIFO بترتيبه الأصلي: الديون المستعادة تعود إلى مواضعها بأعمارها، ثم تُسدَّد من أي دفعة
+      // مقدَّمة قائمة (نقدٌ وصل بعد أن صفّت المقاصّة الدين) قبل أن تلتهمها مبيعات لاحقة — كما في ledgerAddDebit.
       const advancesLeft = acc.advanceQueue.filter((advance) => advance.remaining > tolerance);
       acc.advanceQueue.splice(0, acc.advanceQueue.length, ...advancesLeft);
+      for (const debit of acc.debits) {
+        if (debit.remaining > tolerance) settleDebitFromAdvances(debit, acc.advanceQueue, tolerance);
+      }
+      acc.openQueue.splice(0, acc.openQueue.length, ...acc.debits.filter((debit) => debit.remaining > tolerance));
       return left;
     };
     const flushOffset = () => {

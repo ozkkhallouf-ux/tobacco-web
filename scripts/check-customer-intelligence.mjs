@@ -2607,6 +2607,24 @@ if (!process.env.OZK_CI_TZ_CHILD) {
       movements: [lateSale, tag(pay(3, 10000), "purchase"), tag(debit(2, 4000), "purchase_return")] }]), 130);
     assert.equal(partial.autoCredit.oldestOpenDays, control.autoCredit.oldestOpenDays, "test 89: المعكوس جزئياً يعود بعمره الأصلي");
     assert.equal(partial.autoCredit.offsetInOverdueSpan, 6000, "test 89: صافي المقاصّة 10000 − 4000");
+    // مراجعة Codex: دفعة نقدية بعد أن صفّت المقاصّة الدين تصير مقدَّمة؛ عكس المقاصّة يعيد الدين القديم فتسدّده
+    // تلك الدفعة أولاً، لا مبيعات لاحقة. المطابق: الرصيد نفسه بلا زوج الشراء/المرتجع.
+    const recentSale = tag(debit(1, 10000), "sale");
+    const cashAfterOffset = at89(build89([...mixed89, { id: 131, name: "شاهد نقد بعد المقاصة", accountClass: "customer",
+      movements: [lateSale, tag(pay(70, 10000), "purchase"), tag(pay(65, 10000), "payment"), tag(debit(2, 10000), "purchase_return"), recentSale] }]), 131);
+    const cashOnly = at89(build89([...mixed89, { id: 132, name: "شاهد نقد بلا مقاصة", accountClass: "customer",
+      movements: [lateSale, tag(pay(65, 10000), "payment"), recentSale] }]), 132);
+    assert.equal(cashAfterOffset.autoCredit.overdueAmount, cashOnly.autoCredit.overdueAmount, "test 89: لا دين متأخر بعد أن سدّدته الدفعة المقدَّمة");
+    assert.equal(cashAfterOffset.autoCredit.oldestOpenDays, cashOnly.autoCredit.oldestOpenDays, "test 89: المفتوح هو المبيع الأحدث وحده");
+    assert.notEqual(cashAfterOffset.creditStatus, "delinquent");
+    // فائض مقاصّة استهلكه مبيع لاحق ثم عُكست المقاصّة: المبيع نفسه يعود مفتوحاً بعمره، لا دين جديد بتاريخ العكس.
+    const consumedSale = tag(debit(60, 5000), "sale");
+    const consumed = at89(build89([...mixed89, { id: 133, name: "شاهد فائض مستهلك", accountClass: "customer",
+      movements: [tag(pay(70, 5000), "purchase"), consumedSale, tag(debit(2, 5000), "purchase_return")] }]), 133);
+    const plainSale = at89(build89([...mixed89, { id: 134, name: "شاهد مبيع بلا مقاصة", accountClass: "customer", movements: [consumedSale] }]), 134);
+    assert.equal(consumed.autoCredit.oldestOpenDays, plainSale.autoCredit.oldestOpenDays, "test 89: المبيع المسدَّد بالفائض يعود بعمره");
+    assert.equal(consumed.autoCredit.overdueAmount, plainSale.autoCredit.overdueAmount);
+    assert.equal(consumed.creditStatus, plainSale.creditStatus);
   }
 
   // 89b) طلب المالك (2026-12-20) — مشتريات من الزبون، تفسير الحالات، ومصدر البيانات.
