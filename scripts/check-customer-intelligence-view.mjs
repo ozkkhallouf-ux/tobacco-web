@@ -91,7 +91,17 @@ const ROWS = [
     netSales30d: 200, purchaseTrend: { percent: null, state: "new_activity" }, creditLimit: null, creditLimitDisplay: null,
     availableCredit: null, creditUsagePercent: null, overLimitAmount: null, creditStatus: "insufficient_data",
     limitBasis: null, effectiveLimit: null, flags: ["credit_insufficient_data"],
-    smartCredit: { status: "insufficient", label: "بيانات غير كافية", limit: null, limitBase: null, notes: ["بيانات غير كافية لحد ذكي موثوق: 1 فاتورة بيع فقط (المطلوب ≥ 4)."], factors: [], updatedAt: "2026-10-24", change: null }
+    smartCredit: { status: "insufficient", label: "بيانات غير كافية", limit: null, limitBase: null, notes: ["بيانات غير كافية لحد ذكي موثوق: 1 فاتورة بيع فقط (المطلوب ≥ 4)."], factors: [], updatedAt: "2026-10-24", change: null },
+    // تفسير المحرك (creditReview) بالشكل الذي يُخرجه — أرقام وهمية.
+    creditReview: {
+      role: "dual",
+      proposed: { status: "low_data", cause: "insufficient_history", title: "تاريخ سداد غير كافٍ لحد موثوق", reasons: ["حساب مزدوج النشاط: مثال."], missing: ["1 فاتورة بيع في الدفتر (المطلوب ≥ 4)"], action: "لا إجراء محاسبي: مثال المقترح.", auto: "after_data" },
+      smart: { status: "insufficient", cause: "insufficient_history", title: "بيانات السداد لا تكفي لحد ذكي", reasons: ["بيانات غير كافية لحد ذكي موثوق: مثال."], missing: ["0 دفعة خلال 90 يوماً (المطلوب ≥ 2)"], action: "لا إجراء محاسبي: مثال الذكي.", auto: "after_data" },
+      activity: { sales: 400, returns: 0, cashPayments: 0, debtTransfersPaid: 0, purchases: 300, purchasesPaidOrReturned: 0, purchaseOffsetSettled: 300, purchaseOffsetAdded: 0, discountsAdjustments: 0, openingNet: 0, unresolved: 0 },
+      dualRole: { purchaseAmount: 300, saleAmount: 400, purchaseShare: 0.43 },
+      approvedLimit: null,
+      approvedNote: null
+    }
   }),
   baseRow("d", "زبون رصيد دائن", {
     netSales30d: 150, purchaseTrend: { percent: 0, state: "ok" }, currentBalance: -250, balanceDisplay: -250,
@@ -118,7 +128,8 @@ const INTEL = {
   config: { vipTopShare: 0.2, declineTrendPercent: -25 },
   window: { currentStartDate: "2026-09-25", referenceDate: "2026-10-24", previousStartDate: "2026-08-26", previousEndDate: "2026-09-24", previousWindowCovered: true },
   sourcesFreshness: {},
-  staleData: false
+  staleData: false,
+  dataProvider: { provider: "edari", label: "الإداري", bySource: {}, sourceOfTruth: "Edari (read-only)" }
 };
 
 const DEFAULT_HEADERS = ["الزبون", "مبيعات 30 يوماً", "التغير %", "الرصيد", "الحد المقترح", "الحد الذكي", "المتاح", "الاستخدام", "التجاوز"];
@@ -358,7 +369,9 @@ await test("الحد الذكي: رقم بالدولار بجانب المقتر
   for (const part of ["الحد الذكي — كيف احتُسب؟", "1,500 USD", "ارتفع الحد الذكي من 1,250$ إلى 1,500$", "آخر تحديث: 2026-10-24", "الدفعات الحقيقية", "القدرة الشهرية على السداد", "انتظام الدفعات", "يرفع الحد", "يخفض الحد", "لا يغيّر الحد المقترح ولا الحد المعتمد"]) {
     assert.ok(detail.includes(part), `تفاصيل الحد الذكي تنقصها «${part}»`);
   }
-  await page.click('[data-ci-smart="c"]');
+  // «غير كافٍ» زرّ يفتح نافذة السبب؛ ومنها «عرض تفاصيل الاحتساب» إلى قسم الحد الذكي.
+  await page.click('[data-ci-explain="c"][data-ci-explain-column="smart"]');
+  await page.click("[data-ci-explain-detail]");
   const insufficient = await page.$eval("#ci-smart-detail", (section) => section.textContent.replace(/\s+/g, " "));
   assert.match(insufficient, /بيانات غير كافية — لا رقم بلا بيانات كافية/);
 
@@ -367,6 +380,41 @@ await test("الحد الذكي: رقم بالدولار بجانب المقتر
   assert.ok(!(await headers(page)).includes("الحد الذكي"), "العمود لا يُخفى من التخصيص");
   await page.check('[data-ci-column="smartLimit"]');
   assert.ok((await headers(page)).includes("الحد الذكي"));
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+await test("نافذة التفسير: «يحتاج مراجعة» و«غير كافٍ» قابلتان للضغط، بالسبب والناقص وأثر المشتريات والإجراء، وتُغلق بـEscape", async () => {
+  const { page, errors } = await open();
+  const hero = await page.$eval(".ci-hero", (el) => el.textContent.replace(/\s+/g, " "));
+  assert.ok(hero.includes("فوق بيانات الإداري"), "عبارة المصدر لا تسمّي الإداري");
+  assert.ok(!hero.includes("فوق بيانات الأمين"), "عبارة «فوق بيانات الأمين» باقية والمصدر الإداري");
+  const c = await rowCells(page, "زبون بيانات غير كافية");
+  assert.equal(c["الحد المقترح"].text, "يحتاج مراجعة");
+  await page.click('[data-ci-explain="c"][data-ci-explain-column="proposed"]');
+  const modal = await page.$eval("[data-ci-explain-modal] .ci-explain", (el) => el.textContent.replace(/\s+/g, " "));
+  for (const part of ["لماذا لا يوجد حد؟", "حساب مزدوج النشاط", "تاريخ سداد غير كافٍ لحد موثوق", "البيانات الناقصة", "1 فاتورة بيع في الدفتر", "الإجراء المطلوب", "مثال المقترح", "الاحتساب التلقائي", "تلقائياً حين تكتمل البيانات", "بيانات السداد لا تكفي لحد ذكي", "مشترياتنا منه", "مقاصّة مشتريات خُصمت من دينه", "ليست دفعة"]) {
+    assert.ok(modal.includes(part), `نافذة التفسير تنقصها «${part}»`);
+  }
+  assert.ok(modal.indexOf("الحد المقترح") < modal.indexOf("الحد الذكي"), "قسم العمود المضغوط أولاً");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-ci-explain-close")), true, "التركيز على الإغلاق");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.$("[data-ci-explain-modal]"), null, "Escape لا يغلق النافذة");
+  await page.click('[data-ci-explain="c"][data-ci-explain-column="smart"]');
+  const smartFirst = await page.$eval("[data-ci-explain-modal] .ci-explain", (el) => el.textContent.replace(/\s+/g, " "));
+  assert.ok(smartFirst.indexOf("الحد الذكي:") < smartFirst.indexOf("الحد المقترح:"), "الضغط على الحد الذكي يعرض قسمه أولاً");
+  await page.click("[data-ci-explain-modal]", { position: { x: 5, y: 5 } });
+  assert.equal(await page.$("[data-ci-explain-modal]"), null, "الضغط خارج النافذة لا يغلقها");
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+await test("نافذة التفسير على الهاتف (390px): لا تفيض الصفحة والمحتوى يتمرّر داخلها", async () => {
+  const { page, errors } = await open({ width: 390, height: 740 });
+  await page.click('[data-ci-explain="c"][data-ci-explain-column="proposed"]');
+  const box = await page.$eval("[data-ci-explain-modal] .ci-explain", (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; });
+  assert.ok(box.left >= 0 && box.right <= 390, `النافذة تفيض أفقياً: ${JSON.stringify(box)}`);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "الصفحة تفيض أفقياً");
   assert.deepEqual(errors, []);
   await page.close();
 });

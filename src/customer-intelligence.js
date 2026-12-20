@@ -1,5 +1,5 @@
 // ============================================================================
-// ذكاء الزبائن — طبقة تحليل تجاري deterministic فوق بيانات الأمين المزامَنة.
+// ذكاء الزبائن — طبقة تحليل تجاري deterministic فوق بيانات المحاسبة المزامَنة (الإداري منذ 2026-12-10، وقبله الأمين).
 //
 // مبدأ ثابت: هذا الملف **يقرأ فقط**. لا يكتب إلى الأمين ولا إلى Supabase ولا
 // ينشئ أي قيد/فاتورة/رصيد. الأمين يبقى مصدر الحقيقة المحاسبي، وكل رقم هنا
@@ -134,6 +134,11 @@
       // «يحتاج مراجعة» بلا حد آلي. لا يلغي التعثّر الحقيقي. 5% تفصل البيانات الحية بوضوح:
       // أقل حصة لمختلط حقيقي 18% والتالي 3.3%.
       mixedRolePurchaseMinShare: 0.05,
+      // مورد فعلي بالأساس (طلب المالك 2026-12-20): مشترياتنا منه نصف نشاطه أو أكثر ⇒ «يحتاج مراجعة» بلا حد
+      // آلي (حد يدوي إن كان يشتري بالآجل فعلاً). ما دون ذلك من الدور المختلط حساب مزدوج النشاط: لا يُستبعد
+      // لمجرد المشتريات؛ مشترياتنا منه تُخصم من دينه تسويةً (FIFO) لا دفعةً نقدية، والحد من مبيعاته ودفعاته
+      // النقدية وحدها، وهو خارج معايرة المحفظة كما كان.
+      supplierDominantPurchaseShare: 0.5,
       // تحصيل دين قديم (قرار المالك 2026-09-28): وسم وصفي لا إعفاء. ≥ 80% من الرصيد دين قديم
       // (افتتاحي/منقول/مبيعات قبل نافذة السحب)، و≥ دفعتا قبض حقيقيتان (payment/receipt)
       // خلال 60 يوماً، وآخرهما ≤ 30 يوماً. يستبدل «تجاوز/قرب الحد» المضلل، ولا يمسّ التعثّر.
@@ -143,7 +148,13 @@
       excludedAccountGuids: Object.freeze([
         "ababf0d4-dea5-4a39-8a80-8329635d7a0c", // قناة مبيع داخلية بفواتير مبيع عادية
         "1ef73b39-df30-4c3c-bea2-9ff0ded75064", // فروقات جرد
-        "7a1f9a5a-00bc-445f-949a-e4ce8d306585"  // سلفة موظف ورواتب
+        "7a1f9a5a-00bc-445f-949a-e4ce8d306585", // سلفة موظف ورواتب
+        // حسابات المبيع النقدي العامة (قرار المالك 2026-12-03: حسابات نقدية بلا سطر رصيد — زبون دولار 147، زبون
+        // سوري 219، زبون نقدي 222، بسطة 86 في الإداري). مبيعها نقدي لا آجل، فلا حد ائتمان لها مهما بدا دفترها.
+        "d470d1c2-bc09-4f30-a2a0-f81bea488b70", // زبون دولار
+        "2c7f511b-1cf7-4245-9b9c-973a0cb8c79d", // زبون سوري
+        "c59375d7-488d-4f19-8f8f-26cf0da85356", // زبون نقدي
+        "63102e1d-7063-4dcf-abad-37e4f94eb37f"  // بسطة
       ]),
       // حسابات مختلطة أكّدها المالك (مورد وزبون على الحساب نفسه): حركتها تحوي
       // مشتريات ومدفوعات مورد لا تُفصل بأمان من تقرير الحركات الحالي، فلا حد آلي
@@ -618,6 +629,11 @@
   // وما سوى ذلك دين حقيقي بلا سحب.
   const SALE_LINE_KINDS = new Set(["sale"]);
   const PURCHASE_SIDE_LINE_KINDS = new Set(["purchase", "purchase_payment", "purchase_return", "payment_out"]);
+  // مقاصّة المشتريات (طلب المالك 2026-12-20): جانب الشراء لا يدخل مقاييس السداد ولا السحب سطراً سطراً، لكن أثره
+  // الصافي على رصيد الزبون حقيقي. يُجمع صافيه في كل يوم (دائن المشتريات − مدين دفعاتنا ومرتجع المشتريات) سطراً
+  // اصطناعياً واحداً: الصافي الدائن تسوية تُنقص أقدم دين (FIFO) لا دفعة نقدية، والصافي المدين دين بلا سحب. فشراء
+  // نقدي (شراء + دفعته في اليوم نفسه) صافيه صفر، ودفتر FIFO يطابق الرصيد الفعلي.
+  const PURCHASE_OFFSET_KIND = "purchase_offset";
   // مفردات عقد المصدر (#278، v1). أي قيمة خارجها تُقرأ unknown.
   const KNOWN_LINE_KINDS = new Set(["sale", "sale_payment", "payment", "receipt", "discount", "return", "purchase",
     "purchase_payment", "purchase_return", "payment_out", "opening", "debt_transfer", "adjustment", "other", "unknown"]);
@@ -732,6 +748,7 @@
   // تصنيف سطر المدين: sale (سحب + دين FIFO)، debt (دين FIFO بلا سحب)، none (جانب الشراء).
   // بلا lineKind السلوك القديم: كل مدين غير افتتاحي سحب.
   function debitMetricKind(row) {
+    if (row.lineKind === PURCHASE_OFFSET_KIND) return "debt";
     if (UNRESOLVED_LINE_KINDS.has(row.lineKind)) return "none";
     if (row.isOpening) return "debt";
     if (!row.lineKind) return "sale";
@@ -766,6 +783,7 @@
   // (FIFO وحدها)، none (لا هذا ولا ذاك). lineKind من المصدر الموسوم وحده — لا تخمين
   // من الملاحظات أو المبلغ أو تطابق فاتورة.
   function creditMetricKind(row) {
+    if (row.lineKind === PURCHASE_OFFSET_KIND) return "settle";
     if (row.lineKind) {
       if (PAYMENT_LINE_KINDS.has(row.lineKind)) return "payment";
       if (row.lineKind === "return") return "return";
@@ -828,6 +846,15 @@
     if ((row.lineKind === "payment" || row.lineKind === "receipt") && row.credit > 0) kinds.receiptDays.push(row.day);
   }
 
+  // مجموع المدين والدائن لكل نوع حركة (الافتتاحي المرحَّل بلا نوع يُعدّ opening).
+  function addKindTotal(totals, row) {
+    const kind = row.lineKind || (row.isOpening ? "opening" : "untyped");
+    const entry = totals[kind] || (totals[kind] = { debit: 0, credit: 0, count: 0 });
+    entry.debit += row.debit;
+    entry.credit += row.credit;
+    entry.count += 1;
+  }
+
   // حقائق الزبون من دفتره: السحب، الدفعات، الرصيد، وأيام السداد بتسوية FIFO
   // (الدائن يسدّد أقدم مدين أولاً). الأمين لا يربط الدفعة بفاتورتها، فهذه
   // الطريقة المحاسبية المعيارية هي الربط الإحصائي المتاح.
@@ -865,17 +892,40 @@
     let balance30Ago = 0;
     // مقاييس موسومة بالنوع (lineKinds:v1 وحده؛ بلا العلامة lineKind فارغ فتبقى أصفاراً).
     const kinds = { purchaseAmount: 0, saleAmount: 0, salePayments60: 0, returnsDiscounts60: 0, receiptDays: [] };
+    const kindTotals = {};
 
     const smartSpanDays = smartWindows[smartWindows.length - 1];
     let balanceSmartAgo = 0;
+    // مقاصّة المشتريات: صافي جانب الشراء لكل يوم يدخل FIFO بعد أسطر يومه (PURCHASE_OFFSET_KIND).
+    const offset = { day: null, net: 0, settled: 0, added: 0, byDay: [] };
+    const flushOffset = () => {
+      if (offset.day !== null && offset.net > tolerance) {
+        ledgerAddCredit(acc, { day: offset.day, index: Infinity, debit: 0, credit: offset.net, lineKind: PURCHASE_OFFSET_KIND }, span);
+        offset.settled += offset.net;
+        offset.byDay.push({ day: offset.day, amount: offset.net });
+      } else if (offset.day !== null && offset.net < -tolerance) {
+        ledgerAddDebit(acc, { day: offset.day, index: Infinity, debit: -offset.net, credit: 0, lineKind: PURCHASE_OFFSET_KIND }, span);
+        offset.added -= offset.net;
+      }
+      offset.day = null;
+      offset.net = 0;
+    };
     for (const row of entry.rows) {
+      if (offset.day !== null && row.day !== offset.day) flushOffset();
       balance += row.debit - row.credit;
       addLineKindFacts(kinds, row, span);
+      addKindTotal(kindTotals, row);
       if (row.day <= referenceDay - A.recentDays) balance30Ago += row.debit - row.credit;
       if (row.day <= referenceDay - smartSpanDays) balanceSmartAgo += row.debit - row.credit;
+      if (PURCHASE_SIDE_LINE_KINDS.has(row.lineKind)) {
+        offset.day = row.day;
+        offset.net += row.credit - row.debit;
+        continue;
+      }
       if (row.debit > 0) ledgerAddDebit(acc, row, span);
       if (row.credit > 0) ledgerAddCredit(acc, row, span);
     }
+    flushOffset();
 
     // أيام السداد لكل فاتورة (المفتوحة بعمرها الحالي — حد أدنى لا تخمين).
     const dtpPairs = acc.debits
@@ -909,6 +959,12 @@
       truncated: entry.truncated,
       unknownAmount: entry.unknownAmount ?? 0,
       purchaseAmount: Math.max(0, kinds.purchaseAmount),
+      // مجاميع الدفتر لكل نوع (نافذة تقرير الحركات كلها، عملة الأساس) — للتفسير وحده، لا تدخل الحساب.
+      kindTotals,
+      // مقاصّة المشتريات المطبّقة على FIFO: ما خُصم من الدين تسويةً، وما أُضيف ديناً (دفعاتنا له فوق مشترياتنا).
+      purchaseOffsetSettled: offset.settled,
+      purchaseOffsetAdded: offset.added,
+      purchaseOffsetsByDay: offset.byDay,
       saleAmount: kinds.saleAmount,
       salePayments60: kinds.salePayments60,
       returnsDiscounts60: kinds.returnsDiscounts60,
@@ -1006,7 +1062,12 @@
     const paidInOverdueSpan = facts.paymentsByDay
       .filter((payment) => payment.day > referenceDay - overdueAfterDays)
       .reduce((sum, payment) => sum + payment.amount, 0);
-    return { overdueAfterDays, overdueAmount, paidInOverdueSpan };
+    // مقاصّة مشترياتنا منه في المدة نفسها خدمةٌ فعلية لدينه (طلب المالك 2026-12-20): تُحسب مع الدفعات في اختبار
+    // التعثّر وحده — وتبقى خارج التغطية والقدرة وسقف الدفعات (ليست نقداً).
+    const offsetInOverdueSpan = (facts.purchaseOffsetsByDay || [])
+      .filter((entry) => entry.day > referenceDay - overdueAfterDays)
+      .reduce((sum, entry) => sum + entry.amount, 0);
+    return { overdueAfterDays, overdueAmount, paidInOverdueSpan, offsetInOverdueSpan };
   }
 
   // دائن/دفع مسبق: رصيده دائن ودفع ما سحب، أو يدفع قبل أن يسحب.
@@ -1150,8 +1211,9 @@
     };
   }
 
-  function needsReviewResult(result, reason) {
+  function needsReviewResult(result, reason, kind = null) {
     result.status = "needs_review";
+    if (kind) result.reviewKind = kind;
     result.notes.push(reason);
     return result;
   }
@@ -1187,7 +1249,7 @@
     }
     // المختلط المؤكد والحركات المجهولة المادية يسبقان التعثّر: لا حكم من بيانات ملتبسة.
     if (account.needsReview === "explicit" || account.needsReview === "unknown" || account.needsReview === "tree") {
-      needsReviewResult(result, account.needsReviewReason);
+      needsReviewResult(result, account.needsReviewReason, account.needsReview);
       return true;
     }
     return false;
@@ -1200,8 +1262,17 @@
     const A = CONFIG.autoCredit;
     const notes = [];
     const result = { status: "unavailable", limitBase: null, notes };
-    if (account.needsReview === "mixed") result.mixedRole = true;
+    if (account.needsReview === "supplier_dominant") result.mixedRole = true;
+    if (account.dualRole) {
+      result.mixedRole = true;
+      result.dualRole = {
+        purchaseAmount: round(account.dualRole.purchaseAmount, 3),
+        saleAmount: round(account.dualRole.saleAmount, 3),
+        purchaseShare: round(account.dualRole.purchaseShare, 4)
+      };
+    }
     if (autoCreditBlocked(facts, account, result)) return result;
+    if (account.dualRole) notes.push(account.dualRole.note);
 
     const tolerance = A.settleTolerance;
     const S60 = facts.sales60;
@@ -1227,7 +1298,7 @@
 
     // 1) متعثّر: رصيد قائم + دين أقدم من دورته بهامش واضح (وبقيمة معتبرة) +
     //    دفعات المدة لا تغطيه. يسبق «غير نشط»: الخامل المدين الذي لا يدفع متعثّر.
-    const { overdueAfterDays, overdueAmount, paidInOverdueSpan } = overdueFacts(facts, referenceDay, cycleDays);
+    const { overdueAfterDays, overdueAmount, paidInOverdueSpan, offsetInOverdueSpan } = overdueFacts(facts, referenceDay, cycleDays);
     // مطابقة الرصيد (قرار المالك 2026-09-27): الدين المتأخر من الدفتر لا يُعدّ قائماً إلا بقدر ما
     // يدعمه الرصيد الحالي الموثوق — لقطة دفتر أقدم قليلاً من الرصيد قد تفوتها دفعة. حد الأهمية
     // نفسه (delinquentMinAmount). لا يمسّ سجل الدفعات ولا جودة السداد ولا شرط الدفعات أدناه.
@@ -1237,21 +1308,23 @@
       overdueAmount: round(overdueAmount, 3),
       balanceSupportedOverdue: round(balanceSupportedOverdue, 3),
       paidInOverdueSpan: round(paidInOverdueSpan, 3),
+      offsetInOverdueSpan: round(offsetInOverdueSpan, 3),
       paymentBehaviour: paymentBehaviour(facts, cycleDays)
     });
     if (balance > tolerance && overdueAmount >= A.delinquentMinAmount && balanceSupportedOverdue >= A.delinquentMinAmount
-      && paidInOverdueSpan < A.delinquentPaidShare * overdueAmount) {
+      && paidInOverdueSpan + offsetInOverdueSpan < A.delinquentPaidShare * overdueAmount) {
       result.status = "delinquent";
       result.limitBase = 0;
-      notes.push(`متعثّر: دين أقدم من ${Math.round(overdueAfterDays)} يوماً (${Math.round(overdueAmount)}) ودفعات تلك المدة ${Math.round(paidInOverdueSpan)} فقط.`);
+      const offsetText = offsetInOverdueSpan > tolerance ? ` ومقاصّة مشتريات ${Math.round(offsetInOverdueSpan)}` : "";
+      notes.push(`متعثّر: دين أقدم من ${Math.round(overdueAfterDays)} يوماً (${Math.round(overdueAmount)}) ودفعات تلك المدة ${Math.round(paidInOverdueSpan)}${offsetText} فقط.`);
       // المختلط لا يلغي التعثّر الحقيقي: الحالتان معاً (قرار المالك 2026-09-28).
-      if (result.mixedRole) notes.push(account.needsReviewReason);
+      if (result.mixedRole && account.needsReviewReason) notes.push(account.needsReviewReason);
       return result;
     }
 
     // دفتر لا تطابقه فواتير المبيع: مدخلات الحد غير موثوقة، فلا حد آلي (بعد
     // التعثّر: الدين الحقيقي المتأخر يبقى تعثّراً أياً كان مصدره).
-    if (account.needsReview) return needsReviewResult(result, account.needsReviewReason);
+    if (account.needsReview) return needsReviewResult(result, account.needsReviewReason, account.needsReview);
 
     // 2) غير نشط: لا سحب في نافذة السحب — لا حد، وليس متعثراً.
     if (!(S60 > 0)) {
@@ -1264,7 +1337,9 @@
     // 3) دائن/دفع مسبق: لا تعرّض ائتماني.
     if (isPrepaidAccount(facts, balance)) {
       result.status = "prepaid";
-      notes.push("رصيده دائن ويدفع قبل أن يسحب: لا تعرّض ائتماني ولا حد.");
+      notes.push(result.dualRole && balance < -tolerance
+        ? `رصيده دائن (${Math.round(-balance)} له علينا) لأن مشترياتنا منه تفوق ما عليه: لا تعرّض ائتماني ولا حد.`
+        : "رصيده دائن ويدفع قبل أن يسحب: لا تعرّض ائتماني ولا حد.");
       return result;
     }
 
@@ -1433,7 +1508,7 @@
     if (auto.status === "needs_review") return smartResult("needs_review", (auto.notes || [])[0]);
     if (auto.status === "delinquent") return { ...smartResult("delinquent", "متعثّر: دين متأخر لا تغطيه دفعات مدته، فالحد الذكي صفر فوراً."), limitBase: 0, limit: 0 };
     if (auto.status === "inactive") return { ...smartResult("inactive", "لا سحب خلال 60 يوماً، فلا حد ذكي (وليس متعثّراً)."), limitBase: 0, limit: 0 };
-    if (auto.status === "prepaid") return smartResult("prepaid", "رصيده دائن ويدفع قبل أن يسحب: لا تعرّض ائتماني.");
+    if (auto.status === "prepaid") return smartResult("prepaid", auto.dualRole ? (auto.notes || []).slice(-1)[0] : "رصيده دائن ويدفع قبل أن يسحب: لا تعرّض ائتماني.");
     return null;
   }
 
@@ -1495,7 +1570,7 @@
     const settled = (facts.settledSales || []).length;
     const inputs = smartInputsOf(facts, smart, settled);
     const missing = smartMissingReasons(facts, smart, settled, thirty, widest);
-    if (missing.length) return smartResult("insufficient", `بيانات غير كافية لحد ذكي موثوق: ${missing.join("، ")}.`, { inputs });
+    if (missing.length) return smartResult("insufficient", `بيانات غير كافية لحد ذكي موثوق: ${missing.join("، ")}.`, { inputs, missing });
 
     const netMonthly = smartWeighted(windows, (entry) => entry.draw - entry.returns);
     const paymentMonthly = smartWeighted(windows, (entry) => entry.payments);
@@ -1657,12 +1732,23 @@
     return smart;
   }
 
+  // سبب «غير متاح» لكل فجوة مصدر بعينها — لا عبارة عامة تخفي السبب (طلب المالك 2026-12-20).
+  const SMART_GAP_NOTES = Object.freeze({
+    missing_rate: "لا سعر صرف لعملة هذا الحساب في اللقطة الحالية (تقرير فواتير الإداري يحمل فواتير الدولار وحدها)، فلا يُقاس رصيده بحد بالدولار.",
+    unknown_balance: "لا صف رصيد لهذا الحساب في تقرير الأرصدة، فلا حد ذكي.",
+    stale_balance: "تقرير الأرصدة غير حديث، فلا حد ذكي حتى تتحدّث المزامنة.",
+    stale_invoices: "تقرير الفواتير غير حديث، فلا حد ذكي حتى تتحدّث المزامنة.",
+    accounting_day_mismatch: "الفواتير والحركات والأرصدة ليست على يوم المحاسبة نفسه، فلا حد ذكي حتى تتوافق.",
+    awaiting_typed_source: "تقرير الحركات لا يحمل نوع كل حركة (lineKinds:v1)، فلا حد ذكي."
+  });
+
   // بوابة البيانات: فجوة مصدر (رصيد/فواتير/حركات غير حديثة، يومان محاسبيان، بلا مصدر موسوم، بلا
   // سعر صرف، رصيد مجهول) ⇒ «غير متاح» بلا رقم — البوابات نفسها التي تُغلق الحد المقترح.
   function smartCreditGate(smart, auto, credit, isSupplier = false) {
     if (isSupplier) return null;
-    if (HISTORY_GAP_CREDIT_STATUSES.has(credit.proposedCreditStatus ?? credit.creditStatus)) {
-      return smartResult("unavailable", "مصادر البيانات غير حديثة أو غير مكتملة الآن، فلا حد ذكي حتى تتحدّث المزامنة.");
+    const gapStatus = credit.proposedCreditStatus ?? credit.creditStatus;
+    if (HISTORY_GAP_CREDIT_STATUSES.has(gapStatus)) {
+      return smartResult("unavailable", SMART_GAP_NOTES[gapStatus] || "مصادر البيانات غير حديثة أو غير مكتملة الآن، فلا حد ذكي حتى تتحدّث المزامنة.", { gap: gapStatus });
     }
     if (smart) return smart;
     if (auto?.status === "non_customer") return smartResult("not_customer", (auto.notes || [])[0]);
@@ -2486,6 +2572,166 @@
     };
   }
 
+  // --------------------------------------------------------------------------
+  // تفسير حالة الحد (طلب المالك 2026-12-20): لكل خانة بلا رقم («يحتاج مراجعة»، «غير كافٍ»، «غير متاح»...)
+  // السبب البرمجي والمحاسبي الدقيق، البيانات الناقصة أو المتعارضة، أثر المشتريات والدفعات والمرتجعات،
+  // الإجراء المطلوب، وهل يُحتسب الحد تلقائياً. عرض فقط: لا يغيّر حالة ولا رقماً.
+  // --------------------------------------------------------------------------
+  const REVIEW_KIND_TEXT = Object.freeze({
+    explicit: {
+      title: "حساب مختلط مدرج يدوياً للمراجعة",
+      action: "قرار المالك: تأكيد أن الحساب زبون آجل (فيُرفع من قائمة المراجعة) أو اعتماد حد يدوي له.",
+      auto: "no"
+    },
+    unknown: {
+      title: "حركات غير مصنّفة في دفتره",
+      action: "تصنيف الحركات غير المحسومة (unknown/other) في ملف أدلة الأنواع على جهاز الإداري، ثم يُحتسب الحد تلقائياً.",
+      auto: "after_fix"
+    },
+    tree: {
+      title: "مسار الحساب في دليل الحسابات غير واضح",
+      action: "نقل الحساب في دليل حسابات الإداري تحت شجرة الزبائن أو الموردين، ثم يُحتسب الحد تلقائياً.",
+      auto: "after_fix"
+    },
+    suspect: {
+      title: "سحب الدفتر لا تطابقه فواتير المبيع",
+      action: "مراجعة القيود المدينة على حسابه التي ليست فواتير بيع (نقل دين، تسويات)؛ يعود الحد تلقائياً حين تغطي الفواتير نصف سحبه.",
+      auto: "after_fix"
+    },
+    supplier_dominant: {
+      title: "مورد فعلي بالأساس",
+      action: "لا حد آلي لمورد: إن كان يشتري منا بالآجل فعلاً يُعتمد له حد يدوي من نافذة الحد المعتمد.",
+      auto: "no"
+    }
+  });
+
+  // الشروط الدنيا للحد المقترح (v6) كما يقيسها المحرك.
+  function proposedMissing(facts, referenceDay) {
+    if (!facts) return [];
+    const A = CONFIG.autoCredit;
+    const settled = (facts.settledSales || []).length;
+    const age = facts.firstDebitDay === null ? null : referenceDay - facts.firstDebitDay;
+    const out = [];
+    if (facts.debitCount < A.lowDataMinDebits) out.push(`${facts.debitCount} فاتورة بيع في الدفتر (المطلوب ≥ ${A.lowDataMinDebits})`);
+    if (settled < A.minSettledSaleInvoices) out.push(`${settled} فاتورة مسددة فعلاً (المطلوب ≥ ${A.minSettledSaleInvoices})`);
+    if (age !== null && age < A.lowDataMinAgeDays) out.push(`عمر التعامل ${age} يوماً (المطلوب ≥ ${A.lowDataMinAgeDays})`);
+    return out;
+  }
+
+  // أثر كل نوع حركة على حسابه خلال نافذة تقرير الحركات (عملة الأساس).
+  function reviewActivityOf(facts) {
+    const t = facts?.kindTotals;
+    if (!t) return null;
+    const sum = (kinds, side) => round(kinds.reduce((total, kind) => total + (t[kind]?.[side] || 0), 0), 3);
+    return {
+      sales: sum(["sale"], "debit"),
+      returns: sum(["return"], "credit"),
+      cashPayments: sum(["sale_payment", "payment", "receipt"], "credit"),
+      debtTransfersPaid: sum(["debt_transfer"], "credit"),
+      purchases: round(Math.max(0, (t.purchase?.credit || 0) - (t.purchase?.debit || 0)), 3),
+      purchasesPaidOrReturned: sum(["purchase_payment", "payment_out", "purchase_return"], "debit"),
+      purchaseOffsetSettled: round(facts.purchaseOffsetSettled || 0, 3),
+      purchaseOffsetAdded: round(facts.purchaseOffsetAdded || 0, 3),
+      discountsAdjustments: round(sum(["discount", "adjustment"], "credit") - sum(["discount", "adjustment"], "debit"), 3),
+      openingNet: round(sum(["opening"], "debit") - sum(["opening"], "credit"), 3),
+      unresolved: round(facts.unknownAmount || 0, 3)
+    };
+  }
+
+  function reviewRoleOf(row, facts) {
+    const auto = row.autoCredit;
+    if (auto?.status === "non_customer") return "not_customer";
+    if (auto?.reviewKind === "supplier_dominant") return "supplier_dominant";
+    if (auto?.reviewKind === "explicit") return "mixed_listed";
+    if (auto?.dualRole) return "dual";
+    return facts ? "customer" : "unknown";
+  }
+
+  function proposedReviewOf(row, facts, referenceDay) {
+    if (Number.isFinite(row.creditLimitDisplay)) return null;
+    const auto = row.autoCredit;
+    const reasons = (auto?.notes || []).filter(Boolean);
+    if (auto?.status === "needs_review") {
+      const kind = REVIEW_KIND_TEXT[auto.reviewKind] || REVIEW_KIND_TEXT.explicit;
+      return { status: "needs_review", cause: auto.reviewKind || "explicit", title: kind.title, reasons, missing: [], action: kind.action, auto: kind.auto };
+    }
+    if (auto?.status === "low_data") {
+      return {
+        status: "low_data", cause: "insufficient_history", title: "تاريخ سداد غير كافٍ لحد موثوق", reasons,
+        missing: proposedMissing(facts, referenceDay),
+        action: "لا إجراء محاسبي: يُحتسب الحد تلقائياً حين تكتمل الشروط بتراكم الفواتير المسددة. حتى ذلك الحين يُعتمد حد يدوي إن لزم.",
+        auto: "after_data"
+      };
+    }
+    if (HISTORY_GAP_CREDIT_STATUSES.has(row.proposedCreditStatus ?? row.creditStatus)) {
+      const status = row.proposedCreditStatus ?? row.creditStatus;
+      return { status, cause: status, title: "مصدر بيانات ناقص", reasons: [SMART_GAP_NOTES[status]].filter(Boolean), missing: [],
+        action: status === "missing_rate"
+          ? "إصلاح مصدر سعر الصرف لحسابات الليرة في ناشر الإداري (لا إجراء على الحساب نفسه)."
+          : "انتظار المزامنة التالية أو فحص ناشر الإداري.",
+        auto: "after_fix" };
+    }
+    return null;
+  }
+
+  function smartReviewOf(row, facts) {
+    const smart = row.smartCredit;
+    if (!smart || Number.isFinite(smart.limit) || smart.status === "normal") return null;
+    const reasons = (smart.notes || []).filter(Boolean);
+    if (smart.status === "insufficient") {
+      return { status: "insufficient", cause: "insufficient_history", title: "بيانات السداد لا تكفي لحد ذكي", reasons,
+        missing: smart.missing || [],
+        action: "لا إجراء محاسبي: الحد الذكي يُحتسب تلقائياً حين تكتمل الشروط (≥ 4 فواتير بيع، ≥ 3 مسددة، ≥ دفعتان نقديتان خلال 90 يوماً، ≥ 45 يوماً تعامل). مقاصّة المشتريات لا تُعدّ دفعة نقدية.",
+        auto: "after_data" };
+    }
+    if (smart.status === "needs_review") {
+      const kind = REVIEW_KIND_TEXT[row.autoCredit?.reviewKind] || REVIEW_KIND_TEXT.explicit;
+      return { status: "needs_review", cause: row.autoCredit?.reviewKind || "explicit", title: kind.title, reasons, missing: [], action: kind.action, auto: kind.auto };
+    }
+    if (smart.status === "unavailable") {
+      return { status: "unavailable", cause: smart.gap || "no_ledger", title: "غير متاح", reasons, missing: [],
+        action: smart.gap === "missing_rate" ? "إصلاح مصدر سعر الصرف لحسابات الليرة في ناشر الإداري." : "يعود تلقائياً حين يتوفر دفتر حديث للحساب.",
+        auto: "after_fix" };
+    }
+    return { status: smart.status, cause: smart.status, title: smart.label, reasons, missing: [], action: "", auto: "no" };
+  }
+
+  function creditReviewOf(row, facts, referenceDay) {
+    const proposed = proposedReviewOf(row, facts, referenceDay);
+    const smart = smartReviewOf(row, facts);
+    if (!proposed && !smart) return null;
+    const approved = row.approvedCredit;
+    return {
+      role: reviewRoleOf(row, facts),
+      proposed,
+      smart,
+      activity: reviewActivityOf(facts),
+      dualRole: row.autoCredit?.dualRole || null,
+      approvedLimit: Number.isFinite(approved?.limit) ? approved.limit : null,
+      // الحد المعتمد يدوياً يبقى نافذاً على الاستخدام والتجاوز أياً كانت حالة المقترح والذكي.
+      approvedNote: Number.isFinite(approved?.limit) ? "الحد المعتمد يدوياً نافذ على الاستخدام والتجاوز ولا تمسّه هذه الحالة." : null
+    };
+  }
+
+  // مزوّد المحاسبة الفعلي لكل مصدر من ختم الناشر (summary.provider): «edari» منذ الانتقال (2026-12-10)، وغيابه = الأمين
+  // (تقارير ما قبل الانتقال لا تحمل الختم). لا تُكتب عبارة «فوق بيانات الأمين» والمصدر الإداري (طلب المالك 2026-12-20).
+  const PROVIDER_LABELS = Object.freeze({ edari: "الإداري", ameen: "الأمين" });
+  function dataProviderOf(reports) {
+    const bySource = {};
+    for (const [key, report] of Object.entries(reports)) {
+      if (!report) continue;
+      bySource[key] = text(report?.summary?.provider).toLowerCase() === "edari" ? "edari" : "ameen";
+    }
+    const unique = [...new Set(Object.values(bySource))];
+    const provider = unique.length === 1 ? unique[0] : unique.length ? "mixed" : null;
+    return {
+      provider,
+      bySource,
+      label: provider === "mixed" ? "بيانات مختلطة (الإداري والأمين)" : provider ? PROVIDER_LABELS[provider] : null,
+      sourceOfTruth: provider === "edari" ? "Edari (read-only)" : provider === "mixed" ? "Edari + Ameen (read-only, mixed)" : "Ameen (read-only)"
+    };
+  }
+
   function build(input = {}) {
     const now = input.now instanceof Date ? new Date(input.now.getTime()) : new Date(input.now || Date.now());
     const invoicesReport = input.invoicesReport || null;
@@ -2496,6 +2742,7 @@
     const creditHistoryRows = Array.isArray(input.creditHistory) ? input.creditHistory : null;
 
     const balanceItems = Array.isArray(balancesReport?.items) ? balancesReport.items : [];
+    const dataProvider = dataProviderOf({ invoices: invoicesReport, balances: balancesReport, movements: movementsReport });
     const { rows: invoiceRows, truncatedGuids, truncatedNameKeys, incompleteAll } = flattenInvoices(invoicesReport);
     const identity = buildIdentityIndex(balanceItems);
     const window = resolveWindow(invoicesReport, invoiceRows, now);
@@ -2625,6 +2872,7 @@
         }
       }
     }
+    const dualRoleByGuid = new Map();
     for (const [guid, facts] of factsByGuid) {
       if (nonCustomerByGuid.has(guid) || needsReviewByGuid.has(guid)) continue;
       // تحت lineKinds:v1: حركات unknown مادية (≥ حد الأهمية نفسه delinquentMinAmount = 50،
@@ -2634,12 +2882,22 @@
         needsReviewByGuid.set(guid, { kind: "unknown", reason: `يحتاج مراجعة نوع الحركة: حركات غير مصنّفة من المصدر بقيمة ${Math.round(facts.unknownAmount)} في دفتره.` });
         continue;
       }
-      // دور مختلط: مشترياتنا منه مادية (≥ حد الأهمية و≥ 5% من نشاطه). المشتريات ليست سداداً ولا
-      // تسوية (lineKind)، والحساب بلا حد آلي وخارج معايرة المحفظة، والتعثّر الحقيقي يبقى.
+      // دور مختلط: مشترياتنا منه مادية (≥ حد الأهمية و≥ 5% من نشاطه). طلب المالك (2026-12-20): وجود المشتريات
+      // وحده لا يستبعد الزبون. المورد الفعلي بالأساس (≥ 50%) وحده «يحتاج مراجعة»؛ وما دونه حساب مزدوج النشاط
+      // يُحسب حده من مبيعاته ودفعاته النقدية، ومشترياتنا منه مقاصّة تُنقص دينه لا دفعة. كلاهما خارج معايرة
+      // المحفظة، والتعثّر الحقيقي يبقى.
       if (ledger.lineKindsTrusted && facts.purchaseAmount >= autoConfig.delinquentMinAmount
         && facts.purchaseAmount / (facts.purchaseAmount + facts.saleAmount) >= autoConfig.mixedRolePurchaseMinShare) {
-        const share = Math.round((facts.purchaseAmount / (facts.purchaseAmount + facts.saleAmount)) * 100);
-        needsReviewByGuid.set(guid, { kind: "mixed", reason: `دور مختلط (زبون ومورد): مشترياتنا منه ${Math.round(facts.purchaseAmount)} (${share}% من نشاطه مع مبيعاته)، فلا حد آلي موثوق.` });
+        const ratio = facts.purchaseAmount / (facts.purchaseAmount + facts.saleAmount);
+        const share = Math.round(ratio * 100);
+        const amounts = `مشترياتنا منه ${Math.round(facts.purchaseAmount)} مقابل مبيعات ${Math.round(facts.saleAmount)} (${share}% من نشاطه)`;
+        if (ratio >= autoConfig.supplierDominantPurchaseShare) {
+          needsReviewByGuid.set(guid, { kind: "supplier_dominant", purchaseShare: ratio,
+            reason: `مورد فعلي بالأساس: ${amounts}، فسلوك السداد لا يُقرأ من مبيعاته وحدها ولا حد آلي له.` });
+        } else {
+          dualRoleByGuid.set(guid, { purchaseAmount: facts.purchaseAmount, saleAmount: facts.saleAmount, purchaseShare: ratio,
+            note: `حساب مزدوج النشاط: ${amounts}. خُصمت مشترياتنا منه من دينه تسويةً لا دفعةً نقدية، والحد مبني على مبيعاته ودفعاته النقدية وحدها.` });
+        }
         continue;
       }
       if (!invoicesProveSales || facts.truncated || !(facts.sales60 > 0) || truncatedGuids.has(guid)) continue;
@@ -2654,7 +2912,7 @@
     const autoCreditGated = ledger.byGuid.size > 0 && !ledger.lineKindsTrusted;
     // عيّنة المحفظة من حسابات موثوقة الحركة فقط.
     const cycleStats = portfolioCycleStats([...factsByGuid.entries()]
-      .filter(([guid]) => !nonCustomerByGuid.has(guid) && !needsReviewByGuid.has(guid))
+      .filter(([guid]) => !nonCustomerByGuid.has(guid) && !needsReviewByGuid.has(guid) && !dualRoleByGuid.has(guid))
       .map(([, facts]) => facts));
 
     // سعر الصرف لحساب بعملة غير الأساس: آخر CurrencyVal لفواتير الزبون بتلك
@@ -2812,6 +3070,7 @@
       const display = accountDisplay(record.balanceRow, record.customerGuid);
       let auto = null;
       let smartCredit = null;
+      let creditFacts = null;
       // قائمتا المالك (بالمعرّف) لا تحتاجان بيانات حديثة، فتسبقان مسار المصدر القديم:
       // لا يظهر حد الأمين بديلاً لحساب مستبعد أو مختلط عند توقف المزامنة.
       const ownerListed = excludedGuids.has(record.customerGuid) || reviewGuids.has(record.customerGuid)
@@ -2829,23 +3088,24 @@
         // التصنيف من القائمة وحدها: لا يحتاج دفتراً ولا حركة ولا بيانات حديثة.
         auto = nonCustomerByGuid.has(record.customerGuid)
           ? { status: "non_customer", limitBase: null, notes: [nonCustomerByGuid.get(record.customerGuid)] }
-          : { status: "needs_review", limitBase: null, notes: [needsReviewByGuid.get(record.customerGuid).reason] };
+          : { status: "needs_review", limitBase: null, reviewKind: needsReviewByGuid.get(record.customerGuid).kind, notes: [needsReviewByGuid.get(record.customerGuid).reason] };
       } else if (!isSupplierRecord && record.customerGuid && ledger.byGuid.size > 0 && staleCreditSource) {
         // دفتر حركات أو تقرير أرصدة متوقف المزامنة: لا حد آلي ولا حكم تعثّر من بيانات قديمة.
         const review = needsReviewByGuid.get(record.customerGuid) || null;
         auto = review
           // «يحتاج مراجعة» حكم على نوع الحركة لا على حداثتها: يبقى، وبلا حد كما هو.
-          ? { status: "needs_review", limitBase: null, staleLedger: true, mixedRole: review.kind === "mixed", notes: [review.reason, staleCreditNote(staleCreditSource, sourcesFreshness)] }
+          ? { status: "needs_review", limitBase: null, reviewKind: review.kind, staleLedger: true, mixedRole: review.kind === "supplier_dominant", notes: [review.reason, staleCreditNote(staleCreditSource, sourcesFreshness)] }
           : { status: "unavailable", limitBase: null, staleLedger: true, notes: [staleCreditNote(staleCreditSource, sourcesFreshness)] };
       } else if (!isSupplierRecord && record.customerGuid && autoCreditGated) {
         // قرار المالك (2026-09-27، Codex P1): بلا lineKinds:v1 يخلط الدفتر الحسم والمشتريات
         // بالدفعات، فلا حد آلي ولا حكم تعثّر منه. «يحتاج مراجعة» حكم على الحساب يبقى.
         const review = needsReviewByGuid.get(record.customerGuid) || null;
         auto = review
-          ? { status: "needs_review", limitBase: null, untypedLedger: true, mixedRole: review.kind === "mixed", notes: [review.reason, UNTYPED_LEDGER_NOTE] }
+          ? { status: "needs_review", limitBase: null, reviewKind: review.kind, untypedLedger: true, mixedRole: review.kind === "supplier_dominant", notes: [review.reason, UNTYPED_LEDGER_NOTE] }
           : { status: "unavailable", limitBase: null, untypedLedger: true, notes: [UNTYPED_LEDGER_NOTE] };
       } else if (!isSupplierRecord && record.customerGuid && ledger.byGuid.size > 0) {
         const facts = factsByGuid.get(record.customerGuid) || null;
+        creditFacts = facts;
         const rawBalance = numberOrNull(record.balanceRow?.balance);
         const accountBalance = numberOrNull(record.balanceRow?.balanceAccountCcy);
         // الرصيد الموحّد بعملة الأساس: حساب الليرة برصيده بعملته × المعدّل
@@ -2859,7 +3119,8 @@
           nonCustomer: nonCustomerReason !== null,
           nonCustomerReason,
           needsReview: review?.kind ?? null,
-          needsReviewReason: review?.reason ?? null
+          needsReviewReason: review?.reason ?? null,
+          dualRole: dualRoleByGuid.get(record.customerGuid) || null
         });
         if (display.rate !== null) auto.exchangeRate = display.rate;
         if (ledger.lineKindsTrusted && !["non_customer", "needs_review", "unavailable"].includes(auto.status)) {
@@ -2919,6 +3180,7 @@
         saleDays,
         cadence,
         credit,
+        creditFacts,
         items,
         isSupplier: isSupplierRecord
       });
@@ -3214,6 +3476,9 @@
       else if (draft.credit.creditStatus === "stale_invoices") reasons.push("تقرير الفواتير غير حديث: حد الائتمان الآلي غير متاح، ولا نسبة استخدام ولا تجاوز ولا تعثّر ولا «غير نشط» من نافذة فواتير قديمة.");
       else if (draft.credit.creditStatus === "stale_balance") reasons.push("تقرير الأرصدة غير حديث: حد الائتمان غير متاح، ولا نسبة استخدام ولا حكم تجاوز من رصيد قديم.");
       else if (draft.credit.creditStatus === "unknown_balance") reasons.push("لا يوجد صف رصيد من الأمين لهذا الزبون، فلا يُعرض صفراً ولا يُحسب ضمن الذمم.");
+      // الحساب مزدوج النشاط يُذكر أياً كانت حالة حده (السبب الأول في ملاحظات auto)، ما لم تذكره الحالة أعلاه.
+      const dualNote = draft.credit.autoCredit?.dualRole ? draft.credit.autoCredit.notes[0] : null;
+      if (dualNote && !reasons.includes(dualNote)) reasons.push(dualNote);
 
       const out = {
         customerId: draft.record.customerId,
@@ -3287,6 +3552,7 @@
         isSupplier: draft.isSupplier
       };
       out.creditHistory = historyIndex ? creditHistoryView(out, historyIndex.get(out.customerGuid) || [], window.referenceDay) : null;
+      out.creditReview = draft.isSupplier ? null : creditReviewOf(out, draft.creditFacts, window.referenceDay);
       return out;
     });
 
@@ -3341,7 +3607,8 @@
     return {
       schemaVersion: SCHEMA_VERSION,
       generatedAt: now.toISOString(),
-      accountingSourceOfTruth: "Ameen (read-only)",
+      accountingSourceOfTruth: dataProvider.sourceOfTruth,
+      dataProvider,
       config: CONFIG,
       window,
       dataAvailability: {
