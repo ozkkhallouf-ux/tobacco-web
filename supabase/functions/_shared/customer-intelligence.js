@@ -2875,6 +2875,7 @@
     const dualRoleByGuid = new Map();
     for (const [guid, facts] of factsByGuid) {
       if (nonCustomerByGuid.has(guid) || needsReviewByGuid.has(guid)) continue;
+      let dual = null;
       // تحت lineKinds:v1: حركات unknown مادية (≥ حد الأهمية نفسه delinquentMinAmount = 50،
       // المستعمل لشذوذ الدفتر أعلاه وللتعثّر) تجعل مدخلات الحد ملتبسة: «يحتاج مراجعة»، يسبق
       // التعثّر، خارج عيّنة المحفظة. دون الحد لا يوقف الحساب (ولا يُعدّ سحباً ولا دفعة أصلاً).
@@ -2897,17 +2898,20 @@
           continue;
         }
         // المزدوج يمرّ بتحقق الفواتير أدناه كأي زبون: مبيعات دفتر لا تسندها فواتير ⇒ «يحتاج مراجعة».
-        dualRoleByGuid.set(guid, { purchaseAmount: facts.purchaseAmount, saleAmount: facts.saleAmount, purchaseShare: ratio,
-          note: `حساب مزدوج النشاط: ${amounts}. خُصمت مشترياتنا منه من دينه تسويةً لا دفعةً نقدية، والحد مبني على مبيعاته ودفعاته النقدية وحدها.` });
+        dual = { purchaseAmount: facts.purchaseAmount, saleAmount: facts.saleAmount, purchaseShare: ratio,
+          note: `حساب مزدوج النشاط: ${amounts}. خُصمت مشترياتنا منه من دينه تسويةً لا دفعةً نقدية، والحد مبني على مبيعاته ودفعاته النقدية وحدها.` };
       }
-      if (!invoicesProveSales || facts.truncated || !(facts.sales60 > 0) || truncatedGuids.has(guid)) continue;
+      if (!invoiceSuspect(guid, facts) && dual) dualRoleByGuid.set(guid, dual);
+    }
+    // تحقق الفواتير: مبيعات دفتر لا تسندها فواتير مبيع كافية ⇒ «يحتاج مراجعة». يعيد true إن أحال الحساب.
+    function invoiceSuspect(guid, facts) {
+      if (!invoicesProveSales || facts.truncated || !(facts.sales60 > 0) || truncatedGuids.has(guid)) return false;
       const invoiced = invoicedSalesByGuid.get(guid) || 0;
       // فرق دون حد الأهمية (بقايا وتسويات صغيرة) لا يشغّل المراجعة.
-      if (facts.sales60 - invoiced < autoConfig.delinquentMinAmount) continue;
-      if (invoiced < autoConfig.salesInvoiceMinShare * facts.sales60) {
-        needsReviewByGuid.set(guid, { kind: "suspect", reason: `يحتاج مراجعة نوع الحركة: فواتير المبيع تغطي ${Math.round((invoiced / facts.sales60) * 100)}% فقط من سحبه في الدفتر.` });
-        dualRoleByGuid.delete(guid);
-      }
+      if (facts.sales60 - invoiced < autoConfig.delinquentMinAmount) return false;
+      if (invoiced >= autoConfig.salesInvoiceMinShare * facts.sales60) return false;
+      needsReviewByGuid.set(guid, { kind: "suspect", reason: `يحتاج مراجعة نوع الحركة: فواتير المبيع تغطي ${Math.round((invoiced / facts.sales60) * 100)}% فقط من سحبه في الدفتر.` });
+      return true;
     }
     // الحد الآلي مغلق (fail-closed) ما لم يحمل تقرير الحركات العلامة lineKinds:v1.
     const autoCreditGated = ledger.byGuid.size > 0 && !ledger.lineKindsTrusted;
