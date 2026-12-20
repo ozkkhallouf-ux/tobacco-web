@@ -2894,11 +2894,11 @@
         if (ratio >= autoConfig.supplierDominantPurchaseShare) {
           needsReviewByGuid.set(guid, { kind: "supplier_dominant", purchaseShare: ratio,
             reason: `مورد فعلي بالأساس: ${amounts}، فسلوك السداد لا يُقرأ من مبيعاته وحدها ولا حد آلي له.` });
-        } else {
-          dualRoleByGuid.set(guid, { purchaseAmount: facts.purchaseAmount, saleAmount: facts.saleAmount, purchaseShare: ratio,
-            note: `حساب مزدوج النشاط: ${amounts}. خُصمت مشترياتنا منه من دينه تسويةً لا دفعةً نقدية، والحد مبني على مبيعاته ودفعاته النقدية وحدها.` });
+          continue;
         }
-        continue;
+        // المزدوج يمرّ بتحقق الفواتير أدناه كأي زبون: مبيعات دفتر لا تسندها فواتير ⇒ «يحتاج مراجعة».
+        dualRoleByGuid.set(guid, { purchaseAmount: facts.purchaseAmount, saleAmount: facts.saleAmount, purchaseShare: ratio,
+          note: `حساب مزدوج النشاط: ${amounts}. خُصمت مشترياتنا منه من دينه تسويةً لا دفعةً نقدية، والحد مبني على مبيعاته ودفعاته النقدية وحدها.` });
       }
       if (!invoicesProveSales || facts.truncated || !(facts.sales60 > 0) || truncatedGuids.has(guid)) continue;
       const invoiced = invoicedSalesByGuid.get(guid) || 0;
@@ -2906,6 +2906,7 @@
       if (facts.sales60 - invoiced < autoConfig.delinquentMinAmount) continue;
       if (invoiced < autoConfig.salesInvoiceMinShare * facts.sales60) {
         needsReviewByGuid.set(guid, { kind: "suspect", reason: `يحتاج مراجعة نوع الحركة: فواتير المبيع تغطي ${Math.round((invoiced / facts.sales60) * 100)}% فقط من سحبه في الدفتر.` });
+        dualRoleByGuid.delete(guid);
       }
     }
     // الحد الآلي مغلق (fail-closed) ما لم يحمل تقرير الحركات العلامة lineKinds:v1.

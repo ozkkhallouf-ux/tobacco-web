@@ -2576,6 +2576,13 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   assert.deepEqual(rc89.dataAvailability.creditCycle, build89(mixed89.filter((c) => ![121, 122, 125].includes(c.id))).dataAvailability.creditCycle,
     "test 89: المختلط خارج معايرة المحفظة");
 
+  // مراجعة Codex: المزدوج لا يتخطى تحقق الفواتير — مبيعات دفتر بلا فواتير تسندها ⇒ «يحتاج مراجعة».
+  const jasemUninvoiced = at89(build89(mixed89.map((c) => (c.id === 121 ? { ...c, noInvoices: true } : c))), 121);
+  assert.equal(jasemUninvoiced.autoCredit.status, "needs_review", "test 89: مزدوج بلا فواتير مبيع ⇒ يحتاج مراجعة");
+  assert.equal(jasemUninvoiced.autoCredit.reviewKind, "suspect");
+  assert.equal(jasemUninvoiced.creditLimit, null, "test 89: لا حد آلي بلا فواتير تسند المبيعات");
+  assert.ok(!jasemUninvoiced.autoCredit.dualRole, "test 89: لا ملاحظة مزدوج على حساب محال للمراجعة");
+
   // 89b) طلب المالك (2026-12-20) — مشتريات من الزبون، تفسير الحالات، ومصدر البيانات.
   {
     // شراء نقدي (فاتورة مشتريات ودفعتها في اليوم نفسه): صافيه صفر، فدفتر FIFO وسلوك السداد كما بلا مشتريات.
