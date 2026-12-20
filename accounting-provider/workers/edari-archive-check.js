@@ -47,7 +47,9 @@ function invoiceExpectations(model, canonical) {
   // فاتورة المشتريات (2026-12-19): أثرها على حساب الطرف سالب، فالقيد السابق − المتبقي = الجديد، والرصيدان يُطبعان
   // بقيمتهما المطلقة مع حالتهما (مدين/دائن/صفري) — balanceSide في القالب نفسه.
   const purchase = canonical.kind === "purchase" || canonical.kind === "purchase_return";
-  const sign = canonical.kind === "purchase" ? -1 : 1;
+  // مرتجع المبيعات (2026-12-20): أثره سالب كالمشتريات، ورصيداه بحالتهما (مدين/دائن)، لكن بقاعدة «بلا كسور» لزبون الدولار.
+  const saleReturn = canonical.kind === "sale_return";
+  const sign = canonical.kind === "purchase" || saleReturn ? -1 : 1;
   const shown = model.customerBalanceHidden !== true && model.customerBalanceFound === true && Number.isFinite(model.customerPreviousBalance);
   if (shown && !close(Number(model.customerPreviousBalance) + sign * remaining, model.customerBalance, 0.02)) throw fail("balance_chain");
 
@@ -68,13 +70,14 @@ function invoiceExpectations(model, canonical) {
     ? whole.printedDrift({ previous: model.total, discount: showDisc ? model.discount : 0, adjust: showExtra ? -extra : 0, next: net })
     : 0;
   if (showDisc || showExtra || drift !== 0) expect.push(T(net));
-  if (shown && !purchase) expect.push(T(model.customerPreviousBalance), T(model.customerBalance));
-  if (shown && purchase) {
+  const sided = purchase || saleReturn;
+  if (shown && !sided) expect.push(T(model.customerPreviousBalance), T(model.customerBalance));
+  if (shown && sided) {
     for (const v of [model.customerPreviousBalance, model.customerBalance]) {
       const b = balanceSide(v);
       // القالب: «$ 500.00 · دائن (له)» للدولار و«500.00 ل.س · …» لليرة (amtWith).
       const syp = String(model.currencyIso || "").trim().toUpperCase() !== "USD";
-      expect.push(`${money2(b.abs)}${syp ? " ل.س" : ""} · ${b.label}`);
+      expect.push(`${T(b.abs)}${syp ? " ل.س" : ""} · ${b.label}`);
     }
   }
   return expect;

@@ -129,7 +129,7 @@ type Claim = { status: "claimed" | "sent" | "in_progress" | "unknown"; token?: s
 function claimLabel(v: { doc_type: string; doc_number: string; doc_date: string; version: number | string }): string {
   const kind = v.doc_type === "wholesale_invoice" ? "فاتورة جملة" : v.doc_type === "receipt" ? "سند قبض"
     : v.doc_type === "payment_voucher" ? "سند دفع" : v.doc_type === "purchase_invoice" ? "فاتورة مشتريات"
-    : v.doc_type === "purchase_return" ? "مرتجع مشتريات" : "مستند";
+    : v.doc_type === "purchase_return" ? "مرتجع مشتريات" : v.doc_type === "sale_return" ? "مرتجع مبيعات" : "مستند";
   return `${kind} رقم ${v.doc_number} — ${v.doc_date} — V${v.version}`;
 }
 
@@ -334,7 +334,7 @@ function fileNameFor(v: { doc_type: string; doc_number: string; doc_date: string
   const cleaned = given.replace(/[\\/:*?"<>|\u0000-\u001f‎‏⁦-⁩]/g, " ").trim();
   if (cleaned.toLowerCase().endsWith(".pdf") && cleaned.length <= 180) return cleaned;
   const prefix = v.doc_type === "receipt" ? "receipt" : v.doc_type === "payment_voucher" ? "payment"
-    : v.doc_type === "purchase_invoice" ? "purchase" : v.doc_type === "purchase_return" ? "purchase-return" : "invoice";
+    : v.doc_type === "purchase_invoice" ? "purchase" : v.doc_type === "purchase_return" ? "purchase-return" : v.doc_type === "sale_return" ? "sale-return" : "invoice";
   return `${prefix}-${v.doc_number}-${v.doc_date}.pdf`;
 }
 

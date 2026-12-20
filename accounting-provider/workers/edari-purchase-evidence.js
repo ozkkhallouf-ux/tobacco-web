@@ -12,6 +12,10 @@
 //   * --render: ملف PDF لكل فاتورة بالقالب الرسمي نفسه الذي يرسله العامل، مع فحص نص الصفحة (checkRenderedText).
 //
 //   node edari-purchase-evidence.js --snap <dir> --from 2026-12-10T09:00:37Z --out <dir> [--render] [--no-balance <file>]
+//     [--kinds purchase,purchase_return,sale_return]
+//
+// المرتجعات (طلب المالك 2026-12-20): --kinds sale_return,purchase_return --from 2000-01-01T00:00:00Z يفحص كل المرتجعات
+// التاريخية، جملة ومفرقاً (المفرق للمطابقة المحاسبية وحدها؛ لا يُرسل أبداً)، مع عدد الأسطر لكل مستند.
 //
 // المخرجات فيها أسماء أطراف وأرصدة حقيقية: تبقى في مجلد خاص على الجهاز (C:\OZK-MIG) ولا تدخل المستودع.
 
@@ -22,7 +26,7 @@ const { buildCanonicalInvoices, partyEffectSign } = require("../adapters/edari-o
 const { ledger: normalizeLedger, invoices: normalizeInvoices } = require("../adapters/edari-odbc/normalize");
 const { invoiceBalanceAt } = require("../lib/invoice-balance");
 const { invoiceExpectations, checkRenderedText } = require("./edari-archive-check");
-const { PURCHASE_HTML_OPTIONS } = require("./edari-archive");
+const { PURCHASE_HTML_OPTIONS, SALE_RETURN_HTML_OPTIONS } = require("./edari-archive");
 const { readNoBalanceParties } = require("./edari-print-preview");
 const ROOT = path.join(__dirname, "..", "..");
 const { readSnapshotDir, edariOriginalInvoice } = require(path.join(ROOT, "tools", "manual-a4-print", "lib", "edari-source.js"));
@@ -104,8 +108,11 @@ async function main(argv) {
   if (!Array.isArray(raw.invoice_heads_raw) || !Array.isArray(raw.ledger_raw)) throw new Error("a full snapshot is required (invoice_heads_raw + ledger_raw)");
   fs.mkdirSync(out, { recursive: true });
 
-  const PURCHASE_KINDS = ["purchase", "purchase_return"];
-  const built = buildCanonicalInvoices(raw, raw, mapping, { kinds: ["sale", "sale_return", ...PURCHASE_KINDS] });
+  const SUPPORTED = ["purchase", "purchase_return", "sale_return"];
+  const PURCHASE_KINDS = s(arg("kinds", "purchase,purchase_return")).split(",").map(s).filter(Boolean);
+  if (!PURCHASE_KINDS.length || PURCHASE_KINDS.some((k) => !SUPPORTED.includes(k))) throw new Error(`--kinds: ${SUPPORTED.join(",")} only`);
+  // الهدية مقبولة في كل الأنواع المفحوصة هنا كما في مسار الأرشيف حين يُفعَّل مفتاحها (الإجمالي يجب أن يطابق الأسطر المسعّرة).
+  const built = buildCanonicalInvoices(raw, raw, mapping, { kinds: ["sale", ...new Set(["sale_return", ...PURCHASE_KINDS])], bonusKinds: PURCHASE_KINDS });
   // --include 5,48,...: أرقام تُضمّ مهما كان تاريخ إنشائها (فواتير الهدايا القديمة مثلاً)، للقراءة فقط.
   const factorOf = new Map((raw.items_raw || []).map((r) => [s(r.Seq).toLowerCase(), Number(r.UFactor2) || 0]));
   const baseOf = (l, v) => {
@@ -161,7 +168,7 @@ async function main(argv) {
       officialBalanceNow: official,
       printed: bal.found ? { previous: bal.previous, current: bal.current, accountCurrency: bal.accountCurrency } : bal.hidden ? { hidden: true } : { unverified: true, reason: bal.reason },
       independent: indep, match,
-      kind: c.kind,
+      kind: c.kind, channel: c.channel || null, lines: c.lines.length, rawLines: (rawLines.get(s(c.docId).toLowerCase()) || []).length,
       accountCurrencyDiffers: !sameAccCcy,
       chain: bal.found ? r2(bal.previous + sign * (c.total - c.discount + c.extra - c.paid) - bal.current) : null,
       bonus: bonusEvidence(c, rawLines.get(s(c.docId).toLowerCase()) || [], baseOf),
@@ -171,8 +178,9 @@ async function main(argv) {
       try {
         const model = edariOriginalInvoice({ edari: { canonical: c, partyAccount: pa, itemName } }, { noBalance });
         const expected = invoiceExpectations(model, c);
-        const file = path.join(out, `${c.kind === "purchase_return" ? "purchase-return" : "purchase"}-${s(c.number)}-${c.date}.pdf`);
-        const res = await renderer.render(template.buildInvoiceHtml(model, PURCHASE_HTML_OPTIONS), paper, file);
+        const prefix = { purchase: "purchase", purchase_return: "purchase-return", sale_return: `sale-return-${c.channel || "unknown"}` }[c.kind];
+        const file = path.join(out, `${prefix}-${s(c.number)}-${c.date}.pdf`);
+        const res = await renderer.render(template.buildInvoiceHtml(model, c.kind === "sale_return" ? SALE_RETURN_HTML_OPTIONS : PURCHASE_HTML_OPTIONS), paper, file);
         row.pdf = { file: path.basename(file), pages: res.pages, fontOk: res.fontOk, check: checkRenderedText(res.text, expected) };
       } catch (err) {
         row.pdf = { error: `${err.code || "ERROR"}${err.check ? `:${err.check}` : ""} ${String(err.message).slice(0, 160)}` };
@@ -192,10 +200,13 @@ async function main(argv) {
     unverified: rows.filter((x) => x.printed.unverified).length, refusedPurchasesSinceFrom: refused.length, refused: refused.map((x) => ({ number: x.number, docId: x.docId, reason: x.code || String(x.reason).slice(0, 120) })),
     bonusInvoices: bonusDocs,
     kinds: Object.fromEntries(PURCHASE_KINDS.map((k) => [k, rows.filter((x) => x.kind === k).length])),
+    byChannel: rows.reduce((a, x) => { const k = `${x.kind}:${x.channel || "none"}`; a[k] = (a[k] || 0) + 1; return a; }, {}),
+    lines: rows.reduce((a, x) => a + x.rawLines, 0),
+    chainNonZero: rows.filter((x) => x.chain !== null && Math.abs(x.chain) > 0.011).length,
     invoices: rows,
   };
   fs.writeFileSync(path.join(out, "purchase-evidence.json"), JSON.stringify(result, null, 2));
-  return { status: "ok", bonusInvoices: bonusDocs.length, bonusTotalsOk: bonusDocs.every((x) => x.bonus.totalMatches), kinds: result.kinds, count: result.count, matched: result.matched, mismatched: result.mismatched, unverified: result.unverified, refused: refused.length, out };
+  return { status: "ok", bonusInvoices: bonusDocs.length, bonusTotalsOk: bonusDocs.every((x) => x.bonus.totalMatches), kinds: result.kinds, byChannel: result.byChannel, lines: result.lines, chainNonZero: result.chainNonZero, count: result.count, matched: result.matched, mismatched: result.mismatched, unverified: result.unverified, refused: refused.length, out };
 }
 
 if (require.main === module) {

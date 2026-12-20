@@ -211,23 +211,31 @@ function balanceSide(value) {
   return v > 0 ? { abs: v, label: "مدين (عليه)" } : { abs: -v, label: "دائن (له)" };
 }
 // أثر فاتورة المشتريات على حساب الطرف سالب: الرصيد الجديد = السابق − المتبقي (قيمة الفاتورة الصافية ناقص المدفوع منها).
-function purchaseAccountRows(inv, A, remaining) {
+// مرتجع المبيعات (طلب عمر 2026-12-20) أثره سالب كذلك: يُنقص ما على الزبون (أو يزيد ما له)، والمسترد نقداً يُطرح منه.
+// T: منسّق المبالغ (بسنتين للمشتريات ومرتجعها؛ بلا كسور لمرتجع زبون الدولار كبقية فواتير الزبائن).
+const ACCOUNT_LABELS = Object.freeze({
+  purchase: { doc: "الفاتورة", paid: "المدفوع من قيمة الفاتورة", remaining: "المتبقي لحسابه من الفاتورة" },
+  // مرتجع المشتريات: المقبوض من الطرف نقداً، والباقي يُنقص ما له (أو يزيد ما عليه).
+  purchase_return: { doc: "المرتجع", paid: "المقبوض من قيمة المرتجع", remaining: "المتبقي على حسابه من المرتجع" },
+  sale_return: { doc: "المرتجع", paid: "المسترد نقداً من قيمة المرتجع", remaining: "المتبقي لحسابه من المرتجع" },
+});
+function purchaseAccountRows(inv, A, remaining, T = A) {
   const na = `<b style="color:var(--muted)">غير متاح</b>`;
   const row = (label, value) => `<div class="row"><span>${label}</span>${value}</div>`;
   const ok = inv.customerBalanceFound === true && Number.isFinite(inv.customerPreviousBalance) && Number.isFinite(inv.customerBalance);
-  const shown = (v) => { const b = balanceSide(v); return `<b>${A(b.abs)} · ${b.label}</b>`; };
+  const shown = (v) => { const b = balanceSide(v); return `<b>${T(b.abs)} · ${b.label}</b>`; };
   const parts = [];
-  // مرتجع المشتريات: المقبوض من الطرف نقداً، والباقي يُنقص ما له (أو يزيد ما عليه).
-  const ret = inv.docKind === "purchase_return";
-  const doc = ret ? "المرتجع" : "الفاتورة";
-  if (inv.customerBalanceHidden !== true) parts.push(row(`الرصيد السابق قبل ${doc}`, ok ? shown(inv.customerPreviousBalance) : na));
-  parts.push(row(ret ? "المقبوض من قيمة المرتجع" : "المدفوع من قيمة الفاتورة", `<b>${A(inv.firstPay)}</b>`));
-  parts.push(row(ret ? "المتبقي على حسابه من المرتجع" : "المتبقي لحسابه من الفاتورة", `<b>${A(remaining)}</b>`));
-  if (inv.customerBalanceHidden !== true) parts.push(row(`الرصيد الجديد بعد ${doc}`, ok ? shown(inv.customerBalance) : na));
+  const L = ACCOUNT_LABELS[inv.docKind] || ACCOUNT_LABELS.purchase;
+  if (inv.customerBalanceHidden !== true) parts.push(row(`الرصيد السابق قبل ${L.doc}`, ok ? shown(inv.customerPreviousBalance) : na));
+  parts.push(row(L.paid, `<b>${T(inv.firstPay)}</b>`));
+  parts.push(row(L.remaining, `<b>${T(remaining)}</b>`));
+  if (inv.customerBalanceHidden !== true) parts.push(row(`الرصيد الجديد بعد ${L.doc}`, ok ? shown(inv.customerBalance) : na));
   return parts.join("\n      ");
 }
 
-function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInvoice = false, usdDetail = false, flowPages = false, purchase = false } = {}) {
+// saleReturn=true (أرشيف تيليغرام وحده، طلب عمر 2026-12-20): «فاتورة مرتجع مبيعات» بصفوف حساب الزبون وحالة رصيده، وبلا
+// «صفة البيع». قاعدة «بلا كسور» لزبون الدولار تبقى كما في فاتورة البيع. بلا الخيار الناتج كما كان بايتاً ببايت.
+function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInvoice = false, usdDetail = false, flowPages = false, purchase = false, saleReturn = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const detail = usdDetail === true;
   const flow = flowPages === true;
@@ -298,9 +306,11 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   // الختم (~140px بهوامشه) لا يقف إلا بجانب أسطر لا تقل عن ارتفاعه، وإلا طالت الخاتمة عن قاعدة الذيل: الحسم/التدوير/الصافي
   // تسبق الكتلة إن كان فيها ثلاثة أسطر رصيد على الأقل، وإلا دخلت الكتلة معها (فاتورة الطريق والحساب النقدي).
   // فاتورة المشتريات: صفوف حساب الطرف بحالة الرصيد، وبلا «صفة البيع». بلا الخيار الناتج كما كان بايتاً ببايت.
-  const isPurchase = purchase === true;
-  const purchaseTitle = inv.docKind === "purchase_return" ? "مرتجع مشتريات" : "فاتورة مشتريات";
-  const acctRows = isPurchase ? purchaseAccountRows(inv, A, remaining) : acctHtml;
+  const isSaleReturn = saleReturn === true && purchase !== true;
+  const isPurchase = purchase === true || isSaleReturn;
+  const purchaseTitle = isSaleReturn ? "فاتورة مرتجع مبيعات" : inv.docKind === "purchase_return" ? "فاتورة مرتجع مشتريات" : "فاتورة مشتريات";
+  const acctRows = isSaleReturn ? purchaseAccountRows({ ...inv, docKind: "sale_return" }, A, remaining, T)
+    : isPurchase ? purchaseAccountRows(inv, A, remaining) : acctHtml;
   const descHtml = isPurchase ? "" : saleDescHtml;
   const splitEarly = flow && (acctRows.match(/<div class="row">/g) || []).length >= 3;
   const closingHtml = flow ? `

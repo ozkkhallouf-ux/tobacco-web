@@ -108,9 +108,13 @@ function partyEffectSign(kind) {
 // opts.kinds: أنواع الدفاتر المبنية. الافتراضي البيع ومرتجعه وحدهما كما كان (الطباعة الآلية واليدوية وإعادة الطباعة لا
 // تتغيّر). عامل الأرشيف يضيف "purchase" صراحةً حين تُفعَّل فواتير المشتريات.
 const DEFAULT_KINDS = Object.freeze(["sale", "sale_return"]);
+// opts.bonusKinds: الأنواع التي تقبل سطر هدية (OBonus) مستقلاً بلا قيمة. الافتراضي المشتريات وحدها كما كان، فالطباعة
+// الآلية واليدوية لا تتغيّر؛ عامل الأرشيف يضيف المرتجعين صراحةً (طلب عمر 2026-12-20: مرتجع الهدية بلا قيمة كأصلها).
+const DEFAULT_BONUS_KINDS = Object.freeze(["purchase"]);
 function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   const p = assertPrintMapping(mapping);
   const kinds = Array.isArray(opts.kinds) && opts.kinds.length ? opts.kinds : DEFAULT_KINDS;
+  const bonusKinds = Array.isArray(opts.bonusKinds) ? opts.bonusKinds : DEFAULT_BONUS_KINDS;
   for (const k of kinds) partyEffectSign(k); // نوع بلا إشارة أثر معروفة لا يُبنى أبداً
   let fallback = null; // يُقرأ مرة واحدة وعند الحاجة فقط، فملف تالف لا يمسّ فواتير الجملة.
   const retailFallback = () => (fallback = fallback || resolveRetailSypRateFallback(opts.retailSypRateFallback, p.retailSypRate, opts.readFile));
@@ -199,7 +203,7 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         // للكمية تكسر «الكمية × السعر = الإجمالي». فالفاتورة ذات البونص تُرفض حتى قرار المالك.
         // فاتورة المشتريات (طلب عمر 2026-12-19): الهدية سطر مستقل بعد سطرها، بسعر صفر وإجمالي صفر وعلامة bonus؛
         // كميتها تُطبع كما سُلّمت، وإجمالي الفاتورة لا يتغيّر (يُتحقق منه بعد بناء الأسطر). البيع يبقى مرفوضاً.
-        if (l.bonus && (book.kind !== "purchase" || !(num(l.bonus) > 0))) {
+        if (l.bonus && (!bonusKinds.includes(book.kind) || !(num(l.bonus) > 0))) {
           throw refusal("BONUS_UNSUPPORTED", `line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
         }
         const qtyEntry = p.qtyIn === "base" ? l.qty / factor : l.qty;
@@ -273,4 +277,4 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   return { printable, refused, suppressed };
 }
 
-module.exports = { partyEffectSign, DEFAULT_KINDS, cardPhone, REQUIRED, ROAD_RATE_SCHEMA, assertPrintMapping, resolveRetailSypRateFallback, buildCanonicalInvoices };
+module.exports = { partyEffectSign, DEFAULT_KINDS, DEFAULT_BONUS_KINDS, cardPhone, REQUIRED, ROAD_RATE_SCHEMA, assertPrintMapping, resolveRetailSypRateFallback, buildCanonicalInvoices };

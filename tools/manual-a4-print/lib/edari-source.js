@@ -324,7 +324,9 @@ function readNoBalanceParties(file) {
 function linkPreviousBalance(pm, canonical, balance) {
   if (!pm.customerBalanceFound || !Number.isFinite(balance.previous)) return;
   const remaining = Number(canonical.total) - Number(canonical.discount || 0) + Number(canonical.extra || 0) - Number(canonical.paid || 0);
-  const sign = canonical.kind === "purchase" ? -1 : 1; // مرتجع المشتريات +1 كالبيع
+  // أثر المستند على حساب الطرف (print-source.js PARTY_EFFECT_SIGN): المشتريات ومرتجع المبيعات يُنقصان ما على الطرف،
+  // والبيع ومرتجع المشتريات يزيدانه. مرتجع المبيعات كان يُفحص بإشارة البيع فيسقط رصيده إلى «غير متاح» (2026-12-20).
+  const sign = canonical.kind === "purchase" || canonical.kind === "sale_return" ? -1 : 1;
   const tol = str(canonical.currency).toUpperCase() === "USD" ? 0.02 : 0.02 * Number(canonical.rate || 1);
   if (Math.abs(balance.previous + sign * remaining - balance.current) <= tol) {
     pm.customerPreviousBalance = Math.round((balance.previous + Number.EPSILON) * 100) / 100;
@@ -384,5 +386,5 @@ module.exports = {
   DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
   resolvePrintSource, resolveReprintRole, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
   buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties,
-  negativeDiscountAsExtra,
+  negativeDiscountAsExtra, linkPreviousBalance,
 };

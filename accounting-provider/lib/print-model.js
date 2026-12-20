@@ -50,7 +50,7 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
     firstPay: round2(canonical.paid),
     extra: round2(canonical.extra),
     currencyIso: String(canonical.currency || "").trim().toUpperCase(),
-    ...(canonical.kind === "purchase" || canonical.kind === "purchase_return" ? { docKind: canonical.kind } : {}),
+    ...(canonical.kind === "purchase" || canonical.kind === "purchase_return" || canonical.kind === "sale_return" ? { docKind: canonical.kind } : {}),
     items,
   };
   // نفس سلوك المراقب: رصيد غير موجود ⇒ «غير متاح» بدل رقم.

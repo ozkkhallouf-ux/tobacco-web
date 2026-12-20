@@ -78,7 +78,7 @@ function fakeLedger() {
   return { rows, calls, rpc };
 }
 
-async function setup({ purchases = true, noBalance = null, wrapDriveFetch = (f) => f } = {}) {
+async function setup({ purchases = true, saleReturns = false, noBalance = null, wrapDriveFetch = (f) => f } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-purchases-"));
   const drive = fakes.createFakeDrive();
   const edgeFake = await fakes.createFakeEdge();
@@ -89,7 +89,7 @@ async function setup({ purchases = true, noBalance = null, wrapDriveFetch = (f) 
   let clock = Date.parse("2026-12-06T12:00:00Z");
   const now = () => clock;
   const logs = [];
-  const cfg = EA.edariConfig({ mode: "live", ledgerMode: "enforce", dataDir, edgeUrl: edgeFake.url, purchases });
+  const cfg = EA.edariConfig({ mode: "live", ledgerMode: "enforce", dataDir, edgeUrl: edgeFake.url, purchases, saleReturns });
   const build = () => {
     const store = createStore(dataDir, now);
     const driveClient = createDrive({ credentials: { client_id: "cid.apps.googleusercontent.com", client_secret: "GOCSPX-test-secret-value", refresh_token: "1//refresh-token-for-tests-only" }, expectedEmail: cfg.expectedAccountEmail, fetchImpl: wrapDriveFetch(drive.fetchImpl), now });
@@ -237,7 +237,7 @@ test("cash account (by Seq): no balance rows, still sent; unverifiable balance: 
   const cashText = t.texts.at(-1);
   assert.doesNotMatch(cashText, /الرصيد السابق|الرصيد الجديد/);
   assert.match(cashText, /المدفوع من قيمة الفاتورة \$ 300\.00/);
-  assert.deepEqual(r.purchaseHeld, [{ number: "107", reason: "invoice_not_in_ledger" }]);
+  assert.deepEqual(r.purchaseHeld, [{ number: "107", reason: "invoice_not_in_ledger", docType: "purchase_invoice", label: "فاتورة مشتريات" }]);
   assert.ok(t.logs.some((e) => e.event === "edari_purchase_balance_unverified" && e.docId === "7"));
   t.advance(300);
   assert.equal((await t.cycle(broken)).detect.created, 0, "still held, never sent without a proven balance");
@@ -558,4 +558,269 @@ test("bonus purchase with a header discount (Codex P2): total is before the disc
   const r = await t.settle(s);
   assert.equal(r.detect.created, 1);
   assert.match(t.texts.at(-1), /الرصيد الجديد بعد الفاتورة \$ 790\.00 · دائن \(له\)/);
+});
+
+// ——— مرتجعات المبيعات (طلب عمر 2026-12-20 12:39Z؛ قراره 13:30Z: الجملة 5:1 وحدها، مرتجع المفرق 5:0 لا يُرسل أبداً) ———
+// أثر مرتجع البيع على الزبون −1: يُنقص ما عليه بقيمة المرتجع، والمسترد نقداً منه يعيده.
+// في الدفتر: دائن للطرف بقيمة المرتجع، ومدين له بما رُدّ نقداً.
+const saleReturnLedger = (seq, acc, total, refunded = 0, o = {}) => [
+  LG({ Acc: acc, Am: total, Dept: false, BillKind: 5, BillSeq: seq, BillNum: 100 + seq, ...o }),
+  ...(refunded ? [LG({ Acc: acc, Am: refunded, Dept: true, BillKind: 5, BillSeq: seq, BillNum: 100 + seq, ...o })] : []),
+];
+const SR = (seq, h = {}, l = {}) => doc(seq, { Kind: 5, Book: 1, ...h }, { Kind: 5, Book: 1, ...l });
+const SR_RETAIL = (seq, h = {}, l = {}) => doc(seq, { Kind: 5, Book: 0, ...h }, { Kind: 5, Book: 0, ...l });
+const returnJobs = (t) => t.store.jobs().filter((j) => j.docType === "sale_return");
+async function armed(o, accounts, ledger) {
+  const t = await setup({ purchases: false, saleReturns: true, ...o });
+  t.baseline(snap([SALE_HIST], accounts, ledger));
+  await t.cycle(snap([SALE_HIST], accounts, ledger)); // دورة التفعيل: خط أساس المرتجعات
+  return t;
+}
+
+test("sale returns off (default): no return is archived or sent, wholesale or retail", async () => {
+  const t = await setup({ purchases: true, saleReturns: false });
+  const L0 = [opening(700, 1000, true)];
+  t.baseline(snap([SALE_HIST], [ACC(700, { Tot1: 1000 })], L0));
+  await t.cycle(snap([SALE_HIST], [ACC(700, { Tot1: 1000 })], L0));
+  const s = snap([SALE_HIST, SR(200, { Total: 300 }, { Quant: 1, Price: 300 })], [ACC(700, { Tot1: 1000, Tot2: 300 })], [...L0, ...saleReturnLedger(200, 700, 300)]);
+  await t.settle(s);
+  assert.equal(returnJobs(t).length, 0);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+});
+
+test("wholesale sale return: own type, title, folder and caption; debtor customer owes less; whole dollars; sent once", async () => {
+  const t = await armed({}, [ACC(700, { Tot1: 1000 })], [opening(700, 1000, true)]);
+  const R = SR(201, { Total: 300 }, { Quant: 1, Price: 300 });
+  const s = snap([SALE_HIST, R], [ACC(700, { Tot1: 1000, Tot2: 300 })], [opening(700, 1000, true), ...saleReturnLedger(201, 700, 300)]);
+  const r = await t.settle(s);
+  assert.equal(r.detect.created, 1);
+  const [job] = returnJobs(t);
+  assert.equal(job.status, "notified");
+  assert.equal(job.sourceGuid, EA.derivedGuid("sale_return", "201"));
+  assert.equal(job.amount, 300);
+  assert.match(t.drive.pathOf(t.drive.pdfFiles()[0]), /^OZK Tobacco Archive\/مرتجعات المبيعات\/2026\/12\/.*مرتجع مبيعات رقم 301/);
+  const text = t.texts.at(-1);
+  assert.match(text, /فاتورة مرتجع مبيعات/);
+  assert.match(text, /الرصيد السابق قبل المرتجع \$ 1,000 · مدين \(عليه\)/);
+  assert.match(text, /المتبقي لحسابه من المرتجع \$ 300/);
+  assert.match(text, /الرصيد الجديد بعد المرتجع \$ 700 · مدين \(عليه\)/);
+  assert.doesNotMatch(text, /فاتورة مبيعات|فاتورة مشتريات|الفاتورة الأصلية/);
+  const keys = t.ledger.calls.filter(([n]) => n === "accounting_emitter_claim").map(([, a]) => `${a.p_emitter}:${a.p_doc_type}:${a.p_doc_key}`);
+  assert.deepEqual(keys, ["archive:sale_return:sale_return:wholesale:301:2026-12-06", "telegram:sale_return:sale_return:wholesale:301:2026-12-06"]);
+  const sent = t.edgeFake.state.sent;
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].caption, /مرتجع مبيعات جديد/);
+  assert.match(sent[0].caption, /قيمة المرتجع/);
+  t.advance(300);
+  await t.cycle(s);
+  assert.equal(t.edgeFake.state.sent.length, 1, "never resent");
+});
+
+test("retail sale return (5:0) is never archived or sent, even with sale returns on", async () => {
+  const t = await armed({}, [ACC(700, { Tot1: 1000 })], [opening(700, 1000, true)]);
+  const s = snap([SALE_HIST, SR_RETAIL(202, { Total: 30 }, { Quant: 1, Price: 30 })], [ACC(700, { Tot1: 1000, Tot2: 30 })], [opening(700, 1000, true), ...saleReturnLedger(202, 700, 30)]);
+  const r = await t.settle(s);
+  assert.equal(r.detect.created, 0);
+  assert.equal(t.store.jobs().length, 0);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  assert.deepEqual(r.purchaseHeld, []);
+});
+
+test("activation: existing wholesale returns are historical (never sent, edits included)", async () => {
+  const OLD = SR(203, { Total: 100, Date: "2026-12-05T00:00:00+03:00" }, { Quant: 1, Price: 100, DtCreated: "2026-12-05T11:00:00+03:00" });
+  const L = [opening(700, 1000, true), ...saleReturnLedger(203, 700, 100)];
+  const t = await setup({ purchases: false, saleReturns: true });
+  t.baseline(snap([SALE_HIST, OLD], [ACC(700, { Tot1: 1000, Tot2: 100 })], L));
+  const edited = { h: { ...OLD.h, Total: 200 }, l: [line(203, { Kind: 5, Book: 1, Quant: 2, Price: 100, DtModified: "2026-12-06T09:00:00+03:00" })] };
+  await t.settle(snap([SALE_HIST, edited], [ACC(700, { Tot1: 1000, Tot2: 200 })], [opening(700, 1000, true), ...saleReturnLedger(203, 700, 200)]));
+  assert.equal(returnJobs(t).length, 0);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  assert.ok(t.logs.some((e) => e.event === "edari_sale_return_baseline"));
+  assert.ok(t.logs.some((e) => e.event === "edari_sale_return_historical" && e.docId === "203"));
+});
+
+// [الوصف، الافتتاحي (موجب مدين)، قيمة المرتجع، المسترد نقداً، السابق، الجديد]
+const RETURN_CASES = [
+  ["debtor stays debtor (credit return, partial)", 1000, 300, 0, "$ 1,000 · مدين (عليه)", "$ 700 · مدين (عليه)"],
+  ["debtor becomes creditor (return larger than the debt)", 200, 500, 0, "$ 200 · مدين (عليه)", "$ 300 · دائن (له)"],
+  ["balance exactly zero after the return", 400, 400, 0, "$ 400 · مدين (عليه)", "$ 0 · رصيد صفري"],
+  ["cash return fully refunded (balance unchanged)", 150, 600, 600, "$ 150 · مدين (عليه)", "$ 150 · مدين (عليه)"],
+  ["partial cash refund, the rest to the account (refund not counted twice)", 0, 800, 300, "$ 0 · رصيد صفري", "$ 500 · دائن (له)"],
+  ["creditor customer becomes more creditor", -100, 250, 0, "$ 100 · دائن (له)", "$ 350 · دائن (له)"],
+];
+for (const [name, open, total, refunded, prevText, newText] of RETURN_CASES) {
+  test(`sale return balance: ${name}`, async () => {
+    const acc = (d, c) => [ACC(700, { Tot1: d, Tot2: c })];
+    const openRow = open ? [opening(700, Math.abs(open), open > 0)] : [];
+    const o1 = open > 0 ? open : 0, o2 = open < 0 ? -open : 0;
+    const t = await armed({}, acc(o1, o2), openRow);
+    const R = SR(204, { Total: total, Payment: refunded }, { Quant: 1, Price: total });
+    const s = snap([SALE_HIST, R], acc(o1 + refunded, o2 + total), [...openRow, ...saleReturnLedger(204, 700, total, refunded)]);
+    const r = await t.settle(s);
+    assert.equal(r.detect.created, 1);
+    const text = t.texts.at(-1);
+    assert.ok(text.includes(`الرصيد السابق قبل المرتجع ${prevText}`), text);
+    assert.ok(text.includes(`الرصيد الجديد بعد المرتجع ${newText}`), text);
+    assert.ok(text.includes(`المسترد نقداً من قيمة المرتجع $ ${refunded.toLocaleString("en-US")}`), text);
+  });
+}
+
+test("SYP sale return on a SYP account: native balance, no exchange-rate drift", async () => {
+  const acc = (c1, c2) => [ACC(720, { Acur: 2, CTot1: c1, CTot2: c2 })];
+  const openRow = [opening(720, 3_000_000, true, { Curr: 2, Equal: 1 / 15500 })];
+  const t = await armed({}, acc(3_000_000, 0), openRow);
+  const R = SR(205, { Two: 720, curr: 2, Equa: 1 / 16000, Total: 1_200_000 }, { Quant: 1, Price: 1_200_000 });
+  const s = snap([SALE_HIST, R], acc(3_000_000, 1_200_000), [...openRow, ...saleReturnLedger(205, 720, 1_200_000, 0, { Curr: 2, Equal: 1 / 16000 })]);
+  const r = await t.settle(s);
+  assert.equal(r.detect.created, 1);
+  const text = t.texts.at(-1);
+  assert.match(text, /الرصيد السابق قبل المرتجع 3,000,000(\.00)? ل\.س · مدين \(عليه\)/);
+  assert.match(text, /الرصيد الجديد بعد المرتجع 1,800,000(\.00)? ل\.س · مدين \(عليه\)/);
+  assert.equal(returnJobs(t)[0].currencyIso, "SYP");
+});
+
+test("USD sale return on a SYP account is held with an alert (no assumed rate), never sent", async () => {
+  const openRow = [opening(720, 3_000_000, true, { Curr: 2, Equal: 1 / 15500 })];
+  const t = await armed({}, [ACC(720, { Acur: 2, CTot1: 3_000_000 })], openRow);
+  const R = SR(206, { Two: 720, Total: 100 }, { Quant: 1, Price: 100 });
+  const r = await t.settle(snap([SALE_HIST, R], [ACC(720, { Acur: 2, CTot1: 3_000_000, CTot2: 1_550_000 })], [...openRow, ...saleReturnLedger(206, 720, 100)]));
+  assert.deepEqual(r.purchaseHeld.map((h) => [h.number, h.docType, h.label]), [["306", "sale_return", "مرتجع مبيعات"]]);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  assert.ok(t.logs.some((e) => e.event === "edari_sale_return_balance_unverified" && e.docId === "206"));
+});
+
+test("sale return missing from the ledger: held + alert, sent once when the balance is proven; cash account has no balance rows", async () => {
+  const t = await armed({ noBalance: new Set(["730"]) }, [ACC(730), ACC(700, { Tot1: 900 })], [opening(700, 900, true)]);
+  const CASH = SR(207, { Two: 730, Total: 50, Payment: 50 }, { Quant: 1, Price: 50 });
+  const R = SR(208, { Total: 400 }, { Quant: 1, Price: 400 });
+  const accs = [ACC(730, { Tot1: 50, Tot2: 50 }), ACC(700, { Tot1: 900, Tot2: 400 })];
+  const broken = snap([SALE_HIST, CASH, R], accs, [opening(700, 900, true), ...saleReturnLedger(207, 730, 50, 50)]);
+  const r = await t.settle(broken);
+  assert.equal(r.detect.created, 1, "the cash-account return goes; the unproven one waits");
+  assert.doesNotMatch(t.texts.at(-1), /الرصيد السابق|الرصيد الجديد/);
+  assert.deepEqual(r.purchaseHeld, [{ number: "308", reason: "invoice_not_in_ledger", docType: "sale_return", label: "مرتجع مبيعات" }]);
+  t.advance(300);
+  assert.equal((await t.cycle(broken)).detect.created, 0);
+  const fixed = snap([SALE_HIST, CASH, R], accs, [opening(700, 900, true), ...saleReturnLedger(207, 730, 50, 50), ...saleReturnLedger(208, 700, 400)]);
+  await t.settle(fixed);
+  t.advance(300);
+  assert.deepEqual((await t.cycle(fixed)).purchaseHeld, []);
+  assert.match(t.texts.at(-1), /الرصيد الجديد بعد المرتجع \$ 500 · مدين \(عليه\)/);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+});
+
+test("sale return with the same number as a sale and a purchase: three separate documents, no collision", async () => {
+  const t = await setup({ purchases: true, saleReturns: true });
+  const L0 = [opening(700, 1000, true)];
+  t.baseline(snap([SALE_HIST], [ACC(700, { Tot1: 1000 })], L0));
+  await t.cycle(snap([SALE_HIST], [ACC(700, { Tot1: 1000 })], L0));
+  const S = doc(210, { Kind: 4, Book: 1, Num: 400, Total: 620 }, { Kind: 4, Book: 1, Price: 310 });
+  const P = doc(211, { Num: 400, Total: 800 });
+  const R = SR(212, { Num: 400, Total: 100 }, { Quant: 1, Price: 100 });
+  const ledger = [...L0, LG({ Acc: 700, Am: 620, Dept: true, BillKind: 4, BillSeq: 210, BillNum: 400 }), ...purchaseLedger(211, 700, 800, 0, { BillNum: 400 }), ...saleReturnLedger(212, 700, 100, 0, { BillNum: 400 })];
+  const r = await t.settle(snap([SALE_HIST, S, P, R], [ACC(700, { Tot1: 1620, Tot2: 900 })], ledger));
+  assert.equal(r.detect.created, 3);
+  assert.deepEqual(t.store.jobs().map((j) => j.docType).sort(), ["purchase_invoice", "sale_return", "wholesale_invoice"]);
+  assert.equal(new Set(t.store.jobs().map((j) => j.sourceGuid)).size, 3);
+  const keys = t.ledger.calls.filter(([n, a]) => n === "accounting_emitter_claim" && a.p_emitter === "telegram").map(([, a]) => a.p_doc_key).sort();
+  assert.deepEqual(keys, ["purchase:none:400:2026-12-06", "sale:wholesale:400:2026-12-06", "sale_return:wholesale:400:2026-12-06"]);
+});
+
+test("sale return edited after sending ⇒ one «edited» version; deleted ⇒ one cancellation notice; re-posted ⇒ new version", async () => {
+  const L0 = [opening(700, 1000, true)];
+  const t = await armed({}, [ACC(700, { Tot1: 1000 })], L0);
+  const R = SR(213, { Total: 100 }, { Quant: 1, Price: 100 });
+  await t.settle(snap([SALE_HIST, R], [ACC(700, { Tot1: 1000, Tot2: 100 })], [...L0, ...saleReturnLedger(213, 700, 100)]));
+  const E = { h: { ...R.h, Total: 200 }, l: [line(213, { Kind: 5, Book: 1, Quant: 2, Price: 100, DtModified: "2026-12-06T15:00:00+03:00" })] };
+  t.advance(120);
+  await t.settle(snap([SALE_HIST, E], [ACC(700, { Tot1: 1000, Tot2: 200 })], [...L0, ...saleReturnLedger(213, 700, 200)]));
+  assert.deepEqual(returnJobs(t).map((j) => j.version).sort(), [1, 2]);
+  assert.match(t.edgeFake.state.sent[1].caption, /مرتجع مبيعات معدّل/);
+  assert.match(t.texts.at(-1), /الرصيد الجديد بعد المرتجع \$ 800 · مدين \(عليه\)/);
+  // إلغاء الترحيل بعد الإرسال ⇒ إشعار واحد، ثم إعادة الترحيل بالمحتوى نفسه ⇒ نسخة جديدة.
+  const Eun = { h: { ...E.h, UnPosted: true }, l: [line(213, { Kind: 5, Book: 1, Quant: 2, Price: 100, DtModified: "2026-12-06T15:10:00+03:00" })] };
+  t.advance(60);
+  const un = await t.cycle(snap([SALE_HIST, Eun], [ACC(700, { Tot1: 1000 })], [...L0, ...saleReturnLedger(213, 700, 200, 0, { UnPosted: true })]));
+  assert.equal(un.notices.length, 1);
+  assert.match(un.notices[0].text, /مرتجع مبيعات رقم 313 .*أُلغي ترحيلها/);
+  const back = { h: E.h, l: [line(213, { Kind: 5, Book: 1, Quant: 2, Price: 100, DtModified: "2026-12-06T15:12:00+03:00" })] };
+  await t.settle(snap([SALE_HIST, back], [ACC(700, { Tot1: 1000, Tot2: 200 })], [...L0, ...saleReturnLedger(213, 700, 200)]));
+  assert.deepEqual(returnJobs(t).map((j) => j.version).sort(), [1, 2, 3]);
+  assert.equal(t.edgeFake.state.sent.length, 3);
+  // الحذف من الإداري بعد الإرسال ⇒ إشعار إلغاء صريح.
+  t.advance(60);
+  const gone = await t.cycle(snap([SALE_HIST], [ACC(700, { Tot1: 1000 })], L0));
+  assert.ok(gone.notices.some((n) => /مرتجع مبيعات رقم 313 .*حُذفت من الإداري/.test(n.text)));
+});
+
+test("sale return with a gift line (valued 0) and with a header discount: built, net reflects the discount, balance proven", async () => {
+  const L0 = [opening(700, 1000, true)];
+  const t = await armed({}, [ACC(700, { Tot1: 1000 })], L0);
+  // مرتجع كرتونتين بـ300 + كرتونة هدية مرتجعة: الإجمالي 600 (الهدية بلا قيمة).
+  const G = SR(214, { Total: 600 }, { Quant: 2, Price: 300, OBonus: 1 });
+  const s1 = snap([SALE_HIST, G], [ACC(700, { Tot1: 1000, Tot2: 600 })], [...L0, ...saleReturnLedger(214, 700, 600)]);
+  const c = buildCanonicalInvoices(s1, s1, MAPPING, { kinds: ["sale_return"], bonusKinds: ["sale_return"] }).printable[0].canonical;
+  assert.deepEqual(c.lines.map((l) => [l.qty, l.price, l.bonus === true]), [[2, 300, false], [1, 0, true]]);
+  assert.equal(buildCanonicalInvoices(s1, s1, MAPPING).refused[0].code, "BONUS_UNSUPPORTED", "default (autoprint/A4) unchanged");
+  await t.settle(s1);
+  let text = t.texts.at(-1);
+  assert.match(text, /صنف تجريبي أزرق \(هدية\)/);
+  assert.match(text, /الرصيد الجديد بعد المرتجع \$ 400 · مدين \(عليه\)/);
+  // حسم رأس 50 على مرتجع 500: الصافي 450 يُنقص ما عليه.
+  const D = SR(215, { Total: 500, DisCnt: 50 }, { Quant: 1, Price: 500 });
+  const L1 = [...L0, ...saleReturnLedger(214, 700, 600)];
+  t.advance(60);
+  await t.settle(snap([SALE_HIST, G, D], [ACC(700, { Tot1: 1000, Tot2: 1050 })], [...L1, ...saleReturnLedger(215, 700, 450)]));
+  text = t.texts.at(-1);
+  assert.match(text, /الرصيد السابق قبل المرتجع \$ 400 · مدين \(عليه\)/);
+  assert.match(text, /الرصيد الجديد بعد المرتجع \$ 50 · دائن \(له\)/);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+});
+
+test("A4 tool: a sale return's previous balance is linked with the −1 effect (not «unavailable»)", () => {
+  const src = require(path.join(DA, "..", "manual-a4-print", "lib", "edari-source.js"));
+  const ret = { kind: "sale_return", currency: "USD", total: 300, discount: 0, extra: 0, paid: 0 };
+  const pm = { customerBalanceFound: true, customerBalance: 700 };
+  src.linkPreviousBalance(pm, ret, { previous: 1000, current: 700 });
+  assert.deepEqual([pm.customerBalanceFound, pm.customerPreviousBalance], [true, 1000]);
+  // بإشارة البيع (+1) كان 1000 + 300 ≠ 700 فيسقط إلى «غير متاح»: البيع نفسه بلا تغيير.
+  const sale = { customerBalanceFound: true, customerBalance: 1300 };
+  src.linkPreviousBalance(sale, { ...ret, kind: "sale" }, { previous: 1000, current: 1300 });
+  assert.equal(sale.customerPreviousBalance, 1000);
+  const wrong = { customerBalanceFound: true, customerBalance: 1300 };
+  src.linkPreviousBalance(wrong, ret, { previous: 1000, current: 1300 });
+  assert.deepEqual([wrong.customerBalanceFound, wrong.customerBalance], [false, null]);
+});
+
+test("evidence script --kinds returns (read only): all historical returns, wholesale and retail, matched independently with line counts", async () => {
+  const EV = require("../workers/edari-purchase-evidence.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "return-evidence-"));
+  const snapDir = path.join(dir, "snap");
+  fs.mkdirSync(snapDir);
+  const W = SR(220, { Total: 300, Date: "2026-11-02T00:00:00+03:00" }, { Quant: 1, Price: 300, DtCreated: "2026-11-02T10:00:00+03:00" });
+  const RT = SR_RETAIL(221, { Two: 730, Total: 30, Payment: 30 }, { Quant: 1, Price: 30 });
+  const PR = doc(222, { Kind: 2, Book: 0, Two: 710, Total: 100 }, { Kind: 2, Book: 0, Quant: 1, Price: 100 });
+  const G = { h: head(223, { Kind: 5, Book: 1, Total: 600, DisCnt: 50 }), l: [line(223, { Kind: 5, Book: 1, Quant: 2, Price: 300, OBonus: 1 }), { ...line(223, { Kind: 5, Book: 1, Quant: 0, Price: 300, OBonus: 2 }), Seq: 2231 }] };
+  const ledger = [opening(700, 1000, true, { Date: "2026-10-01T00:00:00+03:00" }), ...saleReturnLedger(220, 700, 300, 0, { Date: "2026-11-02T00:00:00+03:00" }),
+    ...saleReturnLedger(221, 730, 30, 30), LG({ Acc: 710, Am: 100, Dept: true, BillKind: 2, BillSeq: 222, BillNum: 322 }), opening(710, 900, false, { Date: "2026-10-01T00:00:00+03:00" }),
+    ...saleReturnLedger(223, 700, 550)];
+  const raw = snap([SALE_HIST, W, RT, PR, G], [ACC(700, { Tot1: 1000, Tot2: 850 }), ACC(710, { Tot1: 100, Tot2: 900 }), ACC(730, { Tot1: 30, Tot2: 30 })], ledger);
+  for (const [k, v] of Object.entries(raw)) fs.writeFileSync(path.join(snapDir, `${k}.json`), JSON.stringify(v));
+  fs.writeFileSync(path.join(snapDir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", queries: Object.fromEntries(Object.keys(raw).map((k) => [k, {}])) }));
+  const nb = path.join(dir, "nb.json");
+  fs.writeFileSync(nb, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: ["730"] }));
+  const out = path.join(dir, "out");
+  const r = await EV.main(["--snap", snapDir, "--from", "2000-01-01T00:00:00Z", "--out", out, "--no-balance", nb, "--mapping", writeMapping(dir), "--kinds", "sale_return,purchase_return"]);
+  assert.deepEqual([r.count, r.matched, r.mismatched, r.unverified, r.chainNonZero, r.lines], [4, 3, 0, 0, 0, 5]);
+  assert.deepEqual(r.kinds, { sale_return: 3, purchase_return: 1 });
+  assert.deepEqual(r.byChannel, { "sale_return:wholesale": 2, "sale_return:retail": 1, "purchase_return:none": 1 });
+  const ev = JSON.parse(fs.readFileSync(path.join(out, "purchase-evidence.json"), "utf8"));
+  const w = ev.invoices.find((x) => x.docId === "220");
+  assert.deepEqual([w.printed.previous, w.printed.current, w.match], [1000, 700, true]);
+  const g = ev.invoices.find((x) => x.docId === "223");
+  assert.deepEqual([g.printed.previous, g.printed.current, g.match, g.bonus.totalMatches, g.lines, g.rawLines], [700, 150, true, true, 3, 2]);
+  assert.ok(ev.invoices.find((x) => x.docId === "221").cases.includes("cash_account(no_balance_rows)"));
+  const pr = ev.invoices.find((x) => x.docId === "222");
+  assert.deepEqual([pr.printed.previous, pr.printed.current, pr.match], [-900, -800, true]);
+  await assert.rejects(EV.main(["--snap", snapDir, "--from", "2000-01-01T00:00:00Z", "--out", out, "--no-balance", nb, "--mapping", writeMapping(dir), "--kinds", "sale"]), /--kinds/);
 });
