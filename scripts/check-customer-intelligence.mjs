@@ -2593,6 +2593,20 @@ if (!process.env.OZK_CI_TZ_CHILD) {
     const kept = at89(build89([...mixed89, { id: 127, name: "شاهد مقاصة باقية", accountClass: "customer",
       movements: [lateSale, tag(pay(3, 6000), "purchase")] }]), 127);
     assert.equal(kept.autoCredit.offsetInOverdueSpan, 6000, "test 89: المقاصّة الباقية تُحتسب");
+    // مراجعة Codex: مقاصّة تسدّد الدين كله ثم يُعكس مرتجعها ⇒ الدين القديم يعود بعمره الأصلي لا بتاريخ العكس.
+    const control = at89(build89([...mixed89, { id: 128, name: "شاهد دين بلا مقاصة", accountClass: "customer", movements: [lateSale] }]), 128);
+    const full = at89(build89([...mixed89, { id: 129, name: "شاهد مقاصة كاملة معكوسة", accountClass: "customer",
+      movements: [lateSale, tag(pay(3, 10000), "purchase"), tag(debit(2, 10000), "purchase_return")] }]), 129);
+    assert.equal(full.creditStatus, control.creditStatus, "test 89: العكس الكامل يعيد الحالة نفسها");
+    assert.equal(full.creditStatus, "delinquent");
+    assert.equal(full.autoCredit.overdueAmount, control.autoCredit.overdueAmount, "test 89: الدين المتأخر نفسه");
+    assert.equal(full.autoCredit.oldestOpenDays, control.autoCredit.oldestOpenDays, "test 89: العمر الأصلي محفوظ");
+    assert.equal(full.autoCredit.offsetInOverdueSpan, 0);
+    // عكس جزئي: الباقي من المقاصّة يبقى تسويةً، والمعكوس يعيد الدين القديم نفسه.
+    const partial = at89(build89([...mixed89, { id: 130, name: "شاهد مقاصة معكوسة جزئياً", accountClass: "customer",
+      movements: [lateSale, tag(pay(3, 10000), "purchase"), tag(debit(2, 4000), "purchase_return")] }]), 130);
+    assert.equal(partial.autoCredit.oldestOpenDays, control.autoCredit.oldestOpenDays, "test 89: المعكوس جزئياً يعود بعمره الأصلي");
+    assert.equal(partial.autoCredit.offsetInOverdueSpan, 6000, "test 89: صافي المقاصّة 10000 − 4000");
   }
 
   // 89b) طلب المالك (2026-12-20) — مشتريات من الزبون، تفسير الحالات، ومصدر البيانات.

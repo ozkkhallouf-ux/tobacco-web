@@ -897,17 +897,66 @@
     const smartSpanDays = smartWindows[smartWindows.length - 1];
     let balanceSmartAgo = 0;
     // مقاصّة المشتريات: صافي جانب الشراء لكل يوم يدخل FIFO بعد أسطر يومه (PURCHASE_OFFSET_KIND).
+    // كل مقاصّة موجبة تُسجَّل بما سدّدته (الديون وأعمارها الأصلية، والفائض المقدَّم)، فإن عكسها
+    // لاحقاً مرتجعُ شراء أو سدادٌ له أُعيد الدين نفسه بعمره الأصلي — لا دينٌ جديد بتاريخ العكس.
     const offset = { day: null, net: 0, settled: 0, added: 0, byDay: [] };
+    const offsetLog = [];
+    const applyOffsetCredit = (day, amount) => {
+      const before = acc.openQueue.map((debit) => ({ debit, remaining: debit.remaining }));
+      const advances = acc.advanceQueue.length;
+      ledgerAddCredit(acc, { day, index: Infinity, debit: 0, credit: amount, lineKind: PURCHASE_OFFSET_KIND }, span);
+      offsetLog.push({
+        settled: before.filter((item) => item.remaining - item.debit.remaining > tolerance)
+          .map((item) => ({ debit: item.debit, take: item.remaining - item.debit.remaining })),
+        advance: acc.advanceQueue.length > advances ? acc.advanceQueue[acc.advanceQueue.length - 1] : null
+      });
+    };
+    // يعكس أحدث المقاصّات أولاً (الفائض المقدَّم ثم الديون الأحدث تسويةً)؛ يعيد ما لم يجد مقاصّةً يعكسها.
+    const reverseOffsets = (amount) => {
+      let left = amount;
+      while (left > tolerance && offsetLog.length) {
+        const entryLog = offsetLog[offsetLog.length - 1];
+        if (entryLog.advance && entryLog.advance.remaining > tolerance) {
+          const take = Math.min(left, entryLog.advance.remaining);
+          entryLog.advance.remaining -= take;
+          left -= take;
+          continue;
+        }
+        const last = entryLog.settled[entryLog.settled.length - 1];
+        if (!last) {
+          offsetLog.pop();
+          continue;
+        }
+        const take = Math.min(left, last.take);
+        last.debit.remaining += take;
+        last.debit.settledDay = null;
+        last.take -= take;
+        left -= take;
+        if (last.take <= tolerance) entryLog.settled.pop();
+      }
+      // طابور FIFO بترتيبه الأصلي: الديون المستعادة تعود إلى مواضعها بأعمارها.
+      acc.openQueue.splice(0, acc.openQueue.length, ...acc.debits.filter((debit) => debit.remaining > tolerance));
+      const advancesLeft = acc.advanceQueue.filter((advance) => advance.remaining > tolerance);
+      acc.advanceQueue.splice(0, acc.advanceQueue.length, ...advancesLeft);
+      return left;
+    };
     const flushOffset = () => {
       if (offset.day !== null && offset.net > tolerance) {
-        ledgerAddCredit(acc, { day: offset.day, index: Infinity, debit: 0, credit: offset.net, lineKind: PURCHASE_OFFSET_KIND }, span);
+        applyOffsetCredit(offset.day, offset.net);
         offset.settled += offset.net;
         offset.byDay.push({ day: offset.day, amount: offset.net });
       } else if (offset.day !== null && offset.net < -tolerance) {
-        ledgerAddDebit(acc, { day: offset.day, index: Infinity, debit: -offset.net, credit: 0, lineKind: PURCHASE_OFFSET_KIND }, span);
-        offset.added -= offset.net;
-        // سالباً: مرتجع/سداد شراء لاحق يعكس مقاصّة سابقة، فيُطرح من خدمة الدين في اختبار التعثّر.
-        offset.byDay.push({ day: offset.day, amount: offset.net });
+        const extra = reverseOffsets(-offset.net);
+        const reversed = -offset.net - extra;
+        if (reversed > tolerance) {
+          // سالباً: العكس يُلغي خدمة الدين التي أدّتها المقاصّة الأصلية في اختبار التعثّر.
+          offset.settled -= reversed;
+          offset.byDay.push({ day: offset.day, amount: -reversed });
+        }
+        if (extra > tolerance) {
+          ledgerAddDebit(acc, { day: offset.day, index: Infinity, debit: extra, credit: 0, lineKind: PURCHASE_OFFSET_KIND }, span);
+          offset.added += extra;
+        }
       }
       offset.day = null;
       offset.net = 0;
