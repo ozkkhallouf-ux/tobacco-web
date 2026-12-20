@@ -1,0 +1,438 @@
+/* ============================================================================
+ * OZK UI 2.0 — نظام تصميم الكمبيوتر (مستوحى من مكونات Tabler: navbar،
+ * dropdown/mega menu، card، table، kbd، command palette) ومخصّص لهوية OZK:
+ * الذهبي والبيج، خط Cairo عبر var(--ozk-font)، RTL، الوضعان الليلي والنهاري.
+ *
+ * ⚠️ العزل: كل قاعدة هنا إما داخل `@media (min-width: 1200px)` ومحصورة بـ
+ * `html.ozk-ui2`، أو تخص عناصر لا تُنشأ إلا من src/ozk-ui2.js وتبقى مخفية
+ * تحت 1200px. لا يتغيّر أي شيء في واجهة الآيفون/الهاتف.
+ * لا يُستورد Tabler CSS نفسه (Bootstrap كامل) كي لا يتعارض مع styles.css.
+ * ========================================================================== */
+
+/* العناصر الجديدة مخفية افتراضياً (الهاتف، الواجهة الكلاسيكية، الشاشات الأصغر). */
+.ozk-topnav,
+.ozk-ui2-sections,
+.ozk-ui2-crumb,
+.ozk-ui2-return { display: none; }
+
+@media (min-width: 1200px) {
+  html.ozk-ui2 {
+    --ui2-bar-h: 60px;
+    --ui2-radius: 10px;
+    --ui2-radius-sm: 7px;
+    --ui2-card: var(--surface);
+    --ui2-card-border: color-mix(in srgb, var(--line) 78%, transparent);
+    --ui2-soft: var(--surface-soft);
+    --ui2-gold: var(--primary);
+    --ui2-gold-tint: color-mix(in srgb, var(--primary) 14%, transparent);
+    --ui2-gold-tint-strong: color-mix(in srgb, var(--primary) 24%, transparent);
+    --ui2-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.18);
+    --ui2-shadow-md: 0 10px 30px rgba(0, 0, 0, 0.35);
+    --ui2-bar-bg: var(--sidebar-bg);
+    --ui2-focus: 0 0 0 3px color-mix(in srgb, var(--primary) 38%, transparent);
+    --ui2-ease: cubic-bezier(.2, .7, .2, 1);
+    scroll-padding-top: calc(var(--ui2-bar-h) + 12px);
+  }
+  html.ozk-ui2[data-theme="light"] {
+    --ui2-shadow-sm: 0 1px 2px rgba(60, 40, 10, 0.08);
+    --ui2-shadow-md: 0 12px 32px rgba(60, 40, 10, 0.16);
+    --ui2-card-border: color-mix(in srgb, var(--line) 85%, transparent);
+  }
+
+  /* ---------- الهيكل: لا قائمة جانبية، عرض كامل ---------- */
+  html.ozk-ui2 .app-shell { grid-template-columns: minmax(0, 1fr); }
+  html.ozk-ui2 .app-shell > .sidebar { display: none; }
+  html.ozk-ui2 .main {
+    min-width: 0;
+    width: 100%;
+    max-width: 1760px;
+    margin-inline: auto;
+    padding: 18px 28px 40px;
+  }
+  html.ozk-ui2 .panel.wide { max-width: none; }
+
+  /* ---------- الشريط العلوي الثابت (Tabler navbar) ---------- */
+  html.ozk-ui2 .ozk-topnav {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 900;
+    height: var(--ui2-bar-h);
+    background: var(--ui2-bar-bg);
+    border-bottom: 1px solid var(--sidebar-border);
+    box-shadow: var(--ui2-shadow-sm);
+    font-family: var(--ozk-font, "Segoe UI", Tahoma, Arial, sans-serif);
+  }
+  .ozk-tn-inner {
+    height: 100%;
+    max-width: 1760px;
+    margin-inline: auto;
+    padding-inline: 20px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .ozk-tn-brand {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    height: 44px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--ui2-radius-sm);
+    background: transparent;
+    cursor: pointer;
+  }
+  .ozk-tn-brand img { height: 34px; width: auto; display: block; }
+  .ozk-tn-nav { flex: 1 1 auto; min-width: 0; align-self: stretch; display: flex; align-items: center; }
+  .ozk-tn-sections {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+  }
+  .ozk-tn-section { position: static; }
+  .ozk-tn-link {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 40px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-radius: var(--ui2-radius-sm);
+    background: transparent;
+    color: var(--nav-color);
+    font-weight: 700;
+    font-size: 0.9rem;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color .15s, color .15s, border-color .15s;
+  }
+  .ozk-tn-link .ozk-icon { flex: none; opacity: .85; }
+  .ozk-tn-link > .ozk-icon:last-child { width: 14px; height: 14px; opacity: .6; transition: transform .18s var(--ui2-ease); }
+  .ozk-tn-link:hover,
+  .ozk-tn-section.is-open > .ozk-tn-link { background: var(--nav-hover-bg); color: var(--nav-hover-color); }
+  .ozk-tn-section.is-open > .ozk-tn-link > .ozk-icon:last-child { transform: rotate(180deg); }
+  .ozk-tn-link.is-active { color: var(--ui2-gold); background: var(--ui2-gold-tint); }
+  .ozk-tn-link.is-active::after {
+    content: "";
+    position: absolute;
+    inset-inline: 10px;
+    bottom: -10px;
+    height: 3px;
+    border-radius: 3px 3px 0 0;
+    background: var(--ui2-gold);
+  }
+  .ozk-tn-link:focus-visible,
+  .ozk-tn-brand:focus-visible,
+  .ozk-tn-item:focus-visible,
+  .ozk-tn-search:focus-visible,
+  .ozk-tn-icon-btn:focus-visible { outline: none; box-shadow: var(--ui2-focus); }
+
+  .ozk-tn-tools { flex: none; display: flex; align-items: center; gap: 8px; }
+  .ozk-tn-search {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 38px;
+    min-width: 200px;
+    padding: 0 10px 0 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--ui2-radius-sm);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 0.86rem;
+    cursor: pointer;
+    transition: border-color .15s;
+  }
+  .ozk-tn-search:hover { border-color: var(--nav-hover-border); color: var(--ink); }
+  .ozk-tn-search-label { flex: 1; text-align: start; }
+  .ozk-tn-search kbd,
+  .ozk-pal kbd {
+    font: 700 0.72rem/1 var(--ozk-font, system-ui, sans-serif);
+    padding: 4px 6px;
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    background: var(--ui2-soft);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .ozk-tn-icon-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    border: 1px solid var(--line);
+    border-radius: var(--ui2-radius-sm);
+    background: var(--surface);
+    color: var(--nav-color);
+    cursor: pointer;
+  }
+  .ozk-tn-icon-btn:hover { color: var(--ui2-gold); border-color: var(--nav-hover-border); }
+
+  /* درجات الملاءمة يضبطها fit() في ozk-ui2.js حسب العرض الفعلي (لا يُقصّ قسم). */
+  .ozk-topnav.is-compact .ozk-tn-inner { gap: 8px; padding-inline: 12px; }
+  .ozk-topnav.is-compact .ozk-tn-link { padding: 0 8px; gap: 5px; }
+  .ozk-topnav.is-compact .ozk-tn-sections .ozk-tn-link > .ozk-icon:first-child { display: none; }
+  .ozk-topnav.is-compact .ozk-tn-search { min-width: 0; }
+  .ozk-topnav.is-compact .ozk-tn-search-label { display: none; }
+  .ozk-topnav.is-tight .ozk-tn-link { font-size: 0.84rem; }
+  .ozk-topnav.is-tight .ozk-tn-brand img { height: 30px; }
+
+  /* ---------- القوائم المنسدلة / Mega menu (Tabler dropdown) ---------- */
+  .ozk-tn-menu {
+    position: fixed;
+    z-index: 950;
+    width: 300px;
+    max-height: calc(100vh - var(--ui2-bar-h) - 24px);
+    overflow: auto;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--ui2-radius);
+    background: var(--surface);
+    box-shadow: var(--ui2-shadow-md);
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity .14s var(--ui2-ease), transform .14s var(--ui2-ease);
+  }
+  .ozk-tn-menu.is-mega { width: 540px; }
+  .ozk-tn-menu.is-shown { opacity: 1; transform: none; }
+  .ozk-tn-menu[hidden] { display: none; }
+  .ozk-tn-menu-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 10px 8px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--ui2-card-border);
+    color: var(--muted);
+    font-size: 0.78rem;
+    font-weight: 800;
+  }
+  .ozk-tn-menu ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+  .ozk-tn-menu.is-mega ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ozk-tn-item {
+    width: 100%;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--ui2-radius-sm);
+    background: transparent;
+    color: var(--ink);
+    text-align: start;
+    cursor: pointer;
+  }
+  .ozk-tn-item:hover,
+  .ozk-tn-item:focus-visible { background: var(--nav-hover-bg); }
+  .ozk-tn-item-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: var(--ui2-soft);
+    color: var(--nav-color);
+  }
+  .ozk-tn-item-text { display: grid; gap: 2px; min-width: 0; }
+  .ozk-tn-item-text strong { font-size: 0.9rem; font-weight: 700; }
+  .ozk-tn-item-text small { font-size: 0.76rem; color: var(--muted); line-height: 1.45; }
+  .ozk-tn-item.is-active { border-color: color-mix(in srgb, var(--primary) 45%, transparent); background: var(--ui2-gold-tint); }
+  .ozk-tn-item.is-active .ozk-tn-item-icon { background: var(--ui2-gold); color: var(--primary-ink); }
+  .ozk-tn-item.is-active strong { color: var(--ui2-gold); }
+
+  /* ---------- رأس الصفحة (Tabler page-header) ---------- */
+  html.ozk-ui2 .main > .topbar {
+    margin: 0 0 18px;
+    padding: 4px 0 14px;
+    border-bottom: 1px solid var(--ui2-card-border);
+    align-items: flex-end;
+  }
+  html.ozk-ui2 .main > .topbar h1 { font-size: 1.6rem; line-height: 1.25; }
+  html.ozk-ui2 .ozk-ui2-crumb {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+  html.ozk-ui2 .topbar-actions { align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  html.ozk-ui2 .topbar-actions .button { min-height: 38px; }
+  html:not(.ozk-ui2) .ozk-ui2-return { display: inline-flex; }
+
+  /* ---------- البطاقات (Tabler card) ---------- */
+  html.ozk-ui2 .main .panel {
+    border-color: var(--ui2-card-border);
+    border-radius: var(--ui2-radius);
+    box-shadow: var(--ui2-shadow-sm);
+  }
+  html.ozk-ui2 .main .panel + .panel { margin-top: 18px; }
+  html.ozk-ui2 .panel-title-row { padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px solid var(--ui2-card-border); }
+  html.ozk-ui2 .panel-title-row h2,
+  html.ozk-ui2 .panel-title-row h3 { margin: 0; font-size: 1.12rem; }
+
+  /* ---------- الأزرار والحقول ---------- */
+  html.ozk-ui2 .main .button { border-radius: var(--ui2-radius-sm); transition: filter .15s, border-color .15s, background-color .15s; }
+  html.ozk-ui2 .main .button.primary:hover { filter: brightness(1.07); }
+  html.ozk-ui2 .main .button.secondary:hover { border-color: var(--nav-hover-border); }
+  html.ozk-ui2 .main .button:focus-visible,
+  html.ozk-ui2 .main input:focus-visible,
+  html.ozk-ui2 .main select:focus-visible,
+  html.ozk-ui2 .main textarea:focus-visible { outline: none; box-shadow: var(--ui2-focus); }
+  html.ozk-ui2 .main .search-input { border-radius: var(--ui2-radius-sm); min-height: 38px; }
+
+  /* ---------- الجداول (Tabler table) ---------- */
+  html.ozk-ui2 .inv-table-wrap { border-color: var(--ui2-card-border); box-shadow: var(--ui2-shadow-sm); }
+  html.ozk-ui2 .inv-table th { font-weight: 700; letter-spacing: 0; }
+  html.ozk-ui2 .inv-table tbody tr { transition: background-color .12s; }
+  html.ozk-ui2 .inv-table tbody tr:hover { background: var(--ui2-gold-tint); }
+
+  /* ---------- التنبيهات والرسائل (Tabler alert) ---------- */
+  html.ozk-ui2 .main .notice-panel,
+  html.ozk-ui2 .main .message-panel {
+    border-radius: var(--ui2-radius);
+    border-inline-start-width: 4px;
+  }
+  html.ozk-ui2 .main .notice-panel[data-startup-degraded],
+  html.ozk-ui2 .main .notice-panel[data-startup-app-error] {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  /* ---------- الرئيسية: تعريف مختصر + وصول سريع + أقسام ---------- */
+  html.ozk-ui2 .route-overview .business-hero {
+    display: flex;
+    align-items: center;
+    padding: 16px 22px;
+    min-height: 0;
+  }
+  html.ozk-ui2 .route-overview .business-hero .hero-copy {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    column-gap: 18px;
+    align-items: center;
+  }
+  html.ozk-ui2 .route-overview .business-hero .hero-logo {
+    grid-row: 1 / span 3;
+    width: 74px;
+    max-width: 74px;
+  }
+  html.ozk-ui2 .route-overview .business-hero h1 { margin: 0 !important; font-size: 1.35em !important; }
+  html.ozk-ui2 .route-overview .business-hero p { margin: 2px 0 0 !important; font-size: .95em !important; }
+  html.ozk-ui2 .route-overview .quick-grid { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+  html.ozk-ui2 .route-overview .quick-label { display: inline-flex; align-items: center; gap: 8px; }
+  html.ozk-ui2 .route-overview .quick-label .ozk-icon { color: var(--ui2-gold); }
+  html.ozk-ui2 .route-overview .quick-card { min-height: 74px; border-radius: var(--ui2-radius); }
+  html.ozk-ui2 .route-overview .system-status {
+    padding: 5px 12px;
+    border: 1px solid var(--ui2-card-border);
+    border-radius: 999px;
+    background: var(--ui2-soft);
+  }
+  html.ozk-ui2 .ozk-ui2-sections { display: block; }
+  .ozk-ui2-section-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 14px;
+  }
+  .ozk-ui2-section-card {
+    padding: 14px;
+    border: 1px solid var(--ui2-card-border);
+    border-radius: var(--ui2-radius);
+    background: var(--ui2-soft);
+  }
+  .ozk-ui2-section-card header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--ui2-gold); }
+  .ozk-ui2-section-card h3 { margin: 0; font-size: 0.98rem; color: var(--ink); }
+  .ozk-ui2-section-card ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+  .ozk-ui2-section-card button {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border: 0;
+    border-radius: var(--ui2-radius-sm);
+    background: transparent;
+    color: var(--nav-color);
+    text-align: start;
+    cursor: pointer;
+  }
+  .ozk-ui2-section-card button:hover,
+  .ozk-ui2-section-card button:focus-visible { outline: none; background: var(--nav-hover-bg); color: var(--nav-hover-color); }
+
+  /* ---------- لوحة البحث السريع (Command palette) ---------- */
+  .ozk-pal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding-top: 12vh;
+    background: rgba(5, 4, 3, 0.55);
+    opacity: 0;
+    transition: opacity .14s var(--ui2-ease);
+  }
+  .ozk-pal-backdrop.is-shown { opacity: 1; }
+  .ozk-pal {
+    width: min(640px, calc(100vw - 48px));
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+    font-family: var(--ozk-font, "Segoe UI", Tahoma, Arial, sans-serif);
+  }
+  .ozk-pal-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--ui2-card-border); color: var(--muted); }
+  .ozk-pal-head input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 600 1rem/1.6 var(--ozk-font, system-ui, sans-serif);
+    outline: none;
+  }
+  .ozk-pal-list { list-style: none; margin: 0; padding: 6px; max-height: min(420px, 56vh); overflow: auto; }
+  .ozk-pal-opt { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 8px; cursor: pointer; }
+  .ozk-pal-opt.is-selected { background: var(--ui2-gold-tint-strong); }
+  .ozk-pal-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--ui2-soft); color: var(--nav-color); }
+  .ozk-pal-opt.is-selected .ozk-pal-icon { background: var(--ui2-gold); color: var(--primary-ink); }
+  .ozk-pal-text { flex: 1; display: grid; gap: 1px; min-width: 0; }
+  .ozk-pal-text strong { font-size: .92rem; }
+  .ozk-pal-text small { color: var(--muted); font-size: .76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ozk-pal-badge { flex: none; font-size: .7rem; font-weight: 800; color: var(--ui2-gold); padding: 3px 8px; border-radius: 999px; background: var(--ui2-gold-tint); }
+  .ozk-pal-empty { padding: 22px 12px; text-align: center; color: var(--muted); }
+  .ozk-pal-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 9px 16px; border-top: 1px solid var(--ui2-card-border); color: var(--muted); font-size: .76rem; }
+  .ozk-pal-foot kbd { margin-inline-end: 3px; }
+  .ozk-pal-scope { margin-inline-start: auto; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ozk-tn-menu,
+    .ozk-pal-backdrop,
+    .ozk-tn-link > .ozk-icon:last-child { transition: none; }
+  }
+}
+
+/* تحت 1200px: حتى لو بقيت اللوحة مفتوحة لحظة تغيير العرض فهي مخفية. */
+@media (max-width: 1199.98px) {
+  .ozk-pal-backdrop { display: none !important; }
+}
+
+/* الطباعة: لا يظهر الشريط ولا لوحة البحث على الورق. */
+@media print {
+  .ozk-topnav,
+  .ozk-pal-backdrop,
+  .ozk-ui2-sections,
+  .ozk-ui2-crumb { display: none !important; }
+}
