@@ -1742,7 +1742,7 @@ if (!process.env.OZK_CI_TZ_CHILD) {
     balancesReport: { ...reports.balancesReport, items: [{ ...reports.balancesReport.items[0], customerGuid: guid, customerAccountGuid: guid, name: "اسم عادي", key: "اسم عادي" }] },
     movementsReport: { ...reports.movementsReport, items: [{ ...reports.movementsReport.items[0], customerGuid: guid, name: "اسم عادي" }] }
   }).customers.find((c) => c.customerGuid === guid);
-  assert.equal(engine.CONFIG.autoCredit.excludedAccountGuids.length, 3, "test 63: ثلاثة حسابات مستبعدة صراحة");
+  assert.equal(engine.CONFIG.autoCredit.excludedAccountGuids.length, 7, "test 63: ثلاثة حسابات مستبعدة صراحة + أربعة حسابات مبيع نقدي عامة (2026-12-20)");
   for (const ownerExcluded of engine.CONFIG.autoCredit.excludedAccountGuids) {
     const excluded = asOwnerListed(ownerExcluded);
     assert.equal(excluded.autoCredit.status, "non_customer", `test 63: قائمة المالك بالمعرّف ${ownerExcluded}`);
@@ -2030,7 +2030,8 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   //     payment/receipt (توافق) دفعة زبون تدخل التغطية والجودة والانتظام وFIFO واختبار
   //     التعثّر. discount/adjustment تُنقص الدين (FIFO) ولا تُعدّ دفعة. debt_transfer الدائن سداد
   //     (سياسة المالك 2026-12-13: تحويل الدين إلى حساب آخر يُخفّض مديونية الزبون فعلياً).
-  //     purchase/purchase_payment/unknown لا دفعة ولا تسوية. return مرتجع لا دفعة.
+  //     unknown لا دفعة ولا تسوية. return مرتجع لا دفعة. جانب الشراء (طلب المالك 2026-12-20): صافيه اليومي
+  //     الدائن مقاصّة تُنقص الدين (FIFO) لا دفعة نقدية، وتُحسب خدمةً للدين في اختبار التعثّر وحده.
   //     بلا العلامة يُتجاهل الحقل ويبقى السلوك الحالي (الدائن دفعة) — لا نافذة انتقال.
   const portfolio77 = [82, 83, 84, 85, 86, 87].map((id) => ({
     guid: gid(id), name: `محفظة lineKind ${id}`, truncated: false,
@@ -2055,17 +2056,18 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   const PAY = { paid: 1800, overdue: 200, lastPayDays: 5, delinquent: false };
   const SETTLE = { paid: 0, overdue: 200, lastPayDays: null, delinquent: true };
   const NONE = { paid: 0, overdue: 2000, lastPayDays: null, delinquent: true };
+  const OFFSET = { paid: 0, overdue: 200, lastPayDays: null, delinquent: false };
   const cases77 = [
     { id: 88, kind: "sale_payment", ...PAY },     // 1) دفعة البيع الحقيقية
     { id: 89, kind: "payment", ...PAY },          // 2) الاسم القديم يبقى دفعة
     { id: 90, kind: "receipt", ...PAY },          // 3)
     { id: 91, kind: "discount", ...SETTLE },      // 4) يُنقص الفاتورة، ليس دفعة
-    { id: 92, kind: "purchase", ...NONE },        // 5) مشترياتنا ليست سداداً
-    { id: 93, kind: "purchase_payment", ...NONE },// 6) ليس دفعة زبون
+    { id: 92, kind: "purchase", ...OFFSET },      // 5) مشترياتنا ليست سداداً نقدياً، لكنها مقاصّة تُنقص دينه
+    { id: 93, kind: "purchase_payment", ...OFFSET },// 6) ليس دفعة زبون؛ صافي جانب الشراء الدائن مقاصّة
     { id: 94, kind: "debt_transfer", ...PAY },    // 7) نقل الدين الدائن سداد (سياسة المالك 2026-12-13)
     { id: 96, kind: "adjustment", ...SETTLE },
     { id: 97, kind: "return", ...SETTLE },
-    { id: 99, kind: "purchase_return", ...NONE }  //    جانب الشراء: لا دفعة ولا تسوية
+    { id: 99, kind: "purchase_return", ...OFFSET }  //    جانب الشراء: مقاصّة لا دفعة
     // 8) unknown: عقد 78 (دون حد الأهمية لا يحسّن السداد؛ فوقه «يحتاج مراجعة»).
   ].map((c) => ({ ...c, name: `lineKind ${c.kind}` }));
   const rc77 = build77(cases77, "v1");
@@ -2076,7 +2078,11 @@ if (!process.env.OZK_CI_TZ_CHILD) {
     assert.equal(r77.autoCredit.overdueAmount, c.overdue, `test 77: ${c.kind} وتسوية FIFO`);
     assert.equal(r77.autoCredit.daysSinceLastPayment, c.lastPayDays, `test 77: ${c.kind} آخر دفعة`);
     assert.equal(r77.creditStatus === "delinquent", c.delinquent, `test 77: ${c.kind} واختبار التعثّر`);
-    if (c.paid === 0) assert.ok(!(r77.autoCredit.coverage > 0.5), `test 77: ${c.kind} لا يرفع التغطية`);
+    if (c.paid === 0 && c.delinquent) assert.ok(!(r77.autoCredit.coverage > 0.5), `test 77: ${c.kind} لا يرفع التغطية`);
+    // المقاصّة ليست دفعة نقدية: لا تدخل دفعات نوافذ الحد الذكي (قدرته وسقفه) ولا آخر دفعة.
+    if (c === cases77.find((x) => x.id === c.id) && c.overdue === OFFSET.overdue && c.paid === 0) {
+      assert.ok((r77.smartCredit?.inputs?.windows || []).every((w) => !w.payments), `test 77: ${c.kind} ليست دفعة في الحد الذكي`);
+    }
   }
   // 9–10) لا نافذة انتقال (قرار المالك 2026-09-27، Codex P1): تقرير بلا العلامة ⇒ الحد
   //       الآلي مغلق (fail-closed) لا حد من دفتر ملتبس؛ ومع v1 يعمل المحرك بالتصنيف الجديد.
@@ -2140,8 +2146,12 @@ if (!process.env.OZK_CI_TZ_CHILD) {
     // بلا العلامة: كل مدين غير افتتاحي سحب كما اليوم.
     assert.equal(draws(at78(legacy78, c.id)), 2000 + (c.amount ?? 1000), `test 78: بالتصنيف القديم ${c.kind} سحب كالسلوك القديم`);
   }
-  // جانب الشراء لا يدخل FIFO: الدفعة 2000 تسدّد الفاتورة كلها فلا دين مفتوح.
-  for (const id of [102, 103, 104]) assert.equal(at78(rc78, id).autoCredit.oldestOpenDays, null, `test 78: جانب الشراء ليس ديناً على الزبون (${id})`);
+  // جانب الشراء (طلب المالك 2026-12-20): صافيه اليومي المدين (دفعنا له أو أرجعنا مشترياتنا) دين حقيقي بلا سحب — رصيده
+  // ارتفع فعلاً بـ1000 — فيبقى مفتوحاً كنقل الدين، ودفتر FIFO يطابق الرصيد (كان قبلها يُسقطه فيُظهر دفتراً مسدداً ورصيداً مديناً).
+  for (const id of [102, 103, 104]) {
+    assert.equal(at78(rc78, id).autoCredit.oldestOpenDays, 20, `test 78: صافي جانب الشراء المدين دين على الزبون (${id})`);
+    assert.equal(at78(rc78, id).currentBalance, 1000, `test 78: والرصيد نفسه (${id})`);
+  }
   // نقل الدين والتسوية دين حقيقي بلا سحب: يبقى مفتوحاً (عمره 20) بعد أن سدّدت الدفعة الفاتورة الأقدم.
   for (const id of [105, 106]) assert.equal(at78(rc78, id).autoCredit.oldestOpenDays, 20, `test 78: دين غير سحبي يبقى ديناً (${id})`);
   const mu = at78(rc78, 108);
@@ -2527,28 +2537,147 @@ if (!process.env.OZK_CI_TZ_CHILD) {
     { id: 122, name: "شاهد البيارق", accountClass: "customer", movements: [tag(debit(80, 3000), "sale"), tag(pay(60, 2068), "purchase")] },
     { id: 123, name: "شاهد الخيال", accountClass: "customer",
       movements: [...regular({ from: 58, every: 6, amount: 3000, lag: 4 }).map((m) => tag(m, m.credit > 0 ? "payment" : "sale")), tag(pay(20, 1000), "purchase")] },
-    { id: 124, name: "مشتريات دون حد الأهمية", accountClass: "customer", movements: [tag(debit(30, 300), "sale"), tag(pay(20, 40), "purchase")] }
+    { id: 124, name: "مشتريات دون حد الأهمية", accountClass: "customer", movements: [tag(debit(30, 300), "sale"), tag(pay(20, 40), "purchase")] },
+    // مورد فعلي بالأساس: مشترياتنا منه 2400 من 3400 (71%).
+    { id: 125, name: "شاهد مورد بالأساس", accountClass: "customer", movements: [tag(pay(50, 1500), "purchase"), tag(debit(40, 1000), "sale"), tag(pay(30, 900), "purchase")] }
   ];
   const rc89 = build89(mixed89);
+  // طلب المالك (2026-12-20): وجود المشتريات وحده لا يستبعد الزبون. ابو جاسم (18%) حساب مزدوج النشاط: حده يُحتسب من
+  // مبيعاته ودفعاته النقدية، ومشترياتنا منه مقاصّة تُنقص دينه لا دفعة.
   const jasem = at89(rc89, 121);
-  assert.equal(jasem.autoCredit.status, "needs_review", "test 89: ابو جاسم ⇒ دور مختلط يحتاج مراجعة");
+  assert.notEqual(jasem.autoCredit.status, "needs_review", "test 89: ابو جاسم (مزدوج النشاط) لا «يحتاج مراجعة» لمجرد المشتريات");
   assert.equal(jasem.autoCredit.mixedRole, true);
-  assert.equal(jasem.creditLimit, null, "test 89: ابو جاسم بلا حد آلي");
-  assert.ok(jasem.flags.includes("credit_mixed_role"), "test 89: وسم الدور المختلط");
-  assert.ok(jasem.explanation.some((reason) => reason.includes("دور مختلط")), "test 89: السبب ظاهر");
+  assert.ok(jasem.autoCredit.dualRole && Math.abs(jasem.autoCredit.dualRole.purchaseShare - 2700 / 14700) < 1e-3, "test 89: حصة المشتريات محفوظة");
+  assert.ok(jasem.creditLimit > 0, "test 89: ابو جاسم ينال حداً آلياً");
+  assert.ok(jasem.flags.includes("credit_mixed_role"), "test 89: وسم الدور المختلط باقٍ");
+  assert.ok(jasem.explanation.some((reason) => reason.includes("مزدوج النشاط")), "test 89: السبب ظاهر");
   const jasemNoPurchases = at89(build89([{ ...mixed89[0], movements: [...jasemSales, ...jasemPays].sort((a, b) => a.date.localeCompare(b.date)) }]), 121);
-  assert.ok(jasemNoPurchases.creditLimit > 0, "test 89: الضبط — الدفتر نفسه بلا مشتريات ينال حداً آلياً (سقط بالمختلط)");
+  assert.ok(jasemNoPurchases.creditLimit > 0, "test 89: الضبط — الدفتر نفسه بلا مشتريات");
+  // المشتريات ليست دفعة نقدية: دفعات النوافذ وآخر دفعة كما هي بلا مشتريات.
+  assert.equal(jasem.autoCredit.lastPaymentDate, jasemNoPurchases.autoCredit.lastPaymentDate, "test 89: آخر دفعة نقدية نفسها");
+  assert.equal(jasem.autoCredit.paidInOverdueSpan, jasemNoPurchases.autoCredit.paidInOverdueSpan, "test 89: المشتريات ليست دفعات");
+  assert.ok(jasem.currentBalance < jasemNoPurchases.currentBalance, "test 89: لكنها تُنقص رصيده الفعلي");
   const bayareq = at89(rc89, 122);
-  assert.equal(bayareq.creditStatus, "delinquent", "test 89: البيارق ⇒ التعثّر الحقيقي يبقى ظاهراً");
+  assert.equal(bayareq.creditStatus, "delinquent", "test 89: البيارق ⇒ التعثّر الحقيقي يبقى ظاهراً بعد المقاصّة");
   assert.ok(bayareq.flags.includes("credit_delinquent") && bayareq.flags.includes("credit_mixed_role"), "test 89: البيارق ⇒ MIXED_ROLE + DELINQUENT معاً");
+  assert.equal(bayareq.autoCredit.overdueAmount, 932, "test 89: المتأخر بعد خصم مقاصّة المشتريات (3000 − 2068)");
   assert.equal(bayareq.autoCredit.mixedRole, true);
+  const supplier125 = at89(rc89, 125);
+  assert.equal(supplier125.autoCredit.status, "needs_review", "test 89: المورد الفعلي بالأساس (≥ 50%) يحتاج مراجعة");
+  assert.equal(supplier125.autoCredit.reviewKind, "supplier_dominant");
+  assert.equal(supplier125.creditLimit, null);
+  assert.equal(supplier125.creditReview.proposed.cause, "supplier_dominant", "test 89: التفسير يسمّي السبب");
+  assert.equal(supplier125.creditReview.proposed.auto, "no");
   const khayal = at89(rc89, 123);
   assert.ok(!khayal.flags.includes("credit_mixed_role"), "test 89: الخيال (3.x%) ليس دوراً مختلطاً");
   assert.notEqual(khayal.autoCredit.status, "needs_review");
   assert.ok(!at89(rc89, 124).flags.includes("credit_mixed_role"), "test 89: مشتريات 40 < 50 ليست مادية");
-  assert.equal(rc89.summary.mixedRoleCreditCount, 2, "test 89: عدّاد الدور المختلط (ابو جاسم + البيارق)");
-  assert.deepEqual(rc89.dataAvailability.creditCycle, build89(mixed89.filter((c) => ![121, 122].includes(c.id))).dataAvailability.creditCycle,
+  assert.equal(rc89.summary.mixedRoleCreditCount, 3, "test 89: عدّاد الدور المختلط (ابو جاسم + البيارق + المورد بالأساس)");
+  assert.deepEqual(rc89.dataAvailability.creditCycle, build89(mixed89.filter((c) => ![121, 122, 125].includes(c.id))).dataAvailability.creditCycle,
     "test 89: المختلط خارج معايرة المحفظة");
+
+  // مراجعة Codex: المزدوج لا يتخطى تحقق الفواتير — مبيعات دفتر بلا فواتير تسندها ⇒ «يحتاج مراجعة».
+  const jasemUninvoiced = at89(build89(mixed89.map((c) => (c.id === 121 ? { ...c, noInvoices: true } : c))), 121);
+  assert.equal(jasemUninvoiced.autoCredit.status, "needs_review", "test 89: مزدوج بلا فواتير مبيع ⇒ يحتاج مراجعة");
+  assert.equal(jasemUninvoiced.autoCredit.reviewKind, "suspect");
+  assert.equal(jasemUninvoiced.creditLimit, null, "test 89: لا حد آلي بلا فواتير تسند المبيعات");
+  assert.ok(!jasemUninvoiced.autoCredit.dualRole, "test 89: لا ملاحظة مزدوج على حساب محال للمراجعة");
+
+  // مراجعة Codex: مقاصّة معكوسة (شراء ثم مرتجعه كاملاً) لا تُعدّ خدمةً للدين المتأخر.
+  {
+    const lateSale = tag(debit(80, 10000), "sale");
+    const reversed = at89(build89([...mixed89, { id: 126, name: "شاهد مقاصة معكوسة", accountClass: "customer",
+      movements: [lateSale, tag(pay(3, 6000), "purchase"), tag(debit(2, 6000), "purchase_return")] }]), 126);
+    assert.equal(reversed.autoCredit.offsetInOverdueSpan, 0, "test 89: المقاصّة المعكوسة صافيها صفر");
+    assert.equal(reversed.creditStatus, "delinquent", "test 89: شراء ومرتجعه لا يُخفيان التعثّر");
+    const kept = at89(build89([...mixed89, { id: 127, name: "شاهد مقاصة باقية", accountClass: "customer",
+      movements: [lateSale, tag(pay(3, 6000), "purchase")] }]), 127);
+    assert.equal(kept.autoCredit.offsetInOverdueSpan, 6000, "test 89: المقاصّة الباقية تُحتسب");
+    // مراجعة Codex: مقاصّة تسدّد الدين كله ثم يُعكس مرتجعها ⇒ الدين القديم يعود بعمره الأصلي لا بتاريخ العكس.
+    const control = at89(build89([...mixed89, { id: 128, name: "شاهد دين بلا مقاصة", accountClass: "customer", movements: [lateSale] }]), 128);
+    const full = at89(build89([...mixed89, { id: 129, name: "شاهد مقاصة كاملة معكوسة", accountClass: "customer",
+      movements: [lateSale, tag(pay(3, 10000), "purchase"), tag(debit(2, 10000), "purchase_return")] }]), 129);
+    assert.equal(full.creditStatus, control.creditStatus, "test 89: العكس الكامل يعيد الحالة نفسها");
+    assert.equal(full.creditStatus, "delinquent");
+    assert.equal(full.autoCredit.overdueAmount, control.autoCredit.overdueAmount, "test 89: الدين المتأخر نفسه");
+    assert.equal(full.autoCredit.oldestOpenDays, control.autoCredit.oldestOpenDays, "test 89: العمر الأصلي محفوظ");
+    assert.equal(full.autoCredit.offsetInOverdueSpan, 0);
+    // عكس جزئي: الباقي من المقاصّة يبقى تسويةً، والمعكوس يعيد الدين القديم نفسه.
+    const partial = at89(build89([...mixed89, { id: 130, name: "شاهد مقاصة معكوسة جزئياً", accountClass: "customer",
+      movements: [lateSale, tag(pay(3, 10000), "purchase"), tag(debit(2, 4000), "purchase_return")] }]), 130);
+    assert.equal(partial.autoCredit.oldestOpenDays, control.autoCredit.oldestOpenDays, "test 89: المعكوس جزئياً يعود بعمره الأصلي");
+    assert.equal(partial.autoCredit.offsetInOverdueSpan, 6000, "test 89: صافي المقاصّة 10000 − 4000");
+    // مراجعة Codex: دفعة نقدية بعد أن صفّت المقاصّة الدين تصير مقدَّمة؛ عكس المقاصّة يعيد الدين القديم فتسدّده
+    // تلك الدفعة أولاً، لا مبيعات لاحقة. المطابق: الرصيد نفسه بلا زوج الشراء/المرتجع.
+    const recentSale = tag(debit(1, 10000), "sale");
+    const cashAfterOffset = at89(build89([...mixed89, { id: 131, name: "شاهد نقد بعد المقاصة", accountClass: "customer",
+      movements: [lateSale, tag(pay(70, 10000), "purchase"), tag(pay(65, 10000), "payment"), tag(debit(2, 10000), "purchase_return"), recentSale] }]), 131);
+    const cashOnly = at89(build89([...mixed89, { id: 132, name: "شاهد نقد بلا مقاصة", accountClass: "customer",
+      movements: [lateSale, tag(pay(65, 10000), "payment"), recentSale] }]), 132);
+    assert.equal(cashAfterOffset.autoCredit.overdueAmount, cashOnly.autoCredit.overdueAmount, "test 89: لا دين متأخر بعد أن سدّدته الدفعة المقدَّمة");
+    assert.equal(cashAfterOffset.autoCredit.oldestOpenDays, cashOnly.autoCredit.oldestOpenDays, "test 89: المفتوح هو المبيع الأحدث وحده");
+    assert.notEqual(cashAfterOffset.creditStatus, "delinquent");
+    // فائض مقاصّة استهلكه مبيع لاحق ثم عُكست المقاصّة: المبيع نفسه يعود مفتوحاً بعمره، لا دين جديد بتاريخ العكس.
+    const consumedSale = tag(debit(60, 5000), "sale");
+    const consumed = at89(build89([...mixed89, { id: 133, name: "شاهد فائض مستهلك", accountClass: "customer",
+      movements: [tag(pay(70, 5000), "purchase"), consumedSale, tag(debit(2, 5000), "purchase_return")] }]), 133);
+    const plainSale = at89(build89([...mixed89, { id: 134, name: "شاهد مبيع بلا مقاصة", accountClass: "customer", movements: [consumedSale] }]), 134);
+    assert.equal(consumed.autoCredit.oldestOpenDays, plainSale.autoCredit.oldestOpenDays, "test 89: المبيع المسدَّد بالفائض يعود بعمره");
+    assert.equal(consumed.autoCredit.overdueAmount, plainSale.autoCredit.overdueAmount);
+    assert.equal(consumed.creditStatus, plainSale.creditStatus);
+    // نقدٌ سدّد مبيعاً لاحقاً قبل عكس المقاصّة: الشراء الملغى كأنه لم يكن، فالنقد يسدّد الدين الأقدم.
+    const cashThenSale = at89(build89([...mixed89, { id: 135, name: "شاهد نقد ثم مبيع ثم عكس", accountClass: "customer",
+      movements: [lateSale, tag(pay(70, 10000), "purchase"), tag(pay(65, 10000), "payment"), recentSale, tag(debit(0, 10000), "purchase_return")] }]), 135);
+    assert.equal(cashThenSale.autoCredit.overdueAmount, cashOnly.autoCredit.overdueAmount, "test 89: النقد المستهلك يُعاد توزيعه على الدين الأقدم");
+    assert.equal(cashThenSale.autoCredit.oldestOpenDays, cashOnly.autoCredit.oldestOpenDays);
+    assert.equal(cashThenSale.creditStatus, cashOnly.creditStatus);
+  }
+
+  // 89b) طلب المالك (2026-12-20) — مشتريات من الزبون، تفسير الحالات، ومصدر البيانات.
+  {
+    // شراء نقدي (فاتورة مشتريات ودفعتها في اليوم نفسه): صافيه صفر، فدفتر FIFO وسلوك السداد كما بلا مشتريات.
+    const cashBuy = { ...mixed89[0], id: 126, name: "شاهد شراء نقدي",
+      movements: [...jasemSales, ...jasemPays, tag(pay(38, 1500), "purchase"), tag(debit(38, 1500), "purchase_payment")].sort((a, b) => a.date.localeCompare(b.date)) };
+    const plain = { ...mixed89[0], id: 127, name: "شاهد بلا مشتريات", movements: [...jasemSales, ...jasemPays].sort((a, b) => a.date.localeCompare(b.date)) };
+    const built = build89([cashBuy, plain]);
+    const cash = at89(built, 126);
+    const base = at89(built, 127);
+    assert.deepEqual(cash.autoCredit.paymentBehaviour, base.autoCredit.paymentBehaviour, "test 89b: الشراء النقدي لا يمسّ انتظام السداد");
+    assert.equal(cash.autoCredit.overdueAmount, base.autoCredit.overdueAmount, "test 89b: ولا الدين المتأخر");
+    assert.equal(cash.autoCredit.oldestOpenDays, base.autoCredit.oldestOpenDays, "test 89b: ولا أقدم دين");
+    assert.equal(cash.currentBalance, base.currentBalance, "test 89b: والرصيد نفسه");
+
+    // الحد المعتمد يدوياً يبقى نافذاً على الحساب مزدوج النشاط.
+    const approvedBuilt = build89(mixed89.slice(0, 1), { creditLimits: [{ customer_guid: gid(121), customer_key: "شاهد ابو جاسم", customer_name: "شاهد ابو جاسم", credit_limit: 5000 }] });
+    const approvedJasem = at89(approvedBuilt, 121);
+    assert.equal(approvedJasem.approvedCredit.limit, 5000, "test 89b: الحد المعتمد كما هو");
+    assert.equal(approvedJasem.limitBasis, "approved", "test 89b: الاستخدام والتجاوز على المعتمد");
+    assert.ok(approvedJasem.autoCredit.dualRole, "test 89b: مع وسم مزدوج النشاط");
+
+    // تفسير «غير كافٍ» و«يحتاج مراجعة»: سبب، ناقص، إجراء، وإمكانية الاحتساب التلقائي.
+    const fresh = { id: 128, name: "شاهد زبون جديد", accountClass: "customer", movements: [tag(debit(10, 400), "sale"), tag(pay(5, 400), "sale_payment")] };
+    const freshRow = at89(build89([fresh]), 128);
+    assert.equal(freshRow.creditStatus, "insufficient_data");
+    assert.equal(freshRow.creditReview.proposed.cause, "insufficient_history", "test 89b: سبب المقترح");
+    assert.ok(freshRow.creditReview.proposed.missing.length > 0, "test 89b: الناقص مذكور");
+    assert.equal(freshRow.creditReview.proposed.auto, "after_data");
+    assert.equal(freshRow.creditReview.smart.status, "insufficient");
+    assert.ok(freshRow.creditReview.smart.missing.some((m) => m.includes("فاتورة بيع")), "test 89b: ناقص الحد الذكي مذكور");
+    assert.equal(freshRow.creditReview.role, "customer");
+    assert.ok(freshRow.creditReview.activity.sales === 400 && freshRow.creditReview.activity.cashPayments === 400, "test 89b: أثر الحركات");
+    assert.equal(jasem.creditReview, null, "test 89b: مزدوج النشاط بحد رقمي لا نافذة له");
+    assert.equal(at89(rc89, 125).creditReview.role, "supplier_dominant");
+
+    // مصدر البيانات: ختم الناشر summary.provider = edari على المصادر الثلاثة ⇒ «الإداري».
+    assert.equal(rc89.dataProvider.provider, "ameen", "test 89b: بلا ختم = الأمين");
+    const stamp = (report) => ({ ...report, summary: { ...report.summary, provider: "edari" } });
+    const edari = engine.build({ ...reports, now: NOW, invoicesReport: stamp(reports.invoicesReport), balancesReport: stamp(reports.balancesReport), movementsReport: stamp(reports.movementsReport) });
+    assert.equal(edari.dataProvider.provider, "edari");
+    assert.equal(edari.dataProvider.label, "الإداري");
+    assert.equal(edari.accountingSourceOfTruth, "Edari (read-only)");
+    const mixedSources = engine.build({ ...reports, now: NOW, invoicesReport: stamp(reports.invoicesReport) });
+    assert.equal(mixedSources.dataProvider.provider, "mixed", "test 89b: مصادر مختلطة تُسمّى كذلك");
+  }
 
   // 90) تحصيل الدين القديم: ≥ 80% دين قديم، ≥ دفعتا قبض حقيقيتان في 60 يوماً، آخرهما ≤ 30 يوماً.
   const nazirMoves = [tag(debit(55, 230), "debt_transfer"), tag(debit(52, 53), "sale"),

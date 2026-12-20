@@ -36,7 +36,10 @@
     columnsOpen: false,
     // اختيار الزبون من الجدول ينقل الشاشة إلى تفاصيله بعد الرسم.
     revealDetail: false,
-    revealSmart: false
+    revealSmart: false,
+    // نافذة «لماذا لا يوجد حد؟» لزبون واحد (طلب المالك 2026-12-20).
+    explainId: null,
+    explainColumn: null
   };
 
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char]));
@@ -451,10 +454,14 @@
     return `<td class="ci-num ${tone}"><bdi dir="ltr">${escape(percent(trend))}</bdi></td>`;
   }
 
+  // خانة بلا رقم ولها تفسير من المحرك: زرّ يفتح نافذة السبب والإجراء (لا عبارة عامة بلا تفسير).
+  const explainCell = (row, column, short, full) => `<td class="ci-status muted"><button type="button" class="ci-smart-link ci-explain-link" data-ci-explain="${escape(row.customerId)}" data-ci-explain-column="${column}" title="${escape(`${full || short} — اضغط لمعرفة السبب والإجراء`)}">${escape(short)}</button></td>`;
+
   function proposedCell(row) {
     if (isNumber(row.creditLimitDisplay)) return amountCell(row.creditLimitDisplay, row.creditCurrency || BASE);
     const full = PROPOSED_STATUS_TEXT[row.creditStatus] || CREDIT_STATUS_TEXT[row.creditStatus] || "غير متاح";
-    return statusCell(SHORT_STATUS_TEXT[row.creditStatus] || full, full, "muted");
+    const short = SHORT_STATUS_TEXT[row.creditStatus] || full;
+    return row.creditReview?.proposed ? explainCell(row, "proposed", short, full) : statusCell(short, full, "muted");
   }
 
   // الحد الذكي بالدولار: رقم المحرك المقرَّب كما هو (صفر للمتعثّر وغير النشط)، أو null بلا رقم.
@@ -474,6 +481,10 @@
     const id = escape(row.customerId);
     if (!smart) return amountCell(null);
     const limit = smartLimitOf(row);
+    if (limit === null && row.creditReview?.smart) {
+      const short = SMART_SHORT_TEXT[smart.status] || smart.label || "غير متاح";
+      return explainCell(row, "smart", short, `الحد الذكي: ${smart.label || short}`);
+    }
     const direction = SMART_DIRECTION[smart.change?.direction];
     const arrow = direction ? ` <span class="ci-smart-dir ${direction.tone}" aria-label="${direction.label}">${direction.mark}</span>` : "";
     const title = `الحد الذكي: ${smart.label || ""} — اضغط لتفاصيل الاحتساب`;
@@ -563,6 +574,88 @@
     payment_interval: "وسيط الفاصل بين الدفعات",
     portfolio_median: "وسيط المحفظة (بيانات قليلة)"
   };
+
+  // --------------------------------------------------------------------------
+  // نافذة التفسير (طلب المالك 2026-12-20): السبب الحقيقي، الناقص/المتعارض، أثر المشتريات والدفعات والمرتجعات،
+  // الإجراء المطلوب، وهل يُحتسب الحد تلقائياً — كلها من row.creditReview كما بناه المحرك، بلا إعادة حساب.
+  // --------------------------------------------------------------------------
+  function sourceLine() {
+    const label = intel?.dataProvider?.label;
+    return label ? `تحليل قراءة-فقط فوق بيانات ${label}.` : "تحليل قراءة-فقط فوق بيانات المحاسبة المزامَنة.";
+  }
+
+  const ROLE_TEXT = {
+    customer: "زبون مبيعات",
+    dual: "حساب مزدوج النشاط (زبون نشتري منه أحياناً)",
+    supplier_dominant: "مورد فعلي بالأساس",
+    mixed_listed: "حساب مختلط مدرج يدوياً للمراجعة",
+    not_customer: "ليس زبون مبيعات آجلة",
+    unknown: "لا دفتر حساب"
+  };
+  const AUTO_TEXT = {
+    after_data: "نعم، تلقائياً حين تكتمل البيانات — لا يحتاج إجراءً.",
+    after_fix: "نعم، تلقائياً بعد معالجة السبب المذكور.",
+    no: "لا: يحتاج قرار المالك (حد يدوي أو تصنيف الحساب)."
+  };
+  const ACTIVITY_ROWS = [
+    ["sales", "المبيعات (فواتير البيع)"],
+    ["returns", "مرتجعات المبيعات"],
+    ["cashPayments", "الدفعات النقدية"],
+    ["debtTransfersPaid", "نقل دين إلى حساب آخر (سداد)"],
+    ["purchases", "مشترياتنا منه"],
+    ["purchasesPaidOrReturned", "ما دفعناه له نقداً أو أرجعناه من مشترياتنا"],
+    ["purchaseOffsetSettled", "مقاصّة مشتريات خُصمت من دينه (تسوية، ليست دفعة)"],
+    ["discountsAdjustments", "حسومات وتسويات (صافي)"],
+    ["openingNet", "قيود افتتاحية (صافي مدين)"],
+    ["unresolved", "حركات غير مصنّفة"]
+  ];
+
+  function explainSection(title, part) {
+    if (!part) return "";
+    const missing = part.missing?.length ? `<p><strong>البيانات الناقصة:</strong></p><ul class="ci-why">${part.missing.map((m) => `<li>${escape(m)}</li>`).join("")}</ul>` : "";
+    const reasons = part.reasons?.length ? `<ul class="ci-why">${part.reasons.map((r) => `<li>${escape(r)}</li>`).join("")}</ul>` : "";
+    return `<div class="ci-explain-part"><h4>${escape(title)}: ${escape(part.title || "")}</h4>${reasons}${missing}
+      ${part.action ? `<p><strong>الإجراء المطلوب:</strong> ${escape(part.action)}</p>` : ""}
+      <p><strong>الاحتساب التلقائي:</strong> ${escape(AUTO_TEXT[part.auto] || "—")}</p></div>`;
+  }
+
+  function explainActivity(activity) {
+    if (!activity) return `<p class="muted">لا دفتر حركات لهذا الحساب في نافذة التقرير.</p>`;
+    const rows = ACTIVITY_ROWS.filter(([key]) => isNumber(activity[key]) && Math.abs(activity[key]) >= 0.5)
+      .map(([key, label]) => `<tr><td>${escape(label)}</td><td dir="ltr">${money(activity[key], BASE)}</td></tr>`).join("");
+    return rows
+      ? `<div class="ci-mini-wrap"><table class="ci-mini"><thead><tr><th>من دفتر الحساب (آخر 92 يوماً تقريباً)</th><th>المبلغ</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="muted">المشتريات منه تُخصم من دينه تسويةً ولا تُعدّ دفعة نقدية؛ والمرتجعات تُنقص السحب ولا تُعدّ دفعة.</p>`
+      : `<p class="muted">لا حركات في نافذة التقرير.</p>`;
+  }
+
+  function explainModal() {
+    if (!view.explainId || !intel) return "";
+    const row = intel.customers.find((entry) => entry.customerId === view.explainId);
+    const review = row?.creditReview;
+    if (!review) return "";
+    const order = view.explainColumn === "smart" ? [["الحد الذكي", review.smart], ["الحد المقترح", review.proposed]] : [["الحد المقترح", review.proposed], ["الحد الذكي", review.smart]];
+    const approved = review.approvedLimit !== null && review.approvedLimit !== undefined
+      ? `<p class="ci-change good">الحد المعتمد يدوياً: <bdi dir="ltr">${money(review.approvedLimit, BASE)}</bdi> — ${escape(review.approvedNote || "")}</p>` : "";
+    return `
+      <div class="ci-explain-backdrop" data-ci-explain-modal>
+        <div class="ci-explain" role="dialog" aria-modal="true" aria-labelledby="ci-explain-title">
+          <div class="ci-explain-head">
+            <h3 id="ci-explain-title">لماذا لا يوجد حد؟ — ${escape(row.customerName)}</h3>
+            <button type="button" class="button secondary" data-ci-explain-close aria-label="إغلاق">✕</button>
+          </div>
+          <p class="muted">نوع الحساب: <strong>${escape(ROLE_TEXT[review.role] || review.role || "—")}</strong> · الرصيد الحالي: <bdi dir="ltr">${money(row.balanceDisplay ?? row.currentBalance, row.balanceCurrency || BASE)}</bdi></p>
+          ${approved}
+          ${order.map(([title, part]) => explainSection(title, part)).join("")}
+          <h4>أثر المشتريات والدفعات والمرتجعات</h4>
+          ${explainActivity(review.activity)}
+          <div class="ci-explain-actions">
+            <button type="button" class="button secondary" data-ci-explain-detail>عرض تفاصيل الاحتساب</button>
+            <button type="button" class="button" data-ci-explain-close>إغلاق</button>
+          </div>
+        </div>
+      </div>`;
+  }
 
   // مصادر بلا حد معروض: نص ثابت.
   const UNAVAILABLE_LIMIT_TEXT = {
@@ -889,7 +982,7 @@
     if (!state?.session) return shell(`<section class="panel"><h2>ذكاء الزبائن</h2><p class="muted">سجّل الدخول أولاً.</p></section>`);
     if (!window.ozkCanAccessRoute?.(ROUTE)) return shell(`<section class="panel"><h2>غير متاح</h2><p class="muted">ذكاء الزبائن متاح لحساب المالك فقط.</p></section>`);
     if (!intel) {
-      return shell(`<section class="panel wide customer-intel"><h2>🎯 ذكاء الزبائن</h2><p class="muted">${loading ? "جاري تحليل بيانات الزبائن من الأمين…" : escape(lastError || "لم تُحمّل البيانات بعد.")}</p><button class="button" type="button" data-action="ci-refresh">${loading ? "جاري التحميل…" : "تحميل"}</button></section>`);
+      return shell(`<section class="panel wide customer-intel"><h2>🎯 ذكاء الزبائن</h2><p class="muted">${loading ? "جاري تحليل بيانات الزبائن…" : escape(lastError || "لم تُحمّل البيانات بعد.")}</p><button class="button" type="button" data-action="ci-refresh">${loading ? "جاري التحميل…" : "تحميل"}</button></section>`);
     }
 
     const rows = visibleRows();
@@ -911,7 +1004,7 @@
           <div>
             <span class="ci-kicker">OZK BUSINESS OS · CUSTOMER INTELLIGENCE</span>
             <h2>🎯 ذكاء الزبائن</h2>
-            <p class="muted">تحليل قراءة-فقط فوق بيانات الأمين. النافذة الحالية ${escape(intel.window.currentStartDate)} → ${escape(intel.window.referenceDate)}، والمقارنة مع ${escape(intel.window.previousStartDate)} → ${escape(intel.window.previousEndDate)}.</p>
+            <p class="muted">${escape(sourceLine())} النافذة الحالية ${escape(intel.window.currentStartDate)} → ${escape(intel.window.referenceDate)}، والمقارنة مع ${escape(intel.window.previousStartDate)} → ${escape(intel.window.previousEndDate)}.</p>
           </div>
           <button class="button secondary" type="button" data-action="ci-refresh" ${loading ? "disabled" : ""}>${loading ? "جاري التحديث…" : "تحديث"}</button>
         </div>
@@ -939,7 +1032,8 @@
         </div>
       </section>
 
-      ${detailPanel()}`);
+      ${detailPanel()}
+      ${explainModal()}`);
   }
 
   // --------------------------------------------------------------------------
@@ -1000,6 +1094,36 @@
       view.revealDetail = true;
       render();
     }));
+
+    // «يحتاج مراجعة» / «غير كافٍ» / «غير متاح»: نافذة السبب والإجراء.
+    app.querySelectorAll("[data-ci-explain]").forEach((button) => button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      view.explainId = button.dataset.ciExplain;
+      view.explainColumn = button.dataset.ciExplainColumn || null;
+      render();
+    }));
+    const closeExplain = () => {
+      const id = view.explainId;
+      view.explainId = null;
+      view.explainColumn = null;
+      render();
+      app.querySelector(`[data-ci-explain="${CSS.escape(id || "")}"]`)?.focus();
+    };
+    const modal = app.querySelector("[data-ci-explain-modal]");
+    if (modal) {
+      modal.querySelectorAll("[data-ci-explain-close]").forEach((button) => button.addEventListener("click", closeExplain));
+      modal.addEventListener("click", (event) => { if (event.target === modal) closeExplain(); });
+      modal.addEventListener("keydown", (event) => { if (event.key === "Escape") closeExplain(); });
+      modal.querySelector("[data-ci-explain-detail]")?.addEventListener("click", () => {
+        view.selectedId = view.explainId;
+        view.revealSmart = view.explainColumn === "smart";
+        view.revealDetail = view.explainColumn !== "smart";
+        view.explainId = null;
+        view.explainColumn = null;
+        render();
+      });
+      modal.querySelector("[data-ci-explain-close]")?.focus();
+    }
 
     // خلية الحد الذكي: تفتح التفاصيل على قسم احتسابه.
     app.querySelectorAll("[data-ci-smart]").forEach((button) => button.addEventListener("click", (event) => {
