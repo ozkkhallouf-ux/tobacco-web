@@ -300,55 +300,46 @@
     if (!appEl) return;
     const topbar = appEl.querySelector(".main > .topbar");
     const active = isActive();
-    // زر العودة إلى 2.0 للمالك من الواجهة الكلاسيكية على الكمبيوتر (يظهر ≥1200px فقط عبر CSS).
-    const actions = topbar && topbar.querySelector(".topbar-actions");
-    const existingReturn = appEl.querySelector("[data-ozk-tn='ui2-on']");
-    if (actions && !active && config().enabled && ownerNow()) {
-      if (!existingReturn) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "button secondary ozk-ui2-return";
-        btn.dataset.ozkTn = "ui2-on";
-        btn.title = "تفعيل واجهة OZK 2.0 (الشريط العلوي)";
-        btn.textContent = "واجهة 2.0";
-        btn.addEventListener("click", () => setPref("2"));
-        actions.insertBefore(btn, actions.firstChild);
-      }
-    } else if (existingReturn) {
-      existingReturn.remove();
-    }
+    decorateReturnButton(topbar, active);
     if (!active || !topbar) return;
-    // مسار الصفحة (القسم › الصفحة) فوق العنوان.
-    const current = items.find((item) => item.active);
-    const section = current && SECTIONS.find((s) => s.id === current.section);
-    let crumb = topbar.querySelector(".ozk-ui2-crumb");
-    if (section && section.id !== "home") {
-      const text = `${section.title} › ${current.label}`;
-      if (!crumb) {
-        crumb = document.createElement("div");
-        crumb.className = "ozk-ui2-crumb";
-        crumb.setAttribute("data-ozk-ui2", "");
-        const holder = topbar.firstElementChild;
-        if (holder) holder.insertBefore(crumb, holder.firstChild);
-      }
-      if (crumb && crumb.textContent !== text) crumb.textContent = text;
-    } else if (crumb) {
-      crumb.remove();
-    }
+    decorateCrumb(topbar);
     decorateOverview();
     decorateQuickCards();
   }
 
-  // بطاقات «بدء سريع»: أيقونة Tabler بدل الإيموجي (على الكمبيوتر فقط؛ app.js يعيد رسمها كل مرة).
-  function decorateQuickCards() {
-    appEl.querySelectorAll(".route-overview .quick-card[data-route] .quick-label").forEach((label) => {
-      if (label.querySelector(".ozk-icon")) return;
-      const key = label.closest("[data-route]").dataset.route;
-      const meta = ITEM_META[key];
-      if (!meta) return;
-      const text = cleanLabel(label.textContent);
-      label.innerHTML = `${icon(meta.icon, 18)}<span>${esc(text)}</span>`;
-    });
+  // زر العودة إلى 2.0 للمالك من الواجهة الكلاسيكية على الكمبيوتر (يظهر ≥1200px فقط عبر CSS).
+  function decorateReturnButton(topbar, active) {
+    const actions = topbar && topbar.querySelector(".topbar-actions");
+    const existing = appEl.querySelector("[data-ozk-tn='ui2-on']");
+    const wanted = Boolean(actions) && !active && config().enabled && ownerNow();
+    if (!wanted) { if (existing) existing.remove(); return; }
+    if (existing) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "button secondary ozk-ui2-return";
+    btn.dataset.ozkTn = "ui2-on";
+    btn.title = "تفعيل واجهة OZK 2.0 (الشريط العلوي)";
+    btn.textContent = "واجهة 2.0";
+    btn.addEventListener("click", () => setPref("2"));
+    actions.insertBefore(btn, actions.firstChild);
+  }
+
+  // مسار الصفحة (القسم › الصفحة) فوق العنوان.
+  function decorateCrumb(topbar) {
+    const current = items.find((item) => item.active);
+    const section = current && SECTIONS.find((s) => s.id === current.section);
+    let crumb = topbar.querySelector(".ozk-ui2-crumb");
+    if (!section || section.id === "home") { if (crumb) crumb.remove(); return; }
+    const text = `${section.title} › ${current.label}`;
+    if (!crumb) {
+      const holder = topbar.firstElementChild;
+      if (!holder) return;
+      crumb = document.createElement("div");
+      crumb.className = "ozk-ui2-crumb";
+      crumb.setAttribute("data-ozk-ui2", "");
+      holder.insertBefore(crumb, holder.firstChild);
+    }
+    if (crumb.textContent !== text) crumb.textContent = text;
   }
 
   // الرئيسية على الكمبيوتر: بطاقات الأقسام من عناصر التنقل المسموح بها فقط (بلا أي بيانات جديدة).
@@ -495,37 +486,45 @@
   }
   function onTopnavKey(event) {
     const target = event.target;
-    if (target.matches("[role='menuitem']")) {
-      const menuItems = focusables(target.closest("[role='menu']"), "[role='menuitem']");
-      const index = menuItems.indexOf(target);
-      const move = (to) => { event.preventDefault(); menuItems[(to + menuItems.length) % menuItems.length].focus(); };
-      if (event.key === "ArrowDown") move(index + 1);
-      else if (event.key === "ArrowUp") move(index - 1);
-      else if (event.key === "Home") move(0);
-      else if (event.key === "End") move(menuItems.length - 1);
-      else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeMenu(true); }
-      else if (event.key === "Tab") closeMenu();
-      else if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); stepSection(event.key === "ArrowLeft" ? 1 : -1, true); }
-      return;
+    if (target.matches("[role='menuitem']")) onMenuItemKey(event, target);
+    else if (target.matches(".ozk-tn-link")) onSectionLinkKey(event, target);
+  }
+  // داخل القائمة: أسهم أعلى/أسفل، Home/End، Escape، Tab، ويمين/يسار للقسم المجاور.
+  function onMenuItemKey(event, target) {
+    const menuItems = focusables(target.closest("[role='menu']"), "[role='menuitem']");
+    const index = menuItems.indexOf(target);
+    const targets = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: menuItems.length - 1 };
+    if (event.key in targets) {
+      event.preventDefault();
+      menuItems[(targets[event.key] + menuItems.length) % menuItems.length].focus();
+    } else if (event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation(); closeMenu(true);
+    } else if (event.key === "Tab") {
+      closeMenu();
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault(); stepSection(event.key === "ArrowLeft" ? 1 : -1, true);
     }
-    if (target.matches(".ozk-tn-link")) {
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        event.preventDefault();
-        // RTL: السهم الأيسر = القسم التالي.
-        const links = focusables(topnav, ".ozk-tn-link");
-        const index = links.indexOf(target);
-        const next = links[(index + (event.key === "ArrowLeft" ? 1 : -1) + links.length) % links.length];
-        if (openSection && next.dataset.ozkSection) openMenu(next.dataset.ozkSection, false);
-        else if (openSection) closeMenu();
-        (triggerOf(next.dataset.ozkSection || "") || next).focus();
-      } else if ((event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") && target.dataset.ozkSection) {
-        event.preventDefault();
-        if (openSection === target.dataset.ozkSection && event.key !== "ArrowDown") closeMenu();
-        else { openSection = ""; openMenu(target.dataset.ozkSection, true); }
-      } else if (event.key === "Escape" && openSection) {
-        event.preventDefault(); event.stopPropagation(); closeMenu(true);
-      }
+  }
+  // على أزرار الشريط: يمين/يسار بين الأقسام (RTL: الأيسر = التالي)، وأسفل/Enter/Space تفتح.
+  function onSectionLinkKey(event, target) {
+    const sectionId = target.dataset.ozkSection;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      moveAcrossLinks(target, event.key === "ArrowLeft" ? 1 : -1);
+    } else if (sectionId && (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      if (openSection === sectionId && event.key !== "ArrowDown") closeMenu();
+      else { openSection = ""; openMenu(sectionId, true); }
+    } else if (event.key === "Escape" && openSection) {
+      event.preventDefault(); event.stopPropagation(); closeMenu(true);
     }
+  }
+  function moveAcrossLinks(target, direction) {
+    const links = focusables(topnav, ".ozk-tn-link");
+    const next = links[(links.indexOf(target) + direction + links.length) % links.length];
+    if (openSection && next.dataset.ozkSection) openMenu(next.dataset.ozkSection, false);
+    else if (openSection) closeMenu();
+    (triggerOf(next.dataset.ozkSection || "") || next).focus();
   }
   function stepSection(direction, focusFirst) {
     const triggers = focusables(topnav, "[data-ozk-section]");
