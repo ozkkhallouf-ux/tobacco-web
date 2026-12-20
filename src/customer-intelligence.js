@@ -723,8 +723,6 @@
       const take = Math.min(advance.remaining, debit.remaining);
       advance.remaining -= take;
       debit.remaining -= take;
-      // فائض مقاصّة مشتريات: يُسجَّل من سدّده ليُعاد فتحه بعمره إن عُكست المقاصّة لاحقاً.
-      if (advance.consumers) advance.consumers.push({ debit, take });
       if (debit.remaining <= tolerance) debit.settledDay = advance.day;
       if (advance.remaining <= tolerance) advanceQueue.shift();
     }
@@ -860,6 +858,35 @@
   // حقائق الزبون من دفتره: السحب، الدفعات، الرصيد، وأيام السداد بتسوية FIFO
   // (الدائن يسدّد أقدم مدين أولاً). الأمين لا يربط الدفعة بفاتورتها، فهذه
   // الطريقة المحاسبية المعيارية هي الربط الإحصائي المتاح.
+  // صافي جانب الشراء لكل يوم، بعد إلغاء كل عكسٍ (يوم صافيه مدين) مقابل أحدث المقاصّات الدائنة قبله.
+  // يعيد Map يوم ← مبلغ: موجب = مقاصّة تسدّد الدين، سالب = دين جديد فاض عن كل المقاصّات السابقة.
+  function purchaseOffsetsNetted(rows, tolerance) {
+    const daily = new Map();
+    for (const row of rows) {
+      if (!PURCHASE_SIDE_LINE_KINDS.has(row.lineKind)) continue;
+      daily.set(row.day, (daily.get(row.day) || 0) + row.credit - row.debit);
+    }
+    const credits = [];
+    const result = new Map();
+    for (const day of [...daily.keys()].sort((a, b) => a - b)) {
+      let net = daily.get(day);
+      if (net > tolerance) {
+        credits.push({ day, amount: net });
+        continue;
+      }
+      while (net < -tolerance && credits.length) {
+        const last = credits[credits.length - 1];
+        const take = Math.min(-net, last.amount);
+        last.amount -= take;
+        net += take;
+        if (last.amount <= tolerance) credits.pop();
+      }
+      if (net < -tolerance) result.set(day, net);
+    }
+    for (const credit of credits) if (credit.amount > tolerance) result.set(credit.day, credit.amount);
+    return result;
+  }
+
   function ledgerFacts(entry, referenceDay, ledgerStartDay) {
     const A = CONFIG.autoCredit;
     const tolerance = A.settleTolerance;
@@ -898,104 +925,37 @@
 
     const smartSpanDays = smartWindows[smartWindows.length - 1];
     let balanceSmartAgo = 0;
-    // مقاصّة المشتريات: صافي جانب الشراء لكل يوم يدخل FIFO بعد أسطر يومه (PURCHASE_OFFSET_KIND).
-    // كل مقاصّة موجبة تُسجَّل بما سدّدته (الديون وأعمارها الأصلية، والفائض المقدَّم)، فإن عكسها
-    // لاحقاً مرتجعُ شراء أو سدادٌ له أُعيد الدين نفسه بعمره الأصلي — لا دينٌ جديد بتاريخ العكس.
-    const offset = { day: null, net: 0, settled: 0, added: 0, byDay: [] };
-    const offsetLog = [];
-    const applyOffsetCredit = (day, amount) => {
-      const before = acc.openQueue.map((debit) => ({ debit, remaining: debit.remaining }));
-      const advances = acc.advanceQueue.length;
-      ledgerAddCredit(acc, { day, index: Infinity, debit: 0, credit: amount, lineKind: PURCHASE_OFFSET_KIND }, span);
-      offsetLog.push({
-        settled: before.filter((item) => item.remaining - item.debit.remaining > tolerance)
-          .map((item) => ({ debit: item.debit, take: item.remaining - item.debit.remaining })),
-        advance: acc.advanceQueue.length > advances ? acc.advanceQueue[acc.advanceQueue.length - 1] : null
-      });
-      const created = offsetLog[offsetLog.length - 1].advance;
-      if (created) created.consumers = [];
-    };
-    // يعكس أحدث المقاصّات أولاً (الفائض المقدَّم ثم الديون الأحدث تسويةً)؛ يعيد ما لم يجد مقاصّةً يعكسها.
-    const reverseOffsets = (amount) => {
-      let left = amount;
-      while (left > tolerance && offsetLog.length) {
-        const entryLog = offsetLog[offsetLog.length - 1];
-        if (entryLog.advance && entryLog.advance.remaining > tolerance) {
-          const take = Math.min(left, entryLog.advance.remaining);
-          entryLog.advance.remaining -= take;
-          left -= take;
-          continue;
-        }
-        // فائض استهلكته مبيعات لاحقة: يُعاد فتح تلك المبيعات بأعمارها (الأحدث أولاً).
-        const consumer = entryLog.advance?.consumers?.[entryLog.advance.consumers.length - 1];
-        if (consumer) {
-          const take = Math.min(left, consumer.take);
-          consumer.debit.remaining += take;
-          consumer.debit.settledDay = null;
-          consumer.take -= take;
-          left -= take;
-          if (consumer.take <= tolerance) entryLog.advance.consumers.pop();
-          continue;
-        }
-        const last = entryLog.settled[entryLog.settled.length - 1];
-        if (!last) {
-          offsetLog.pop();
-          continue;
-        }
-        const take = Math.min(left, last.take);
-        last.debit.remaining += take;
-        last.debit.settledDay = null;
-        last.take -= take;
-        left -= take;
-        if (last.take <= tolerance) entryLog.settled.pop();
+    // مقاصّة المشتريات: صافي جانب الشراء لكل يوم (PURCHASE_OFFSET_KIND). العكس اللاحق (مرتجع مشتريات أو
+    // سدادنا لها) يُلغي أحدث المقاصّات السابقة أولاً قبل تشغيل FIFO، فالشراء الملغى كأنه لم يكن: الديون
+    // تبقى بأعمارها، والنقد يسدّدها بترتيبه الطبيعي. ما يفيض عن كل المقاصّات السابقة دينٌ جديد في يومه.
+    const netOffsets = purchaseOffsetsNetted(entry.rows, tolerance);
+    const offset = { settled: 0, added: 0, byDay: [] };
+    const applyOffset = (day) => {
+      const net = netOffsets.get(day);
+      if (!net) return;
+      if (net > 0) {
+        ledgerAddCredit(acc, { day, index: Infinity, debit: 0, credit: net, lineKind: PURCHASE_OFFSET_KIND }, span);
+        offset.settled += net;
+        offset.byDay.push({ day, amount: net });
+      } else {
+        ledgerAddDebit(acc, { day, index: Infinity, debit: -net, credit: 0, lineKind: PURCHASE_OFFSET_KIND }, span);
+        offset.added -= net;
       }
-      // طابور FIFO بترتيبه الأصلي: الديون المستعادة تعود إلى مواضعها بأعمارها، ثم تُسدَّد من أي دفعة
-      // مقدَّمة قائمة (نقدٌ وصل بعد أن صفّت المقاصّة الدين) قبل أن تلتهمها مبيعات لاحقة — كما في ledgerAddDebit.
-      const advancesLeft = acc.advanceQueue.filter((advance) => advance.remaining > tolerance);
-      acc.advanceQueue.splice(0, acc.advanceQueue.length, ...advancesLeft);
-      for (const debit of acc.debits) {
-        if (debit.remaining > tolerance) settleDebitFromAdvances(debit, acc.advanceQueue, tolerance);
-      }
-      acc.openQueue.splice(0, acc.openQueue.length, ...acc.debits.filter((debit) => debit.remaining > tolerance));
-      return left;
     };
-    const flushOffset = () => {
-      if (offset.day !== null && offset.net > tolerance) {
-        applyOffsetCredit(offset.day, offset.net);
-        offset.settled += offset.net;
-        offset.byDay.push({ day: offset.day, amount: offset.net });
-      } else if (offset.day !== null && offset.net < -tolerance) {
-        const extra = reverseOffsets(-offset.net);
-        const reversed = -offset.net - extra;
-        if (reversed > tolerance) {
-          // سالباً: العكس يُلغي خدمة الدين التي أدّتها المقاصّة الأصلية في اختبار التعثّر.
-          offset.settled -= reversed;
-          offset.byDay.push({ day: offset.day, amount: -reversed });
-        }
-        if (extra > tolerance) {
-          ledgerAddDebit(acc, { day: offset.day, index: Infinity, debit: extra, credit: 0, lineKind: PURCHASE_OFFSET_KIND }, span);
-          offset.added += extra;
-        }
-      }
-      offset.day = null;
-      offset.net = 0;
-    };
+    let offsetDay = null;
     for (const row of entry.rows) {
-      if (offset.day !== null && row.day !== offset.day) flushOffset();
+      if (offsetDay !== null && row.day !== offsetDay) applyOffset(offsetDay);
+      offsetDay = row.day;
       balance += row.debit - row.credit;
       addLineKindFacts(kinds, row, span);
       addKindTotal(kindTotals, row);
       if (row.day <= referenceDay - A.recentDays) balance30Ago += row.debit - row.credit;
       if (row.day <= referenceDay - smartSpanDays) balanceSmartAgo += row.debit - row.credit;
-      if (PURCHASE_SIDE_LINE_KINDS.has(row.lineKind)) {
-        offset.day = row.day;
-        offset.net += row.credit - row.debit;
-        continue;
-      }
+      if (PURCHASE_SIDE_LINE_KINDS.has(row.lineKind)) continue;
       if (row.debit > 0) ledgerAddDebit(acc, row, span);
       if (row.credit > 0) ledgerAddCredit(acc, row, span);
     }
-    flushOffset();
+    if (offsetDay !== null) applyOffset(offsetDay);
 
     // أيام السداد لكل فاتورة (المفتوحة بعمرها الحالي — حد أدنى لا تخمين).
     const dtpPairs = acc.debits

@@ -2625,6 +2625,12 @@ if (!process.env.OZK_CI_TZ_CHILD) {
     assert.equal(consumed.autoCredit.oldestOpenDays, plainSale.autoCredit.oldestOpenDays, "test 89: المبيع المسدَّد بالفائض يعود بعمره");
     assert.equal(consumed.autoCredit.overdueAmount, plainSale.autoCredit.overdueAmount);
     assert.equal(consumed.creditStatus, plainSale.creditStatus);
+    // نقدٌ سدّد مبيعاً لاحقاً قبل عكس المقاصّة: الشراء الملغى كأنه لم يكن، فالنقد يسدّد الدين الأقدم.
+    const cashThenSale = at89(build89([...mixed89, { id: 135, name: "شاهد نقد ثم مبيع ثم عكس", accountClass: "customer",
+      movements: [lateSale, tag(pay(70, 10000), "purchase"), tag(pay(65, 10000), "payment"), recentSale, tag(debit(0, 10000), "purchase_return")] }]), 135);
+    assert.equal(cashThenSale.autoCredit.overdueAmount, cashOnly.autoCredit.overdueAmount, "test 89: النقد المستهلك يُعاد توزيعه على الدين الأقدم");
+    assert.equal(cashThenSale.autoCredit.oldestOpenDays, cashOnly.autoCredit.oldestOpenDays);
+    assert.equal(cashThenSale.creditStatus, cashOnly.creditStatus);
   }
 
   // 89b) طلب المالك (2026-12-20) — مشتريات من الزبون، تفسير الحالات، ومصدر البيانات.
