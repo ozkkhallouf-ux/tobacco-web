@@ -260,6 +260,30 @@ function checkPaymentVoucherType() {
     assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: rbFile }).status, 0, "التراجع بلا سندات دفع");
     assert.notEqual(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("payment_voucher", 5)]).status, 0, "بعد التراجع: payment_voucher مرفوض");
     console.log("  ✓ الهجرة 42 (سند دفع) والتراجع على PostgreSQL محلي");
+    // 60 فوق 42: فاتورة المشتريات. حارسها يرفض التطبيق قبل 42.
+    const m60File = read("supabase/proposed/60-document-archive-purchase-invoice.sql");
+    const early = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: m60File });
+    assert.ok(early.status !== 0 && /migration 60 guard/.test(output(early)), "60 يرفض قبل 42");
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: read("supabase/proposed/42-document-archive-payment-voucher.sql") }).status, 0, "42 من جديد");
+    assert.notEqual(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("purchase_invoice", 7)]).status, 0, "قبل 60: purchase_invoice مرفوض");
+    const m60 = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: m60File });
+    assert.equal(m60.status, 0, `60: ${output(m60)}`);
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("purchase_invoice", 8)]).status, 0, "بعد 60: purchase_invoice مقبول");
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("purchase_return", "c")]).status, 0, "بعد 60: purchase_return مقبول");
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: m60File }).status, 0, "60 مرة ثانية بلا ضرر");
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("payment_voucher", 9)]).status, 0, "بعد 60: payment_voucher ما زال مقبولاً");
+    assert.notEqual(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("retail_invoice", "a")]).status, 0, "بعد 60: retail_invoice مرفوض");
+    const rb60 = read("supabase/proposed/60-document-archive-purchase-invoice-rollback.sql");
+    const refused60 = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: rb60 });
+    assert.ok(refused60.status !== 0 && /rollback 60 refused/.test(output(refused60)), "تراجع 60 يرفض مع وجود فاتورة مشتريات");
+    psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "delete from public.document_archive_items where doc_type = 'purchase_invoice'"]);
+    const refusedRet = psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: rb60 });
+    assert.ok(refusedRet.status !== 0 && /rollback 60 refused/.test(output(refusedRet)), "تراجع 60 يرفض مع وجود مرتجع مشتريات وحده");
+    psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "delete from public.document_archive_items where doc_type = 'purchase_return'"]);
+    assert.equal(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1"], { input: rb60 }).status, 0, "تراجع 60 بلا فواتير مشتريات");
+    assert.notEqual(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("purchase_invoice", "b")]).status, 0, "بعد تراجع 60: purchase_invoice مرفوض");
+    assert.notEqual(psql(["-d", PDB, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", row("purchase_return", "d")]).status, 0, "بعد تراجع 60: purchase_return مرفوض");
+    console.log("  ✓ الهجرة 60 (فاتورة/مرتجع مشتريات) والتراجع على PostgreSQL محلي");
   } finally {
     psql(["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c", `drop database if exists ${PDB}`]);
   }

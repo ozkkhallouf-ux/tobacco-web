@@ -8,7 +8,7 @@
 // الكمية) يأتي من قسم print في edari-odbc.mapping.json، وكل قيمة فيه مثبتة بقراءة على OZK2026
 // ومطابقة مع فاتورة مطبوعة من الإداري. قيمة فارغة ⇒ الطباعة مرفوضة بخطأ PRINT_UNMAPPED.
 
-const { toCanonical } = require("../../lib/canonical-invoice");
+const { toCanonical, CONSISTENCY_TOLERANCE } = require("../../lib/canonical-invoice");
 const { invoices } = require("./normalize");
 const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
 const fs = require("fs");
@@ -95,8 +95,23 @@ function ameenMigration(remarks) {
 // opts.retailSypRateFallback: انظر resolveRetailSypRateFallback (مطفأ افتراضياً).
 // partyAccount.atInvoiceNative: الرصيد عند الفاتورة بعملة الحساب (ledger-running.js)، مرجعه رصيد الإداري الرسمي
 // بعملة الحساب كما هو (حساب الليرة CTot1 − CTot2).
+// أثر المستند على حساب الطرف بإشارته (Tot1 − Tot2 موجب = مدين): البيع يزيد ما على الطرف، والمرتجع يُنقصه، وشراء
+// بضاعة من الطرف يُنقص ما عليه (أو يزيد ما له) بقيمة الفاتورة ناقص ما دُفع له منها (طلب عمر 2026-12-19).
+// مرتجع المشتريات يعكس المشتريات: يُنقص ما للطرف (أو يزيد ما عليه)، فأثره +1 كالبيع.
+const PARTY_EFFECT_SIGN = Object.freeze({ sale: 1, sale_return: -1, purchase: -1, purchase_return: 1 });
+function partyEffectSign(kind) {
+  const sign = PARTY_EFFECT_SIGN[kind];
+  if (!sign) throw new Error(`no party effect sign for kind ${kind}`);
+  return sign;
+}
+
+// opts.kinds: أنواع الدفاتر المبنية. الافتراضي البيع ومرتجعه وحدهما كما كان (الطباعة الآلية واليدوية وإعادة الطباعة لا
+// تتغيّر). عامل الأرشيف يضيف "purchase" صراحةً حين تُفعَّل فواتير المشتريات.
+const DEFAULT_KINDS = Object.freeze(["sale", "sale_return"]);
 function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   const p = assertPrintMapping(mapping);
+  const kinds = Array.isArray(opts.kinds) && opts.kinds.length ? opts.kinds : DEFAULT_KINDS;
+  for (const k of kinds) partyEffectSign(k); // نوع بلا إشارة أثر معروفة لا يُبنى أبداً
   let fallback = null; // يُقرأ مرة واحدة وعند الحاجة فقط، فملف تالف لا يمسّ فواتير الجملة.
   const retailFallback = () => (fallback = fallback || resolveRetailSypRateFallback(opts.retailSypRateFallback, p.retailSypRate, opts.readFile));
   const itemsBySeq = new Map((ref.items_raw || []).map((r) => [str(r.Seq), r]));
@@ -115,7 +130,7 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   for (const h of heads) {
     const book = (mapping.books || {})[h.book_code];
     if (!book) { refused.push({ docId: h.doc_id, number: h.number, book: h.book_code, reason: "BOOK_UNMAPPED", code: "BOOK_UNMAPPED" }); continue; }
-    if (book.kind !== "sale" && book.kind !== "sale_return") continue;
+    if (!kinds.includes(book.kind)) continue;
     try {
       const rh = rawHeads.get(h.doc_id) || {};
       const migration = ameenMigration(rh.remarks);
@@ -171,7 +186,7 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       const party = accounts.get(str(rh.Two));
       if (!party) throw new Error(`party account ${str(rh.Two)} not found`);
       const docLines = (linesByDoc.get(h.doc_id) || []).sort((a, b) => a.line_no - b.line_no);
-      const canonLines = docLines.map((l) => {
+      const canonLines = docLines.flatMap((l) => {
         const item = itemsBySeq.get(l.item_id);
         if (!item) throw new Error(`item ${l.item_id} not found`);
         const which = p.unitByOUnt[str(l.unit)];
@@ -182,18 +197,32 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         if (!unitName) throw new Error(`item ${l.item_id}: unit name missing`);
         // البونص (OBonus) لا مكان له في ورقة الفاتورة الحالية؛ إسقاطه يُخفي كمية مسلّمة، وإضافته
         // للكمية تكسر «الكمية × السعر = الإجمالي». فالفاتورة ذات البونص تُرفض حتى قرار المالك.
-        if (l.bonus) throw refusal("BONUS_UNSUPPORTED", `line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
+        // فاتورة المشتريات (طلب عمر 2026-12-19): الهدية سطر مستقل بعد سطرها، بسعر صفر وإجمالي صفر وعلامة bonus؛
+        // كميتها تُطبع كما سُلّمت، وإجمالي الفاتورة لا يتغيّر (يُتحقق منه بعد بناء الأسطر). البيع يبقى مرفوضاً.
+        if (l.bonus && (book.kind !== "purchase" || !(num(l.bonus) > 0))) {
+          throw refusal("BONUS_UNSUPPORTED", `line ${l.line_no}: bonus quantity ${l.bonus} has no place on the current invoice layout`);
+        }
         const qtyEntry = p.qtyIn === "base" ? l.qty / factor : l.qty;
         const priceEntry = p.qtyIn === "base" ? l.price * factor : l.price;
+        const bonusLine = () => {
+          const bonusEntry = p.qtyIn === "base" ? num(l.bonus) / factor : num(l.bonus);
+          const cf = num(item.UFactor2), bc = bonusEntry / cf;
+          if (p.displayCarton === true && which === "unit1" && cf > 1 && str(item.Unt2) && Math.abs(bc - Math.round(bc)) < 1e-9) {
+            return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cf, qty: Math.round(bc), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true };
+          }
+          return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(bonusEntry), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true };
+        };
+        // سطر هدية خالص (كمية مشتراة صفر، مثبت في الإداري: فاتورتا مشتريات قديمتان): يُطبع سطر الهدية وحده، لا سطر كمية صفر.
+        const withBonus = (main) => (!l.bonus ? [main] : num(l.qty) === 0 ? [bonusLine()] : [main, bonusLine()]);
         // قرار المالك (2026-12-02): وحدة الإدخال الأصلية إن عُرفت؛ والإداري يحفظ كل أسطر البيع بالوحدة الأولى
         // (OUnt=0 في 65,575 سطراً، phase N)، فتُعرض بالكرتونة حين تكون الكمية عدداً صحيحاً من الكراتين
         // حسب عامل المادة نفسها، وإلا بالوحدة الأولى. إجمالي السطر لا يتغيّر (كمية/عامل × سعر×عامل).
         const cartonF = num(item.UFactor2);
         const cartons = qtyEntry / cartonF;
         if (p.displayCarton === true && which === "unit1" && cartonF > 1 && str(item.Unt2) && qtyEntry > 0 && Math.abs(cartons - Math.round(cartons)) < 1e-9) {
-          return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost };
+          return withBonus({ itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost });
         }
-        return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost };
+        return withBonus({ itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost });
       });
       const canonical = toCanonical("edari", {
         docId: h.doc_id, number: h.number, kind: book.kind, channel: book.channel,
@@ -204,6 +233,16 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         posted: h.posted, createdAt: h.created_at, updatedAt: h.updated_at, lines: canonLines,
         ...migration.fields,
       });
+      // فاتورة بهدية: إجمالي الإداري يجب أن يساوي مجموع الأسطر المسعّرة وحدها (الهدية بلا قيمة)؛ أي فرق يعني أن
+      // الهدية دخلت القيمة بطريقة لا يعرضها القالب ⇒ رفض صريح بدل طباعة إجمالي لا يطابق أسطره.
+      // إجمالي الإداري (Total) قبل الحسم والإضافة، كما يفحصه edari-archive-check (مجموع الأسطر = الإجمالي)؛ فالمقارنة
+      // بمجموع الأسطر وحده، والحسم يدخل الصافي فقط (Codex P2، 2026-12-19).
+      if (canonical.lines.some((l) => l.bonus)) {
+        const linesSum = canonical.lines.reduce((a, l) => a + l.qty * l.price - l.discount + l.extra, 0);
+        if (Math.abs(linesSum - canonical.total) > CONSISTENCY_TOLERANCE) {
+          throw refusal("BONUS_TOTAL_MISMATCH", `lines ${Math.round(linesSum * 100) / 100} vs total ${canonical.total}`);
+        }
+      }
       // بلا تقريب وسيط: الرصيد يُضرب بسعر الليرة للمفرق، وتقريبه هنا ثم الضرب يُنتج فروق 0.01 (phase P).
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);
@@ -213,7 +252,7 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       const balanceNative = accountCurrency === "USD" ? balance : accountCurrency === "SYP" && nativeCols ? num(party.CTot1) - num(party.CTot2) : NaN;
       let atInvoice = null, atInvoiceNative = null;
       if (ledger) {
-        const effect = (canonical.total - canonical.discount + canonical.extra - canonical.paid) * (canonical.kind === "sale_return" ? -1 : 1);
+        const effect = (canonical.total - canonical.discount + canonical.extra - canonical.paid) * partyEffectSign(canonical.kind);
         const invCcy = String(canonical.currency).toUpperCase();
         const effectUsd = invCcy === "USD" ? effect : canonical.rate > 0 ? effect / canonical.rate : NaN;
         const lines = ledger.get(str(party.Seq));
@@ -234,4 +273,4 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   return { printable, refused, suppressed };
 }
 
-module.exports = { cardPhone, REQUIRED, ROAD_RATE_SCHEMA, assertPrintMapping, resolveRetailSypRateFallback, buildCanonicalInvoices };
+module.exports = { partyEffectSign, DEFAULT_KINDS, cardPhone, REQUIRED, ROAD_RATE_SCHEMA, assertPrintMapping, resolveRetailSypRateFallback, buildCanonicalInvoices };

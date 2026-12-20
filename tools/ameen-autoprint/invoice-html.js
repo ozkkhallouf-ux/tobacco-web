@@ -201,7 +201,33 @@ function detailAccountRows(inv, A, remaining, whole = null) {
   return parts.join("\n      ");
 }
 
-function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInvoice = false, usdDetail = false, flowPages = false } = {}) {
+// ─── فاتورة المشتريات (أرشيف تيليغرام وحده، طلب عمر 2026-12-19) ─────────────────────────────────────────────
+// حالة الرصيد صريحة بدل الإشارة: Tot1 − Tot2 موجب = مدين (عليه)، سالب = دائن (له)، والصفر يُطبع صفراً للحساب الفعلي.
+// العرض فقط: القيمة المحاسبية لا تتغيّر، والإثبات (الدفتر) قبل الرسم.
+function balanceSide(value) {
+  const v = Number(value);
+  if (!Number.isFinite(v)) return null;
+  if (Math.abs(v) < 0.005) return { abs: 0, label: "رصيد صفري" };
+  return v > 0 ? { abs: v, label: "مدين (عليه)" } : { abs: -v, label: "دائن (له)" };
+}
+// أثر فاتورة المشتريات على حساب الطرف سالب: الرصيد الجديد = السابق − المتبقي (قيمة الفاتورة الصافية ناقص المدفوع منها).
+function purchaseAccountRows(inv, A, remaining) {
+  const na = `<b style="color:var(--muted)">غير متاح</b>`;
+  const row = (label, value) => `<div class="row"><span>${label}</span>${value}</div>`;
+  const ok = inv.customerBalanceFound === true && Number.isFinite(inv.customerPreviousBalance) && Number.isFinite(inv.customerBalance);
+  const shown = (v) => { const b = balanceSide(v); return `<b>${A(b.abs)} · ${b.label}</b>`; };
+  const parts = [];
+  // مرتجع المشتريات: المقبوض من الطرف نقداً، والباقي يُنقص ما له (أو يزيد ما عليه).
+  const ret = inv.docKind === "purchase_return";
+  const doc = ret ? "المرتجع" : "الفاتورة";
+  if (inv.customerBalanceHidden !== true) parts.push(row(`الرصيد السابق قبل ${doc}`, ok ? shown(inv.customerPreviousBalance) : na));
+  parts.push(row(ret ? "المقبوض من قيمة المرتجع" : "المدفوع من قيمة الفاتورة", `<b>${A(inv.firstPay)}</b>`));
+  parts.push(row(ret ? "المتبقي على حسابه من المرتجع" : "المتبقي لحسابه من الفاتورة", `<b>${A(remaining)}</b>`));
+  if (inv.customerBalanceHidden !== true) parts.push(row(`الرصيد الجديد بعد ${doc}`, ok ? shown(inv.customerBalance) : na));
+  return parts.join("\n      ");
+}
+
+function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInvoice = false, usdDetail = false, flowPages = false, purchase = false } = {}) {
   const items = Array.isArray(inv.items) ? inv.items : [];
   const detail = usdDetail === true;
   const flow = flowPages === true;
@@ -210,7 +236,8 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   const U = detail ? (v) => amtWith(inv, unitPrice2(v)) : (v) => amt(inv, v);
   // T: إجماليات الفاتورة وأرصدة الزبون ودفعته — بلا كسور لفاتورة الدولار (فاتورة الطريق مستند عرض بالليرة فلا تدخل).
   // A يبقى لإجمالي كل سطر وU لسعر الوحدة: أسعار المواد لا تمسّها القاعدة.
-  const whole = roadInvoice === true ? null : usdWholeEngine(inv);
+  // فاتورة المشتريات (2026-12-19) خارج قاعدة «بلا كسور» (للزبائن في فواتير البيع وحدها): تُطبع بسنتين كما هي في الإداري.
+  const whole = roadInvoice === true || purchase === true ? null : usdWholeEngine(inv);
   const T = whole ? (v) => amtWith(inv, whole.format(v, "0")) : A;
   // في وضع «بلا كسور» يُخفى سطر حسم/تدوير قيمته دون الدولار (يُطبع 0) كما يُخفى الصفر أصلاً.
   const shows = (v) => (whole ? whole.truncate(v) !== 0 : Number(v) !== 0);
@@ -270,14 +297,19 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
     </div>`;
   // الختم (~140px بهوامشه) لا يقف إلا بجانب أسطر لا تقل عن ارتفاعه، وإلا طالت الخاتمة عن قاعدة الذيل: الحسم/التدوير/الصافي
   // تسبق الكتلة إن كان فيها ثلاثة أسطر رصيد على الأقل، وإلا دخلت الكتلة معها (فاتورة الطريق والحساب النقدي).
-  const splitEarly = flow && (acctHtml.match(/<div class="row">/g) || []).length >= 3;
+  // فاتورة المشتريات: صفوف حساب الطرف بحالة الرصيد، وبلا «صفة البيع». بلا الخيار الناتج كما كان بايتاً ببايت.
+  const isPurchase = purchase === true;
+  const purchaseTitle = inv.docKind === "purchase_return" ? "مرتجع مشتريات" : "فاتورة مشتريات";
+  const acctRows = isPurchase ? purchaseAccountRows(inv, A, remaining) : acctHtml;
+  const descHtml = isPurchase ? "" : saleDescHtml;
+  const splitEarly = flow && (acctRows.match(/<div class="row">/g) || []).length >= 3;
   const closingHtml = flow ? `
     <div class="closing">${splitEarly ? `${earlyA}${earlyB}` : ""}
     <div class="band">
     <div class="rows">
-      ${splitEarly ? "" : `${earlyA}${earlyB}`}${acctHtml}
+      ${splitEarly ? "" : `${earlyA}${earlyB}`}${acctRows}
     </div>
-${saleDescHtml}
+${descHtml}
 ${stampHtml}
 ${footHtml}
     </div>
@@ -286,10 +318,10 @@ ${footHtml}
     <div class="rows">
       ${earlyA}
       ${earlyB}
-      ${acctHtml}
+      ${acctRows}
     </div>
 
-${saleDescHtml}
+${descHtml}
 
 ${stampHtml}
 
@@ -312,7 +344,7 @@ ${footHtml}
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="UTF-8">
-<title>فاتورة رقم ${esc(inv.number)}</title>
+<title>${isPurchase ? purchaseTitle : "فاتورة"} رقم ${esc(inv.number)}</title>
 <style>${officialFont().css}</style>
 <style>
   :root {
@@ -424,7 +456,7 @@ ${priced ? PRICE_CSS : ""}</head>
         </div>
       </div>
       <div class="title">
-        <h1>${roadInvoice === true ? "فاتورة طريق" : "فاتورة"}</h1>
+        <h1>${roadInvoice === true ? "فاتورة طريق" : isPurchase ? purchaseTitle : "فاتورة"}</h1>
         <span>رقم: ${esc(inv.number)} · ${esc(inv.date)}</span>
       </div>
     </div>
@@ -469,4 +501,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };
+module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };

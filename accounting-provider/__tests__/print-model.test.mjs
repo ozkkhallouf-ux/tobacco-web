@@ -41,11 +41,15 @@ test("print model: missing balance prints «غير متاح», exactly like the 
   assert.ok(html.includes("غير متاح"));
 });
 
-test("print model: refuses instead of guessing (no item name, no number, non-sale, not canonical)", () => {
+test("print model: refuses instead of guessing (no item name, no number, unsupported kind, not canonical)", () => {
   assert.throws(() => toPrintModel(canonical, { itemName: () => "" }), /no name for item item-a/);
   assert.throws(() => toPrintModel(canonical, {}), /itemName resolver required/);
   assert.throws(() => toPrintModel({ ...canonical, number: null }, { itemName }), /invoice number required/);
-  assert.throws(() => toPrintModel({ ...canonical, kind: "purchase" }, { itemName }), /not printed/);
+  assert.throws(() => toPrintModel({ ...canonical, kind: "other" }, { itemName }), /not printed/);
+  // فاتورة المشتريات تُرسم لأرشيف تيليغرام وحده (2026-12-19) وتحمل نوعها؛ الطباعة الورقية لا تبنيها أصلاً
+  // (print-source يقتصر افتراضياً على sale/sale_return — edari-archive-purchases.test.mjs).
+  assert.equal(toPrintModel({ ...canonical, kind: "purchase" }, { itemName }).docKind, "purchase");
+  assert.equal(toPrintModel(canonical, { itemName }).docKind, undefined);
   assert.throws(() => toPrintModel({ ...canonical, schema: "x" }, { itemName }), /canonical invoice v1/);
 });
 

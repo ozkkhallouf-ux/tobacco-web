@@ -320,11 +320,13 @@ function readNoBalanceParties(file) {
 
 // الرصيد السابق والجديد من دفتر الإداري عند الفاتورة. قيد التطابق: السابق + المتبقي من الفاتورة = الجديد
 // (أثر الفاتورة على الحساب)؛ أي فرق ⇒ «غير متاح» للرصيدين بدل رقمين لا يتسقان.
+// فاتورة المشتريات: أثرها على حساب الطرف سالب (تُنقص ما عليه أو تزيد ما له)، فالقيد: السابق − المتبقي = الجديد.
 function linkPreviousBalance(pm, canonical, balance) {
   if (!pm.customerBalanceFound || !Number.isFinite(balance.previous)) return;
   const remaining = Number(canonical.total) - Number(canonical.discount || 0) + Number(canonical.extra || 0) - Number(canonical.paid || 0);
+  const sign = canonical.kind === "purchase" ? -1 : 1; // مرتجع المشتريات +1 كالبيع
   const tol = str(canonical.currency).toUpperCase() === "USD" ? 0.02 : 0.02 * Number(canonical.rate || 1);
-  if (Math.abs(balance.previous + remaining - balance.current) <= tol) {
+  if (Math.abs(balance.previous + sign * remaining - balance.current) <= tol) {
     pm.customerPreviousBalance = Math.round((balance.previous + Number.EPSILON) * 100) / 100;
   } else {
     pm.customerBalanceFound = false;

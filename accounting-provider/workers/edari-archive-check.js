@@ -9,7 +9,7 @@
 //      نفسه الذي يستعمله القالب الرسمي. سطر ناقص أو مبلغ مقصوص أو قيمة مختلفة ⇒ رفض.
 
 const path = require("path");
-const { money2, unitPrice2, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
+const { money2, unitPrice2, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
 
 const TOL = 0.01;
 const money = (n) => Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 3 }); // كمية القالب (money)
@@ -34,6 +34,8 @@ function invoiceExpectations(model, canonical) {
   // كل سطر مقابل سطره في الإداري بالترتيب نفسه: الكمية والسعر كما خُزّنا (لا أسعار الموقع ولا أسعار اليوم).
   canonical.lines.forEach((l, i) => {
     if (!close(items[i].qty, l.qty, 0.0005) || !close(items[i].unitPrice, l.price, 1e-6)) throw fail("line_vs_source", String(i + 1));
+    // سطر الهدية (مشتريات): بلا قيمة، واسمه يحمل «(هدية)» فلا يُقرأ كبضاعة مسعّرة بصفر.
+    if (l.bonus && (Number(l.price) !== 0 || !String(items[i].name).endsWith("(هدية)"))) throw fail("bonus_line", String(i + 1));
   });
   const extra = Number(model.extra) || 0;
   const net = Number(model.total) - Number(model.discount || 0) + extra;
@@ -42,14 +44,19 @@ function invoiceExpectations(model, canonical) {
   if (!close(net, canonNet, 0.02)) throw fail("net");
   if (!close(model.firstPay || 0, canonical.paid || 0)) throw fail("paid");
   const remaining = net - Number(model.firstPay || 0);
+  // فاتورة المشتريات (2026-12-19): أثرها على حساب الطرف سالب، فالقيد السابق − المتبقي = الجديد، والرصيدان يُطبعان
+  // بقيمتهما المطلقة مع حالتهما (مدين/دائن/صفري) — balanceSide في القالب نفسه.
+  const purchase = canonical.kind === "purchase" || canonical.kind === "purchase_return";
+  const sign = canonical.kind === "purchase" ? -1 : 1;
   const shown = model.customerBalanceHidden !== true && model.customerBalanceFound === true && Number.isFinite(model.customerPreviousBalance);
-  if (shown && !close(Number(model.customerPreviousBalance) + remaining, model.customerBalance, 0.02)) throw fail("balance_chain");
+  if (shown && !close(Number(model.customerPreviousBalance) + sign * remaining, model.customerBalance, 0.02)) throw fail("balance_chain");
 
   const expect = [String(model.number)];
   if (flat(model.customer)) expect.push(flat(model.customer));
   for (const it of items) expect.push(flat(it.name), money(it.qty), unitPrice2(it.unitPrice), money2(it.lineTotal));
   // فاتورة الدولار: إجمالياتها وأرصدتها بلا كسور كما يطبعها القالب (invoice-html.js، طلب عمر 2026-12-19)، بالدالة نفسها.
-  const whole = String(model.currencyIso || "").trim().toUpperCase() === "USD" ? customerUsdMoney() : null;
+  // فاتورة المشتريات خارج قاعدة «بلا كسور» (كما في القالب): بسنتين.
+  const whole = !purchase && String(model.currencyIso || "").trim().toUpperCase() === "USD" ? customerUsdMoney() : null;
   const T = whole ? (v) => whole.format(v, "0") : money2;
   const printed = (v) => (whole ? whole.truncate(v) !== 0 : Number(v) !== 0);
   // الإجمالي دائماً، والصافي حين يُطبع (حسم أو تدوير)، ثم المدفوع والمتبقي (صفوف الحساب في قالب الدولار).
@@ -61,7 +68,15 @@ function invoiceExpectations(model, canonical) {
     ? whole.printedDrift({ previous: model.total, discount: showDisc ? model.discount : 0, adjust: showExtra ? -extra : 0, next: net })
     : 0;
   if (showDisc || showExtra || drift !== 0) expect.push(T(net));
-  if (shown) expect.push(T(model.customerPreviousBalance), T(model.customerBalance));
+  if (shown && !purchase) expect.push(T(model.customerPreviousBalance), T(model.customerBalance));
+  if (shown && purchase) {
+    for (const v of [model.customerPreviousBalance, model.customerBalance]) {
+      const b = balanceSide(v);
+      // القالب: «$ 500.00 · دائن (له)» للدولار و«500.00 ل.س · …» لليرة (amtWith).
+      const syp = String(model.currencyIso || "").trim().toUpperCase() !== "USD";
+      expect.push(`${money2(b.abs)}${syp ? " ل.س" : ""} · ${b.label}`);
+    }
+  }
   return expect;
 }
 

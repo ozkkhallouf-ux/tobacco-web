@@ -30,6 +30,15 @@ export const DOC_TYPES = Object.freeze({
     label: "سند دفع", numberLabel: "سند دفع رقم", icon: "💸",
     isNew: "جديد", isEdited: "معدّل", newVersion: "سند دفع جديد", amountLabel: "المبلغ المدفوع", editedPhrase: "سند معدّل",
   },
+  // فاتورة المشتريات من الإداري (2026-12-19، الهجرة 60 تقبل النوع). الطرف مورد أو زبون، فوسمه «الطرف».
+  purchase_invoice: {
+    label: "فاتورة مشتريات", numberLabel: "فاتورة مشتريات رقم", icon: "🛒", partyLabel: "الطرف (مورد/زبون)",
+    isNew: "جديدة", isEdited: "معدّلة", newVersion: "فاتورة مشتريات جديدة", amountLabel: "قيمة الفاتورة", editedPhrase: "فاتورة مشتريات معدّلة",
+  },
+  purchase_return: {
+    label: "مرتجع مشتريات", numberLabel: "مرتجع مشتريات رقم", icon: "↩️", partyLabel: "الطرف (مورد/زبون)",
+    isNew: "جديد", isEdited: "معدّل", newVersion: "مرتجع مشتريات جديد", amountLabel: "قيمة المرتجع", editedPhrase: "مرتجع مشتريات معدّل",
+  },
 });
 
 // حد تيليغرام لوصف المرفق 1024 محرفاً؛ هامش للأمان.
@@ -163,7 +172,7 @@ export function buildNotifyCaption(v) {
   const lines = [
     t.line(`${edited ? "✏️" : type.icon} ${title}`),
     t.line(status),
-    t.field("الزبون", t.name(v.customer_name, "زبون غير محدد")),
+    t.field(type.partyLabel || "الزبون", t.name(v.customer_name, "زبون غير محدد")),
     t.field("رقم المستند", t.name(v.doc_number)),
     t.field("الإصدار", versionText),
     t.field("التاريخ", `${t.LRI}${v.doc_date}${t.PDI}`),

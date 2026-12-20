@@ -48,6 +48,8 @@ function toCanonical(provider, raw) {
       extra: n(l.extra ?? 0, `line ${i} extra`),
       storeId: s(l.storeId).toLowerCase() || null,
       unitCost: l.unitCost == null ? null : n(l.unitCost, `line ${i} unitCost`),
+      // سطر هدية (فاتورة مشتريات من الإداري، 2026-12-19): كمية مسلّمة بلا قيمة. الحقل غائب لكل سطر عادي.
+      ...(l.bonus === true ? { bonus: true } : {}),
     };
   });
   return {
@@ -84,7 +86,8 @@ function fingerprint(inv) {
     number: inv.number, kind: inv.kind, channel: inv.channel, date: inv.date, partyId: inv.partyId,
     storeId: inv.storeId, currency: inv.currency, rate: inv.rate, total: inv.total, discount: inv.discount,
     extra: inv.extra, paid: inv.paid, posted: inv.posted,
-    lines: inv.lines.map((l) => [l.itemId, l.unit, l.unitFactor, l.qty, l.price, l.discount, l.extra, l.storeId]),
+    // علامة الهدية تُلحق بسطرها وحده، فبصمة كل فاتورة بلا هدية لا تتغيّر.
+    lines: inv.lines.map((l) => [l.itemId, l.unit, l.unitFactor, l.qty, l.price, l.discount, l.extra, l.storeId, ...(l.bonus ? ["bonus"] : [])]),
   };
   return crypto.createHash("sha256").update(JSON.stringify(body)).digest("hex");
 }
