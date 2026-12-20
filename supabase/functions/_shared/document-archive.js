@@ -39,6 +39,11 @@ export const DOC_TYPES = Object.freeze({
     label: "مرتجع مشتريات", numberLabel: "مرتجع مشتريات رقم", icon: "↩️", partyLabel: "الطرف (مورد/زبون)",
     isNew: "جديد", isEdited: "معدّل", newVersion: "مرتجع مشتريات جديد", amountLabel: "قيمة المرتجع", editedPhrase: "مرتجع مشتريات معدّل",
   },
+  // مرتجع مبيعات الجملة من الإداري (2026-12-20، الهجرة المقترحة 61 تقبل النوع). المرتجع من زبون.
+  sale_return: {
+    label: "مرتجع مبيعات", numberLabel: "مرتجع مبيعات رقم", icon: "🔙",
+    isNew: "جديد", isEdited: "معدّل", newVersion: "مرتجع مبيعات جديد", amountLabel: "قيمة المرتجع", editedPhrase: "مرتجع مبيعات معدّل",
+  },
 });
 
 // حد تيليغرام لوصف المرفق 1024 محرفاً؛ هامش للأمان.
@@ -137,13 +142,13 @@ function damascusMinute(iso) {
   return `${d.slice(0, 10)} ${d.slice(11, 16)}`;
 }
 
-// مبلغ الوصف: فاتورة الجملة وسند القبض (مستندا زبون) بالدولار بلا كسور — حذف باتجاه الصفر، وما دون الدولار 0.
+// مبلغ الوصف: فاتورة الجملة وسند القبض ومرتجع المبيعات (مستندات زبون) بالدولار بلا كسور — حذف باتجاه الصفر، وما دون الدولار 0.
 // سند الدفع (مورد أو مصروف) والليرة كما كانا بمنزلتين.
 function captionAmount(v, t) {
   if (v.amount === null || v.amount === undefined) return "—";
   const currency = v.currency || "$";
   const engine = globalThis.ozkCustomerUsdMoney;
-  if (engine && (v.doc_type === "wholesale_invoice" || v.doc_type === "receipt") && engine.isUsd(currency)) {
+  if (engine && (v.doc_type === "wholesale_invoice" || v.doc_type === "receipt" || v.doc_type === "sale_return") && engine.isUsd(currency)) {
     return `${t.LRI}${engine.format(v.amount, "0")}${t.PDI} $`;
   }
   return t.money(v.amount, currency, 2);
