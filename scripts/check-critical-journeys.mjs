@@ -422,6 +422,10 @@ await journey("deep-links", "كل مسار عام يفتح عبر ?route= ويص
 
 // ===== ٥) التنقل بالضغط + صفر أخطاء عبر كل المسارات =====
 await journey("navigation", "التنقل بأزرار الشريط الجانبي بجلسة مالك: كل صفحة تُرسم بلا pageerror ولا console.error", async (page) => {
+  // هذه الرحلة تفحص القائمة الجانبية الكلاسيكية. على عرض الكمبيوتر (1440) تخفيها
+  // واجهة OZK UI 2.0 افتراضياً لصالح الشريط العلوي، فتُشغَّل الرحلة بتفضيل الجهاز
+  // «classic» (نفس زر المالك). الشريط العلوي له رحلته أدناه وحارسه check-ozk-ui2-nav.mjs.
+  await page.addInitScript(() => { try { localStorage.setItem("ozk-ui2-pref", "classic"); } catch { /* لا شيء */ } });
   const collected = await openApp(page);
   await seedSession(page, {
     inventoryReports: TEST_STOCK_REPORT,
@@ -453,6 +457,41 @@ await journey("navigation", "التنقل بأزرار الشريط الجانب
   }
   assert(problems.length === 0, problems.join("\n     "));
   assertClean("التنقل", collected);
+});
+
+await journey("navigation-ui2", "OZK UI 2.0: التنقل بأزرار الشريط العلوي بجلسة مالك يفتح كل صفحة بلا pageerror ولا console.error", async (page) => {
+  const collected = await openApp(page);
+  await seedSession(page, {
+    inventoryReports: TEST_STOCK_REPORT,
+    customerBalanceReports: TEST_BALANCE_REPORT,
+    approvedPriceItems: TEST_PRICES,
+  });
+  await page.waitForSelector("#ozk-topnav [data-ozk-item]", { state: "attached" });
+  assert(await page.locator("#app .sidebar").isHidden(), "القائمة الجانبية ظاهرة رغم تفعيل الشريط العلوي على 1440");
+  const items = await page.locator("#ozk-topnav [data-ozk-item]").evaluateAll(
+    (nodes) => [...new Set(nodes.map((node) => node.dataset.ozkItem))].filter((key) => !key.startsWith("action:"))
+  );
+  assert(items.length >= 5, `الشريط العلوي يعرض ${items.length} مسارات فقط — يُتوقّع أكثر بجلسة مالك`);
+  const problems = [];
+  for (const route of items) {
+    await gotoRoute(page, "overview");
+    // عنصر القائمة المنسدلة يُفتح من قسمه أولاً كما يفعل المستخدم؛ والقسم ذو العنصر الواحد رابط مباشر.
+    const direct = page.locator(`#ozk-topnav .ozk-tn-link[data-ozk-item='${route}']`);
+    if (await direct.count()) await direct.click();
+    else {
+      const section = await page.locator(`#ozk-topnav [data-ozk-item='${route}']`).first()
+        .evaluate((node) => node.closest(".ozk-tn-section")?.querySelector("[data-ozk-section]")?.dataset.ozkSection || "");
+      if (!section) { problems.push(`${route}: لا قسم له في الشريط`); continue; }
+      await page.locator(`#ozk-topnav [data-ozk-section='${section}']`).click();
+      await page.locator(`#ozk-topnav .ozk-tn-menu [data-ozk-item='${route}']`).click();
+    }
+    const landed = await currentRoute(page);
+    if (landed !== route) problems.push(`${route}: النقر أوصل إلى "${landed}"`);
+    const heading = (await page.locator(".topbar h1").first().innerText().catch(() => "")).trim();
+    if (!heading) problems.push(`${route}: عنوان الصفحة فارغ`);
+  }
+  assert(problems.length === 0, problems.join("\n     "));
+  assertClean("التنقل بالشريط العلوي", collected);
 });
 
 // ===== ٦) المخزون والجرد =====
