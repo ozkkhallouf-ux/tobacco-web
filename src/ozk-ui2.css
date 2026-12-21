@@ -3,9 +3,9 @@
  * dropdown/mega menu، card، table، kbd، command palette) ومخصّص لهوية OZK:
  * الذهبي والبيج، خط Cairo عبر var(--ozk-font)، RTL، الوضعان الليلي والنهاري.
  *
- * ⚠️ العزل: كل قاعدة هنا إما داخل `@media (min-width: 1200px)` ومحصورة بـ
+ * ⚠️ العزل: كل قاعدة هنا إما داخل `@media (min-width: 1024px)` ومحصورة بـ
  * `html.ozk-ui2`، أو تخص عناصر لا تُنشأ إلا من src/ozk-ui2.js وتبقى مخفية
- * تحت 1200px. لا يتغيّر أي شيء في واجهة الآيفون/الهاتف.
+ * تحت 1024px. لا يتغيّر أي شيء في واجهة الآيفون/الهاتف.
  * لا يُستورد Tabler CSS نفسه (Bootstrap كامل) كي لا يتعارض مع styles.css.
  * ========================================================================== */
 
@@ -15,7 +15,7 @@
 .ozk-ui2-crumb,
 .ozk-ui2-return { display: none; }
 
-@media (min-width: 1200px) {
+@media (min-width: 1024px) {
   html.ozk-ui2 {
     --ui2-bar-h: 60px;
     --ui2-radius: 10px;
@@ -424,8 +424,8 @@
   }
 }
 
-/* تحت 1200px: حتى لو بقيت اللوحة مفتوحة لحظة تغيير العرض فهي مخفية. */
-@media (max-width: 1199.98px) {
+/* تحت 1024px: حتى لو بقيت اللوحة مفتوحة لحظة تغيير العرض فهي مخفية. */
+@media (max-width: 1023.98px) {
   .ozk-pal-backdrop { display: none !important; }
 }
 
