@@ -343,37 +343,38 @@
 
   const MAX_ALERT_LINES = 12;
 
-  // نص التنبيه بالعربية: العنوان (نوع الوثيقة + رقمها + نوع التغيير) والجسم (ما تغيّر سطراً سطراً).
-  // أسطر المادة نفسها التي تختلف بالمستودع فقط (المناقلة تكتب سطراً لكل مستودع) تُجمع في سطر واحد.
+  // أسطر جسم التنبيه: ما تغيّر سطراً سطراً. أسطر المادة نفسها التي تختلف بالمستودع فقط (المناقلة تكتب سطراً لكل
+  // مستودع) تُجمع في سطر واحد بأسماء المستودعات.
+  function alertChangeRows(e) {
+    const ch = e.changes || {};
+    const rows = [];
+    const stores = new Map();
+    const push = (text, store) => {
+      if (!stores.has(text)) { stores.set(text, []); rows.push(text); }
+      if (store && !stores.get(text).includes(store)) stores.get(text).push(store);
+    };
+    const name = (l) => str(l.label) || `سطر ${l.id}`;
+    for (const c of ch.changed || []) push(`✏️ ${describeChange(c)}`, null);
+    for (const r of ch.rowChanged || []) push(`✏️ ${name(r)}: ${r.changes.map(describeChange).join("، ")}`, storeOf(r));
+    if (e.eventType !== "created") for (const l of ch.added || []) push(`➕ أُضيف: ${name(l)} ${lineSummary(l)}`.trim(), storeOf(l));
+    if (e.eventType !== "deleted") for (const l of ch.removed || []) push(`➖ حُذف: ${name(l)} ${lineSummary(l)}`.trim(), storeOf(l));
+    return rows.map((text) => (stores.get(text).length ? `${text} (${stores.get(text).join(" / ")})` : text));
+  }
+
+  // نص التنبيه بالعربية: العنوان (نوع الوثيقة + رقمها + نوع التغيير) والجسم (الطرف، ما تغيّر، الأثر المالي).
   function alertText(e) {
     const ch = e.changes || {};
     const kind = ch.docLabel || DOC_KIND_LABELS[e.docKind] || "وثيقة";
     const typeLabel = (CHANGE_TYPES[e.eventType] || CHANGE_TYPES.other_change).label;
     const title = `${kind}${e.docNumber ? ` ${e.docNumber}` : ""}: ${typeLabel}`;
-    const rows = [];
-    const grouped = new Map();
-    const push = (text, store) => {
-      if (!grouped.has(text)) { grouped.set(text, []); rows.push(text); }
-      if (store && !grouped.get(text).includes(store)) grouped.get(text).push(store);
-    };
-    for (const c of ch.changed || []) push(`✏️ ${describeChange(c)}`, null);
-    for (const r of ch.rowChanged || []) {
-      const label = r.label || `سطر ${r.id}`;
-      push(`✏️ ${label}: ${r.changes.map(describeChange).join("، ")}`, storeOf(r));
-    }
-    if (e.eventType !== "created") for (const l of ch.added || []) push(`➕ أُضيف: ${str(l.label) || `سطر ${l.id}`} ${lineSummary(l)}`.trim(), storeOf(l));
-    if (e.eventType !== "deleted") for (const l of ch.removed || []) push(`➖ حُذف: ${str(l.label) || `سطر ${l.id}`} ${lineSummary(l)}`.trim(), storeOf(l));
+    const rows = alertChangeRows(e);
     const lines = [];
     if (e.partyName) lines.push(`الطرف: ${e.partyName}`);
     if (e.eventType === "deleted") lines.push(`حُذفت الوثيقة كاملة (${(ch.removed || []).length} سطر)`);
-    for (const text of rows.slice(0, MAX_ALERT_LINES)) {
-      const stores = grouped.get(text);
-      lines.push(stores.length ? `${text} (${stores.join(" / ")})` : text);
-    }
+    lines.push(...rows.slice(0, MAX_ALERT_LINES));
     if (rows.length > MAX_ALERT_LINES) lines.push(`… و${rows.length - MAX_ALERT_LINES} تغييرات أخرى على الموقع`);
-    if (e.impactUsd !== null && e.impactUsd !== undefined && Number(e.impactUsd) !== 0) {
-      lines.push(`الأثر المالي: ${Number(e.impactUsd) > 0 ? "+" : ""}${fmtNum(round(Number(e.impactUsd), 2))}$`);
-    }
+    const impact = Number(e.impactUsd);
+    if (e.impactUsd !== null && e.impactUsd !== undefined && impact !== 0) lines.push(`الأثر المالي: ${impact > 0 ? "+" : ""}${fmtNum(round(impact, 2))}$`);
     return { title: title.slice(0, 300), body: lines.join("\n").slice(0, 2000) };
   }
 
