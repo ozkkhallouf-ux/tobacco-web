@@ -11,7 +11,7 @@
  *   • أي وظيفة تُضاف مستقبلاً للقائمة تظهر تلقائياً (في «المزيد» إن لم تُصنَّف).
  *
  * العزل عن الهاتف: كل المظهر في src/ozk-ui2.css داخل
- * `@media (min-width: 1200px)` ومحصور بالصنف `html.ozk-ui2`. تحت 1200px يبقى
+ * `@media (min-width: 1024px)` ومحصور بالصنف `html.ozk-ui2`. تحت 1024px يبقى
  * الشريط العلوي مخفياً ولا يتغيّر أي شيء في واجهة الآيفون.
  *
  * التبديل والرجوع (Feature Flag):
@@ -24,7 +24,7 @@
   "use strict";
 
   const PREF_KEY = "ozk-ui2-pref";
-  const DESKTOP_QUERY = "(min-width: 1200px)";
+  const DESKTOP_QUERY = "(min-width: 1024px)";
   const icon = (name, size) => (window.OzkUi2Icons ? window.OzkUi2Icons.icon(name, size) : "");
 
   // الأقسام بالترتيب المعروض. short: اسم الشريط، title: عنوان القائمة.
@@ -100,7 +100,7 @@
     return cfg.defaultOn;
   }
   // كل تعديل على الصفحة (الشريط، مسار الصفحة، بطاقات الأقسام) يجري على الكمبيوتر فقط:
-  // تحت 1200px لا يُلمس DOM الصفحة إطلاقاً، فتبقى واجهة الآيفون كما هي حرفياً.
+  // تحت 1024px لا يُلمس DOM الصفحة إطلاقاً، فتبقى واجهة الآيفون كما هي حرفياً.
   function desktopActive() {
     return isActive() && desktopMql.matches;
   }
@@ -307,7 +307,7 @@
     decorateQuickCards();
   }
 
-  // زر العودة إلى 2.0 للمالك من الواجهة الكلاسيكية على الكمبيوتر (يظهر ≥1200px فقط عبر CSS).
+  // زر العودة إلى 2.0 للمالك من الواجهة الكلاسيكية على الكمبيوتر (يظهر ≥1024px فقط عبر CSS).
   function decorateReturnButton(topbar, active) {
     const actions = topbar && topbar.querySelector(".topbar-actions");
     const existing = appEl.querySelector("[data-ozk-tn='ui2-on']");

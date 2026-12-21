@@ -6,17 +6,17 @@
 // كما في check-critical-journeys.mjs. لا بيانات إنتاج ولا أي منفذ اختبار في الكود.
 //
 //   1. ساكن: الملفات مسجّلة في index.html بمعامل النسخة وفي ASSETS للـSW، لا CDN،
-//      لا تخزين إلا مفتاح التفضيل، وكل مظهر الكمبيوتر داخل @media (min-width:1200px).
+//      لا تخزين إلا مفتاح التفضيل، وكل مظهر الكمبيوتر داخل @media (min-width:1024px).
 //   2. لا فقدان وظيفة: مفاتيح الشريط العلوي = مفاتيح القائمة الجانبية بالضبط
 //      (مالك، موظف، زائر)، وكل عنصر يفتح صفحته فعلاً عبر الزر الأصلي.
 //   3. الصلاحيات: صفحات المالك وزر التبديل لا تظهر للموظف لا في الشريط ولا في البحث.
 //   4. القوائم: فتح/إغلاق بالنقر، Escape يعيد التركيز، النقر خارجها يغلقها، الأسهم،
-//      وكل قائمة داخل حدود الشاشة على 1200 و1920.
+//      وكل قائمة داخل حدود الشاشة على 1024 و1200 و1920.
 //   5. Ctrl/Cmd+K (ومنه تخطيط لوحة المفاتيح العربي KeyK): بحث عربي مطبّع ونتائج مصرّح بها فقط.
 //   6. العلم: classic يعيد القائمة الجانبية فوراً، والمالك وحده يبدّل؛ enabled:false مفتاح إيقاف.
 //   7. الهاتف 390/430/375: لقطة الصفحة بالتصميم الجديد مطابقة بايتاً ببايت للقديم، ولا
 //      شريط ولا اختصار، ولا أي عنصر أُضيف إلى DOM الصفحة.
-//   8. لا تمرير أفقي ولا تداخل للشريط على 1200–1920، بالوضعين الليلي والنهاري، بلا أخطاء JS.
+//   8. لا تمرير أفقي ولا تداخل للشريط على 1024–1920، بالوضعين الليلي والنهاري، بلا أخطاء JS.
 // ============================================================================
 import { chromium } from "playwright";
 import { readFileSync } from "node:fs";
@@ -51,9 +51,9 @@ await test("ساكن: تسجيل الأصول، لا CDN، لا تخزين إض�
   assert.ok(!/fetch\(|XMLHttpRequest|tobaccoData|supabase/i.test(ui2Js.replace(/\/\*[\s\S]*?\*\//g, "")), "الوحدة لا تقرأ أي بيانات");
   assert.ok(read("public/vendor/tabler-icons-LICENSE.txt").includes("MIT License"), "ترخيص Tabler Icons مفقود");
 });
-await test("ساكن: كل مظهر html.ozk-ui2 داخل @media (min-width: 1200px)", async () => {
-  // يُحذف محتوى كتلة @media (min-width: 1200px) (بموازنة الأقواس) ثم لا يبقى أي محدِّد للتصميم الجديد.
-  const start = ui2Css.indexOf("@media (min-width: 1200px) {");
+await test("ساكن: كل مظهر html.ozk-ui2 داخل @media (min-width: 1024px)", async () => {
+  // يُحذف محتوى كتلة @media (min-width: 1024px) (بموازنة الأقواس) ثم لا يبقى أي محدِّد للتصميم الجديد.
+  const start = ui2Css.indexOf("@media (min-width: 1024px) {");
   assert.ok(start >= 0, "كتلة الكمبيوتر غير موجودة");
   let depth = 0; let end = -1;
   for (let i = ui2Css.indexOf("{", start); i < ui2Css.length; i += 1) {
@@ -62,7 +62,7 @@ await test("ساكن: كل مظهر html.ozk-ui2 داخل @media (min-width: 120
   }
   const outside = (ui2Css.slice(0, start) + ui2Css.slice(end + 1)).replace(/\/\*[\s\S]*?\*\//g, "");
   assert.ok(!/html\.ozk-ui2/.test(outside), "قاعدة html.ozk-ui2 خارج كتلة الكمبيوتر");
-  // خارج الكتلة: إخفاء فقط (display:none) أو قواعد الطباعة/الإخفاء تحت 1200.
+  // خارج الكتلة: إخفاء فقط (display:none) أو قواعد الطباعة/الإخفاء تحت 1024.
   const decls = [...outside.matchAll(/\{([^{}]*)\}/g)].map((m) => m[1].trim()).filter(Boolean);
   for (const d of decls) assert.ok(/^display:\s*none(\s*!important)?;?$/.test(d), `قاعدة خارج كتلة الكمبيوتر ليست إخفاءً: ${d}`);
 });
@@ -157,8 +157,8 @@ for (const who of ["owner", "staff", "anon"]) {
 }
 
 // ------------------------------------------------------------------ 4) القوائم المنسدلة
-await test("القوائم: نقر، Escape، نقر خارجي، أسهم، وضمن حدود الشاشة (1200 و1920)", async () => {
-  for (const width of [1200, 1920]) {
+await test("القوائم: نقر، Escape، نقر خارجي، أسهم، وضمن حدود الشاشة (1024 و1200 و1920)", async () => {
+  for (const width of [1024, 1200, 1920]) {
     const { context, page, errors } = await open({ width, height: 800 });
     try {
       const sections = await page.$$eval("#ozk-topnav [data-ozk-section]", (n) => n.map((x) => x.dataset.ozkSection));
@@ -281,7 +281,7 @@ await test("العلم: classic يعيد القائمة الجانبية؛ ال�
 
 // ------------------------------------------------------------------ 7) الهاتف: لا أي تغيير
 const MOBILE_ROUTES = ["overview", "dashboard", "balances", "pricing", "sales", "warehouses", "control"];
-for (const [width, height] of [[390, 844], [430, 932], [375, 667]]) {
+for (const [width, height] of [[390, 844], [430, 932], [375, 667], [932, 430]]) {
   await test(`الهاتف ${width}×${height}: مطابقة بايتاً ببايت للتصميم القديم، بلا شريط ولا اختصار ولا إضافات`, async () => {
     const shots = {};
     for (const pref of ["2", "classic"]) {
@@ -308,8 +308,8 @@ for (const [width, height] of [[390, 844], [430, 932], [375, 667]]) {
 }
 
 // ------------------------------------------------------------------ 8) أحجام الكمبيوتر والوضعان
-await test("الكمبيوتر 1200–1920 بالوضعين: لا تمرير أفقي، لا تداخل في الشريط، الشريط مرئي", async () => {
-  for (const [width, height] of [[1920, 1080], [1440, 900], [1366, 768], [1280, 800], [1200, 800]]) {
+await test("الكمبيوتر 1024–1920 بالوضعين: لا تمرير أفقي، لا تداخل في الشريط، الشريط مرئي", async () => {
+  for (const [width, height] of [[1920, 1080], [1440, 900], [1366, 768], [1280, 800], [1200, 800], [1100, 800], [1024, 768]]) {
     for (const dark of [true, false]) {
       const { context, page, errors } = await open({ width, height, dark });
       try {
@@ -329,10 +329,10 @@ await test("الكمبيوتر 1200–1920 بالوضعين: لا تمرير أ�
       } finally { await context.close(); }
     }
   }
-  // 1024: تحت نقطة التحول ⇒ القائمة الجانبية الكلاسيكية كما هي.
-  const { context, page } = await open({ width: 1024, height: 768 });
+  // 1000: تحت نقطة التحول ⇒ القائمة الجانبية الكلاسيكية كما هي.
+  const { context, page } = await open({ width: 1000, height: 768 });
   try {
-    assert.ok(!(await visible(page, "#ozk-topnav")) && (await visible(page, "#app .sidebar")), "1024: يجب أن تبقى القائمة الجانبية");
+    assert.ok(!(await visible(page, "#ozk-topnav")) && (await visible(page, "#app .sidebar")), "1000: يجب أن تبقى القائمة الجانبية");
   } finally { await context.close(); }
 });
 
