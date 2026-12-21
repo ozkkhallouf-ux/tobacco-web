@@ -61,9 +61,11 @@
     amount_change: { label: "تغيير مبلغ", severity: "high" },
     account_change: { label: "تغيير الحساب", severity: "high" },
     item_change: { label: "تبديل مادة", severity: "high" },
-    line_removed: { label: "حذف مادة من الفاتورة", severity: "high" },
-    line_added: { label: "إضافة مادة للفاتورة", severity: "medium" },
-    qty_change: { label: "تغيير كمية", severity: "medium" },
+    line_removed: { label: "حذف مادة", severity: "high" },
+    // إضافة مادة وتغيير الكمية يغيّران المخزون (والمبلغ في البيع)؛ المالك يريد تنبيههما (2026-12-21) بعد أن صار
+    // الفرق بالمحتوى يميّزهما عن «الحذف».
+    line_added: { label: "إضافة مادة", severity: "high" },
+    qty_change: { label: "تغيير كمية", severity: "high" },
     bonus_change: { label: "تغيير بونص", severity: "medium" },
     store_change: { label: "تغيير المستودع", severity: "medium" },
     unit_change: { label: "تغيير الوحدة", severity: "medium" },
@@ -167,6 +169,70 @@
       if (changes.length) out.rowChanged.push({ id, label: str(l.label || o.label), changes });
     }
     for (const [id, l] of oldLines) if (!newLines.has(id)) out.removed.push(l);
+    return matchRenumberedLines(out);
+  }
+
+  // الإداري يعيد كتابة كل أسطر الوثيقة بمعرّفات جديدة عند كل حفظ لأي تعديل (ثُبّت على مناقلتي 7362/7363 يوم
+  // 2026-12-21: لا شيء حُذف، والفرق بالمعرّف أعلن «حذف كل الأسطر وإضافتها»). فما بقي «محذوفاً» و«مضافاً» بعد
+  // المطابقة بالمعرّف يُطابق بالمحتوى قبل أي حكم:
+  //   1. سطر مطابق تماماً (كل الحقول المحاسبية عدا المعرّف) = لم يتغيّر؛ يسقط من الطرفين.
+  //   2. سطر بنفس المادة والمستودع والوحدة (أو نفس الحساب والعملة في السندات) = السطر نفسه تغيّرت قيمه ⇒ rowChanged
+  //      بالفرق الحقلي (مثل الكمية 50 ← 100). يُقرن بترتيب الظهور، واحداً لواحد.
+  //   3. ما بقي بعدهما هو الإضافة والحذف الحقيقيان.
+  // سطر بلا مادة ولا حساب لا يُقرن بالمحتوى إلا في المرحلة 1 (لا تخمين).
+  function lineContent(l) {
+    const o = hashedLine(l);
+    delete o.id;
+    return canonicalJson(o);
+  }
+
+  function lineIdentity(l) {
+    if (str(l.itemId)) return `item|${str(l.itemId)}|${str(l.storeId)}|${str(l.unit)}`;
+    if (str(l.accountId)) return `account|${str(l.accountId)}|${str(l.currency)}`;
+    return null;
+  }
+
+  function matchRenumberedLines(out) {
+    if (!out.added.length || !out.removed.length) return out;
+    const takeFrom = (buckets, key) => {
+      const list = key === null ? null : buckets.get(key);
+      return list && list.length ? list.shift() : null;
+    };
+    const bucket = (lines, keyOf) => {
+      const m = new Map();
+      for (const l of lines) {
+        const k = keyOf(l);
+        if (k === null) continue;
+        if (!m.has(k)) m.set(k, []);
+        m.get(k).push(l);
+      }
+      return m;
+    };
+    // 1. التطابق التام.
+    const exact = bucket(out.removed, lineContent);
+    const used = new Set();
+    let added = [];
+    for (const l of out.added) {
+      const o = takeFrom(exact, lineContent(l));
+      if (o) used.add(o); else added.push(l);
+    }
+    let removed = out.removed.filter((l) => !used.has(l));
+    // 2. السطر نفسه بقيم معدّلة.
+    const byIdentity = bucket(removed, lineIdentity);
+    const stillAdded = [];
+    for (const l of added) {
+      const o = takeFrom(byIdentity, lineIdentity(l));
+      if (!o) { stillAdded.push(l); continue; }
+      used.add(o);
+      const fields = [...new Set([...Object.keys(o), ...Object.keys(l)])].filter((f) => f !== "id" && !isDisplayField(f)).sort();
+      const changes = [];
+      for (const f of fields) if (!same(o[f], l[f])) changes.push({ field: f, old: o[f] === undefined ? null : o[f], new: l[f] === undefined ? null : l[f] });
+      if (changes.length) out.rowChanged.push({ id: str(l.id), oldId: str(o.id), label: str(l.label || o.label), store: str(l._store || o._store) || null, storeId: str(l.storeId) || null, changes });
+    }
+    added = stillAdded;
+    removed = removed.filter((l) => !used.has(l));
+    out.added = added;
+    out.removed = removed;
     return out;
   }
 
@@ -241,6 +307,76 @@
     };
   }
 
+  // اسم نوع الوثيقة كما في دفتر المصدر (مثل «مناقلة إدخال») يُحمل في changes.docLabel ليعرضه الموقع والتنبيه
+  // بدل «فاتورة» العامة. meta لا تدخل البصمة، فلا يغيّر شيئاً في النسخ.
+  function docLabelOf(doc) {
+    const v = doc && doc.meta ? str(doc.meta.docLabel) : "";
+    return v || null;
+  }
+
+  function withDocLabel(changes, doc) {
+    const label = docLabelOf(doc);
+    return label ? { ...changes, docLabel: label } : changes;
+  }
+
+  function fmtNum(v) {
+    if (v === null || v === undefined || v === "") return "—";
+    const n = Number(v);
+    return Number.isFinite(n) ? String(round(n, 6)) : String(v);
+  }
+
+  function storeOf(l) {
+    if (!l) return null;
+    if (str(l._store)) return str(l._store);
+    if (str(l.store)) return str(l.store);
+    return str(l.storeId) ? `مستودع ${str(l.storeId)}` : null;
+  }
+
+  function lineSummary(l) {
+    const parts = [];
+    if (l.qty !== undefined && l.qty !== null) parts.push(`${fmtNum(l.qty)}`);
+    if (Number(l.price)) parts.push(`× ${fmtNum(l.price)}`);
+    if (Number(l.bonus)) parts.push(`+ بونص ${fmtNum(l.bonus)}`);
+    if (l.debit !== undefined && l.amount !== undefined) parts.push(`${l.debit ? "مدين" : "دائن"} ${fmtNum(l.amount)}`);
+    return parts.join(" ");
+  }
+
+  const MAX_ALERT_LINES = 12;
+
+  // نص التنبيه بالعربية: العنوان (نوع الوثيقة + رقمها + نوع التغيير) والجسم (ما تغيّر سطراً سطراً).
+  // أسطر المادة نفسها التي تختلف بالمستودع فقط (المناقلة تكتب سطراً لكل مستودع) تُجمع في سطر واحد.
+  function alertText(e) {
+    const ch = e.changes || {};
+    const kind = ch.docLabel || DOC_KIND_LABELS[e.docKind] || "وثيقة";
+    const typeLabel = (CHANGE_TYPES[e.eventType] || CHANGE_TYPES.other_change).label;
+    const title = `${kind}${e.docNumber ? ` ${e.docNumber}` : ""}: ${typeLabel}`;
+    const rows = [];
+    const grouped = new Map();
+    const push = (text, store) => {
+      if (!grouped.has(text)) { grouped.set(text, []); rows.push(text); }
+      if (store && !grouped.get(text).includes(store)) grouped.get(text).push(store);
+    };
+    for (const c of ch.changed || []) push(`✏️ ${describeChange(c)}`, null);
+    for (const r of ch.rowChanged || []) {
+      const label = r.label || `سطر ${r.id}`;
+      push(`✏️ ${label}: ${r.changes.map(describeChange).join("، ")}`, storeOf(r));
+    }
+    if (e.eventType !== "created") for (const l of ch.added || []) push(`➕ أُضيف: ${str(l.label) || `سطر ${l.id}`} ${lineSummary(l)}`.trim(), storeOf(l));
+    if (e.eventType !== "deleted") for (const l of ch.removed || []) push(`➖ حُذف: ${str(l.label) || `سطر ${l.id}`} ${lineSummary(l)}`.trim(), storeOf(l));
+    const lines = [];
+    if (e.partyName) lines.push(`الطرف: ${e.partyName}`);
+    if (e.eventType === "deleted") lines.push(`حُذفت الوثيقة كاملة (${(ch.removed || []).length} سطر)`);
+    for (const text of rows.slice(0, MAX_ALERT_LINES)) {
+      const stores = grouped.get(text);
+      lines.push(stores.length ? `${text} (${stores.join(" / ")})` : text);
+    }
+    if (rows.length > MAX_ALERT_LINES) lines.push(`… و${rows.length - MAX_ALERT_LINES} تغييرات أخرى على الموقع`);
+    if (e.impactUsd !== null && e.impactUsd !== undefined && Number(e.impactUsd) !== 0) {
+      lines.push(`الأثر المالي: ${Number(e.impactUsd) > 0 ? "+" : ""}${fmtNum(round(Number(e.impactUsd), 2))}$`);
+    }
+    return { title: title.slice(0, 300), body: lines.join("\n").slice(0, 2000) };
+  }
+
   function emptyState() {
     return { schema: 1, baselineDone: false, docs: {}, passes: 0, lastCompletePassAt: null };
   }
@@ -272,7 +408,7 @@
     const baseline = !state.baselineDone;
     const events = [];
     const versions = [];
-    const stats = { baseline, documents: docs.length, created: 0, modified: 0, unchanged: 0, deleted: 0, missingPending: 0, reappeared: 0 };
+    const stats = { baseline, documents: docs.length, created: 0, modified: 0, unchanged: 0, renumbered: 0, deleted: 0, missingPending: 0, reappeared: 0 };
 
     for (const d of docs) {
       const hash = docHash(d);
@@ -293,14 +429,22 @@
             eventKey: eventKey("created", d.docKey, prev ? prev.hash : null, hash, prev ? prev.version : null, version), eventType: prev && prev.deleted ? "created" : "created",
             tags: ["created", ...(prev && prev.deleted ? ["recreated_after_delete"] : []), ...sev.tags], severity: sev.severity,
             ...baseEvent(d), fromVersion: prev ? prev.version : null, toVersion: version, fromHash: prev ? prev.hash : null, toHash: hash,
-            changes: { changed: [], added: [], removed: [], rowChanged: [] }, amountUsd: amt, impactUsd: null,
+            changes: withDocLabel({ changed: [], added: [], removed: [], rowChanged: [] }, d), amountUsd: amt, impactUsd: null,
             detectedAt, ...timing(d, prev, detectedAt, false), ...actorOf(d)
           });
+          events[events.length - 1].alert = alertText(events[events.length - 1]);
           stats.created++;
         }
       } else {
         const diff = diffDocs(prev.doc, d);
         const types = typesOfDiff(diff);
+        // إعادة ترقيم الأسطر وحدها (حفظ في الإداري بلا أي تغيير محاسبي): نسخة جديدة تحفظ المعرّفات الجديدة،
+        // بلا حدث ولا تنبيه.
+        if (!types.length) {
+          state.docs[d.docKey] = { hash, version, doc: d, firstSeenAt: prev.firstSeenAt, lastSeenAt: detectedAt, missing: null, deleted: false };
+          stats.renumbered++;
+          continue;
+        }
         const type = primaryType(types);
         const prevAmt = amountUsd(prev.doc);
         const impact = amt !== null && prevAmt !== null ? round(amt - prevAmt, 2) : null;
@@ -308,8 +452,9 @@
         events.push({
           eventKey: eventKey(type, d.docKey, prev.hash, hash, prev.version, version), eventType: type, tags: [...types, ...sev.tags], severity: sev.severity,
           ...baseEvent(d), fromVersion: prev.version, toVersion: version, fromHash: prev.hash, toHash: hash,
-          changes: diff, amountUsd: amt, impactUsd: impact, detectedAt, ...timing(d, prev, detectedAt, true), ...actorOf(d)
+          changes: withDocLabel(diff, d), amountUsd: amt, impactUsd: impact, detectedAt, ...timing(d, prev, detectedAt, true), ...actorOf(d)
         });
+        events[events.length - 1].alert = alertText(events[events.length - 1]);
         stats.modified++;
       }
       state.docs[d.docKey] = { hash, version, doc: d, firstSeenAt: prev && !prev.deleted ? prev.firstSeenAt : detectedAt, lastSeenAt: detectedAt, missing: null, deleted: false };
@@ -333,11 +478,12 @@
           events.push({
             eventKey: eventKey("deleted", key, entry.hash, null, entry.version, null), eventType: "deleted", tags: ["deleted", ...sev.tags], severity: sev.severity,
             ...baseEvent(null, entry), fromVersion: entry.version, toVersion: null, fromHash: entry.hash, toHash: null,
-            changes: { changed: [], added: [], removed: doc.lines || [], rowChanged: [] }, amountUsd: amt, impactUsd: amt !== null ? round(-amt, 2) : null,
+            changes: withDocLabel({ changed: [], added: [], removed: doc.lines || [], rowChanged: [] }, doc), amountUsd: amt, impactUsd: amt !== null ? round(-amt, 2) : null,
             detectedAt, occurredAt: null, occurredEvidence: NOT_AVAILABLE, windowFrom: entry.lastSeenAt, windowTo: detectedAt,
             evidence: { absentFromCompletePasses: missing.passes, missingSince: missing.since, scope: { fromDay, kinds: [...kinds] } },
             actor: null, actorEvidence: NOT_AVAILABLE
           });
+          events[events.length - 1].alert = alertText(events[events.length - 1]);
           state.docs[key] = { ...entry, missing: null, deleted: true, deletedAt: detectedAt };
           stats.deleted++;
         } else {
@@ -401,7 +547,7 @@
 
   const api = Object.freeze({
     DOC_KINDS, DOC_KIND_LABELS, DEFAULTS, CHANGE_TYPES, FIELD_LABELS, NOT_AVAILABLE,
-    docHash, diffDocs, typesOfDiff, primaryType, eventKey, emptyState, runAuditPass,
+    docHash, diffDocs, typesOfDiff, primaryType, eventKey, emptyState, runAuditPass, alertText,
     describeEvent, filterEvents, summarize, validateDoc
   });
   if (typeof window !== "undefined") window.ozkControlAuditTrail = api;

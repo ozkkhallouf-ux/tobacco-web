@@ -61,6 +61,8 @@
   const severityBadge = (severity) => `<span class="cc-sev cc-sev-${escape(severity)}">${escape(core()?.SEVERITY_LABELS?.[severity] || severity)}</span>`;
   const typeLabel = (type) => escape(audit()?.CHANGE_TYPES?.[type]?.label || type);
   const kindLabel = (kind) => escape(audit()?.DOC_KIND_LABELS?.[kind] || kind);
+  // اسم نوع الوثيقة كما في دفترها (مثل «مناقلة إدخال») إن حمله الحدث، وإلا التسمية العامة.
+  const docKindLabel = (row) => (row?.changes?.docLabel ? escape(row.changes.docLabel) : kindLabel(row?.doc_kind));
   const allowed = () => Boolean(state?.session) && Boolean(window.ozkCanAccessRoute?.(ROUTE));
 
   // خطأ «الدالة غير موجودة» = الهجرة لم تُطبَّق بعد؛ لا نعرضه كعطل.
@@ -225,7 +227,7 @@
         <td>${dateTime(r.detected_at)}</td>
         <td>${severityBadge(r.severity)}</td>
         <td>${typeLabel(r.event_type)}</td>
-        <td>${kindLabel(r.doc_kind)} <bdi>${escape(r.doc_number || "")}</bdi><div class="muted">${escape(r.doc_date || "")}</div></td>
+        <td>${docKindLabel(r)} <bdi>${escape(r.doc_number || "")}</bdi><div class="muted">${escape(r.doc_date || "")}</div></td>
         <td dir="auto">${escape(r.party_name || r.party_id || "—")}</td>
         <td class="cc-num">${usd(r.impact_usd)}</td>
         <td class="cc-desc">${escape(lines.slice(0, 2).join(" · ") || "—")}${lines.length > 2 ? ` <span class="muted">(+${lines.length - 2})</span>` : ""}</td>
@@ -246,10 +248,17 @@
     const rows = [];
     const label = (field) => escape(audit()?.FIELD_LABELS?.[field] || field);
     const val = (v) => (v === null || v === undefined || v === "" ? "—" : escape(typeof v === "object" ? JSON.stringify(v) : v));
+    // اسم السطر مع مستودعه (المناقلة تكتب المادة نفسها مرة لكل مستودع).
+    const where = (l) => {
+      const store = l.store || l._store || (l.storeId ? `مستودع ${l.storeId}` : "");
+      return `${escape(l.label || `سطر ${l.id}`)}${store ? ` <span class="muted">— ${escape(store)}</span>` : ""}`;
+    };
+    // الكمية، والسعر فقط إن وُجد (المناقلة بلا سعر: «50 × 0» كان يُقرأ خطأً).
+    const qtyPrice = (l) => `${val(l.qty)}${Number(l.price) ? ` × ${val(l.price)}` : ""}`;
     for (const c of changes?.changed || []) rows.push(`<tr><td>الرأس</td><td>${label(c.field)}</td><td>${val(c.old)}</td><td>${val(c.new)}</td></tr>`);
-    for (const r of changes?.rowChanged || []) for (const c of r.changes || []) rows.push(`<tr><td dir="auto">${escape(r.label || `سطر ${r.id}`)}</td><td>${label(c.field)}</td><td>${val(c.old)}</td><td>${val(c.new)}</td></tr>`);
-    if (eventType !== "created") for (const l of changes?.added || []) rows.push(`<tr class="cc-added"><td dir="auto">${escape(l.label || `سطر ${l.id}`)}</td><td>سطر مضاف</td><td>—</td><td>${val(l.qty)} × ${val(l.price)}</td></tr>`);
-    if (eventType !== "deleted") for (const l of changes?.removed || []) rows.push(`<tr class="cc-removed"><td dir="auto">${escape(l.label || `سطر ${l.id}`)}</td><td>سطر محذوف</td><td>${val(l.qty)} × ${val(l.price)}</td><td>—</td></tr>`);
+    for (const r of changes?.rowChanged || []) for (const c of r.changes || []) rows.push(`<tr><td dir="auto">${where(r)}</td><td>${label(c.field)}</td><td>${val(c.old)}</td><td>${val(c.new)}</td></tr>`);
+    if (eventType !== "created") for (const l of changes?.added || []) rows.push(`<tr class="cc-added"><td dir="auto">${where(l)}</td><td>مادة مضافة</td><td>—</td><td>${qtyPrice(l)}</td></tr>`);
+    if (eventType !== "deleted") for (const l of changes?.removed || []) rows.push(`<tr class="cc-removed"><td dir="auto">${where(l)}</td><td>مادة محذوفة</td><td>${qtyPrice(l)}</td><td>—</td></tr>`);
     if (!rows.length) return `<p class="muted">لا فروق حقول (حدث ${typeLabel(eventType)}).</p>`;
     return `<div class="cc-table-wrap"><table class="cc-table cc-diff"><thead><tr><th>الموضع</th><th>الحقل</th><th>القيمة السابقة</th><th>القيمة الجديدة</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
   }
@@ -270,7 +279,7 @@
     const reviews = (d.value.reviews || []).map((r) => `<li><strong>${escape(REVIEW_LABELS[r.status] || r.status)}</strong> · ${dateTime(r.createdAt)}${r.note ? ` — <span dir="auto">${escape(r.note)}</span>` : ""}</li>`).join("");
     const statusOptions = ["reviewed", "approved", "escalated", "false_positive"].map((s) => `<option value="${s}">${escape(REVIEW_LABELS[s])}</option>`).join("");
     return `<section class="panel wide control-center cc-detail">
-      <div class="cc-hero"><h3>${severityBadge(e.severity)} ${typeLabel(e.event_type)} — ${kindLabel(e.doc_kind)} <bdi>${escape(e.doc_number || "")}</bdi></h3>
+      <div class="cc-hero"><h3>${severityBadge(e.severity)} ${typeLabel(e.event_type)} — ${docKindLabel(e)} <bdi>${escape(e.doc_number || "")}</bdi></h3>
         <button class="button secondary" type="button" data-cc-action="close-detail">إغلاق</button></div>
       <div class="cc-facts">
         <span>الطرف: <strong dir="auto">${escape(e.party_name || e.party_id || "—")}</strong></span>
