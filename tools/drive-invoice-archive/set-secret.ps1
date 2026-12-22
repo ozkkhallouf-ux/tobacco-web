@@ -7,7 +7,7 @@
 #
 # sql: يرفض حساب sa وأي سلسلة بلا User Id، ويفرض ApplicationIntent=ReadOnly.
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('sql', 'google-oauth', 'notify')][string]$Name,
+    [Parameter(Mandatory = $true)][ValidateSet('sql', 'google-oauth', 'notify', 'staff-notify')][string]$Name,
     [Parameter(Mandatory = $true)][string]$User
 )
 $ErrorActionPreference = 'Stop'
@@ -29,7 +29,7 @@ if ($Name -eq 'google-oauth') {
         if (-not $o.$k) { throw "google-oauth بلا الحقل $k" }
     }
 }
-if ($Name -eq 'notify' -and $value.Length -lt 32) { throw 'سرّ الإشعار أقصر من 32 محرفاً.' }
+if (@('notify', 'staff-notify') -contains $Name -and $value.Length -lt 32) { throw 'سرّ الإشعار أقصر من 32 محرفاً.' }
 
 $dir = Join-Path $env:ProgramData 'OZK\DriveArchive'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null

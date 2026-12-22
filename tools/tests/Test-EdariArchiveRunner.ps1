@@ -16,7 +16,10 @@
 #   6. a young holder -> BUSY, exit 0, left running, no alert;
 #   7. a holder that is not an archive process -> never stopped: BUSY first,
 #      then exit 3 with an alert once it lasts -StaleLockMinutes (a skipped
-#      cycle is never reported as success).
+#      cycle is never reported as success);
+#   8. side steps (staff bot, expense alerts): off without their files; run even
+#      when the main worker fails; never change the cycle's exit code; expense
+#      notices are sent once per 30 minutes; staff failures alert after ten.
 # node is a fake .cmd running a tiny JS stand-in, the snapshot and the Telegram
 # notify script are fakes too: no Edari, no network, no Supabase, no Telegram.
 #
@@ -57,6 +60,15 @@ const fs = require("fs"), path = require("path");
 const argv = process.argv.slice(2);
 const dir = path.dirname(process.argv[1]);
 if (argv.includes("--check-modes")) { console.log(JSON.stringify({ modesState: "ok", archive: "produce", telegram: "produce" })); process.exit(0); }
+const script = path.basename(argv[0] || "");
+if (script === "edari-archive-staff.js" || script === "edari-expense-alerts.js") {
+  fs.appendFileSync(path.join(dir, "side.txt"), script + "\n");
+  if (script === "edari-expense-alerts.js") { console.log(JSON.stringify({ status: "ok", notices: [{ key: "edari-expense-new-2026-1-abc", text: "expense" }] })); process.exit(0); }
+  const sm = fs.readFileSync(path.join(dir, "staff-mode.txt"), "utf8").trim();
+  if (sm === "crash") { console.error("staff: boom"); process.exit(1); }
+  console.log(JSON.stringify({ status: sm }));
+  process.exit(0);
+}
 const mode = fs.readFileSync(path.join(dir, "mode.txt"), "utf8").trim();
 fs.writeFileSync(path.join(dir, "worker.pid"), String(process.pid));
 if (mode === "fail") { console.error("edari-archive: drive exploded"); process.exit(1); }
@@ -207,6 +219,31 @@ try {
         Assert-True ([int](Read-Status $s7).consecutiveFailures -ge 1) 'skipped cycle recorded as a failure'
         Assert-True ($true) 'the test process holding the lock was not stopped'
     } finally { $held.Dispose() }
+
+    Write-Host '8. side steps never affect the cycle'
+    $s8 = New-State 'state8'
+    $sideFile = Join-Path $base 'side.txt'
+    $staffMode = Join-Path $base 'staff-mode.txt'
+    function Read-Side { if (Test-Path -LiteralPath $sideFile) { return @([IO.File]::ReadAllLines($sideFile)) } return @() }
+    Assert-True (@(Read-Side).Count -eq 0) 'without their files neither side step ever ran'
+    [IO.File]::WriteAllText((Join-Path $s8 'staff-config.json'), '{"enabled":true}', $utf8)
+    [IO.File]::WriteAllText((Join-Path $s8 'expense-alerts.flag'), '', $utf8)
+    [IO.File]::WriteAllText($staffMode, 'crash', $utf8)
+    Set-Mode 'ok'; Clear-Alerts
+    $r = Invoke-Runner $s8 @()
+    $al = @(Read-Alerts)
+    Assert-True ($r.Code -eq 0 -and [int](Read-Status $s8).consecutiveFailures -eq 0) "a crashed staff step leaves the cycle successful (got $($r.Code)) $($r.Out)"
+    Assert-True ($al.Count -eq 1 -and [string]$al[0].key -eq 'edari-expense-new-2026-1-abc' -and [int]$al[0].minutes -eq 10080) 'the expense notice went to the owner notify script'
+    Set-Mode 'fail'; [IO.File]::WriteAllText($staffMode, 'ok', $utf8)
+    $r = Invoke-Runner $s8 @()
+    Assert-True ($r.Code -eq 1) "main failure still exits 1 (got $($r.Code))"
+    Assert-True (@(Read-Side | Where-Object { $_ -eq 'edari-archive-staff.js' }).Count -eq 2) 'the staff step ran although the main worker failed'
+    Assert-True (@(Read-Alerts).Count -eq 1) 'the same expense notice is not sent again within 30 minutes'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $s8 'staff-failures.txt'))) 'a good staff step resets its failure counter'
+    Set-Mode 'ok'; [IO.File]::WriteAllText($staffMode, 'offline', $utf8)
+    [IO.File]::WriteAllText((Join-Path $s8 'staff-failures.txt'), '9', $utf8)
+    $r = Invoke-Runner $s8 @()
+    Assert-True ($r.Code -eq 0 -and @(Read-Alerts | Where-Object { [string]$_.key -eq 'edari-staff-bot-failing' }).Count -eq 1) 'the tenth consecutive staff failure alerts the owner'
 } finally {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='node.exe'" -ErrorAction SilentlyContinue |
         Where-Object { [string]$_.CommandLine -like ('*' + $base + '*') } |

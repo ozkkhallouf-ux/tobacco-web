@@ -5,6 +5,7 @@
 //   sql           سلسلة اتصال قراءة (ozk_print_reader، لا sa)
 //   google-oauth  JSON {client_id, client_secret, refresh_token, account_email}
 //   notify        سرّ دالة Edge document-archive-notify
+//   staff-notify  سرّ دالة Edge staff-voucher-notify (بوت الموظفين، مستقل عن notify)
 //
 // خارج Windows (تطوير واختبار فقط): ملفات نصية في OZK_DRIVE_ARCHIVE_DEV_SECRETS_DIR.
 // القيمة لا تُطبع ولا تُسجَّل؛ تُسجَّل في redact لتُحجب إن ظهرت في أي رسالة خطأ.
@@ -14,7 +15,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { registerSecret } = require("./redact");
 
-const NAMES = Object.freeze(["sql", "google-oauth", "notify"]);
+const NAMES = Object.freeze(["sql", "google-oauth", "notify", "staff-notify"]);
 
 function assertName(name) {
   if (!NAMES.includes(name)) throw new Error(`اسم سرّ غير معروف: ${name}`);

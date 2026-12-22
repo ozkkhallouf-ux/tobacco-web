@@ -123,6 +123,8 @@
     "check-sales-return-master-invoice.mjs": 0.1,
     "check-service-worker-update-cycle.mjs": 73.6,
     "check-smart-inventory.mjs": 0.1,
+    "check-staff-bot.mjs": 5,
+    "check-staff-bot-ui.mjs": 4,
     "check-startup-connection-notice.mjs": 89.9,
     "check-stock-alert-priority.mjs": 1,
     "check-stock-qty-net-calc.mjs": 0,

@@ -111,7 +111,7 @@ const ALLOWED_LAUNCHERS = {
   // منظومة الرقابة (2026-12-17): لقطة قراءة فقط ثم الفحص، والنشر إلى control_ingest_batch فقط مع العلم.
   "tools/edari-read/run-edari-control-scan.ps1": ["accounting-provider/workers/edari-control-scan.js", "accounting-provider/workers/edari-sales-analytics.js"],
   // أرشفة مستندات الإداري PDF إلى Drive وتيليغرام (2026-12-12): خامل ما لم يكن مجال الأرشفة على الإداري.
-  "tools/edari-read/run-edari-archive.ps1": ["accounting-provider/workers/edari-archive.js"],
+  "tools/edari-read/run-edari-archive.ps1": ["accounting-provider/workers/edari-archive.js", "accounting-provider/workers/edari-archive-staff.js", "accounting-provider/workers/edari-expense-alerts.js"],
   // مراقب إعدادات الإداري (2026-12-15): قراءة فقط، تنبيه تيليغرام عند تغيّر السعر الأساسي أو سعر يومي غير منطقي أو «آخر سعر».
   "tools/edari-read/run-edari-settings-guard.ps1": ["accounting-provider/workers/edari-settings-guard.js"],
   // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.

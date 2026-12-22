@@ -175,6 +175,8 @@ export const CHECKS = [
   'check-shared-document-links-sql.mjs',
   'check-smart-inventory-bulk-recount.mjs',
   'check-smart-inventory.mjs',
+  'check-staff-bot-ui.mjs',
+  'check-staff-bot.mjs',
   'check-startup-connection-notice.mjs',
   'check-stock-alert-priority.mjs',
   'check-stock-qty-net-calc.mjs',

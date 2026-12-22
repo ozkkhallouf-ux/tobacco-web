@@ -8,6 +8,7 @@
 //      المستند واسم الزبون، ولكل سطر اسم الصنف وكميته وسعر وحدته وإجماليه، والصافي والمدفوع والمتبقي والرصيدان، بالتنسيق
 //      نفسه الذي يستعمله القالب الرسمي. سطر ناقص أو مبلغ مقصوص أو قيمة مختلفة ⇒ رفض.
 
+const fs = require("fs");
 const path = require("path");
 const { money2, unitPrice2, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
 
@@ -87,12 +88,13 @@ function invoiceExpectations(model, canonical) {
 }
 
 // voucher/balance: من classifyVouchers وvoucherBalance (أداة A4).
-function voucherExpectations(voucher, balance) {
+// docNo: الرقم المطبوع في نسخة الزبون (بلا رقم القيد)؛ بلا تمريره رقم القيد كما كان.
+function voucherExpectations(voucher, balance, { docNo = String(voucher.number) } = {}) {
   if (!(Number(voucher.amount) > 0)) throw fail("voucher_amount");
   // سند زبون بالدولار بلا كسور كما يطبعه القالب (voucher-html.js)، والليرة والمورد والمصروف بمنزلتين كما كانت.
   const whole = voucher.party && voucher.party.kind === "customer" && voucher.party.currency === "USD" ? customerUsdMoney() : null;
   const M = (v, iso) => (whole && iso === "USD" ? whole.format(v, "0") : money2(v));
-  const expect = [String(voucher.number), flat(voucher.party && voucher.party.name), M(voucher.amount, voucher.currencyIso)];
+  const expect = [docNo, flat(voucher.party && voucher.party.name), M(voucher.amount, voucher.currencyIso)];
   if (voucher.partyCurrencyIso !== voucher.currencyIso) expect.push(M(voucher.partyAmount, voucher.partyCurrencyIso));
   if (balance && balance.found === true) {
     if (!close(Number(balance.current) - Number(balance.previous), balance.effect, 0.02)) throw fail("voucher_balance_chain");
@@ -110,4 +112,18 @@ function checkRenderedText(text, expected) {
   return { checked: expected.length };
 }
 
-module.exports = { invoiceExpectations, voucherExpectations, checkRenderedText, flat };
+// الرسم ثم الفحص (مشترك بين عامل الأرشيف وعامل بوت الموظفين): فشل أي شرط يحذف الملف ويرمي.
+async function renderAndCheck({ renderer, paper, requireOfficialFont }, html, expected, outPath) {
+  const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
+  const result = await renderer.render(html, paper, outPath);
+  try {
+    if (requireOfficialFont && !(fontEmbedded && result.fontOk)) { const e = new Error("خط Cairo لم يُضمَّن"); e.code = "FONT"; throw e; }
+    if (!(result.pages > 0)) { const e = new Error("PDF بلا صفحات"); e.code = "RENDER"; throw e; }
+    return { ...checkRenderedText(result.text, expected), text: result.text };
+  } catch (err) {
+    try { fs.unlinkSync(outPath); } catch { /* لا ملف */ }
+    throw err;
+  }
+}
+
+module.exports = { invoiceExpectations, voucherExpectations, checkRenderedText, renderAndCheck, flat };

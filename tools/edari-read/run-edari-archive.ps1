@@ -62,6 +62,16 @@
 #      when a cycle succeeds after an alert. "$StateDir\runner-status.json"
 #      keeps the last start, last success, consecutive failures and last error.
 #
+# Optional side steps on the same snapshot (owner, 2026-12-22). Both run even
+# when the main worker failed, each as its own bounded process, and neither can
+# change this cycle's result or exit code:
+#   9. staff bot   : accounting-provider/workers/edari-archive-staff.js - only
+#      when "$StateDir\staff-config.json" exists (its own config, secret, state,
+#      log and Edge function). Remove that file to stop it.
+#  10. expenses    : accounting-provider/workers/edari-expense-alerts.js - only
+#      when "$StateDir\expense-alerts.flag" exists: a message to the owner's own
+#      bot for every new, edited or deleted expense entry.
+#
 # Secrets: the accounting worker identity (emitter ledger) is read from
 # -EnvFile (outside the repository, NTFS restricted) only while the flag
 # exists; values go to this process environment only and are never printed.
@@ -126,6 +136,8 @@ $MsgFailing = U '\uD83D\uDEA8 \u0623\u0631\u0634\u0641\u0629 \u0641\u0648\u0627\
 $MsgBacklog = U '\u23F3 \u0645\u0633\u062A\u0646\u062F\u0627\u062A \u0645\u0646 \u0627\u0644\u0625\u062F\u0627\u0631\u064A \u0644\u0645 \u062A\u0635\u0644 \u0625\u0644\u0649 \u062A\u064A\u0644\u064A\u063A\u0631\u0627\u0645 \u0645\u0646\u0630 \u0623\u0643\u062B\u0631 \u0645\u0646 {0} \u062F\u0642\u064A\u0642\u0629 ({1}): {2}'
 $MsgRecovered = U '\u2705 \u0623\u0631\u0634\u0641\u0629 \u0641\u0648\u0627\u062A\u064A\u0631 \u0627\u0644\u0625\u062F\u0627\u0631\u064A \u0639\u0627\u062F\u062A \u0644\u0644\u0639\u0645\u0644.'
 $MsgPurchaseHeld = U '\u26A0\uFE0F \u0645\u0633\u062A\u0646\u062F\u0627\u062A \u0645\u0646 \u0627\u0644\u0625\u062F\u0627\u0631\u064A (\u0645\u0634\u062A\u0631\u064A\u0627\u062A \u0623\u0648 \u0645\u0631\u062A\u062C\u0639\u0627\u062A) \u0645\u062D\u062C\u0648\u0632\u0629 \u0648\u0644\u0645 \u062A\u064F\u0631\u0633\u0644 \u0625\u0644\u0649 \u062A\u064A\u0644\u064A\u063A\u0631\u0627\u0645 ({0}): {1}. \u0644\u0627 \u064A\u064F\u0631\u0633\u0644 \u0631\u0635\u064A\u062F \u063A\u064A\u0631 \u0645\u062B\u0628\u062A \u0645\u0646 \u062F\u0641\u062A\u0631 \u0627\u0644\u0625\u062F\u0627\u0631\u064A\u061B \u062A\u064F\u0639\u0627\u062F \u0645\u062D\u0627\u0648\u0644\u0629 \u0627\u0644\u062A\u062D\u0642\u0642 \u0643\u0644 \u062F\u0648\u0631\u0629. \u0631\u0627\u062C\u0639 \u0643\u0634\u0641 \u0627\u0644\u062D\u0633\u0627\u0628 \u0641\u064A \u0627\u0644\u0625\u062F\u0627\u0631\u064A.'
+
+$MsgStaffFailing = U '\u26A0\uFE0F \u0628\u0648\u062A \u0627\u0644\u0645\u0648\u0638\u0641\u064A\u0646 OZK STAFF \u0645\u062A\u0648\u0642\u0641 \u0639\u0646 \u0627\u0644\u0625\u0631\u0633\u0627\u0644 \u0645\u0646\u0630 {0} \u062F\u0648\u0631\u0627\u062A \u0645\u062A\u062A\u0627\u0644\u064A\u0629 ({1}). \u0628\u0648\u062A \u0627\u0644\u0625\u062F\u0627\u0631\u0629 \u0648\u0627\u0644\u0623\u0631\u0634\u0641\u0629 \u063A\u064A\u0631 \u0645\u062A\u0623\u062B\u0631\u064A\u0646\u060C \u0648\u064A\u064F\u0639\u0627\u062F \u0627\u0644\u0625\u0631\u0633\u0627\u0644 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B \u0639\u0646\u062F \u0632\u0648\u0627\u0644 \u0627\u0644\u0639\u0637\u0644.'
 
 # ---- status (runner-status.json) ----
 function Read-Status {
@@ -364,6 +376,51 @@ try {
     Clear-WorkerEnv
 }
 
+# ---- side steps (staff bot, expense alerts): never affect this cycle's result ----
+# Notices: the worker lists each for 3 days; the server dedupe key (7 days) sends it once, and a local attempts
+# file spaces retries to one per 30 minutes per key.
+function Send-Notices($Notices, [string]$AttemptsName) {
+    $attemptsFile = Join-Path $StateDir $AttemptsName
+    $attempts = @{}
+    if (Test-Path -LiteralPath $attemptsFile -PathType Leaf) {
+        try { $o = [IO.File]::ReadAllText($attemptsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; foreach ($prop in $o.PSObject.Properties) { $attempts[$prop.Name] = [string]$prop.Value } } catch { $attempts = @{} }
+    }
+    $nowUtc = (Get-Date).ToUniversalTime()
+    foreach ($n in @($Notices)) {
+        $k = [string]$n.key
+        if (-not $k -or -not $n.text) { continue }
+        if ($attempts.ContainsKey($k)) {
+            $last = [datetime]::MinValue
+            if ([datetime]::TryParse($attempts[$k], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$last) -and ($nowUtc - $last).TotalMinutes -lt 30) { continue }
+        }
+        Send-Alert ([string]$n.text) $k 10080
+        $attempts[$k] = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    try { [IO.File]::WriteAllText($attemptsFile, ($attempts | ConvertTo-Json -Depth 2), $utf8) } catch { Write-RunnerLog ('WARN notice attempts not written: ' + (Limit $_.Exception.Message 200)) }
+}
+function Invoke-StaffStep {
+    if (-not (Test-Path -LiteralPath (Join-Path $StateDir 'staff-config.json') -PathType Leaf)) { return }
+    $sr = Invoke-Bounded $NodeExe @((Join-Path $repoRoot 'accounting-provider\workers\edari-archive-staff.js'), '--snap', $snapDir) 90 'staff'
+    Write-RunnerLog ('staff exit={0} {1} {2}' -f $sr.Code, (Limit $sr.Last 200), (Limit $sr.Err 200))
+    $state = 'exit ' + $sr.Code
+    if ($sr.Code -eq 0) { try { $state = [string]($sr.Last | ConvertFrom-Json).status } catch { $state = 'unreadable' } }
+    $file = Join-Path $StateDir 'staff-failures.txt'
+    if ($state -eq 'ok' -or $state -eq 'off') { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }; return }
+    $count = 1
+    if (Test-Path -LiteralPath $file -PathType Leaf) { $count = 1 + [int]([IO.File]::ReadAllText($file)) }
+    [IO.File]::WriteAllText($file, [string]$count, $utf8)
+    if ($count -ge 10) { Send-Alert ($MsgStaffFailing -f $count, $state) 'edari-staff-bot-failing' 360 }
+}
+function Invoke-ExpenseStep {
+    if (-not (Test-Path -LiteralPath (Join-Path $StateDir 'expense-alerts.flag') -PathType Leaf)) { return }
+    $er = Invoke-Bounded $NodeExe @((Join-Path $repoRoot 'accounting-provider\workers\edari-expense-alerts.js'), '--snap', $snapDir) 30 'expenses'
+    if ($er.Code -ne 0) { Write-RunnerLog ('WARN expenses exit={0} {1}' -f $er.Code, (Limit $er.Err 200)); return }
+    $eo = $er.Last | ConvertFrom-Json
+    if (@($eo.notices).Count -gt 0) { Send-Notices $eo.notices 'expense-notice-attempts.json' }
+}
+try { Invoke-ExpenseStep } catch { Write-RunnerLog ('WARN expenses step: ' + (Limit $_.Exception.Message 200)) }
+try { Invoke-StaffStep } catch { Write-RunnerLog ('WARN staff step: ' + (Limit $_.Exception.Message 200)) }
+
 # ---- retention: snapshots hold balances; keep only the latest few ----
 if (Test-Path -LiteralPath $snapRoot) {
     $old = @(Get-ChildItem -LiteralPath $snapRoot -Directory | Sort-Object Name -Descending | Select-Object -Skip $KeepRuns)
@@ -404,27 +461,8 @@ if ($result -and $result.PSObject.Properties['backlog'] -and $result.backlog) {
     }
 }
 # ---- purchase invoices (owner 2026-12-19): cancellation notices and held invoices ----
-# Notices (a sent purchase invoice deleted or unposted in Edari): the worker lists each for 3 days; the server
-# dedupe key (7 days) sends it once, and a local attempts file spaces retries to one per 30 minutes per key.
-if ($result -and $result.PSObject.Properties['notices'] -and $result.notices) {
-    $attemptsFile = Join-Path $StateDir 'notice-attempts.json'
-    $attempts = @{}
-    if (Test-Path -LiteralPath $attemptsFile -PathType Leaf) {
-        try { $o = [IO.File]::ReadAllText($attemptsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; foreach ($prop in $o.PSObject.Properties) { $attempts[$prop.Name] = [string]$prop.Value } } catch { $attempts = @{} }
-    }
-    $nowUtc = (Get-Date).ToUniversalTime()
-    foreach ($n in @($result.notices)) {
-        $k = [string]$n.key
-        if (-not $k -or -not $n.text) { continue }
-        if ($attempts.ContainsKey($k)) {
-            $last = [datetime]::MinValue
-            if ([datetime]::TryParse($attempts[$k], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$last) -and ($nowUtc - $last).TotalMinutes -lt 30) { continue }
-        }
-        Send-Alert ([string]$n.text) $k 10080
-        $attempts[$k] = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    }
-    try { [IO.File]::WriteAllText($attemptsFile, ($attempts | ConvertTo-Json -Depth 2), $utf8) } catch { Write-RunnerLog ('WARN notice attempts not written: ' + (Limit $_.Exception.Message 200)) }
-}
+# Notices: a sent purchase invoice deleted or unposted in Edari (see Send-Notices).
+if ($result -and $result.PSObject.Properties['notices'] -and $result.notices) { Send-Notices $result.notices 'notice-attempts.json' }
 if ($result -and $result.PSObject.Properties['purchaseHeld'] -and $result.purchaseHeld) {
     $held = @($result.purchaseHeld)
     if ($held.Count -gt 0) {
