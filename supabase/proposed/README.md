@@ -546,6 +546,6 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 65 — اقتراح المناقلات المسائي لبوت «OZK STOCK» (2026-12-22، طلب المالك)
 
-`65-stock-bot-evening-suggestion.sql` والتراجع `65-stock-bot-evening-suggestion-rollback.sql`. **مقترح، غير مطبَّق.** مهمة cron يومية
+`65-stock-bot-evening-suggestion.sql` والتراجع `65-stock-bot-evening-suggestion-rollback.sql`. **مطبَّقة 2026-12-22 = `20261222153000`.** مهمة cron يومية
 (18:00 دمشق) تستدعي `stock-bot/negative-stock` برمز جديد في `app_secrets`. لا تمس أي جدول محاسبي أو مخزني. بعد نشر `stock-bot`.
 الفحص: `scripts/check-stock-bot.mjs`. المرجع: `docs/ai/topics/stock-bot.md`.

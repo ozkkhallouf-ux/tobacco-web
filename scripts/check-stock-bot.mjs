@@ -106,7 +106,7 @@ const TOKEN = `7100000001:${"K".repeat(35)}`;
 const SECRET = "w".repeat(40);
 const CHAT = -1001234567890;
 const CRON = "c".repeat(64);
-function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026-12-22T11:59:20Z" }, primary = "edari", rest = 200, role = "owner", report = true, cronToken = CRON } = {}) {
+function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026-12-22T11:59:20Z" }, rest = 200, role = "owner", report = true, cronToken = CRON } = {}) {
   const env = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "svc", STOCK_TELEGRAM_BOT_TOKEN: TOKEN, STOCK_TELEGRAM_CHAT_ID: String(CHAT), STOCK_WEBHOOK_SECRET: SECRET, TELEGRAM_BOT_TOKEN: `600:${"O".repeat(35)}`, ...over };
   const s = { sent: [], logs: [], calls: 0 };
   const json = (c, b) => new Response(JSON.stringify(b), { status: c });
@@ -120,7 +120,8 @@ function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026
     if (rest !== 200) return json(rest, {});
     const q = decodeURIComponent(u.search);
     if (u.pathname.endsWith("accounting_provider_status")) return json(200, [status]);
-    if (u.pathname.endsWith("accounting_provider_modes")) return json(200, [{ primary_provider: primary }]);
+    // كما في الإنتاج: صلاحية القراءة لهذه الجداول وحدها، وغيرها 403.
+    if (!u.pathname.endsWith("/inventory_reports")) return json(403, {});
     assert.match(q, /summary->>provider=eq\.edari/);
     if (!report) return json(200, []);
     return json(200, [{ items: q.includes("item_details") ? ITEMS.map((i) => ({ itemGuid: i.id, num: i.code, name: i.name, unit2Factor: i.factor, stores: Object.entries(i.stores).map(([name, qty]) => ({ name, qty })) })) : ITEMS.map((i) => ({ itemGuid: i.id, unit1Name: i.unit1, unit2Name: i.unit2 })) }]);
@@ -168,7 +169,7 @@ await test("الحداثة: تأخر أو خطأ أو وقت مجهول لا ي�
   assert.match(await text({ status: { connection: "error", last_sync_at: "2026-12-22T11:59:20Z" } }), /🔴 ليست كمية مباشرة/);
   assert.match(await text({ status: { connection: "ok", last_sync_at: null } }), /غير معروف/);
   assert.equal(freshness({ connection: "ok", last_sync_at: "2026-12-23T00:00:00Z" }, NOW).live, false);
-  for (const o of [{ rest: 500 }, { primary: "ameen" }, { report: false }]) { const t = await text(o); assert.match(t, /تعذّر الوصول/); assert.doesNotMatch(t, /كرتونة|كروز/); }
+  for (const o of [{ rest: 500 }, { report: false }]) { const t = await text(o); assert.match(t, /تعذّر الوصول/); assert.doesNotMatch(t, /كرتونة|كروز/); }
 });
 
 await test("المجموعة: لا يتدخل في حديث الموظفين، والقسم يُحترم، والمناقلة لا تُدّعى", async () => {

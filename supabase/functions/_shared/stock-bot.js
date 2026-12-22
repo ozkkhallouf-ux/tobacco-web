@@ -163,14 +163,13 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     return data || { ok: false };
   }
 
+  // accounting_provider_modes محجوب عن service_role عمداً. لا حاجة إليه: لو عاد المجال إلى الأمين يتوقف ناشر الإداري فتتقادم last_sync_at.
   async function loadStock() {
     const latest = (source) => rest(`inventory_reports?select=items&source=eq.${source}&summary->>provider=eq.edari&order=created_at.desc&limit=1`);
-    const [details, stock, status, modes] = await Promise.all([
+    const [details, stock, status] = await Promise.all([
       latest("ameen_item_details"), latest("ameen_sql_agent"),
       rest("accounting_provider_status?select=connection,last_sync_at&domain=eq.stock&provider=eq.edari"),
-      rest("accounting_provider_modes?select=primary_provider&domain=eq.stock"),
     ]);
-    if (!modes[0] || modes[0].primary_provider !== "edari") throw new HttpError(502, "stock_not_on_edari");
     if (!details[0] || !stock[0]) throw new HttpError(502, "report_missing");
     return { items: buildItems(details[0].items, stock[0].items), fr: freshness(status[0], now()) };
   }
