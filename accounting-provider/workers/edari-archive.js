@@ -51,7 +51,7 @@ const syncState = require("./edari-sync-state");
 const { readNoBalanceParties } = require("./edari-print-preview");
 const { invoiceBalanceAt } = require("../lib/invoice-balance");
 const vouchers = require("./edari-archive-vouchers");
-const { invoiceExpectations, voucherExpectations, checkRenderedText } = require("./edari-archive-check");
+const { invoiceExpectations, voucherExpectations, renderAndCheck } = require("./edari-archive-check");
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { damascusDate } = require("./edari-reprint");
 
@@ -159,6 +159,13 @@ function voucherVersionHashes(v, balance) {
   if (v.source === "voucher_unit") return [h(v)];
   const { voucherNo, source, ...legacy } = v; // eslint-disable-line no-unused-vars
   return [h(legacy), h(v)];
+}
+
+// خيارات بناء الفاتورة الموحّدة، مشتركة مع عامل بوت الموظفين كي تتطابق البصمتان.
+// سطر الهدية (OBonus) بلا قيمة: المشتريات دائماً، والمرتجعان حين يُفعَّل مفتاح كلٍّ منهما (2026-12-20).
+function canonicalOptions(cfg) {
+  const bonusKinds = ["purchase", ...(cfg.purchases === true ? ["purchase_return"] : []), ...(cfg.saleReturns === true ? ["sale_return"] : [])];
+  return { ...(cfg.purchases === true ? { kinds: KINDS_WITH_PURCHASES } : {}), bonusKinds };
 }
 
 function validateEdariConfig(cfg) {
@@ -449,18 +456,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   }
 
   // الرسم ثم الفحص: الخط الرسمي مضمَّن، صفحات > 0، والأرقام المتوقعة كلها في نص الصفحة التي طُبع منها الـPDF.
-  async function renderChecked(html, expected, outPath) {
-    const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
-    const result = await renderer.render(html, paper, outPath);
-    try {
-      if (cfg.requireOfficialFont && !(fontEmbedded && result.fontOk)) { const e = new Error("خط Cairo لم يُضمَّن"); e.code = "FONT"; throw e; }
-      if (!(result.pages > 0)) { const e = new Error("PDF بلا صفحات"); e.code = "RENDER"; throw e; }
-      return checkRenderedText(result.text, expected);
-    } catch (err) {
-      try { fs.unlinkSync(outPath); } catch { /* لا ملف */ }
-      throw err;
-    }
-  }
+  const renderChecked = (html, expected, outPath) => renderAndCheck({ renderer, paper, requireOfficialFont: cfg.requireOfficialFont }, html, expected, outPath);
 
   // وقت تعديل النسخة لرسالة «فاتورة معدّلة»/«سند معدّل»: آخر تعديل في الإداري، أو لحظة الرصد إن غاب.
   // تعديل مستند تاريخي: وقت تعديل أقدم من رصد التغيير الأول بدورة كاملة لا يُصدَّق (طابع لم يتحرك) ⇒ لحظة الرصد.
@@ -552,6 +548,8 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       amount: Math.round(Number(v.amount) * 1000) / 1000, currencyIso: v.currencyIso,
       version, versionHash, hashSchema: VOUCHER_HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
       previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
+      // مدخلات الرسم لنسخة الزبون في عامل بوت الموظفين (edari-archive-staff.js)؛ لا يقرؤها مسار المالك.
+      voucherDoc: { voucher: v, balance: p.balance },
       contentChecked: checked.checked, editedAt: editedAtFor(version, p.updatedAt, p), ...(catchUp ? { catchUp: true } : {}),
       ...(p.historicalEdit ? { historicalEdit: true } : {}),
     }));
@@ -761,9 +759,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
 
   function buildInvoices(snap, refRaw) {
     try {
-      // سطر الهدية (OBonus) بلا قيمة: المشتريات دائماً، والمرتجعان حين يُفعَّل مفتاح كلٍّ منهما (2026-12-20).
-      const bonusKinds = ["purchase", ...(cfg.purchases === true ? ["purchase_return"] : []), ...(cfg.saleReturns === true ? ["sale_return"] : [])];
-      return buildCanonicalInvoices(snap, refRaw, mapping, { ...(cfg.purchases === true ? { kinds: KINDS_WITH_PURCHASES } : {}), bonusKinds });
+      return buildCanonicalInvoices(snap, refRaw, mapping, canonicalOptions(cfg));
     } catch (err) {
       if (err && err.code === "PRINT_UNMAPPED") { emit("edari_print_unmapped", { missing: err.missing }); return null; }
       throw err;
@@ -1191,4 +1187,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then((r) => { settled = true; console.log(JSON.stringify(r)); process.exit(0); }, (e) => { settled = true; console.error(e && e.message); process.exit(1); });
 }
 
-module.exports = { DOC_TYPE, PURCHASE_DOC_TYPE, PURCHASE_RETURN_DOC_TYPE, SALE_RETURN_DOC_TYPE, PURCHASE_HTML_OPTIONS, SALE_RETURN_HTML_OPTIONS, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, EXIT_CYCLE_TIMEOUT, EXIT_UNSETTLED, derivedGuid, voucherVersionHashes, edariConfig, effectiveMode, createEdariArchive, armWatchdog, main };
+module.exports = { DOC_TYPE, PURCHASE_DOC_TYPE, PURCHASE_RETURN_DOC_TYPE, SALE_RETURN_DOC_TYPE, PURCHASE_HTML_OPTIONS, SALE_RETURN_HTML_OPTIONS, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, EXIT_CYCLE_TIMEOUT, EXIT_UNSETTLED, derivedGuid, voucherVersionHashes, edariConfig, effectiveMode, createEdariArchive, armWatchdog, canonicalOptions, readUserConfig, main };

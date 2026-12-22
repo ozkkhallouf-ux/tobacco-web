@@ -89,6 +89,8 @@
     "accounting-provider/workers/edari-shadow-run.js",
     "tools/edari-read/run-edari-archive.ps1",
     "accounting-provider/workers/edari-archive.js",
+    "accounting-provider/workers/edari-archive-staff.js",
+    "accounting-provider/workers/edari-expense-alerts.js",
     "tools/send-telegram-notification.ps1",
     "tools/sync-purchase-invoices-to-ameen.ps1",
     "tools/setup-ameen-retail-pricelist.ps1",

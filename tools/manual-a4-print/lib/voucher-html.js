@@ -47,7 +47,9 @@ function voucherNumber(v, isReceipt) {
 }
 
 // voucher: من classifyVouchers؛ balance: من voucherBalance.
-function buildVoucherHtml(voucher, balance) {
+// customerCopy (بوت الموظفين، طلب المالك 2026-12-22): نسخة تُحوَّل إلى الزبون بالتصميم نفسه بلا معلومات داخلية: لا صندوق،
+// ولا رمز حساب، ولا رقم قيد ثانوي، ولا بيان المحاسب الحر، ولا جدول رصيد غير مثبت. بلا الخيار الناتج كما كان بايتاً ببايت.
+function buildVoucherHtml(voucher, balance, { customerCopy = false } = {}) {
   const v = voucher;
   const isReceipt = v.kind === "receipt";
   const brand = brandImages();
@@ -58,14 +60,17 @@ function buildVoucherHtml(voucher, balance) {
   const whole = voucherWhole(v);
   // المبلغ كتابةً يطابق المبلغ المطبوع رقماً (بلا كسور حين تنطبق القاعدة على مبلغ بالدولار).
   const words = amountInWords(whole && v.currencyIso === "USD" ? whole.truncate(v.amount) : v.amount, v.currencyIso);
-  const hidden = balance && balance.hidden === true;
   const found = balance && balance.found === true;
+  const hidden = (balance && balance.hidden === true) || (customerCopy && !found);
   const na = `<span class="na">غير متاح</span>`;
   const signatures = isReceipt
     ? ["توقيع المحاسب (المستلم)", "توقيع الدافع", "اعتماد الإدارة"]
     : ["توقيع المحاسب (الدافع)", "توقيع المستلم", "اعتماد الإدارة"];
 
   const { docNo, entryLine } = voucherNumber(v, isReceipt);
+  const internalRows = customerCopy ? "" : `
+    <tr><th>${boxLabel}</th><td>${esc(v.box.name)}<span class="code">(${esc(v.box.code)})</span></td></tr>
+    <tr class="rem"><th>البيان</th><td>${v.remarks ? esc(v.remarks) : "—"}</td></tr>`;
 
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -144,18 +149,16 @@ function buildVoucherHtml(voucher, balance) {
   <div class="title"><h1>${esc(v.title)}</h1></div>
 
   <div class="meta">
-    <div>رقم السند<br><b dir="ltr">${esc(docNo)}</b>${entryLine}</div>
+    <div>رقم السند<br><b dir="ltr">${esc(docNo)}</b>${customerCopy ? "" : entryLine}</div>
     <div>التاريخ<br><b dir="ltr">${esc(v.date)}</b></div>
     <div>العملة<br><b>${esc(CURRENCY_NAME[v.currencyIso] || v.currencyIso)}</b></div>
   </div>
 
   <table class="f">
-    <tr><th>${partyLabel}</th><td><b>${esc(v.party.name)}</b><span class="code">(${esc(v.party.code)})</span></td></tr>
+    <tr><th>${partyLabel}</th><td><b>${esc(v.party.name)}</b>${customerCopy ? "" : `<span class="code">(${esc(v.party.code)})</span>`}</td></tr>
     <tr><th>المبلغ</th><td class="amount">${amt(v.amount, v.currencyIso, whole)}</td></tr>
     <tr><th>المبلغ كتابةً</th><td class="words">${esc(words)}</td></tr>${showEquivalent ? `
-    <tr><th>يعادل على الحساب</th><td><b>${amt(v.partyAmount, v.partyCurrencyIso, whole)}</b></td></tr>` : ""}
-    <tr><th>${boxLabel}</th><td>${esc(v.box.name)}<span class="code">(${esc(v.box.code)})</span></td></tr>
-    <tr class="rem"><th>البيان</th><td>${v.remarks ? esc(v.remarks) : "—"}</td></tr>
+    <tr><th>يعادل على الحساب</th><td><b>${amt(v.partyAmount, v.partyCurrencyIso, whole)}</b></td></tr>` : ""}${internalRows}
   </table>
 ${hidden ? "" : `
   <table class="bal">
@@ -189,4 +192,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { buildVoucherHtml, balanceText };
+module.exports = { buildVoucherHtml, voucherNumber, balanceText };

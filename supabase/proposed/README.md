@@ -525,3 +525,9 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 إلى «تحدّثت تكاليف المواد» بلا «من الأمين». المواضع تُطبَّق على الجسم الحي (md5 `797dc2d2…`، محفوظ حرفياً في
 `scripts/fixtures/edari-publish-report-prosrc-797dc2d2.txt`). الفحص: `scripts/check-edari-item-costs-sql.mjs`.
 **الترتيب: 51 قبل إصدار Windows الذي يحمل الناشر الجديد** (وإلا يُرفض النوع بـunknown_kind فيُسجَّل مجال stock خطأً).
+
+## Migration 63 — بوت الموظفين «OZK STAFF» (2026-12-22، طلب المالك)
+
+`63-staff-telegram-bot.sql` والتراجع `63-staff-telegram-bot-rollback.sql`. **مقترح، غير مطبَّق.** جداول ودوال جديدة فقط بالبادئة
+`staff_bot_`: إعدادات (كلها مطفأة)، حجز وحالة كل إرسال، سجل، ونبضة العامل. لا تمس بوت الإدارة ولا أي جدول قائم. قبل نشر
+`staff-voucher-notify`. الفحص: `scripts/check-staff-bot.mjs`. المرجع: `docs/ai/topics/staff-bot.md`.

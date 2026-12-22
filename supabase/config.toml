@@ -27,3 +27,7 @@ verify_jwt = false
 # عامل أرشفة Google Drive على OZK2026 بلا JWT؛ الحماية سرّ DOCUMENT_ARCHIVE_SECRET يتحقق منه الكود.
 [functions.document-archive-notify]
 verify_jwt = false
+
+# بوت الموظفين OZK STAFF: العامل بسرّ STAFF_BOT_SECRET، ومسارا المالك بجلسته ودوره؛ الكود يتحقق من الاثنين.
+[functions.staff-voucher-notify]
+verify_jwt = false
