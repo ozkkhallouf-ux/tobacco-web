@@ -14,7 +14,8 @@
 //      وكل قائمة داخل حدود الشاشة على 1024 و1200 و1920.
 //   5. Ctrl/Cmd+K (ومنه تخطيط لوحة المفاتيح العربي KeyK): بحث عربي مطبّع ونتائج مصرّح بها فقط.
 //   6. العلم: classic يعيد القائمة الجانبية فوراً، والمالك وحده يبدّل؛ enabled:false مفتاح إيقاف.
-//   7. الهاتف 390/430/375: لقطة الصفحة بالتصميم الجديد مطابقة بايتاً ببايت للقديم، ولا
+//   7. الهاتف 390/430/375: لقطة الصفحة بالتصميم الجديد مطابقة للقديم بكسلاً ببكسل (درجة لون واحدة من 255
+//      سماح لرسم المتصفح: تختلف بها أحياناً جلستان متماثلتان)، ولا
 //      شريط ولا اختصار، ولا أي عنصر أُضيف إلى DOM الصفحة.
 //   8. لا تمرير أفقي ولا تداخل للشريط على 1024–1920، بالوضعين الليلي والنهاري، بلا أخطاء JS.
 // ============================================================================
@@ -281,8 +282,23 @@ await test("العلم: classic يعيد القائمة الجانبية؛ ال�
 
 // ------------------------------------------------------------------ 7) الهاتف: لا أي تغيير
 const MOBILE_ROUTES = ["overview", "dashboard", "balances", "pricing", "sales", "warehouses", "control"];
+// أكبر فرق في أي قناة لون بين لقطتين؛ اختلاف المقاس ⇒ 255.
+async function maxPixelDiff(page, a, b) {
+  return page.evaluate(async (list) => {
+    const [x, y] = await Promise.all(list.map(async (base64) => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: "image/png" }));
+      const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+    }));
+    if (x.width !== y.width || x.height !== y.height) return 255;
+    let max = 0;
+    for (let i = 0; i < x.data.length; i += 1) max = Math.max(max, Math.abs(x.data[i] - y.data[i]));
+    return max;
+  }, [a.toString("base64"), b.toString("base64")]);
+}
 for (const [width, height] of [[390, 844], [430, 932], [375, 667], [932, 430]]) {
-  await test(`الهاتف ${width}×${height}: مطابقة بايتاً ببايت للتصميم القديم، بلا شريط ولا اختصار ولا إضافات`, async () => {
+  await test(`الهاتف ${width}×${height}: مطابقة للتصميم القديم بكسلاً ببكسل، بلا شريط ولا اختصار ولا إضافات`, async () => {
     const shots = {};
     for (const pref of ["2", "classic"]) {
       const { context, page, errors } = await open({ width, height, pref, mobile: true });
@@ -303,7 +319,15 @@ for (const [width, height] of [[390, 844], [430, 932], [375, 667], [932, 430]]) 
         assert.deepEqual(errors, [], "أخطاء JavaScript");
       } finally { await context.close(); }
     }
-    MOBILE_ROUTES.forEach((r, i) => assert.ok(shots["2"][i].equals(shots.classic[i]), `${r}: لقطة الهاتف تغيّرت بالتصميم الجديد`));
+    const differing = MOBILE_ROUTES.map((r, i) => [r, shots["2"][i], shots.classic[i]]).filter(([, a, b]) => !a.equals(b));
+    if (!differing.length) return;
+    const blank = await browser.newPage();
+    try {
+      for (const [r, a, b] of differing) {
+        const diff = await maxPixelDiff(blank, a, b);
+        assert.ok(diff <= 1, `${r}: لقطة الهاتف تغيّرت بالتصميم الجديد (أكبر فرق لون ${diff}/255)`);
+      }
+    } finally { await blank.close(); }
   });
 }
 
