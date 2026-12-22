@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 // ============================================================================
-// staff-voucher-notify — بوت الموظفين «OZK STAFF» (مستندات الزبائن إلى مجموعة الموظفين). غير منشورة؛ النشر بموافقة المالك.
-// المنطق والتوثيق في ../_shared/staff-bot.js. مستقلة عن document-archive-notify: أسرار ومجموعة وجداول خاصة بها.
+// staff-voucher-notify — بوت الموظفين «OZK STAFF» (مستندات الزبائن إلى محادثة المحاسب). النشر بموافقة المالك.
+// المنطق والتوثيق في ../_shared/staff-bot.js. مستقلة عن document-archive-notify: أسرار ووجهة وجداول خاصة بها.
 // verify_jwt=false في config.toml: العامل بلا JWT ويحمل STAFF_BOT_SECRET، ومسارا المالك يتحققان من جلسته ودوره في الكود.
 // ============================================================================
 import { createStaffBot } from "../_shared/staff-bot.js";

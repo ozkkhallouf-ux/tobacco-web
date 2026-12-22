@@ -3,7 +3,7 @@
 //
 // كل قراءة وكتابة عبر دوال المالك في الهجرة 63 (staff_bot_status/set/retry) وهي ترفض غير المالك في الخادم؛ وغير المالك،
 // أو غياب الهجرة ⇒ لا تظهر الشارة أصلاً. الاختباران عبر دالة staff-voucher-notify بجلسة المالك.
-// لا توكن ولا معرّف مجموعة يُحفظ أو يُعرض هنا؛ معرّفات المجموعات تظهر مرة الإعداد الأولى وحدها، قبل ضبط السر.
+// لا توكن ولا معرّف محادثة يُحفظ أو يُعرض هنا؛ معرّفات المحادثات تظهر مرة الإعداد الأولى وحدها، قبل ضبط السر.
 // التوثيق: docs/ai/topics/staff-bot.md
 // ============================================================================
 (function () {
@@ -17,10 +17,10 @@
   ];
   const DOCS = { receipt: "سند قبض", payment_voucher: "سند دفع", wholesale_invoice: "فاتورة", sale_return: "مرتجع مبيعات" };
   const ERRORS = {
-    staff_token_missing: "توكن البوت غير مضبوط في أسرار Supabase.", staff_chat_missing: "معرّف مجموعة الموظفين غير مضبوط.",
-    staff_chat_not_group: "المعرّف المضبوط ليس معرّف مجموعة.", staff_token_is_owner_bot: "التوكن المضبوط هو توكن بوت الإدارة. استعمل توكن البوت الجديد.",
-    not_a_group: "الوجهة المضبوطة ليست مجموعة.", bad_token: "تيليغرام رفض التوكن.", bot_not_in_group: "البوت ليس عضواً في المجموعة.",
-    chat_not_found: "المجموعة غير موجودة أو البوت ليس فيها.", chat_migrated: "تغيّر معرّف المجموعة بعد ترقيتها. حدّث السر بالمعرّف الجديد.",
+    staff_token_missing: "توكن البوت غير مضبوط في أسرار Supabase.", staff_chat_missing: "معرّف محادثة المحاسب غير مضبوط.",
+    staff_chat_invalid: "معرّف المحادثة المضبوط ليس رقماً صحيحاً.", staff_token_is_owner_bot: "التوكن المضبوط هو توكن بوت الإدارة. استعمل توكن البوت الجديد.",
+    bad_chat_type: "الوجهة المضبوطة قناة. استعمل محادثة المحاسب.", bad_token: "تيليغرام رفض التوكن.", bot_not_in_group: "حساب المحاسب أوقف البوت أو لم يضغط Start.",
+    chat_not_found: "المحادثة غير موجودة. افتح البوت من حساب المحاسب واضغط Start.", chat_migrated: "تغيّر معرّف المجموعة بعد ترقيتها. حدّث السر بالمعرّف الجديد.",
     rate_limited: "تيليغرام طلب التمهّل. يُعاد تلقائياً.", owner_only: "هذه الإعدادات للمالك فقط.", unauthorized: "انتهت الجلسة. سجّل الدخول من جديد.",
     lease_expired: "انقطع الإرسال قبل تأكيده.",
   };
@@ -62,7 +62,7 @@
 
   function bodyHtml(v) {
     const list = (title, rows) => (rows.length ? `<h4>${title}</h4><ul>${rows.join("")}</ul>` : "");
-    const last = v.lastSent ? `${docLine(v.lastSent)} · <bdi>${esc(time(v.lastSent.sent_at))}</bdi>${v.lastSent.void_state ? " · سُحب من المجموعة" : ""}` : "لا إرسال بعد";
+    const last = v.lastSent ? `${docLine(v.lastSent)} · <bdi>${esc(time(v.lastSent.sent_at))}</bdi>${v.lastSent.void_state ? " · سُحب من المحادثة" : ""}` : "لا إرسال بعد";
     return `<p>آخر إرسال: ${last}</p>`
       + `<p>اليوم: ${v.sentToday} · معلّقة: ${v.pendingCount} · فاشلة: ${v.failed.length} · آخر اتصال للعامل: <bdi>${esc(time(v.workerAt))}</bdi></p>`
       + (v.held ? "<p>اختفى عدد كبير من المستندات من الإداري دفعة واحدة، فأُوقف سحبها مؤقتاً للتأكد. راجع الإداري.</p>" : "")
@@ -80,16 +80,16 @@
   }
 
   function testText(route, r) {
-    if (r.status === "ok" && route === "test-send") return "وصلت الرسالة التجريبية إلى مجموعة الموظفين.";
+    if (r.status === "ok" && route === "test-send") return "وصلت الرسالة التجريبية إلى المحادثة المعتمدة.";
     if (r.status === "ok") {
-      return `الاتصال سليم: ${r.bot} في مجموعة «${r.group}».`
+      return `الاتصال سليم: ${r.bot} يرسل إلى ${r.kind === "private" ? "محادثة" : "مجموعة"} «${r.chat}».`
         + (r.private_group === false ? " ⚠️ المجموعة عامة، حوّلها إلى خاصة." : "")
         + (r.protected_content ? " ⚠️ «تقييد حفظ المحتوى» مفعّل فلن يستطيع الموظف التحويل." : "")
         + (r.can_delete ? "" : " ⚠️ اجعل البوت مشرفاً بصلاحية حذف الرسائل كي يسحب النسخ القديمة.");
     }
     if (r.status === "needs_chat") {
-      const g = (r.groups || []).map((x) => `«${x.title}» ${x.id}`).join("، ");
-      return `التوكن سليم (${r.bot}) ومعرّف المجموعة غير مضبوط. ${g ? `المجموعات التي فيها البوت: ${g}` : "أضف البوت إلى المجموعة، اكتب فيها /start، ثم أعد الاختبار."}`;
+      const list = (r.chats || []).map((x) => `«${x.title}» ${x.id}`).join("، ");
+      return `التوكن سليم (${r.bot}) ومعرّف المحادثة غير مضبوط. ${list ? `اختر حساب المحاسب وحده وضع رقمه في السر STAFF_TELEGRAM_CHAT_ID: ${list}` : "افتح البوت من حساب المحاسب واضغط Start، ثم أعد الاختبار."}`;
     }
     return errorText(r.error) + (r.migrated_to ? ` (${r.migrated_to})` : "");
   }
@@ -184,11 +184,11 @@
     if (test) { await runTest(test); return; }
     const retry = event.target.closest("[data-retry]");
     if (!retry) return;
-    // غير مؤكد الوصول: قد يكون في المجموعة. ضغطة ثانية بعد التنبيه (بلا نافذة confirm).
+    // غير مؤكد الوصول: قد يكون وصل. ضغطة ثانية بعد التنبيه (بلا نافذة confirm).
     if (retry.dataset.unknown && !retry.dataset.armed) {
       retry.dataset.armed = "1";
       retry.textContent = "تأكدت أنه لم يصل، أرسله";
-      message("قد يكون هذا المستند وصل فعلاً. افتح المجموعة وتأكد أنه غير موجود قبل إعادة إرساله.");
+      message("قد يكون هذا المستند وصل فعلاً. افتح محادثة البوت وتأكد أنه غير موجود قبل إعادة إرساله.");
       return;
     }
     retry.disabled = true;
