@@ -104,8 +104,9 @@ await test("الاختباران يستعملان جلسة المالك، ويش
     await page.click(`[data-test=${route}]`);
     await page.waitForFunction((e) => document.querySelector("[data-msg]").textContent.includes(e), expect, { timeout: 3000 });
   };
-  await press("test-connection", [200, { ok: true, status: "needs_chat", bot: "@b", groups: [{ id: "-1009", title: "موظفون" }] }], "-1009");
-  await press("test-connection", [200, { ok: true, status: "ok", bot: "@b", group: "موظفون", private_group: true, can_delete: false }], "مشرفاً");
+  await press("test-connection", [200, { ok: true, status: "needs_chat", bot: "@b", chats: [{ id: "987654321", kind: "private", title: "محاسب @acc" }] }], "987654321");
+  await press("test-connection", [200, { ok: true, status: "ok", bot: "@b", kind: "private", chat: "محاسب @acc", can_delete: true }], "محادثة «محاسب @acc»");
+  await press("test-connection", [200, { ok: true, status: "ok", bot: "@b", kind: "group", chat: "موظفون", private_group: true, can_delete: false }], "مشرفاً");
   await press("test-connection", [503, { ok: false, error: "staff_token_missing" }], "توكن البوت غير مضبوط");
   await press("test-send", [200, { ok: true, status: "ok" }], "وصلت الرسالة");
   await press("test-send", [404, {}], "غير منشورة");

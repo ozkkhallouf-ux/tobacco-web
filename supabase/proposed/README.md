@@ -528,7 +528,7 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 63 — بوت الموظفين «OZK STAFF» (2026-12-22، طلب المالك)
 
-`63-staff-telegram-bot.sql` والتراجع `63-staff-telegram-bot-rollback.sql`. **مقترح، غير مطبَّق.** جداول ودوال جديدة فقط بالبادئة
+`63-staff-telegram-bot.sql` والتراجع `63-staff-telegram-bot-rollback.sql`. **مطبَّق على الإنتاج 2026-12-22** (النسخة `20261222133000`). جداول ودوال جديدة فقط بالبادئة
 `staff_bot_`: إعدادات (كلها مطفأة)، حجز وحالة كل إرسال، سجل، ونبضة العامل. لا تمس بوت الإدارة ولا أي جدول قائم. قبل نشر
 `staff-voucher-notify`. الفحص: `scripts/check-staff-bot.mjs`. المرجع: `docs/ai/topics/staff-bot.md`.
 
