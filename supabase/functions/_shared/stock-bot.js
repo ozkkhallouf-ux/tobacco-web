@@ -1,7 +1,8 @@
 // ============================================================================
 // بوت المستودعات «OZK STOCK» — منطق دالة stock-bot بلا Deno (fetch والبيئة تُحقن) كي يُختبر في Node.
 //
-// المرحلة الحالية: استعلام المخزون، واقتراح مسائي للمناقلات الناقصة (رصيد سالب). قراءة فقط. لا يكتب أي صف ولا يسجّل مناقلة. الشبكة: Supabase قراءةً، وتيليغرام.
+// استعلام المخزون، واقتراح مسائي للمناقلات الناقصة (رصيد سالب)، وسجل متابعة المناقلات. الكتابة الوحيدة: جدول stock_bot_transfers
+// (الهجرة 66). لا يغيّر أي مخزون ولا يكتب في الإداري. الشبكة: Supabase وتيليغرام.
 //
 // مستقل عن بوت الإدارة وOZK STAFF: أسراره STOCK_TELEGRAM_BOT_TOKEN وSTOCK_TELEGRAM_CHAT_ID وSTOCK_WEBHOOK_SECRET، بلا بديل
 // من أسرارهما. تساوي التوكن مع أحدهما، أو معرّف ليس مجموعة ⇒ رفض. لا يجيب إلا داخل المجموعة المعتمدة.
@@ -12,7 +13,8 @@
 // ============================================================================
 import "./telegram-format.js";
 import { timingSafeEqualText } from "./document-archive.js";
-import { WAREHOUSES, searchItems, suggestTransfers, parseHeader, formatQty, formatBase, formatFactor, factorMissing, totalOf } from "./stock-bot-text.js";
+import { WAREHOUSES, searchItems, suggestTransfers, parseHeader, findWarehouses, splitQuantity, formatQty, formatBase, formatFactor, factorMissing, totalOf } from "./stock-bot-text.js";
+import { ACTIONS, allowed, applyPending, draftFrom, pendingList, pickOption, transferCard } from "./stock-bot-transfers.js";
 
 const GROUP_ID_RE = /^-\d{5,20}$/;
 const TOKEN_RE = /^\d{5,15}:[A-Za-z0-9_-]{30,60}$/;
@@ -124,8 +126,15 @@ const HELP = join([
   "• قديش عنا غلواز كوين أحمر بالاحتياطي؟",
   "",
   "إن وُجدت أكثر من مادة تظهر أزرار لتختار منها.",
+  "",
+  "لتسجيل مناقلة، اكتب المسار في السطر الأول وكل مادة في سطر:",
+  "الرئيسي إلى المركز",
+  "ماستر طويل ورق 5 كرتونة",
+  "غلواز كوين أحمر 1 كرتونة و10 كروز",
+  "",
+  "ثم اضغط «تأكيد». لرؤية ما لم يُدخل بعد في الإداري اكتب: المعلقة",
 ]);
-const MENU = { inline_keyboard: [[{ text: "🔎 استعلام المخزون", callback_data: "ask" }], [{ text: "ℹ️ طريقة الاستخدام", callback_data: "help" }]] };
+const MENU = { inline_keyboard: [[{ text: "🔎 استعلام المخزون", callback_data: "ask" }], [{ text: "⏳ المناقلات المعلّقة", callback_data: "pending" }], [{ text: "ℹ️ طريقة الاستخدام", callback_data: "help" }]] };
 
 export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Date.now() }) {
   const get = (k) => String(env(k) || "").trim();
@@ -147,8 +156,8 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     return { token, chat, secret, botId: Number(token.split(":")[0]) };
   }
 
-  async function rest(path) {
-    const res = await fetchImpl(`${supa}/rest/v1/${path}`, { headers: { apikey: service, Authorization: `Bearer ${service}`, "Accept-Profile": "public" }, signal: AbortSignal.timeout(15000) });
+  async function rest(path, init = {}) {
+    const res = await fetchImpl(`${supa}/rest/v1/${path}`, { ...init, headers: { apikey: service, Authorization: `Bearer ${service}`, "Accept-Profile": "public", ...init.headers }, signal: AbortSignal.timeout(15000) });
     if (!res.ok) throw new HttpError(502, `rest_${res.status}`);
     return res.json();
   }
@@ -207,9 +216,82 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     });
   }
 
+  // ── المناقلات ──
+  const TRANSFERS = "stock_bot_transfers";
+  const write = (method, query, body, prefer = "return=representation") => rest(`${TRANSFERS}?${query}`, { method, body: JSON.stringify(body), headers: { "Content-Type": "application/json", "Content-Profile": "public", Prefer: prefer } });
+  const loadTransfer = async (id) => (await rest(`${TRANSFERS}?select=*&id=eq.${id}`))[0];
+  const openTransfers = () => rest(`${TRANSFERS}?select=*&status=in.(draft,pending)&order=id.asc`);
+  const person = (u) => [u.first_name, u.last_name].filter(Boolean).join(" ") || u.username || String(u.id);
+  const card = (t) => { const c = transferCard(t, when); return { text: join(c.text), reply_markup: { inline_keyboard: c.keyboard } }; };
+
+  function createTransfer(cfg, m, text) {
+    const quote = { reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } };
+    return withStock(cfg, m, async ({ items, fr }) => {
+      const draft = draftFrom(items, text);
+      if (draft.problems) return reply(cfg, m, join(["⚠️ لم تُسجَّل المناقلة. صحّح ما يلي وأرسل الرسالة كاملة من جديد:", "", ...draft.problems]), quote);
+      let created;
+      try {
+        // الرسالة نفسها مرتين (إعادة من تيليغرام) ⇒ صف واحد وبطاقة واحدة.
+        created = await write("POST", "on_conflict=chat_id,source_message_id", { ...draft.row, chat_id: m.chat.id, source_message_id: m.message_id, sender_id: m.from.id, sender_name: person(m.from) }, "return=representation,resolution=ignore-duplicates");
+      } catch (err) {
+        log(`stock-bot: transfer-insert ${err instanceof HttpError ? err.code : "network"}`);
+        return reply(cfg, m, join(["🔴 تعذّر حفظ المناقلة الآن، فلم تُسجَّل. أرسلها من جديد بعد دقائق."]), quote);
+      }
+      if (!created[0]) return null;
+      const c = card(created[0]);
+      return reply(cfg, m, fr.live ? c.text : `${c.text}\n\n${join([freshnessLine(fr, now())])}`, { ...quote, reply_markup: c.reply_markup });
+    });
+  }
+
+  async function listPending(cfg, m) {
+    let p;
+    try { p = pendingList(await openTransfers(), when); } catch (err) {
+      log(`stock-bot: pending ${err instanceof HttpError ? err.code : "network"}`);
+      return reply(cfg, m, join(["🔴 تعذّرت قراءة المناقلات المعلّقة الآن. حاول بعد دقائق."]));
+    }
+    return reply(cfg, m, join(p.text), { reply_markup: { inline_keyboard: p.keyboard } });
+  }
+
+  // t:<action>:<id>:<rev>[:<line>:<option>]. التعديل مشروط بـrev، فزر قديم أو ضغطة ثانية لا تغيّر شيئاً وتُحدَّث البطاقة إلى حالتها الفعلية.
+  async function onTransfer(cfg, q) {
+    const answer = (text) => telegram(cfg.token, "answerCallbackQuery", { callback_query_id: q.id, ...(text ? { text, show_alert: true } : {}) });
+    const parts = /^t:([a-z]+):(\d{1,15}):(\d{1,9})(?::(\d{1,2}):(\d{1,2}))?$/u.exec(q.data);
+    if (!parts) return answer();
+    const [, action, id, rev, line, option] = parts;
+    try {
+      const t = await loadTransfer(id);
+      if (!t) return answer("هذه المناقلة غير موجودة.");
+      if (action === "view") { await answer(); return reply(cfg, q.message, card(t).text, { reply_markup: card(t).reply_markup }); }
+      let change = null;
+      let problem = "تغيّرت هذه المناقلة قبل ضغطتك. راجع حالتها الآن.";
+      if (t.rev === Number(rev)) {
+        if (action === "pick" && t.status === "draft" && line != null) {
+          const r = pickOption(t, Number(line), Number(option), (await loadStock()).items);
+          if (r.error) return answer(r.error);
+          change = { lines: r.lines };
+        } else if (allowed(t, action)) {
+          change = { status: ACTIONS[action].to, events: [...t.events, { action, by: person(q.from), by_id: q.from.id, at: new Date(now()).toISOString() }] };
+        }
+      }
+      const [saved] = change ? await write("PATCH", `id=eq.${id}&rev=eq.${rev}`, { ...change, rev: t.rev + 1, updated_at: new Date(now()).toISOString() }) : [];
+      if (saved) problem = "";
+      await answer(problem);
+      const c = card(saved || (await loadTransfer(id)));
+      const edited = await telegram(cfg.token, "editMessageText", { chat_id: q.message.chat.id, message_id: q.message.message_id, ...c });
+      // تعذّر تعديل البطاقة ⇒ بطاقة جديدة، كي لا تبقى حالة قديمة هي الظاهرة. «not modified» تعني أنها صحيحة أصلاً.
+      if (!edited.ok && !/not modified/iu.test(edited.description || "")) return reply(cfg, q.message, c.text, { reply_markup: c.reply_markup });
+      return edited;
+    } catch (err) {
+      log(`stock-bot: transfer ${err instanceof HttpError ? err.code : "network"}`);
+      return answer("تعذّر الحفظ الآن. حاول بعد دقائق.");
+    }
+  }
+
   async function onCallback(cfg, q) {
+    if (String(q.data || "").startsWith("t:")) return onTransfer(cfg, q);
     await telegram(cfg.token, "answerCallbackQuery", { callback_query_id: q.id });
     const m = q.message;
+    if (q.data === "pending") return listPending(cfg, m);
     if (q.data === "help") return reply(cfg, m, HELP);
     if (q.data === "ask") return reply(cfg, m, join(["اكتب اسم المادة أو كودها رداً على هذه الرسالة:"]), { reply_markup: { force_reply: true, input_field_placeholder: "مثال: ماستر طويل" } });
     if (!String(q.data || "").startsWith("i:")) return null;
@@ -236,10 +318,13 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     if (command || text === "القائمة") {
       return !command || ["start", "menu", "help"].includes(command[1].toLowerCase()) ? reply(cfg, m, HELP, { reply_markup: MENU }) : null;
     }
-    if (text.includes("\n")) {
-      return parseHeader(text.split("\n")[0]) ? reply(cfg, m, join(["تسجيل المناقلات من البوت غير مفعّل بعد، فلم تُسجَّل هذه المناقلة."])) : null;
-    }
+    if (text.includes("\n")) return parseHeader(text.split("\n")[0]) ? createTransfer(cfg, m, text) : null;
+    if (/^(?:المناقلات )?المعل[ّ]?ق[ةه]$/u.test(text)) return listPending(cfg, m);
     if (text.length > 120 || !isForBot(cfg, m)) return null;
+    // مناقلة مكتوبة في سطر واحد: لا تُخمَّن حدودها، ولا تُعامل كاستعلام.
+    if (new Set(findWarehouses(text).found.map((w) => w.key)).size === 2 && splitQuantity(text).pairs) {
+      return reply(cfg, m, join(["لم تُسجَّل. لتسجيل مناقلة اكتب المسار في السطر الأول وكل مادة في سطر:", "الرئيسي إلى المركز", "ماستر طويل ورق 5 كرتونة"]));
+    }
     return answerQuery(cfg, m, text);
   }
 
@@ -261,20 +346,32 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     const [row] = await rest("app_secrets?select=value&name=eq.stock_bot_cron_token");
     const expected = String((row && row.value) || "");
     if (!SECRET_RE.test(expected) || !timingSafeEqualText(req.headers.get("x-ozk-stock-token"), expected)) throw new HttpError(401, "unauthorized");
+    // تعذّر قراءة المعلّقة لا يحجب الاقتراح، ويُقال صراحة.
+    let open = [];
+    const out = [];
+    try {
+      open = await openTransfers();
+      const p = pendingList(open, when);
+      if (open.length) out.push({ text: join(p.text), reply_markup: { inline_keyboard: p.keyboard } });
+    } catch (err) {
+      log(`stock-bot: pending ${err instanceof HttpError ? err.code : "network"}`);
+      out.push({ text: join(["🔴 تعذّرت قراءة المناقلات المعلّقة، وقد يتكرر بعضها في الاقتراح التالي."]) });
+    }
     let messages;
     try {
       const { items, fr } = await loadStock();
-      messages = fr.live ? negativeStockMessages(items, { fr, now: now() }) : [join(["📋 لم يُرسل اقتراح المناقلات اليوم.", freshnessLine(fr, now())])];
+      messages = fr.live ? negativeStockMessages(applyPending(items, open), { fr, now: now() }) : [join(["📋 لم يُرسل اقتراح المناقلات اليوم.", freshnessLine(fr, now())])];
     } catch (err) {
       log(`stock-bot: negative-stock ${err instanceof HttpError ? err.code : "network"}`);
       messages = [join(["🔴 لم يُرسل اقتراح المناقلات اليوم: تعذّر الوصول إلى بيانات المخزون."])];
     }
     const thread = Number(get("STOCK_TRANSFERS_THREAD_ID")); // اختياري: قسم «المناقلات»
-    for (const [i, text] of messages.entries()) {
-      const r = await telegram(cfg.token, "sendMessage", { chat_id: cfg.chat, ...(thread ? { message_thread_id: thread } : {}), text });
+    out.push(...messages.map((text) => ({ text })));
+    for (const [i, message] of out.entries()) {
+      const r = await telegram(cfg.token, "sendMessage", { chat_id: cfg.chat, ...(thread ? { message_thread_id: thread } : {}), ...message });
       if (!r.ok) return { status: "failed", sent: i };
     }
-    return { status: "ok", sent: messages.length };
+    return { status: "ok", sent: out.length };
   }
 
   async function requireOwner(req) {
