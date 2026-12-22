@@ -555,3 +555,9 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 `66-stock-bot-transfers.sql` والتراجع `66-stock-bot-transfers-rollback.sql`. **مطبَّقة 2026-12-22 = `20261222160000`.** جدول جديد واحد `stock_bot_transfers`
 لا يصله إلا `service_role` (قراءة وإضافة وتعديل، بلا حذف). لا يغيّر مخزوناً ولا قيداً محاسبياً.
 التراجع يرفض الحذف إن كان فيه مناقلات. الفحص: `scripts/check-stock-bot.mjs`. المرجع: `docs/ai/topics/stock-bot.md`.
+
+## Migration 67 — استلام البضائع في سجل بوت «OZK STOCK» (2026-12-22، طلب المالك)
+
+`67-stock-bot-receipts.sql` والتراجع `67-stock-bot-receipts-rollback.sql`. **غير مطبَّقة.** تضيف `kind` و`supplier` إلى `stock_bot_transfers`
+وتسمح بـ`from_key` فارغاً للاستلام وحده. الصفوف القائمة تصير `transfer`. لا صلاحية جديدة. تُطبَّق قبل نشر `stock-bot` الجديدة، والنسخة السابقة تعمل بعدها.
+الفحص: `scripts/check-stock-bot.mjs`. المرجع: `docs/ai/topics/stock-bot.md`.

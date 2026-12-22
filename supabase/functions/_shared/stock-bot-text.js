@@ -247,17 +247,50 @@ export function parseHeader(line) {
   return null; // «احتياطي مركز» بلا اتجاه: لا يُخمَّن
 }
 
+// «استلام من شركة النخلة إلى الرئيسي» ⇒ { to, supplier }. يبدأ بكلمة استلام وينقصه شيء ⇒ { error }. غير ذلك ⇒ null.
+//   warehouse: لا مستودع واحد محدد.   supplier: بلا اسم الجهة.   internal: الجهة مستودع لنا، فهي مناقلة.
+export function parseReceiptHeader(line) {
+  // كلمات الاسم كما كُتبت، ومقابل كل منها كلمة موحّدة واحدة كي تتطابق المواضع مع findWarehouses.
+  const raw = String(line ?? "").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").split(" ").filter((w) => normalize(w));
+  const { words, found } = findWarehouses(raw.join(" "));
+  if (!["استلام", "استلمنا", "استلمت"].includes(words[0])) return null;
+  const to = found.length === 1 ? found : found.filter((w) => w.role === "to");
+  if (to.length !== 1 || to[0].role === "from") return { error: "warehouse" };
+  const drop = new Set([0, to[0].index]);
+  for (let i = to[0].index - 1; ["دوما", "مستودع", "المستودع", "الي", "ل", "لل", "علي", "ع", "في", "ب"].includes(words[i]); i--) drop.add(i);
+  let kept = words.map((w, i) => i).filter((i) => !drop.has(i));
+  while (kept.length && ["من", "بضاعه", "البضاعه", "بضايع", "البضايع"].includes(words[kept[0]])) kept = kept.slice(1);
+  if (!kept.length) return { error: "supplier" };
+  if (kept.every((i) => found.some((w) => w.index === i) || ["دوما", "مستودع", "المستودع"].includes(words[i]))) return { error: "internal" };
+  return { to: to[0].key, supplier: kept.map((i) => raw[i]).join(" ").slice(0, 80) };
+}
+
 // { from, to, lines: [{ raw, status, item, options, qty, available, short }], notes, ready } أو null إن لم تكن الرسالة مناقلة.
 //   status: ok | choose (options) | not_found | no_quantity | factor_missing | no_big_unit | unit_not_on_item | unit_repeated | zero | fraction | duplicate
 export function parseTransfer(items, text) {
-  const raw = String(text ?? "").split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
+  const raw = messageLines(text);
   const header = raw.length > 1 ? parseHeader(raw[0]) : null;
   if (!header) return null;
-  const source = WAREHOUSES.find((w) => w.key === header.from).store;
+  return { ...header, ...parseLines(items, raw.slice(1), WAREHOUSES.find((w) => w.key === header.from).store) };
+}
+
+// رسالة الاستلام: { to, supplier, lines, notes, ready } أو { error } أو null. لا مصدر داخلي، فلا مقارنة برصيد.
+export function parseReceipt(items, text) {
+  const raw = messageLines(text);
+  const header = raw.length > 1 ? parseReceiptHeader(raw[0]) : null;
+  if (!header || header.error) return header;
+  return { ...header, ...parseLines(items, raw.slice(1), null) };
+}
+
+export const messageLines = (text) => String(text ?? "").split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
+
+function parseLines(items, raw, source) {
   const notes = [];
   const lines = [];
   const used = new Set();
-  for (const l of raw.slice(1)) {
+  for (const l of raw) {
+    // رقم فاتورة الشركة يهم المحاسب، فيُحفظ كما كُتب.
+    if (!source && /^(?:رقم ال)?فاتور[ةه](?:\s|:|$)/u.test(l)) { notes.push(l); continue; }
     const note = /^(?:ملاحظة|ملاحظه|ملاحظات)\s*[:：-]?\s*(.*)$/u.exec(l);
     if (note) { if (note[1]) notes.push(note[1]); continue; }
     const { name, pairs } = splitQuantity(l);
@@ -271,13 +304,14 @@ export function parseTransfer(items, text) {
     if (line.status === "ok" && used.has(line.item.id)) line.status = "duplicate";
     used.add(line.item.id);
   }
-  return { ...header, lines, notes, ready: lines.length > 0 && lines.every((x) => x.status === "ok") };
+  return { lines, notes, ready: lines.length > 0 && lines.every((x) => x.status === "ok") };
 }
 
-// يُستعمل أيضاً بعد أن يختار الموظف المادة من الخيارات.
+// يُستعمل أيضاً بعد أن يختار الموظف المادة من الخيارات. sourceStore فارغ في الاستلام.
 export function resolveLine(item, pairs, sourceStore) {
   const r = toBase(item, pairs);
   if (r.error) return { status: r.error, item, options: [], qty: null };
+  if (!sourceStore) return { status: "ok", item, options: [], qty: r.qty };
   const available = item.stores[sourceStore] || 0;
   return { status: "ok", item, options: [], qty: r.qty, available, short: r.qty > available };
 }
