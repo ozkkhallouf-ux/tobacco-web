@@ -61,7 +61,7 @@ function edge(over = {}, tg = {}) {
 }
 const bare = (t) => t.replace(/[\u200f\u2066-\u2069]/g, "");
 
-await test("الإرسال: مستند واحد إلى مجموعة الموظفين بتوكنهم، ووصف للزبون فقط", async () => {
+await test("الإرسال: مستند واحد إلى الوجهة المعتمدة بتوكن الموظفين، ووصف للزبون فقط", async () => {
   const { s, send } = edge();
   const r = await send();
   assert.deepEqual(r, { status: 200, body: { ok: true, status: "sent", message_id: 901 } });
@@ -70,6 +70,12 @@ await test("الإرسال: مستند واحد إلى مجموعة الموظف
   assert.equal(bare(s.tg[0].body.caption), "📄 سند قبض رقم R.V 11\nالزبون: محل تجريبي\nالتاريخ: 2026-12-22\nالمبلغ: $ 250\nOZK TOBACCO");
   assert.equal(s.tg[0].body.document.name, "سند قبض R.V 11 - محل تجريبي - 2026-12-22.pdf");
   assert.deepEqual(s.rpc.map((x) => x[0]), ["staff_bot_claim", "staff_bot_finish"]);
+});
+await test("محادثة المحاسب الخاصة: الإرسال والسحب إليها وحدها", async () => {
+  const e = edge({ STAFF_TELEGRAM_CHAT_ID: "987654321" });
+  assert.equal((await e.send()).body.status, "sent");
+  assert.equal((await e.post("void", JSON.stringify({ source_guid: DOC.source_guid, reason: "edited" }))).body.state, "deleted");
+  assert.deepEqual(e.s.tg.map((x) => [x.method, String(x.body.chat_id)]), [["sendDocument", "987654321"], ["deleteMessage", "987654321"]]);
 });
 await test("المبالغ والعملات: دولار بكسور، ليرة، ونسخة معدّلة", () => {
   const cap = (o, x) => bare(buildCaption(validateDoc({ ...DOC, ...o }).value, x));
@@ -84,8 +90,8 @@ await test("حقل زائد أو ناقص أو chat_id أو نوع غير مسم
     assert.deepEqual([s.tg.length, s.rpc.length], [0, 0]);
   }
 });
-await test("إعداد خاطئ ⇒ رفض قبل الحجز: توكن الإدارة، محادثة خاصة، غياب أي سر (بلا بديل)", async () => {
-  for (const [o, code_] of [[{ STAFF_TELEGRAM_BOT_TOKEN: OWNER_TOKEN }, "staff_token_is_owner_bot"], [{ STAFF_TELEGRAM_CHAT_ID: "987654321" }, "staff_chat_not_group"], [{ STAFF_TELEGRAM_CHAT_ID: "" }, "staff_chat_missing"], [{ STAFF_TELEGRAM_BOT_TOKEN: "" }, "staff_token_missing"]]) {
+await test("إعداد خاطئ ⇒ رفض قبل الحجز: توكن الإدارة، معرّف غير رقمي، غياب أي سر (بلا بديل)", async () => {
+  for (const [o, code_] of [[{ STAFF_TELEGRAM_BOT_TOKEN: OWNER_TOKEN }, "staff_token_is_owner_bot"], [{ STAFF_TELEGRAM_CHAT_ID: "@someone" }, "staff_chat_invalid"], [{ STAFF_TELEGRAM_CHAT_ID: "" }, "staff_chat_missing"], [{ STAFF_TELEGRAM_BOT_TOKEN: "" }, "staff_token_missing"]]) {
     const { s, send } = edge(o);
     const r = await send();
     assert.deepEqual([r.status, r.body.error, s.tg.length, s.rpc.length], [503, code_, 0, 0]);
@@ -133,14 +139,18 @@ await test("السحب: حذف؛ وإلا وسم «لا تحوّل»؛ وإلا 
   assert.deepEqual((await run({}, true, { message_id: null })).slice(0, 3), ["voided", "unverifiable", ["sendMessage"]]);
   assert.equal((await run({ deleteMessage: "network" }))[0], "failed");
 });
-await test("اختبار الاتصال: لا يرسل شيئاً، ويعرض المجموعات قبل ضبط المعرّف", async () => {
+await test("اختبار الاتصال: لا يرسل شيئاً، ويعرض المحادثات قبل ضبط المعرّف", async () => {
   const me = { ok: true, result: { id: 7, username: "ozk_staff_bot" } };
-  const a = edge({ STAFF_TELEGRAM_CHAT_ID: "" }, { getMe: me, getUpdates: { ok: true, result: [{ my_chat_member: { chat: { id: -1009, type: "supergroup", title: "موظفون" } } }, { message: { chat: { id: 5, type: "private" } } }] } });
-  assert.deepEqual((await a.post("test-connection", null, { authorization: "Bearer j" })).body, { ok: true, status: "needs_chat", bot: "@ozk_staff_bot", groups: [{ id: "-1009", title: "موظفون" }] });
+  const a = edge({ STAFF_TELEGRAM_CHAT_ID: "" }, { getMe: me, getUpdates: { ok: true, result: [{ my_chat_member: { chat: { id: -1009, type: "supergroup", title: "موظفون" } } }, { message: { chat: { id: 987654321, type: "private", first_name: "محاسب", last_name: "تجريبي", username: "acc_test" } } }, { message: { chat: { id: -7, type: "channel", title: "قناة" } } }] } });
+  assert.deepEqual((await a.post("test-connection", null, { authorization: "Bearer j" })).body, { ok: true, status: "needs_chat", bot: "@ozk_staff_bot", chats: [{ id: "-1009", kind: "group", title: "موظفون" }, { id: "987654321", kind: "private", title: "محاسب تجريبي @acc_test" }] });
   const b = edge({}, { getMe: me, getChat: { ok: true, result: { type: "supergroup", title: "موظفون" } }, getChatMember: { ok: true, result: { status: "administrator", can_delete_messages: true } } });
   const r = (await b.post("test-connection", null, { authorization: "Bearer j" })).body;
   assert.deepEqual([r.status, r.can_delete, r.private_group], ["ok", true, true]);
-  assert.ok(![...a.s.tg, ...b.s.tg].some((x) => /^send/.test(x.method)));
+  const p = edge({ STAFF_TELEGRAM_CHAT_ID: "987654321" }, { getMe: me, getChat: { ok: true, result: { type: "private", first_name: "محاسب" } } });
+  assert.deepEqual((await p.post("test-connection", null, { authorization: "Bearer j" })).body, { ok: true, status: "ok", bot: "@ozk_staff_bot", kind: "private", chat: "محاسب", can_delete: true, protected_content: false });
+  const ch = edge({}, { getMe: me, getChat: { ok: true, result: { type: "channel", title: "قناة" } } });
+  assert.equal((await ch.post("test-connection", null, { authorization: "Bearer j" })).body.error, "bad_chat_type");
+  assert.ok(![...a.s.tg, ...b.s.tg, ...p.s.tg].some((x) => /^send/.test(x.method)));
 });
 
 // ── ٣) الهجرة 63 ─────────────────────────────────────────────────────────────
