@@ -181,6 +181,7 @@ export const CHECKS = [
   'check-staff-bot.mjs',
   'check-startup-connection-notice.mjs',
   'check-stock-alert-priority.mjs',
+  'check-stock-bot.mjs',
   'check-stock-qty-net-calc.mjs',
   'check-supabase-auth-probe.mjs',
   'check-supabase-ops-environment.mjs',

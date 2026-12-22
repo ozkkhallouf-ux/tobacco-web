@@ -31,3 +31,7 @@ verify_jwt = false
 # بوت الموظفين OZK STAFF: العامل بسرّ STAFF_BOT_SECRET، ومسارا المالك بجلسته ودوره؛ الكود يتحقق من الاثنين.
 [functions.staff-voucher-notify]
 verify_jwt = false
+
+# بوت المستودعات OZK STOCK: تيليغرام بلا JWT وبسرّ STOCK_WEBHOOK_SECRET، ومسار المالك بجلسته ودوره؛ الكود يتحقق من الاثنين.
+[functions.stock-bot]
+verify_jwt = false

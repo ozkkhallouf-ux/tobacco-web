@@ -28,6 +28,7 @@
 | OZK Auto-Repair — مسودة PR لأعطال CI (معطّل افتراضياً) | [auto-repair.md](auto-repair.md) |
 | تعاون Slack وGitHub والوكلاء | [collaboration-workflow.md](collaboration-workflow.md) |
 | الأرشفة إلى iCloud (ماك، الواجهة مخفية) | [icloud-archive.md](icloud-archive.md) |
+| بوت المستودعات OZK STOCK على تيليغرام (غير مفعَّل) | [stock-bot.md](stock-bot.md) |
 | أرشفة فواتير الجملة على Google Drive + تيليغرام (غير مفعَّل) | [drive-invoice-archive.md](drive-invoice-archive.md) |
 
 كل تقرير يحتفظ بستة أقسام إلزامية: الحالة الحالية، المصدر الموثوق، نطاق الملفات، القيود الثابتة، الفحوص الإلزامية، والخطوة التالية.

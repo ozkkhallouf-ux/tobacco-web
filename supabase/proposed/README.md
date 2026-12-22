@@ -543,3 +543,9 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 الفحص: `scripts/check-retire-ameen-reports-sql.mjs`.
 `owner-cutover-remaining-domains.sql`: ملف لصق مستقل ينقل `items_prices_read` و`site` إلى الإداري.
 الترتيب مع نشر الدوال ومهام Windows في خطة المالك (تعطيل مهام الأمين: `tools/ameen-retirement/retire-ameen-tasks.ps1`).
+
+## Migration 65 — اقتراح المناقلات المسائي لبوت «OZK STOCK» (2026-12-22، طلب المالك)
+
+`65-stock-bot-evening-suggestion.sql` والتراجع `65-stock-bot-evening-suggestion-rollback.sql`. **مقترح، غير مطبَّق.** مهمة cron يومية
+(18:00 دمشق) تستدعي `stock-bot/negative-stock` برمز جديد في `app_secrets`. لا تمس أي جدول محاسبي أو مخزني. بعد نشر `stock-bot`.
+الفحص: `scripts/check-stock-bot.mjs`. المرجع: `docs/ai/topics/stock-bot.md`.

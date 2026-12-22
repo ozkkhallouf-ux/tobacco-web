@@ -1,0 +1,249 @@
+#!/usr/bin/env node
+// بوت المستودعات «OZK STOCK»: ١) العزل عن البوتين الآخرين والقراءة فقط ٢) البحث والوحدات وتحليل المناقلة ٣) الدالة بشبكة وهمية.
+// بلا شبكة ولا إرسال. الكميات كلها مصطنعة.
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { searchItems, parseTransfer, parseHeader, formatQty, splitQuantity, toBase, suggestTransfers } from "../supabase/functions/_shared/stock-bot-text.js";
+import { createStockBot, freshness, negativeStockMessages } from "../supabase/functions/_shared/stock-bot.js";
+
+let failed = 0;
+let passed = 0;
+async function test(name, fn) {
+  try { await fn(); passed += 1; } catch (e) { failed += 1; console.log(`  ❌ ${name}\n     ${e && e.message}`); }
+}
+const read = (p) => readFileSync(p, "utf8");
+const plain = (t) => t.replace(/[\u200E\u200F\u2066-\u2069]/gu, "");
+
+const M = "دوما الأساسي", V = "دوما الاحتياطي", C = "مركز";
+const RAW = [
+  ["0000", "ماستر طويل ورق", "كروز", "كرتونة", 50, { [M]: 100, [V]: 4400, [C]: -171 }],
+  ["0001", "ماستر طويل ورق ازرق", "كروز", "كرتونة", 50, {}],
+  ["0002", "ماستر كوين أبيض", "كروز", "كرتونة", 50, { [V]: 100 }],
+  ["0007", "ماستر كوين أزرق", "كروز", "كرتونة", 50, { [V]: 100 }],
+  ["1110", "غلواز كوين أصفر", "كروز", "كرتونة", 50, { [V]: 60 }],
+  ["1111", "غلواز كوين أحمر", "كروز", "كرتونة", 50, { [V]: 500, [C]: 12 }],
+  ["25000", "معسل مزايا تفاحتين بحريني كروز", "كروز", "كرتونة", 12, { [V]: 120 }],
+  ["25006", "معسل مزايا تفاحتين بحريني كف", "كف", "كرتونة", 24, { [V]: 48 }],
+  ["22003", "أوريس منغا", "كروز", "كرتونة", 50, { [M]: 75 }],
+  ["19001", "اوسكار طويل", "كروز", "كرتونة", 50, { [V]: 50 }],
+  ["19002", "اوسكار سليم فضي", "كروز", "كرتونة", 50, { [V]: 150 }],
+  ["26001", "معسل العراب بحريني كروز", "كروز", "كرتونة", 1, { [V]: 30 }],
+  ["1004", "مالبورو أحمر كرتون", "كروز", "كروز", 50, { [V]: 200 }],
+  ["963001", "قداحات", "قطعة", "قطعة", 1, { [V]: 40 }],
+  ["30021", "فحم الزعيم 54 قطعة", "علبة", "كرتونة", 10, { [V]: 40 }],
+];
+const ITEMS = RAW.map(([code, name, unit1, unit2, factor, stores], i) => ({ id: `edari-item:${i + 1}`, code, name, unit1, unit2, factor, stores }));
+const codes = (r) => r.items.map((i) => i.code).sort();
+const by = (c) => ITEMS.find((i) => i.code === c);
+
+await test("العزل: بلا أسرار البوتين الآخرين للإرسال، وبلا أي كتابة أو مصدر أمين", () => {
+  const code = read("supabase/functions/_shared/stock-bot.js").replace(/^\s*\/\/.*$/gm, "");
+  assert.doesNotMatch(code, /bot_config|telegram_outbox|staff_bot_|document_archive_|notify_telegram|ameen_warehouse_stock_reports|\/rpc\//);
+  assert.doesNotMatch(code, /method: "(PATCH|DELETE|PUT)"/);
+  assert.equal([...code.matchAll(/method: "POST"/g)].length, 1, "POST الوحيد إلى تيليغرام");
+  assert.match(code, /summary->>provider=eq\.edari/);
+  assert.match(read("supabase/config.toml"), /\[functions\.stock-bot\]\s*\nverify_jwt = false/);
+});
+
+await test("البحث: أمثلة المالك", () => {
+  assert.deepEqual([searchItems(ITEMS, "ماستر طويل").status, codes(searchItems(ITEMS, "ماستر طويل"))], ["choose", ["0000", "0001"]]);
+  assert.deepEqual([searchItems(ITEMS, "شو موجود أوسكار؟").status, codes(searchItems(ITEMS, "شو موجود أوسكار؟"))], ["choose", ["19001", "19002"]]);
+  const r = searchItems(ITEMS, "قديش عنا غلواز كوين أحمر بالاحتياطي؟");
+  assert.deepEqual([r.status, codes(r), r.warehouse], ["one", ["1111"], "reserve"]);
+  // خطأ إملائي يطابق مادة واحدة: يُعرض خياراً ولا يُعتمد.
+  const s = searchItems(ITEMS, "موريس مانغا");
+  assert.deepEqual([s.status, codes(s)], ["suggest", ["22003"]]);
+});
+
+await test("البحث: كود وأرقام هندية وأل التعريف وتهجئة متداولة واسم كامل", () => {
+  assert.deepEqual(codes(searchItems(ITEMS, "١١١٠")), ["1110"]);
+  assert.equal(searchItems(ITEMS, "111").status, "none");
+  assert.deepEqual(codes(searchItems(ITEMS, "جلواز الكوين اصفر")), ["1110"]);
+  assert.deepEqual([searchItems(ITEMS, "ماستر طويل ورق").status, codes(searchItems(ITEMS, "ماستر طويل ورق"))], ["one", ["0000"]]);
+  assert.equal(searchItems(ITEMS, "صباح الخير").status, "none");
+  assert.equal(searchItems(ITEMS, "شو في بالمركز").status, "empty");
+});
+
+await test("الوحدات: المعامل من البطاقة وحدها", () => {
+  assert.equal(plain(formatQty(by("0000"), 4329)), "86 كرتونة و29 كروز");
+  assert.equal(plain(formatQty(by("25000"), 25)), "2 كرتونة و1 كروز");
+  assert.equal(plain(formatQty(by("0000"), -171)), "سالب (3 كرتونة و21 كروز)");
+  assert.equal(plain(formatQty(by("26001"), 30)), "30 كروز");
+  assert.equal(plain(formatQty(by("1004"), 200)), "4 كرتونة");
+  const q = (c, t) => toBase(by(c), splitQuantity(`س ${t}`).pairs);
+  assert.deepEqual(q("0000", "كرتونة و25 كروزاً"), { qty: 75 });
+  assert.deepEqual(q("25000", "كرتونة و5 كروز"), { qty: 17 });
+  assert.deepEqual(q("0000", "كرتونتين"), { qty: 100 });
+  assert.deepEqual(q("0000", "2 كرتونة ونص"), { qty: 125 });
+  assert.deepEqual(q("0000", "1.5 كرتونة"), { qty: 75 });
+  assert.deepEqual(q("0000", "نص كروز"), { error: "fraction" });
+  assert.deepEqual(q("26001", "1 كرتونة"), { error: "factor_missing" });
+  assert.deepEqual(q("963001", "1 كرتونة"), { error: "no_big_unit" });
+  assert.deepEqual(q("25006", "3 كروز"), { error: "unit_not_on_item" });
+  assert.deepEqual(q("0000", "0 كرتونة"), { error: "zero" });
+});
+
+await test("المناقلة: الاتجاه صريح دائماً", () => {
+  for (const h of ["احتياطي إلى مركز", "من الاحتياطي للمركز", "للمركز من الاحتياطي", "مناقلة من دوما الاحتياطي الى المركز"]) assert.deepEqual(parseHeader(h), { from: "reserve", to: "center" }, h);
+  assert.deepEqual(parseHeader("المستودع الرئيسي إلى الاحتياطي"), { from: "main", to: "reserve" });
+  for (const h of ["احتياطي مركز", "احتياطي إلى احتياطي", "وصلت البضاعة من الاحتياطي إلى المركز امبارح", "ماستر طويل"]) assert.equal(parseHeader(h), null, h);
+});
+
+await test("المناقلة: أسطر مختلطة، غموض، نقص رصيد، تكرار، ملاحظة", () => {
+  const t = parseTransfer(ITEMS, "احتياطي إلى مركز\nماستر طويل 3 كراتين\nغلواز كوين أصفر 1 كرتونة\nغلواز كوين أحمر كرتونة و25 كروزاً\n٣ كراتين معسل مزايا تفاحتين بحريني كروز\nمالبورو أحمر كرتون 5 كرتونة\nفحم الزعيم 54 قطعة 2 كرتونة\nغلواز كوين أصفر 5 كروز\nماستر كوين أبيض 5\nبضاعة مجهولة 1 كرتونة\nملاحظة: مستعجل");
+  assert.deepEqual(t.lines.map((l) => [l.status, l.qty]), [["choose", null], ["ok", 50], ["ok", 75], ["ok", 36], ["ok", 250], ["ok", 20], ["duplicate", 5], ["no_quantity", null], ["not_found", null]]);
+  assert.deepEqual(codes({ items: t.lines[0].options }), ["0000", "0001"]);
+  assert.equal(t.lines[4].short, true);
+  assert.equal(t.lines[1].short, false);
+  assert.deepEqual([t.from, t.to, t.notes, t.ready], ["reserve", "center", ["مستعجل"], false]);
+  assert.equal(parseTransfer(ITEMS, "احتياطي إلى مركز\nغلواز كوين أصفر 1 كرتونة").ready, true);
+  assert.equal(parseTransfer(ITEMS, "غلواز كوين أصفر 1 كرتونة"), null);
+});
+
+// ── الدالة ───────────────────────────────────────────────────────────────────
+const NOW = Date.parse("2026-12-22T12:00:00Z");
+const TOKEN = `7100000001:${"K".repeat(35)}`;
+const SECRET = "w".repeat(40);
+const CHAT = -1001234567890;
+const CRON = "c".repeat(64);
+function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026-12-22T11:59:20Z" }, primary = "edari", rest = 200, role = "owner", report = true, cronToken = CRON } = {}) {
+  const env = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "svc", STOCK_TELEGRAM_BOT_TOKEN: TOKEN, STOCK_TELEGRAM_CHAT_ID: String(CHAT), STOCK_WEBHOOK_SECRET: SECRET, TELEGRAM_BOT_TOKEN: `600:${"O".repeat(35)}`, ...over };
+  const s = { sent: [], logs: [], calls: 0 };
+  const json = (c, b) => new Response(JSON.stringify(b), { status: c });
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    s.calls += 1;
+    if (u.hostname === "api.telegram.org") { s.sent.push({ method: u.pathname.split("/").pop(), ...JSON.parse(init.body) }); return json(200, { ok: true, result: { message_id: 1 } }); }
+    if (u.pathname === "/auth/v1/user") return json(200, { id: "u", app_metadata: { role } });
+    assert.equal(init.method, undefined, "Supabase قراءة فقط");
+    if (u.pathname.endsWith("app_secrets")) return json(200, cronToken ? [{ value: cronToken }] : []);
+    if (rest !== 200) return json(rest, {});
+    const q = decodeURIComponent(u.search);
+    if (u.pathname.endsWith("accounting_provider_status")) return json(200, [status]);
+    if (u.pathname.endsWith("accounting_provider_modes")) return json(200, [{ primary_provider: primary }]);
+    assert.match(q, /summary->>provider=eq\.edari/);
+    if (!report) return json(200, []);
+    return json(200, [{ items: q.includes("item_details") ? ITEMS.map((i) => ({ itemGuid: i.id, num: i.code, name: i.name, unit2Factor: i.factor, stores: Object.entries(i.stores).map(([name, qty]) => ({ name, qty })) })) : ITEMS.map((i) => ({ itemGuid: i.id, unit1Name: i.unit1, unit2Name: i.unit2 })) }]);
+  };
+  const handle = createStockBot({ env: (k) => env[k], fetchImpl, log: (m) => s.logs.push(m), now: () => NOW });
+  const post = (route, body, headers = { "x-telegram-bot-api-secret-token": SECRET }) => handle(new Request(`https://x.supabase.co/functions/v1/stock-bot/${route}`, { method: "POST", headers, body: JSON.stringify(body) }));
+  const say = (text, m = {}) => post("telegram", { message: { message_id: 7, chat: { id: CHAT }, from: { id: 5 }, text, ...m } });
+  return { s, post, say };
+}
+const last = (e) => plain(e.s.sent.at(-1)?.text || "");
+
+await test("الدالة: سر خاطئ أو محادثة أخرى أو توكن مشترك ⇒ لا إرسال ولا قراءة", async () => {
+  const a = edge();
+  assert.equal((await a.post("telegram", {}, { "x-telegram-bot-api-secret-token": "x" })).status, 401);
+  assert.equal((await a.say("ماستر طويل", { chat: { id: 5 } })).body.status, "ignored");
+  assert.equal(a.s.calls, 0);
+  for (const k of ["TELEGRAM_BOT_TOKEN", "STAFF_TELEGRAM_BOT_TOKEN"]) assert.equal((await edge({ env: { [k]: TOKEN } }).say("ماستر")).body.error, "stock_token_is_other_bot");
+  assert.equal((await edge({ env: { STOCK_TELEGRAM_CHAT_ID: "12345" } }).say("ماستر")).body.error, "stock_chat_not_group");
+});
+
+await test("الدالة: تفاصيل مادة بكل المستودعات، والرصيد السالب ظاهر", async () => {
+  const e = edge();
+  await e.say("ماستر طويل ورق", { is_topic_message: true, message_thread_id: 33 });
+  const t = last(e);
+  for (const x of ["ماستر طويل ورق", "0000", "الكرتونة = 50 كروز", "الرئيسي: 2 كرتونة", "الاحتياطي: 88 كرتونة", "المركز: سالب (3 كرتونة و21 كروز) ⚠️", "الإجمالي: 86 كرتونة و29 كروز = 4,329 كروز", "رصيد سالب", "🟢 مطابق للإداري حتى 2026-12-22 14:59"]) assert.ok(t.includes(x), `${x}\n${t}`);
+  assert.equal(e.s.sent[0].message_thread_id, 33);
+  assert.equal(e.s.sent[0].parse_mode, undefined);
+});
+
+await test("الدالة: غموض ⇒ أزرار، والزر يعرض المادة", async () => {
+  const e = edge();
+  await e.say("ماستر طويل");
+  const kb = e.s.sent[0].reply_markup.inline_keyboard.flat();
+  assert.equal(kb.length, 2);
+  assert.ok(kb.every((b) => Buffer.byteLength(b.callback_data) <= 64));
+  await e.post("telegram", { callback_query: { id: "c", data: kb[1].callback_data, message: { message_id: 8, chat: { id: CHAT } } } });
+  assert.ok(last(e).includes("0001"));
+  await e.say("موريس مانغا");
+  assert.ok(last(e).includes("هل تقصد؟"));
+});
+
+await test("الحداثة: تأخر أو خطأ أو وقت مجهول لا يظهر مباشراً، والعطل بلا كمية", async () => {
+  const text = async (o) => { const e = edge(o); await e.say("1111"); return last(e); };
+  assert.match(await text({ status: { connection: "ok", last_sync_at: "2026-12-22T11:20:00Z" } }), /🔴 ليست كمية مباشرة.*قبل 40 دقيقة/);
+  assert.match(await text({ status: { connection: "error", last_sync_at: "2026-12-22T11:59:20Z" } }), /🔴 ليست كمية مباشرة/);
+  assert.match(await text({ status: { connection: "ok", last_sync_at: null } }), /غير معروف/);
+  assert.equal(freshness({ connection: "ok", last_sync_at: "2026-12-23T00:00:00Z" }, NOW).live, false);
+  for (const o of [{ rest: 500 }, { primary: "ameen" }, { report: false }]) { const t = await text(o); assert.match(t, /تعذّر الوصول/); assert.doesNotMatch(t, /كرتونة|كروز/); }
+});
+
+await test("المجموعة: لا يتدخل في حديث الموظفين، والقسم يُحترم، والمناقلة لا تُدّعى", async () => {
+  const e = edge({ env: { STOCK_QUERY_THREAD_ID: "33" } });
+  await e.say("ماستر طويل", { is_topic_message: true, message_thread_id: 44 });
+  await e.say("تمام", { is_topic_message: true, message_thread_id: 33, reply_to_message: { from: { id: 9 } } });
+  await e.say("ماستر", { from: { id: 1, is_bot: true }, is_topic_message: true, message_thread_id: 33 });
+  assert.equal(e.s.sent.length, 0);
+  // قسم أنشأه البوت: كل رسالة فيه «رد» على رسالة الإنشاء، وليست رداً على البوت.
+  const created = { from: { id: 7100000001 }, forum_topic_created: { name: "x" } };
+  await e.say("1111", { is_topic_message: true, message_thread_id: 44, reply_to_message: created });
+  assert.equal(e.s.sent.length, 0);
+  await e.say("1111", { is_topic_message: true, message_thread_id: 33, reply_to_message: created });
+  await e.say("1111", { is_topic_message: true, message_thread_id: 44, reply_to_message: { from: { id: 7100000001 } } });
+  assert.equal(e.s.sent.length, 2);
+  await e.say("احتياطي إلى مركز\nماستر طويل 3 كراتين");
+  assert.match(last(e), /لم تُسجَّل/);
+  await e.say("/start@ozk_stock_bot");
+  assert.equal(e.s.sent.at(-1).reply_markup.inline_keyboard.length, 2);
+});
+
+await test("الرصيد السالب: مصدر واحد كافٍ وحده يُقترح، والباقي يُعرض بلا تخمين", () => {
+  const item = (id, stores) => ({ id, code: id, name: `مادة ${id}`, unit1: "كروز", unit2: "كرتونة", factor: 50, stores });
+  const r = suggestTransfers([
+    item("a", { [M]: 10, [V]: 500, [C]: -171 }), item("b", { [M]: 200, [V]: 200, [C]: -50 }), item("c", { [M]: 60, [V]: 60, [C]: -100 }),
+    item("d", { [V]: -20, [C]: 20 }), item("e", { [M]: 100, [V]: -80, [C]: -30 }), item("f", { [M]: 5, [C]: 0 }), item("g", { [C]: -5 }),
+  ]);
+  assert.deepEqual(r.routes.map((x) => [x.from, x.to, x.rows.map((y) => [y.item.id, y.qty])]), [["reserve", "center", [["a", 171]]], ["center", "reserve", [["d", 20]]], ["main", "reserve", [["e", 80]]]]);
+  assert.deepEqual(r.choose.map((x) => [x.item.id, x.sources.map((y) => y.key)]), [["b", ["main", "reserve"]]]);
+  assert.deepEqual(r.uncovered.map((x) => [x.item.id, x.to, x.qty]), [["c", "center", 100], ["e", "center", 30], ["g", "center", 5]]);
+  // كل كتلة مسار مقروءة كرسالة مناقلة، بالكميات نفسها.
+  const block = plain(negativeStockMessages(ITEMS, { fr: { live: true, at: NOW }, now: NOW })[0]).split("\n\n")[1];
+  const t = parseTransfer(ITEMS, block);
+  assert.deepEqual([t.from, t.to, t.ready, t.lines.map((l) => [l.item.code, l.qty])], ["reserve", "center", true, [["0000", 171]]]);
+  const many = negativeStockMessages(Array.from({ length: 300 }, (_, i) => item(String(i), { [V]: 900, [C]: -171 })), { fr: { live: true, at: NOW }, now: NOW });
+  assert.ok(many.length > 1 && many.every((x) => x.length <= 4096));
+  assert.equal(many.join("\n").match(/مادة \d+/g).length, 300);
+  assert.match(plain(negativeStockMessages([item("f", { [M]: 5 })], { fr: { live: true, at: NOW }, now: NOW })[0]), /لا يوجد رصيد سالب/);
+});
+
+await test("الاقتراح المسائي: رمز الجدولة، القسم، وبيانات غير مباشرة بلا كميات", async () => {
+  const run = async (o, token = CRON) => { const e = edge(o); const r = await e.post("negative-stock", {}, { "x-ozk-stock-token": token }); return { e, r }; };
+  for (const [o, token] of [[{}, "x"], [{}, SECRET], [{ cronToken: "" }, ""]]) {
+    const { e, r } = await run(o, token);
+    assert.deepEqual([r.status, e.s.sent.length], [401, 0]);
+  }
+  const { e, r } = await run({ env: { STOCK_TRANSFERS_THREAD_ID: "44" } });
+  assert.deepEqual([r.body.status, r.body.sent, e.s.sent[0].message_thread_id, e.s.sent[0].chat_id], ["ok", 1, 44, String(CHAT)]);
+  assert.ok(last(e).includes("🔄 الاحتياطي إلى المركز\nماستر طويل ورق 3 كرتونة و21 كروز"), last(e));
+  for (const o of [{ status: { connection: "ok", last_sync_at: "2026-12-22T11:20:00Z" } }, { rest: 500 }]) {
+    const x = await run(o);
+    assert.match(last(x.e), /لم يُرسل اقتراح المناقلات اليوم/);
+    assert.doesNotMatch(last(x.e), /كرتونة|كروز/);
+  }
+});
+
+await test("الهجرة 65: مقترحة، يومية 18:00 دمشق، بلا رمز مكتوب، والتراجع يحذف ما أنشأته وحده", () => {
+  const up = read("supabase/proposed/65-stock-bot-evening-suggestion.sql");
+  const down = read("supabase/proposed/65-stock-bot-evening-suggestion-rollback.sql");
+  assert.match(up, /cron\.schedule\('stock-bot-negative-stock', '0 15 \* \* \*'/);
+  assert.match(up, /revoke all on function public\.dispatch_stock_bot_negative_stock\(\) from public, anon, authenticated/);
+  assert.match(up, /functions\/v1\/stock-bot\/negative-stock/);
+  assert.doesNotMatch(up, /[0-9a-f]{32,}/i);
+  assert.deepEqual([...up.matchAll(/insert into (\S+)/g)].map((m) => m[1]), ["public.app_secrets"]);
+  assert.deepEqual([...down.matchAll(/^(?:drop|delete|select) .*$/gm)].length, 3);
+});
+
+await test("المالك: ضبط الـwebhook بدوره وحده", async () => {
+  const auth = { authorization: "Bearer jwt" };
+  assert.equal((await edge().post("set-webhook", {}, {})).status, 401);
+  assert.equal((await edge({ role: "staff" }).post("set-webhook", {}, auth)).status, 403);
+  const e = edge();
+  assert.equal((await e.post("set-webhook", {}, auth)).body.status, "ok");
+  assert.deepEqual([e.s.sent[0].url, e.s.sent[0].secret_token], ["https://x.supabase.co/functions/v1/stock-bot/telegram", SECRET]);
+});
+
+console.log(`check-stock-bot: ${passed} نجح، ${failed} فشل`);
+process.exit(failed ? 1 : 0);
