@@ -82,7 +82,8 @@ function noticeText(kind, e) {
 
 // state: { baselinedAt, known: {num: {h, e, told}}, seen: {num: {h, since}}, notices: [{key, text, at}] }
 function advance(state, current, { now, years }) {
-  const hash = (e) => crypto.createHash("sha256").update(JSON.stringify(e)).digest("hex").slice(0, 24);
+  // الترحيل وحده ليس تعديلاً: ترحيل مصاريف الأسبوع دفعة واحدة لا يولّد سيل رسائل.
+  const hash = ({ posted, ...e }) => crypto.createHash("sha256").update(JSON.stringify(e)).digest("hex").slice(0, 24);
   const cur = new Map([...current].map(([n, e]) => [n, { h: hash(e), e }]));
   if (!state.baselinedAt) {
     return { baselinedAt: new Date(now).toISOString(), known: Object.fromEntries([...cur].map(([n, c]) => [n, { h: c.h }])), seen: {}, notices: [] };

@@ -321,4 +321,7 @@ test("expenses: SYP with USD equivalent, unposted marked; receipts, invoice disc
   const n = x.run(l).notices;
   assert.equal(n.length, 1);
   assert.match(plain(n[0].text), /160,000\.00 ل\.س \(≈ 10\.00 \$\)[\s\S]*غير مرحّل/);
+  const posted = l.map((r) => ({ ...r, UnPosted: false }));
+  x.advance(60); x.run(posted); x.advance(60);
+  assert.equal(x.run(posted).notices.length, 1, "posting alone is not an edit");
 });
