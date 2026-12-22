@@ -55,6 +55,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# الأمين متقاعد: لا قراءة ولا رفع ولا تنبيه (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'pull-purchase-invoices-from-ameen') { exit 0 }
+}
 
 # التصنيفات المؤكدة لأنواع فواتير المشتريات في الأمين (bu000.TypeGUID الحرفي)
 $PURCHASE_TYPE_GUID = "91377a56-ebfc-48c0-b79e-72063e1d7e3a"

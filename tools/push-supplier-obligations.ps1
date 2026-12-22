@@ -15,6 +15,12 @@
 )
 
 $ErrorActionPreference = "Stop"
+# الأمين متقاعد: لا قراءة ولا رفع ولا تنبيه (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'push-supplier-obligations') { exit 0 }
+}
 
 if (Test-Path $EnvFile) {
     Get-Content $EnvFile | Where-Object { $_ -match '^\s*[^#].+=.+' } | ForEach-Object {

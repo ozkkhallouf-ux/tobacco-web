@@ -10,6 +10,12 @@
 # التشغيل الفعلي:               .\tools\pull-item-numbers.ps1
 param([switch]$WhatIf)
 $ErrorActionPreference = "Stop"
+# الأمين متقاعد: لا قراءة ولا رفع ولا تنبيه (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'pull-item-numbers') { exit 0 }
+}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # نفس تطبيع الاسم المستخدم في ameen-sync-agent.ps1 (item_key = الاسم المطبّع)

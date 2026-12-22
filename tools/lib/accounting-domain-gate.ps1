@@ -11,10 +11,12 @@
 # آخر قراءة ناجحة تُحفظ في tools\logs\accounting-domain-gate-cache.json (لا أسرار فيها)، وقراءة أحدث من
 # FreshSeconds تُستعمل بلا شبكة، فدورة المزامنة كل دقيقة لا تسجّل الدخول إلا مرة واحدة لكل سكربتاتها.
 #
-# لا يرمي استثناء أبداً ولا يطبع أي سر. اليوم كل المجالات على الأمين، فلا يتغيّر شيء في السلوك ولا في المخرجات.
+# لا يرمي استثناء أبداً ولا يطبع أي سر. منذ 2026-12-22 الأمين متقاعد (ameen-retired.ps1): Test-OzkAmeenDomainActive
+# تعيد $false دائماً، وما تحتها يبقى للرجوع بـcommit مراجَع يفرّغ التاريخ. Test-OzkEdariDomainActive لم تتغيّر.
 # ============================================================
 
 $script:OzkDomainGateRoot = $PSScriptRoot
+. (Join-Path $PSScriptRoot 'ameen-retired.ps1')
 $script:OzkDomainGateDomains = @('items_prices_read', 'prices_write', 'invoices', 'print_auto', 'print_manual', 'reprint',
     'archive', 'stock', 'receivables', 'supabase_sync', 'reports_profit', 'telegram', 'site')
 
@@ -140,6 +142,11 @@ function Test-OzkAmeenDomainActive {
         # للاختبار فقط: كتلة تعيد الأوضاع (hashtable أو كائن) أو ترمي، بدل القراءة الحيّة.
         [scriptblock]$ModesReader = $null
     )
+    # الأمين متقاعد (2026-12-22): لا مجال على الأمين مهما كانت القراءة أو الذاكرة أو الشبكة. لا رجوع تلقائي.
+    if (Test-OzkAmeenRetired) {
+        Write-Host ('ACCOUNTING-GATE idle: domain={0}; Ameen is retired, push skipped (exit 0).' -f $Domain)
+        return $false
+    }
     try {
         if ($script:OzkDomainGateDomains -notcontains $Domain) { return $true }
         $r = Resolve-OzkDomainPrimary -Domain $Domain -CachePath $CachePath -FreshSeconds $FreshSeconds -ModesReader $ModesReader

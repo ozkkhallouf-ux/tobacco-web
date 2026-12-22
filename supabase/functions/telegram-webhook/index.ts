@@ -2,6 +2,10 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { GROK_URL, buildGrokRequestBody, parseGrokOutput } from "./grok-ask.mjs";
 import { profitDisplayState, frozenProfitText, PROFIT_PENDING_TEXT } from "../_shared/daily-profit-source.mjs";
 import "../_shared/customer-usd-money.js";
+import {
+  cashboxText, damascusTime, dailySalesSeries, debtorSummary, debtsText, debtText, isCustomer, isSypAccount, itemSalesText, paymentAmountText,
+  priceSyncText, quantitiesText, salesText, sourceLine, sypBalanceLine, syncState, systemStatusText, unavailableText,
+} from "./edari-reports.mjs";
 
 const SUPA_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -34,16 +38,6 @@ type Row = {
   line_total?: number;
   total_sales?: number;
   [column: string]: unknown;
-};
-
-// ملخّص تقرير فحص مزامنة الأسعار القادم من جهاز Windows (عمود summary)
-type PriceSyncSummary = {
-  checked_at?: string;
-  status?: string;
-  wholesale_matched?: number;
-  retail_matched?: number;
-  mismatch_count?: number;
-  missing_count?: number;
 };
 
 // الحدّ الأدنى من بنية تحديث تيليغرام يلي بيستعملها هالبوت فعلياً
@@ -210,19 +204,21 @@ function extractCustomerQuery(text: string): { kind: "balance" | "statement"; na
 type CustomerEntry = {
   key?: string; name?: string; balance?: number; creditLimit?: number; remainingLimit?: number;
   lastPaymentDate?: string;
-  accountCurrencyIsBase?: boolean; accountClass?: string; isSupplier?: boolean;
+  accountCurrencyIsBase?: boolean; balanceAccountCcy?: number | null; accountClass?: string; isSupplier?: boolean;
   recentPayments?: { date?: string; amount?: number; notes?: string }[];
   recentMovements?: { date?: string; debit?: number; credit?: number; notes?: string }[];
 };
 
-type DailyPayment = { customer?: string; amount?: number; paid?: number; notes?: string; number?: number };
+type DailyPayment = { customer?: string; amount?: number; paid?: number; notes?: string; number?: number; currency?: string; amountOriginal?: number | null };
 type DailyCashbox = {
   code?: string; name?: string; currency?: string; rateToUsd?: number;
   opening?: number; incoming?: number; outgoing?: number; closing?: number;
   externalIncoming?: number; externalOutgoing?: number; transferIn?: number; transferOut?: number;
   entries?: number;
+  native?: { opening?: number; incoming?: number; outgoing?: number; closing?: number } | null;
 };
 type DailyMovementPayload = {
+  provider?: string; sales?: Row[];
   date?: string; generatedAt?: string;
   payments?: DailyPayment[];
   usdPayments?: DailyPayment[];
@@ -230,22 +226,40 @@ type DailyMovementPayload = {
   cashboxes?: DailyCashbox[];
 };
 
-async function loadDailyMovementReport(date = localDateIso()): Promise<{ payload: DailyMovementPayload; reportDate: string; createdAt: string } | null> {
-  const rows = await restGet(`daily_movement_reports?report_date=eq.${encodeURIComponent(date)}&order=created_at.desc&limit=1&select=payload,report_date,created_at`);
+type SyncState = { at: number | null; ageMinutes: number; fresh: boolean };
+type SyncRow = { domain?: string; connection?: string; last_sync_at?: string };
+
+// آخر مزامنة ناجحة لكل مجال من الإداري. تعذّر القراءة ⇒ [] ⇒ كل مجال «غير محدّث»، لا رجوع لمصدر آخر.
+async function loadSyncRows(): Promise<SyncRow[]> {
+  const rows = await restGet(`accounting_provider_status?provider=eq.edari&select=domain,provider,connection,last_sync_at`);
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function loadSync(domain: string): Promise<SyncState> {
+  return syncState(await loadSyncRows(), domain);
+}
+
+async function loadDailyMovementReport(date = localDateIso()): Promise<{ payload: DailyMovementPayload; reportDate: string } | null> {
+  const rows = await restGet(`daily_movement_reports?report_date=eq.${encodeURIComponent(date)}&payload->>provider=eq.edari&order=created_at.desc&limit=1&select=payload,report_date,created_at`);
   if (!Array.isArray(rows) || !rows.length) return null;
   return {
     payload: (rows[0].payload ?? {}) as DailyMovementPayload,
     reportDate: String(rows[0].report_date ?? date),
-    createdAt: String(rows[0].created_at ?? ""),
   };
 }
 
-async function loadBalancesReport(): Promise<{ items: CustomerEntry[]; reportDate: string } | null> {
-  const rows = await restGet(`inventory_reports?source=eq.ameen_customer_balances&order=created_at.desc&limit=1&select=items,summary,created_at`);
+async function loadBalancesReport(): Promise<{ items: CustomerEntry[]; sync: SyncState } | null> {
+  const [rows, sync] = await Promise.all([
+    restGet(`inventory_reports?source=eq.ameen_customer_balances&summary->>provider=eq.edari&order=created_at.desc&limit=1&select=items`),
+    loadSync("receivables"),
+  ]);
   if (!Array.isArray(rows) || !rows.length) return null;
-  const items = Array.isArray(rows[0].items) ? rows[0].items as CustomerEntry[] : [];
-  const reportDate = rows[0].summary?.reportDate ?? String(rows[0].created_at ?? "").slice(0, 10);
-  return { items, reportDate };
+  return { items: Array.isArray(rows[0].items) ? rows[0].items as CustomerEntry[] : [], sync };
+}
+
+async function loadDailyProfit(): Promise<Row | null> {
+  const rows = await restGet(`inventory_reports?source=eq.ameen_daily_profit&summary->>provider=eq.edari&order=created_at.desc&limit=1&select=summary,created_at`);
+  return Array.isArray(rows) && rows[0]?.summary ? rows[0].summary as Row : null;
 }
 
 function fuzzyScore(q: string, qTokens: string[], name: string, extra: string): number {
@@ -276,8 +290,7 @@ function fmtNum(x: unknown): string {
   if (!isFinite(n)) return "—";
   return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }
-// أرقام حسابات الزبائن والمبيعات والمصاريف تصل من الأمين بالدولار أصلاً
-// (حسابات الزبائن والصناديق عندهم مُمسوكة بالدولار) — لا تحويل، فقط تنسيق.
+// مبالغ بالدولار كما تصل من الإداري — لا تحويل، فقط تنسيق.
 function fmtUSD(amount: unknown): string {
   const n = Number(amount);
   if (!isFinite(n)) return "—";
@@ -304,13 +317,6 @@ function customerUsdApplies(c: { accountCurrencyIsBase?: boolean; accountClass?:
 function fmtPartyUSD(c: Parameters<typeof customerUsdApplies>[0], amount: unknown): string {
   return customerUsdApplies(c) ? fmtCustomerUSD(amount) : fmtUSD(amount);
 }
-function fmtCashAmount(amount: unknown, currency?: string): string {
-  const n = Number(amount);
-  if (!isFinite(n)) return "—";
-  const code = String(currency ?? "$").trim();
-  const maximumFractionDigits = code.includes("ل.س") ? 0 : 2;
-  return `${n.toLocaleString("en-US", { maximumFractionDigits })} ${code || "$"}`;
-}
 function fmtDate(s?: string): string {
   if (!s) return "—";
   return String(s).slice(0, 10);
@@ -324,22 +330,33 @@ function balanceLine(balance: number | undefined, c?: Parameters<typeof customer
   return "صفر ✅";
 }
 
-function buildBalanceReply(c: CustomerEntry, reportDate: string): string {
+// حساب الليرة برصيده بالليرة كما هو في الإداري؛ غيره كما كان.
+function accountBalanceLine(c: CustomerEntry): string {
+  return isSypAccount(c) ? sypBalanceLine(c) : balanceLine(c.balance, c);
+}
+// دفعات وحركات حساب الليرة تصل من الناشر بمعادلها بالدولار وحده، فتُذكر صراحة «ما يعادل».
+function movementAmount(c: CustomerEntry, amount: unknown): string {
+  return `${isSypAccount(c) ? "ما يعادل " : ""}${fmtPartyUSD(c, amount)}`;
+}
+
+function buildBalanceReply(c: CustomerEntry, sync: SyncState): string {
+  if (!sync.fresh) return `💳 رصيد: ${c.name ?? c.key}\n${unavailableText(sync)}`;
   let msg = `💳 رصيد: ${c.name ?? c.key}\n`;
-  msg += `الرصيد: ${balanceLine(c.balance, c)}\n`;
+  msg += `الرصيد: ${accountBalanceLine(c)}\n`;
   if (Number(c.creditLimit ?? 0) > 0) {
     msg += `حد الائتمان: ${fmtPartyUSD(c, c.creditLimit)}\n`;
     msg += `المتبقي من الحد: ${fmtPartyUSD(c, c.remainingLimit)}\n`;
   }
   const lastPay = c.recentPayments?.[0];
-  if (lastPay) msg += `آخر دفعة: ${fmtPartyUSD(c, lastPay.amount)} بتاريخ ${fmtDate(lastPay.date)}\n`;
-  msg += `\n📅 بيانات الأمين بتاريخ ${reportDate}`;
+  if (lastPay) msg += `آخر دفعة: ${movementAmount(c, lastPay.amount)} بتاريخ ${fmtDate(lastPay.date)}\n`;
+  msg += `\n${sourceLine(sync)}`;
   return msg;
 }
 
-function buildStatementReply(c: CustomerEntry, reportDate: string): string {
+function buildStatementReply(c: CustomerEntry, sync: SyncState): string {
+  if (!sync.fresh) return `📋 كشف حساب: ${c.name ?? c.key}\n${unavailableText(sync)}`;
   let msg = `📋 كشف حساب: ${c.name ?? c.key}\n`;
-  msg += `الرصيد الحالي: ${balanceLine(c.balance, c)}\n`;
+  msg += `الرصيد الحالي: ${accountBalanceLine(c)}\n`;
   const movs = (c.recentMovements ?? []).slice(0, 10);
   if (movs.length) {
     msg += `\n🔄 آخر الحركات:\n`;
@@ -347,8 +364,8 @@ function buildStatementReply(c: CustomerEntry, reportDate: string): string {
       const debit = Number(m.debit ?? 0);
       const credit = Number(m.credit ?? 0);
       let line = `• ${fmtDate(m.date)} — `;
-      if (debit > 0) line += `مدين ${fmtPartyUSD(c, debit)}`;
-      else if (credit > 0) line += `دائن ${fmtPartyUSD(c, credit)}`;
+      if (debit > 0) line += `مدين ${movementAmount(c, debit)}`;
+      else if (credit > 0) line += `دائن ${movementAmount(c, credit)}`;
       else line += `0`;
       if (m.notes) line += ` (${String(m.notes).slice(0, 40)})`;
       msg += line + "\n";
@@ -360,17 +377,17 @@ function buildStatementReply(c: CustomerEntry, reportDate: string): string {
   if (pays.length) {
     msg += `\n💵 آخر الدفعات:\n`;
     for (const p of pays) {
-      msg += `• ${fmtDate(p.date)} — ${fmtPartyUSD(c, p.amount)}${p.notes ? ` (${String(p.notes).slice(0, 40)})` : ""}\n`;
+      msg += `• ${fmtDate(p.date)} — ${movementAmount(c, p.amount)}${p.notes ? ` (${String(p.notes).slice(0, 40)})` : ""}\n`;
     }
   }
-  msg += `\n📅 بيانات الأمين بتاريخ ${reportDate}`;
+  msg += `\n${sourceLine(sync)}`;
   return msg;
 }
 
 async function handleCustomerQuery(chatId: number, kind: "balance" | "statement", name: string): Promise<void> {
   const report = await loadBalancesReport();
   if (!report || !report.items.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات أرصدة متزامنة حالياً 😕\nتأكد أن مزامنة الأمين شغّالة على جهاز Windows." });
+    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات أرصدة من الإداري حالياً 😕" });
     return;
   }
   const matches = matchCustomers(report.items, name);
@@ -380,15 +397,15 @@ async function handleCustomerQuery(chatId: number, kind: "balance" | "statement"
   }
   if (matches.length === 1) {
     const c = matches[0];
-    const text = kind === "balance" ? buildBalanceReply(c, report.reportDate) : buildStatementReply(c, report.reportDate);
+    const text = kind === "balance" ? buildBalanceReply(c, report.sync) : buildStatementReply(c, report.sync);
     await tg("sendMessage", { chat_id: chatId, text });
     return;
   }
   if (kind === "balance" && matches.length <= 5) {
     // عدة نتائج للرصيد: اعرضها كلها باختصار + أزرار لكشف الحساب
     let msg = `🔍 لقيت ${matches.length} زبائن مطابقين:\n\n`;
-    for (const c of matches) msg += `• ${c.name ?? c.key}: ${balanceLine(c.balance, c)}\n`;
-    msg += `\n📅 بيانات الأمين بتاريخ ${report.reportDate}`;
+    if (report.sync.fresh) for (const c of matches) msg += `• ${c.name ?? c.key}: ${accountBalanceLine(c)}\n`;
+    msg += `\n${report.sync.fresh ? sourceLine(report.sync) : unavailableText(report.sync)}`;
     await tg("sendMessage", { chat_id: chatId, text: msg });
     return;
   }
@@ -433,7 +450,7 @@ async function sendTextDocument(chatId: number, content: string, filename: strin
 async function handleStatementFileCommand(chatId: number, name: string): Promise<void> {
   const report = await loadBalancesReport();
   if (!report || !report.items.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات أرصدة متزامنة حالياً 😕\nتأكد أن مزامنة الأمين شغّالة على جهاز Windows." });
+    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات أرصدة من الإداري حالياً 😕" });
     return;
   }
   const matches = matchCustomers(report.items, name);
@@ -449,7 +466,7 @@ async function handleStatementFileCommand(chatId: number, name: string): Promise
   }
   try {
     const c = matches[0];
-    const content = buildStatementReply(c, report.reportDate);
+    const content = buildStatementReply(c, report.sync);
     await sendTextDocument(
       chatId,
       content,
@@ -503,19 +520,8 @@ async function sendMenu(chatId: number) {
 }
 
 async function handleSales(chatId: number) {
-  const rows = await restGet(`daily_sales_summary?order=created_at.desc&limit=1&select=total_sales,total_cash,total_credit,created_at`);
-  if (!Array.isArray(rows) || !rows.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما في ملخص مبيعات متزامن بعد 😕\nملخص المبيعات يوصل من وكيل الأمين على جهاز Windows." });
-    return;
-  }
-  const r = rows[0];
-  await tg("sendMessage", {
-    chat_id: chatId,
-    text: `📊 آخر ملخص مبيعات (${fmtDate(r.created_at)})
-المبيعات: ${fmtUSD(r.total_sales)}
-النقدي: ${fmtUSD(r.total_cash)}
-الآجل: ${fmtUSD(r.total_credit)}`,
-  });
+  const [summary, sync] = await Promise.all([loadDailyProfit(), loadSync("reports_profit")]);
+  await tg("sendMessage", { chat_id: chatId, text: salesText(summary, localDateIso(), sync) });
 }
 
 // يحوّل كمية المخزون (بالوحدة الأولى) إلى نص بالوحدة الثانية (الكرتونة) إن أمكن
@@ -533,7 +539,7 @@ function stockInCartons(r: Row): string {
 }
 
 // بعض المواد مسجّلة بصفّين بـapproved_price_items لنفس الاسم فعلياً، بفرق
-// همزة بس («أحمر» مقابل «احمر») — ناتج إدخال مكرّر بالأمين. نجمعهم تلقائياً
+// همزة بس («أحمر» مقابل «احمر») — ناتج إدخال مكرّر. نجمعهم تلقائياً
 // (بالمخزون والسعر) تحت نتيجة وحدة بدل ما نعرضهم كأنهم مادتين مختلفتين.
 function mergeDuplicateStockRows(rows: Row[]): Row[] {
   const groups = new Map<string, Row[]>();
@@ -563,6 +569,11 @@ function mergeDuplicateStockRows(rows: Row[]): Row[] {
 }
 
 async function handleLowStock(chatId: number) {
+  const sync = await loadSync("stock");
+  if (!sync.fresh) {
+    await tg("sendMessage", { chat_id: chatId, text: `⚠️ المواد الناقصة\n${unavailableText(sync)}` });
+    return;
+  }
   const thr = await getThreshold();
   const rawRows = await restGet(`approved_price_items?select=item_name,item_key,stock_qty,unit1_name,unit2_name,unit2_factor&stock_qty=lte.${thr}&order=stock_qty.asc&limit=1000`);
   const rows = Array.isArray(rawRows) ? mergeDuplicateStockRows(rawRows) : rawRows;
@@ -595,45 +606,30 @@ async function handleLowStock(chatId: number) {
 async function handleDebts(chatId: number) {
   const report = await loadBalancesReport();
   if (!report || !report.items.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات أرصدة متزامنة حالياً 😕" });
+    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات أرصدة من الإداري حالياً 😕" });
     return;
   }
-  const debtors = report.items
-    .filter((c) => Number(c.balance ?? 0) > 0)
-    .sort((a, b) => Number(b.balance ?? 0) - Number(a.balance ?? 0));
-  if (!debtors.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "✅ ما في ديون — كل الزبائن مسدّدين." });
-    return;
-  }
-  const total = debtors.reduce((s, c) => s + Number(c.balance ?? 0), 0);
-  let msg = `💰 الديون — ${debtors.length} زبون مدين\nالإجمالي: ${fmtCustomerUSD(total)}\n\nأعلى 10:\n`;
-  debtors.slice(0, 10).forEach((c, i) => { msg += `${i + 1}. ${c.name ?? c.key}: ${fmtPartyUSD(c, c.balance)}\n`; });
-  msg += `\n📅 بيانات الأمين بتاريخ ${report.reportDate}`;
-  await tg("sendMessage", { chat_id: chatId, text: msg });
+  await tg("sendMessage", { chat_id: chatId, text: report.sync.fresh ? debtsText(report.items, report.sync) : `💰 الديون\n${unavailableText(report.sync)}` });
 }
 
 async function handleDailyCash(chatId: number) {
-  const report = await loadDailyMovementReport();
+  const [report, sync] = await Promise.all([loadDailyMovementReport(), loadSync("supabase_sync")]);
+  if (!sync.fresh) {
+    await tg("sendMessage", { chat_id: chatId, text: `💵 دفعات وحركة الصناديق\n${unavailableText(sync)}` });
+    return;
+  }
   if (!report) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما وصل تقرير دفعات وصناديق اليوم من جهاز الأمين بعد 😕" });
+    await tg("sendMessage", { chat_id: chatId, text: "ما وصل تقرير دفعات وصناديق اليوم من الإداري بعد 😕" });
     return;
   }
 
-  const payload = report.payload ?? {};
-  const payments: DailyPayment[] = Array.isArray(payload.payments)
-    ? payload.payments
-    : Array.isArray(payload.usdPayments)
-      ? payload.usdPayments.map((p) => ({ ...p, amount: Number(p.amount ?? p.paid ?? 0) }))
-      : [];
-  const cashboxes = Array.isArray(payload.cashboxes) ? payload.cashboxes : [];
+  const payments: DailyPayment[] = Array.isArray(report.payload.payments) ? report.payload.payments : [];
+  const cashboxes = Array.isArray(report.payload.cashboxes) ? report.payload.cashboxes : [];
   const paymentTotal = payments.reduce((sum, p) => sum + Number(p.amount ?? p.paid ?? 0), 0);
-  const reportAge = ageMinutes(report.createdAt);
-
-  let summary = `💵 دفعات وحركة الصناديق — ${report.reportDate}\n`;
-  summary += `دفعات الزبائن: ${payments.length} — الإجمالي ${fmtCustomerUSD(paymentTotal)}\n`;
-  summary += `آخر تحديث: ${ageLabel(reportAge)}`;
-  if (reportAge > 10) summary += " ⚠️";
-  await tg("sendMessage", { chat_id: chatId, text: summary });
+  await tg("sendMessage", {
+    chat_id: chatId,
+    text: `💵 دفعات وحركة الصناديق — ${report.reportDate}\nدفعات الزبائن: ${payments.length} — الإجمالي ${fmtCustomerUSD(paymentTotal)}\n${sourceLine(sync)}`,
+  });
 
   if (payments.length) {
     const chunkSize = 20;
@@ -643,9 +639,8 @@ async function handleDailyCash(chatId: number) {
       const chunkCount = Math.ceil(payments.length / chunkSize);
       let msg = `👥 تفاصيل دفعات الزبائن (${chunkNo}/${chunkCount})\n\n`;
       for (const payment of part) {
-        const amount = Number(payment.amount ?? payment.paid ?? 0);
         const note = String(payment.notes ?? "").trim();
-        msg += `• ${payment.customer ?? "غير محدد"} — ${fmtCustomerUSD(amount)}`;
+        msg += `• ${payment.customer ?? "غير محدد"} — ${paymentAmountText(payment)}`;
         if (note) msg += ` (${note.slice(0, 60)})`;
         msg += "\n";
       }
@@ -656,23 +651,10 @@ async function handleDailyCash(chatId: number) {
   }
 
   if (!cashboxes.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "⚠️ التقرير الموجود قديم ولا يحتوي تفاصيل الصناديق. ستظهر تلقائياً بعد دورة المزامنة الجديدة." });
+    await tg("sendMessage", { chat_id: chatId, text: "⚠️ تقرير الإداري لليوم لا يحتوي تفاصيل الصناديق." });
     return;
   }
-
-  let cashMessage = `🏦 حركة الصناديق — ${report.reportDate}\n`;
-  for (const box of cashboxes) {
-    const currency = box.currency ?? "$";
-    cashMessage += `\n${box.name ?? box.code ?? "صندوق"}\n`;
-    cashMessage += `• بداية اليوم: ${fmtCashAmount(box.opening, currency)}\n`;
-    cashMessage += `• الوارد من العمل: ${fmtCashAmount(box.externalIncoming, currency)}\n`;
-    if (Number(box.transferIn ?? 0) !== 0) cashMessage += `• مناقلات داخلة: ${fmtCashAmount(box.transferIn, currency)}\n`;
-    cashMessage += `• الصادر للعمل: ${fmtCashAmount(box.externalOutgoing, currency)}\n`;
-    if (Number(box.transferOut ?? 0) !== 0) cashMessage += `• مناقلات خارجة: ${fmtCashAmount(box.transferOut, currency)}\n`;
-    cashMessage += `• نهاية الصندوق: ${fmtCashAmount(box.closing, currency)}\n`;
-  }
-  cashMessage += "\nالمناقلات مفصولة حتى لا تُحتسب مرتين ضمن الوارد والصادر.";
-  await tg("sendMessage", { chat_id: chatId, text: cashMessage });
+  await tg("sendMessage", { chat_id: chatId, text: `🏦 حركة الصناديق — ${report.reportDate}\n\n${cashboxes.map(cashboxText).join("\n\n")}` });
 }
 
 async function handlePriceQuery(chatId: number, name: string) {
@@ -700,181 +682,94 @@ async function handlePriceQuery(chatId: number, name: string) {
     await tg("sendMessage", { chat_id: chatId, text: msg });
     return;
   }
+  const stockSync = await loadSync("stock");
   let msg = "";
   for (const s of scored) {
     const r = s.r;
     msg += `💵 ${r.item_name ?? r.item_key}\n`;
     if (r.sale_price != null) msg += `السعر: ${fmtUSD(r.sale_price)}\n`;
-    if (r._priceVariants) msg += `⚠️ مسجّلة بسعرين مختلفين بالأمين (نسختين مكرّرتين لنفس المادة): ${r._priceVariants.map(fmtNum).join(" و ")}\n`;
+    if (r._priceVariants) msg += `⚠️ مسجّلة بسعرين مختلفين (نسختين مكرّرتين لنفس المادة): ${r._priceVariants.map(fmtNum).join(" و ")}\n`;
     if (r.unit1_price != null && r.unit1_name) msg += `${r.unit1_name}: ${fmtUSD(r.unit1_price)}\n`;
     if (r.unit2_price != null && r.unit2_name) msg += `${r.unit2_name}: ${fmtUSD(r.unit2_price)}\n`;
-    if (r.stock_qty != null) msg += `المخزون: ${fmtNum(r.stock_qty)}\n`;
+    if (r.stock_qty != null) msg += `المخزون: ${fmtNum(r.stock_qty)}${stockSync.fresh ? "" : ` (قديم، آخر مزامنة ${damascusTime(stockSync.at)})`}\n`;
     msg += "\n";
   }
   await tg("sendMessage", { chat_id: chatId, text: msg.trim() });
 }
 
+async function loadPriceSync(): Promise<{ ok: boolean; text: string }> {
+  const [worker, pending] = await Promise.all([
+    restGet(`edari_price_sync_worker?select=last_seen_at&limit=1`),
+    restGet(`edari_price_sync_queue?status=neq.synced&select=status&limit=1000`),
+  ]);
+  return priceSyncText(Array.isArray(worker) ? worker[0] : null, Array.isArray(pending) ? pending : []);
+}
+
 async function handlePriceSyncStatus(chatId: number) {
-  const rows = await restGet(`inventory_reports?source=eq.ameen_price_sync_status&order=created_at.desc&limit=1&select=summary,created_at`);
-  if (!Array.isArray(rows) || !rows.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما وصل فحص مزامنة الأسعار من جهاز الأمين بعد." });
-    return;
-  }
-  const status = (rows[0].summary ?? {}) as PriceSyncSummary;
-  const checked = status.checked_at ? fmtDate(status.checked_at) : "غير معروف";
-  if (status.status === "ok") {
-    await tg("sendMessage", {
-      chat_id: chatId,
-      text: `✅ الأسعار متزامنة مع الأمين\nالجملة المطابقة: ${fmtNum(status.wholesale_matched)} مادة\nالمفرق المطابق: ${fmtNum(status.retail_matched)} مادة\nالفروقات: 0\nآخر فحص: ${checked}`,
-    });
-    return;
-  }
-  if (status.status === "mismatch") {
-    await tg("sendMessage", {
-      chat_id: chatId,
-      text: `⚠️ يوجد خلل بمزامنة الأسعار\nفروقات الأسعار: ${fmtNum(status.mismatch_count)}\nمواد ناقصة: ${fmtNum(status.missing_count)}\nآخر فحص: ${checked}`,
-    });
-    return;
-  }
-  await tg("sendMessage", { chat_id: chatId, text: `🚨 تعذر فحص مزامنة الأسعار\nآخر محاولة: ${checked}` });
-}
-
-function ageMinutes(value: unknown): number {
-  const time = Date.parse(String(value ?? ""));
-  return Number.isFinite(time) ? Math.max(0, Math.floor((Date.now() - time) / 60000)) : Number.POSITIVE_INFINITY;
-}
-
-function ageLabel(minutes: number): string {
-  if (!Number.isFinite(minutes)) return "لا توجد بيانات";
-  if (minutes < 1) return "الآن";
-  if (minutes < 60) return `منذ ${minutes} دقيقة`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `منذ ${hours} ساعة`;
-  return `منذ ${Math.floor(hours / 24)} يوم`;
+  await tg("sendMessage", { chat_id: chatId, text: (await loadPriceSync()).text });
 }
 
 async function handleSystemStatus(chatId: number) {
-  const [inventoryRaw, balancesRaw, priceSyncRaw, movementsRaw, invoicesRaw, latestPriceRaw, latestSalesRaw, dailyCashRaw] = await Promise.all([
-    restGet(`inventory_reports?source=eq.ameen_sql_agent&order=created_at.desc&select=source,summary,created_at&limit=1`),
-    restGet(`inventory_reports?source=eq.ameen_customer_balances&order=created_at.desc&select=source,summary,created_at&limit=1`),
-    restGet(`inventory_reports?source=eq.ameen_price_sync_status&order=created_at.desc&select=source,summary,created_at&limit=1`),
-    restGet(`inventory_reports?source=eq.ameen_customer_movements&order=created_at.desc&select=source,summary,created_at&limit=1`),
-    restGet(`inventory_reports?source=eq.ameen_customer_invoices&order=created_at.desc&select=source,summary,created_at&limit=1`),
-    restGet(`approved_price_items?select=updated_at&order=updated_at.desc&limit=1`),
-    restGet(`sales_line_items?select=created_at&order=created_at.desc&limit=1`),
-    restGet(`daily_movement_reports?order=created_at.desc&select=created_at&limit=1`),
-  ]);
-  const reports = [inventoryRaw, balancesRaw, priceSyncRaw, movementsRaw, invoicesRaw]
-    .flatMap((rows) => Array.isArray(rows) ? rows.slice(0, 1) : []);
-  const latestBySource = new Map<string, Row>();
-  for (const row of reports) if (!latestBySource.has(String(row.source))) latestBySource.set(String(row.source), row);
-  const lines: string[] = [];
-  let warnings = 0;
-  const addFreshness = (label: string, source: string, maxMinutes: number) => {
-    const row = latestBySource.get(source);
-    const age = ageMinutes(row?.created_at);
-    const ok = age <= maxMinutes;
-    if (!ok) warnings++;
-    lines.push(`${ok ? "🟢" : "🔴"} ${label}: ${ageLabel(age)}`);
-  };
-
-  addFreshness("الأمين والمخزون", "ameen_sql_agent", 5);
-  addFreshness("أرصدة الزبائن", "ameen_customer_balances", 5);
-  addFreshness("فواتير الزبائن", "ameen_customer_invoices", 15);
-  addFreshness("حركات الحسابات", "ameen_customer_movements", 15);
-
-  const priceRow = latestBySource.get("ameen_price_sync_status");
-  const priceStatus = (priceRow?.summary ?? {}) as PriceSyncSummary;
-  const priceAge = ageMinutes(priceRow?.created_at);
-  const priceOk = priceStatus.status === "ok" && Number(priceStatus.mismatch_count ?? 0) === 0 && Number(priceStatus.missing_count ?? 0) === 0 && priceAge <= 10;
-  if (!priceOk) warnings++;
-  lines.push(`${priceOk ? "🟢" : "🔴"} مزامنة الأسعار: ${priceOk ? "صفر فروق" : "تحتاج فحص"} — ${ageLabel(priceAge)}`);
-
-  const latestEditAge = ageMinutes(Array.isArray(latestPriceRaw) ? latestPriceRaw[0]?.updated_at : null);
-  const pricesPending = Number.isFinite(latestEditAge) && Number.isFinite(priceAge) && latestEditAge + 7 < priceAge;
-  if (pricesPending) warnings++;
-  lines.push(`${pricesPending ? "🟡" : "🟢"} أسعار النشرة: ${pricesPending ? "يوجد تعديل بانتظار المزامنة" : "محدّثة"}`);
-
-  const salesAge = ageMinutes(Array.isArray(latestSalesRaw) ? latestSalesRaw[0]?.created_at : null);
-  const salesOk = salesAge <= 15;
-  if (!salesOk) warnings++;
-  lines.push(`${salesOk ? "🟢" : "🔴"} حركة المبيعات: ${ageLabel(salesAge)}`);
-
-  const dailyCashAge = ageMinutes(Array.isArray(dailyCashRaw) ? dailyCashRaw[0]?.created_at : null);
-  const dailyCashOk = dailyCashAge <= 10;
-  if (!dailyCashOk) warnings++;
-  lines.push(`${dailyCashOk ? "🟢" : "🔴"} دفعات وصناديق اليوم: ${ageLabel(dailyCashAge)}`);
-
-  const headline = warnings === 0 ? "✅ كل الأنظمة تعمل بشكل طبيعي" : `⚠️ يوجد ${warnings} تنبيه يحتاج متابعة`;
-  await tg("sendMessage", { chat_id: chatId, text: `🩺 حالة النظام\n${headline}\n\n${lines.join("\n")}\n\nآخر فحص: ${fmtDate(new Date().toISOString())}` });
+  const [rows, price] = await Promise.all([loadSyncRows(), loadPriceSync()]);
+  await tg("sendMessage", { chat_id: chatId, text: systemStatusText(rows, price) });
 }
 
 // ============================================================
-// حركة مادة وربح اليوم — من جدول sales_line_items
-// يتغذّى الجدول من tools/push-sales-line-items.ps1 على جهاز Windows
-// (فواتير مبيعات المركز والجملة من الأمين، آخر أيام محدودة)
+// حركة مبيع مادة — تقرير مبيعات الأصناف من الإداري (30 يوماً)
 // ============================================================
 async function handleItemMovement(chatId: number, name: string) {
-  const rows = await restGet(`sales_line_items?select=sale_date,bill_type,qty,unit_price,line_total,item_name&order=sale_date.desc&limit=500`);
-  if (!Array.isArray(rows) || !rows.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات حركة مبيعات متزامنة بعد 😕\nهاي الميزة بتحتاج تشغيل مزامنة حركة المبيعات من جهاز Windows." });
+  const [rows, sync] = await Promise.all([
+    restGet(`inventory_reports?source=eq.ameen_item_sales&order=created_at.desc&limit=1&select=summary,items`),
+    loadSync("stock"),
+  ]);
+  const report = Array.isArray(rows) ? rows[0] : null;
+  const yesterday = new Date(localNow().getTime() - 86400000).toISOString().slice(0, 10);
+  // تقرير بلا يوم قريب ليس من ناشر الإداري الحالي: لا يُعرض كحركة حالية.
+  if (!sync.fresh || !report || String(report.summary?.toDate ?? "") < yesterday) {
+    await tg("sendMessage", { chat_id: chatId, text: `📦 حركة مبيع المواد\n${sync.fresh ? "⚠️ لم يصل تقرير مبيعات الأصناف من الإداري." : unavailableText(sync)}` });
     return;
   }
   const q = normalizeArabic(name);
   const qTokens = q.split(" ").filter(Boolean);
-  const scored: { score: number; r: Row }[] = [];
-  for (const r of rows) {
-    const score = fuzzyScore(q, qTokens, r.item_name ?? "", "");
-    if (score > 0) scored.push({ score, r });
-  }
-  if (!scored.length) {
-    await tg("sendMessage", { chat_id: chatId, text: `ما لقيت حركة مسجّلة لمادة «${name}» بآخر أيام 🔍` });
-    return;
-  }
-  scored.sort((a, b) => b.score - a.score);
-  const matchedName = scored[0].r.item_name;
-  const allForItem = scored.filter((s) => s.r.item_name === matchedName);
-  const lines = allForItem.slice(0, 15);
-  let msg = `📦 حركة: ${matchedName}\n\n`;
-  for (const s of lines) {
-    const r = s.r;
-    msg += `• ${fmtDate(r.sale_date)} (${r.bill_type === "wholesale" ? "جملة" : "تجزئة"}) — ${fmtNum(r.qty)} × ${fmtNum(r.unit_price)} = ${fmtNum(r.line_total)}\n`;
-  }
-  msg += `\nآخر ${lines.length} حركة مسجّلة (من أصل ${allForItem.length}).`;
-  await tg("sendMessage", { chat_id: chatId, text: msg });
+  const items = (Array.isArray(report.items) ? report.items : []) as { name?: string }[];
+  const best = items.map((r) => ({ r, score: fuzzyScore(q, qTokens, r.name ?? "", "") })).filter((s) => s.score > 0).sort((a, b) => b.score - a.score)[0];
+  await tg("sendMessage", { chat_id: chatId, text: best ? itemSalesText(best.r, report.summary, sync) : `ما لقيت مبيعات لمادة «${name}» بآخر 30 يوم 🔍` });
 }
 
 async function handleProfitToday(chatId: number) {
-  const rows = await restGet(`inventory_reports?source=eq.ameen_daily_profit&order=created_at.desc&limit=1&select=summary,created_at`);
-  if (!Array.isArray(rows) || !rows.length || !rows[0]?.summary) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما في تقرير ربح متزامن من الأمين بعد 😕\nشغّل مزامنة حركة المبيعات من جهاز Windows مرة واحدة." });
+  const [s, sync] = await Promise.all([loadDailyProfit(), loadSync("reports_profit")]);
+  if (!sync.fresh) {
+    await tg("sendMessage", { chat_id: chatId, text: `🧮 ربح اليوم\n${unavailableText(sync)}` });
     return;
   }
-  const s = rows[0].summary;
+  if (!s) {
+    await tg("sendMessage", { chat_id: chatId, text: "ما في تقرير ربح من الإداري بعد 😕" });
+    return;
+  }
   const today = localNow().toISOString().slice(0, 10);
   if (String(s.report_date ?? "") !== today) {
-    await tg("sendMessage", { chat_id: chatId, text: `⚠️ آخر تقرير ربح من الأمين قديم (بتاريخ ${fmtDate(s.report_date)}).\nما رح أعرضه كربح اليوم حتى ما أعطيك رقم مضلل.` });
+    await tg("sendMessage", { chat_id: chatId, text: `⚠️ لم يصل تقرير اليوم من الإداري؛ آخر تقرير بتاريخ ${fmtDate(String(s.report_date ?? ""))}.\nما رح أعرضه كربح اليوم حتى ما أعطيك رقم مضلل.` });
     return;
   }
   // الأمين المجمّد بعد 10/12: «غير متاح» لا صفر. الإداري قبل اعتماد ربحه: المبيعات وحدها.
-  const profitState = profitDisplayState(s, s.report_date);
+  const profitState = profitDisplayState(s, String(s.report_date ?? ""));
   if (profitState === "frozen") {
-    await tg("sendMessage", { chat_id: chatId, text: `⚠️ ربح اليوم ${frozenProfitText(s.report_date)}` });
+    await tg("sendMessage", { chat_id: chatId, text: `⚠️ ربح اليوم ${frozenProfitText(String(s.report_date ?? ""))}` });
     return;
   }
   if (profitState === "sales_only") {
-    let pending = `🧮 مبيعات اليوم من الإداري — ${fmtDate(s.report_date)}\n\n`;
+    let pending = `🧮 مبيعات اليوم من الإداري — ${fmtDate(String(s.report_date ?? ""))}\n\n`;
     pending += `• إجمالي المبيعات: ${fmtUSD(s.sales_gross)}\n`;
     pending += `• الحسومات: ${fmtUSD(s.discounts)} | المرتجعات: ${fmtUSD(s.returns)}\n`;
     pending += `• صافي المبيعات: ${fmtUSD(s.net_sales)}\n`;
     pending += `الفواتير: ${fmtNum(s.sales_bill_count)} بيع`;
     if (Number(s.return_bill_count ?? 0) > 0) pending += ` + ${fmtNum(s.return_bill_count)} مرتجع`;
     pending += `\n\n⏳ ${PROFIT_PENDING_TEXT}`;
-    pending += `\n🕒 آخر مزامنة: ${ageLabel(ageMinutes(rows[0].created_at))}`;
+    pending += `\n${sourceLine(sync)}`;
     await tg("sendMessage", { chat_id: chatId, text: pending });
     return;
   }
-  let msg = `🧮 تقرير ربح اليوم — ${fmtDate(s.report_date)}\n\n`;
+  let msg = `🧮 تقرير ربح اليوم — ${fmtDate(String(s.report_date ?? ""))}\n\n`;
   msg += `1️⃣ إجمالي المبيعات: ${fmtUSD(s.sales_gross)}\n`;
   msg += `2️⃣ تكلفة البضاعة المباعة: ${fmtUSD(s.sales_cost)}\n`;
   msg += `3️⃣ ربح البضاعة قبل التعديلات: ${fmtUSD(s.product_margin_before_adjustments)}\n`;
@@ -888,66 +783,18 @@ async function handleProfitToday(chatId: number) {
   msg += ` | المصاريف: ${fmtNum(s.expense_entry_count)} حركة`;
   if (Number(s.sales_extras ?? 0) !== 0) msg += `\n➕ إضافات الفواتير الداخلة بالحساب: ${fmtUSD(s.sales_extras)}`;
   if (Number(s.missing_cost_lines ?? 0) > 0) {
-    msg += `\n⚠️ ${fmtNum(s.missing_cost_lines)} سطر بلا تكلفة صحيحة؛ الصافي مؤقت حتى تُستكمل تكلفته بالأمين.`;
+    msg += `\n⚠️ ${fmtNum(s.missing_cost_lines)} سطر بلا تكلفة صحيحة؛ الصافي مؤقت حتى تُستكمل تكلفته بالإداري.`;
   } else {
-    msg += `\n✅ كل أسطر اليوم لها تكلفة معروفة بالأمين.`;
+    msg += `\n✅ كل أسطر اليوم لها تكلفة معروفة بالإداري.`;
   }
-  msg += `\n🕒 آخر مزامنة: ${ageLabel(ageMinutes(rows[0].created_at))}`;
+  msg += `\n${sourceLine(sync)}`;
   await tg("sendMessage", { chat_id: chatId, text: msg });
 }
 
-// مبيعات اليوم بالكرتونة — قائمة واحدة مجمّعة حسب المادة، كل مادة برقم إجمالي
-// واحد + تفصيل (مركز / مبيعات) بين قوسين. تسمية القناتين حسب تبويبات الأمين
-// الفعلية: تجزئة = «مبيعات المركز»، جملة = «المبيعات» (وليس «الطلبيات»).
+// كميات مبيعات اليوم حسب القناة (جملة/مفرق) من حركة الإداري اليومية.
 async function handleCartonsToday(chatId: number): Promise<void> {
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const rows = await restGet(`sales_line_items?sale_date=eq.${todayStr}&select=bill_type,item_name,qty,line_total,unit2_name,unit2_factor`);
-  if (!Array.isArray(rows) || !rows.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما في حركة مبيعات مسجّلة اليوم لهلق 😕\n(هاي الميزة بتحتاج تشغيل مزامنة حركة المبيعات من جهاز Windows)." });
-    return;
-  }
-  type Agg = { center: number; sales: number; unit2Name?: string; unit2Factor?: number };
-  const items = new Map<string, Agg>();
-  let totalRevenue = 0;
-  for (const r of rows) {
-    const name = String(r.item_name ?? "غير معروف");
-    const cur = items.get(name) ?? { center: 0, sales: 0, unit2Name: r.unit2_name, unit2Factor: r.unit2_factor != null ? Number(r.unit2_factor) : undefined };
-    const qty = Number(r.qty ?? 0);
-    if (r.bill_type === "wholesale") cur.sales += qty; else cur.center += qty;
-    items.set(name, cur);
-    totalRevenue += Number(r.line_total ?? 0);
-  }
-  const lineFor = (name: string, v: Agg) => {
-    const hasFactor = v.unit2Factor && v.unit2Factor > 0;
-    const unit = hasFactor ? (v.unit2Name || "كرتونة") : "وحدة (بدون عامل تحويل معروف)";
-    const toUnit = (q: number) => fmtNum(hasFactor ? q / v.unit2Factor! : q);
-    const parts: string[] = [];
-    if (v.center > 0) parts.push(`مركز ${toUnit(v.center)}`);
-    if (v.sales > 0) parts.push(`مبيعات ${toUnit(v.sales)}`);
-    const detail = parts.length > 1 ? ` (${parts.join(" + ")})` : "";
-    return `• ${name}: ${toUnit(v.center + v.sales)} ${unit}${detail}`;
-  };
-  const entries = [...items.entries()].sort((a, b) => (b[1].center + b[1].sales) - (a[1].center + a[1].sales));
-
-  // إجمالي الكراتين — بيجمع بس المواد اللي إلها عامل تحويل معروف (نفس وحدة
-  // القياس، كرتونة)؛ المواد بدون عامل تحويل بتنعد لحالها وما بتنضاف للمجموع
-  // لأنها بوحدات مختلفة (ما في معنى لجمعها مع كراتين).
-  let totalCartons = 0, itemsWithoutFactor = 0;
-  for (const [, v] of entries) {
-    if (v.unit2Factor && v.unit2Factor > 0) totalCartons += (v.center + v.sales) / v.unit2Factor;
-    else itemsWithoutFactor++;
-  }
-  let summary = `📦 إجمالي مبيعات اليوم بالكرتونة\nالكراتين: ${fmtNum(totalCartons)} كرتونة (${entries.length} مادة)\nقيمة المبيعات: ${fmtUSD(totalRevenue)}`;
-  if (itemsWithoutFactor > 0) summary += `\n⚠️ ${itemsWithoutFactor} مادة بدون عامل تحويل معروف — مو داخلة بمجموع الكراتين.`;
-  await tg("sendMessage", { chat_id: chatId, text: summary });
-
-  const CHUNK = 25;
-  for (let i = 0; i < entries.length; i += CHUNK) {
-    const part = entries.slice(i, i + CHUNK);
-    const header = i === 0 ? `تفصيل المواد (${entries.length}):` : `تفصيل المواد — تابع:`;
-    const body = part.map(([name, v]) => lineFor(name, v)).join("\n");
-    await tg("sendMessage", { chat_id: chatId, text: `${header}\n${body}` });
-  }
+  const [report, sync] = await Promise.all([loadDailyMovementReport(), loadSync("supabase_sync")]);
+  await tg("sendMessage", { chat_id: chatId, text: quantitiesText(report?.payload, localDateIso(), sync) });
 }
 
 // ============================================================
@@ -967,17 +814,18 @@ function buildSparkline(values: number[]): string {
 }
 
 async function handleSalesChart(chatId: number): Promise<void> {
-  const rows = await restGet(`daily_sales_summary?order=created_at.asc&limit=30&select=total_sales,created_at`);
-  if (!Array.isArray(rows) || !rows.length) {
-    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات مبيعات كفاية لعرض رسم بياني 😕\nلسه ما وصل ولا ملخص مبيعات من الأمين." });
+  const [rows, sync] = await Promise.all([
+    restGet(`inventory_reports?source=eq.ameen_daily_profit&summary->>provider=eq.edari&order=created_at.desc&limit=100&select=summary,created_at`),
+    loadSync("reports_profit"),
+  ]);
+  const series = dailySalesSeries(rows);
+  if (!series.length) {
+    await tg("sendMessage", { chat_id: chatId, text: "ما في بيانات مبيعات من الإداري كفاية لعرض رسم بياني 😕" });
     return;
   }
-  const values = rows.map((r: Row) => Number(r.total_sales ?? 0));
-  const spark = buildSparkline(values);
-  let msg = `📊 اتجاه المبيعات (آخر ${rows.length} تحديث)\n\n${spark}\n\n`;
-  rows.slice(-10).forEach((r: Row) => { msg += `${fmtDate(r.created_at)}: ${fmtUSD(r.total_sales)}\n`; });
-  if (rows.length < 5) msg += `\n⚠️ البيانات لسه قليلة (${rows.length} فقط) — الرسم رح يصير أدق مع تراكم مزامنة أيام أكتر.`;
-  await tg("sendMessage", { chat_id: chatId, text: msg.trim() });
+  let msg = `📊 صافي المبيعات اليومي (آخر ${series.length} يوم)\n\n${buildSparkline(series.map((d) => d.value))}\n\n`;
+  for (const d of series.slice(-10)) msg += `${d.day}: ${fmtUSD(d.value)}\n`;
+  await tg("sendMessage", { chat_id: chatId, text: `${msg}\n${sync.fresh ? sourceLine(sync) : unavailableText(sync)}` });
 }
 
 // ============================================================
@@ -1031,86 +879,61 @@ function findMentionedItems(question: string, items: Row[]): Row[] {
 async function buildBusinessContext(question: string): Promise<string> {
   const lines: string[] = [];
   lines.push(`التاريخ المحلي: ${localDateIso()}`);
-  lines.push(`المبيعات والأرصدة ودفعات الزبائن معروضة بالدولار الأساس. حركة كل صندوق معروضة بعملته المكتوبة بجانب الرقم؛ لا تحوّل بين الدولار والليرة ولا تخلطهما.`);
+  lines.push("المصدر المحاسبي الوحيد: برنامج الإداري. حسابات الدولار بالدولار وحسابات وصناديق الليرة بالليرة؛ لا تحوّل بينهما ولا تجمعهما. ما كُتب «غير متاح» لا تقدّره ولا تعتبره صفراً.");
+  const syncRows = await loadSyncRows().catch(() => []);
 
   try {
-    const sales = await restGet(`daily_sales_summary?order=created_at.desc&limit=1&select=total_sales,total_cash,total_credit,created_at`);
-    if (Array.isArray(sales) && sales.length) {
-      const s = sales[0];
-      lines.push(`آخر ملخص مبيعات (${fmtDate(s.created_at)}): الإجمالي ${fmtUSD(s.total_sales)}، نقدي ${fmtUSD(s.total_cash)}، آجل ${fmtUSD(s.total_credit)}.`);
-    } else {
-      lines.push("لا يوجد ملخص مبيعات متزامن بعد.");
-    }
-  } catch { lines.push("تعذّر جلب بيانات المبيعات."); }
-
-  try {
-    const profitRows = await restGet(`inventory_reports?source=eq.ameen_daily_profit&order=created_at.desc&limit=1&select=summary,created_at`);
-    if (Array.isArray(profitRows) && profitRows.length && profitRows[0]?.summary) {
-      const p = profitRows[0].summary;
+    const s = await loadDailyProfit();
+    const sync = syncState(syncRows, "reports_profit");
+    lines.push(salesText(s, localDateIso(), sync));
+    if (s && sync.fresh && s.report_date === localDateIso()) {
+      const p = s;
       const pState = profitDisplayState(p, p.report_date);
-      if (pState === "frozen") {
-        lines.push(`ربح اليوم: ${frozenProfitText(p.report_date)}`);
-      } else if (pState === "sales_only") {
-        lines.push(`مبيعات اليوم من الإداري (${fmtDate(p.report_date)}): صافي ${fmtUSD(p.net_sales)} في ${fmtNum(p.sales_bill_count)} فاتورة. ${PROFIT_PENDING_TEXT}`);
-      } else {
-        lines.push(`ربح اليوم من الأمين (${fmtDate(p.report_date)}): مبيعات ${fmtUSD(p.sales_gross)}، تكلفة بضاعة ${fmtUSD(p.sales_cost)}، حسومات ${fmtUSD(p.discounts)}، مرتجعات ${fmtUSD(p.returns)}، مصاريف ${fmtUSD(p.expenses)}، صافي ربح ${fmtUSD(p.net_profit)}.`);
+      if (pState === "full") {
+        lines.push(`ربح اليوم من الإداري: تكلفة بضاعة ${fmtUSD(p.sales_cost)}، مصاريف ${fmtUSD(p.expenses)}، صافي ربح ${fmtUSD(p.net_profit)}.`);
         if (Number(p.missing_cost_lines ?? 0) > 0) lines.push(`تنبيه: ${fmtNum(p.missing_cost_lines)} سطر مبيع بلا تكلفة مكتملة؛ رقم الربح مؤقت.`);
+      } else {
+        lines.push(`ربح اليوم: ${PROFIT_PENDING_TEXT}`);
       }
-    } else {
-      lines.push("لا يوجد تقرير ربح يومي متزامن من الأمين بعد.");
     }
-  } catch { lines.push("تعذّر جلب تقرير الربح اليومي."); }
+  } catch { lines.push("تعذّر جلب تقرير المبيعات والربح."); }
 
   try {
     const report = await loadBalancesReport();
-    if (report && report.items.length) {
-      const debtors = report.items.filter((c) => Number(c.balance ?? 0) > 0).sort((a, b) => Number(b.balance ?? 0) - Number(a.balance ?? 0));
-      const totalDebt = debtors.reduce((s, c) => s + Number(c.balance ?? 0), 0);
-      lines.push(`بيانات الأرصدة (بتاريخ ${report.reportDate}): ${report.items.length} زبون إجمالاً، ${debtors.length} منهم مدين، إجمالي الديون ${fmtUSD(totalDebt)}.`);
-      if (debtors.length) {
-        lines.push("أعلى المدينين:");
-        debtors.slice(0, 15).forEach((c, i) => lines.push(`${i + 1}. ${c.name ?? c.key}: ${fmtUSD(c.balance)}`));
-      }
+    if (report && !report.sync.fresh) {
+      lines.push(`أرصدة الزبائن: ${unavailableText(report.sync)}`);
+    } else if (report && report.items.length) {
+      const d = debtorSummary(report.items);
+      lines.push(`أرصدة الزبائن: ${report.items.filter(isCustomer).length} زبون، ${d.usd.length} مدين بالدولار بإجمالي ${fmtUSD(d.usdTotal)}، و${d.syp.length} مدين بالليرة بإجمالي ${fmtNum(d.sypTotal)} ل.س.`);
+      lines.push("أعلى المدينين:");
+      [...d.usd.slice(0, 15), ...d.syp.slice(0, 10)].forEach((c: CustomerEntry, i: number) => lines.push(`${i + 1}. ${c.name ?? c.key}: ${debtText(c)}`));
     } else {
-      lines.push("لا يوجد بيانات أرصدة زبائن متزامنة بعد.");
+      lines.push("لا توجد بيانات أرصدة زبائن من الإداري.");
     }
   } catch { lines.push("تعذّر جلب بيانات الأرصدة."); }
 
   try {
-    const movement = await loadDailyMovementReport();
+    const sync = syncState(syncRows, "supabase_sync");
+    const movement = sync.fresh ? await loadDailyMovementReport() : null;
     if (movement) {
-      const p = movement.payload ?? {};
-      const payments: DailyPayment[] = Array.isArray(p.payments)
-        ? p.payments
-        : Array.isArray(p.usdPayments)
-          ? p.usdPayments.map((x) => ({ ...x, amount: Number(x.amount ?? x.paid ?? 0) }))
-          : [];
+      const payments: DailyPayment[] = Array.isArray(movement.payload.payments) ? movement.payload.payments : [];
       const totalPayments = payments.reduce((sum, x) => sum + Number(x.amount ?? x.paid ?? 0), 0);
       lines.push(`دفعات الزبائن اليوم (${movement.reportDate}): ${payments.length} دفعة، الإجمالي ${fmtUSD(totalPayments)}.`);
-      if (payments.length) {
-        lines.push("تفاصيل دفعات اليوم:");
-        payments.slice(0, 50).forEach((x, i) => {
-          const note = String(x.notes ?? "").trim();
-          lines.push(`${i + 1}. ${x.customer ?? "غير محدد"}: ${fmtUSD(x.amount ?? x.paid ?? 0)}${note ? ` — ${note.slice(0, 60)}` : ""}`);
-        });
-      }
-      const boxes = Array.isArray(p.cashboxes) ? p.cashboxes : [];
-      if (boxes.length) {
-        lines.push("حركة الصناديق اليوم (كل صندوق بعملته، والمناقلات الداخلية مفصولة):");
-        boxes.forEach((box) => {
-          const currency = box.currency ?? "$";
-          lines.push(`- ${box.name ?? box.code}: بداية ${fmtCashAmount(box.opening, currency)}، وارد من العمل ${fmtCashAmount(box.externalIncoming, currency)}، مناقلات داخلة ${fmtCashAmount(box.transferIn, currency)}، صادر للعمل ${fmtCashAmount(box.externalOutgoing, currency)}، مناقلات خارجة ${fmtCashAmount(box.transferOut, currency)}، نهاية ${fmtCashAmount(box.closing, currency)}.`);
-        });
-      } else {
-        lines.push("تقرير اليوم الموجود لا يحتوي تفاصيل الصناديق بعد.");
-      }
+      payments.slice(0, 50).forEach((x, i) => {
+        const note = String(x.notes ?? "").trim();
+        lines.push(`${i + 1}. ${x.customer ?? "غير محدد"}: ${paymentAmountText(x)}${note ? ` — ${note.slice(0, 60)}` : ""}`);
+      });
+      const boxes = Array.isArray(movement.payload.cashboxes) ? movement.payload.cashboxes : [];
+      lines.push(boxes.length ? `حركة الصناديق اليوم (كل صندوق بعملته):\n${boxes.map(cashboxText).join("\n")}` : "تقرير اليوم لا يحتوي تفاصيل الصناديق.");
     } else {
-      lines.push("لم يصل تقرير دفعات وصناديق اليوم من جهاز الأمين بعد.");
+      lines.push(sync.fresh ? "لم يصل تقرير دفعات وصناديق اليوم من الإداري بعد." : `الدفعات والصناديق: ${unavailableText(sync)}`);
     }
   } catch { lines.push("تعذّر جلب تقرير دفعات وصناديق اليوم."); }
 
   let priceItems: Row[] = [];
   try {
+    const stockSync = syncState(syncRows, "stock");
+    if (!stockSync.fresh) lines.push(`تنبيه: كميات المخزون التالية قديمة (آخر مزامنة ${damascusTime(stockSync.at)})؛ اذكر ذلك إن استعملتها.`);
     const thr = await getThreshold();
     priceItems = await restGet(`approved_price_items?select=item_name,item_key,stock_qty,unit1_name,unit2_name,unit2_factor,sale_price&limit=2000`) as Row[];
     if (Array.isArray(priceItems)) {
@@ -1133,7 +956,7 @@ async function buildBusinessContext(question: string): Promise<string> {
       lines.push("نتائج بحث دقيقة عن مواد وردت بالسؤال (استخدمها إذا كانت مطابقة لقصد السائل):");
       for (const r of mentioned) {
         const priceNote = r._priceVariants
-          ? `، أسعار مختلفة مسجّلة (نسختين مكرّرتين لنفس المادة بالأمين): ${r._priceVariants.map(fmtUSD).join(" و ")}`
+          ? `، أسعار مختلفة مسجّلة (نسختين مكرّرتين لنفس المادة): ${r._priceVariants.map(fmtUSD).join(" و ")}`
           : r.sale_price != null ? `، السعر ${fmtUSD(r.sale_price)}` : "";
         lines.push(`- ${r.item_name ?? r.item_key}: المخزون ${stockInCartons(r)}${priceNote}`);
       }

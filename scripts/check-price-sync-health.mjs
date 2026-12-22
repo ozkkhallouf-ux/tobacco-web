@@ -296,7 +296,7 @@ test("المنسِّق ينشر نبضاً في كل مسار خروج دون ت
   for (const outcome of ["pull_failed", "preview_only", "ameen_unreachable", "apply_failed", "verify_failed", "verify_mismatch", "applied_with_conflicts", "applied"]) {
     assert.ok(code.includes(`"${outcome}"`), `مسار ${outcome} بلا نبض`);
   }
-  assert.deepEqual([...code.matchAll(/\bexit\s+(\d+)/g)].map((m) => m[1]), ["1", "0", "0", "1", "2", "3"], "رموز الخروج القديمة تغيّرت (الصفر الثاني: تخطّي الكتابة حين لا يكون الأمين هدف prices_write)");
+  assert.deepEqual([...code.matchAll(/\bexit\s+(\d+)/g)].map((m) => m[1]), ["0", "1", "0", "0", "1", "2", "3"], "رموز الخروج القديمة تغيّرت (الصفر الأول: خمول التقاعد؛ الثالث: تخطّي الكتابة حين لا يكون الأمين هدف prices_write)");
   assert.match(code, /get-prices-write-target\.ps1/, "بوابة الكاتب الواحد قبل التطبيق");
   assert.ok(code.indexOf("-Action acquire") > 0 && code.indexOf("-Action acquire") < code.indexOf("apply-approved-prices-to-ameen"), "حجز قفل الأسعار قبل التطبيق");
   const applyAt = code.indexOf("apply-approved-prices-to-ameen");
