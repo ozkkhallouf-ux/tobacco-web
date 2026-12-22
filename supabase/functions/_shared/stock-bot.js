@@ -252,6 +252,22 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     return reply(cfg, m, join(p.text), { reply_markup: { inline_keyboard: p.keyboard } });
   }
 
+  async function planChange(t, action, line, option, user) {
+    if (action === "pick" && t.status === "draft" && line != null) {
+      const r = pickOption(t, Number(line), Number(option), (await loadStock()).items);
+      return r.error ? r : { change: { lines: r.lines } };
+    }
+    if (!allowed(t, action)) return {};
+    return { change: { status: ACTIONS[action].to, events: [...t.events, { action, by: person(user), by_id: user.id, at: new Date(now()).toISOString() }] } };
+  }
+
+  // تعذّر تعديل البطاقة ⇒ بطاقة جديدة، كي لا تبقى حالة قديمة هي الظاهرة. «not modified» تعني أنها صحيحة أصلاً.
+  async function refreshCard(cfg, m, c) {
+    const edited = await telegram(cfg.token, "editMessageText", { chat_id: m.chat.id, message_id: m.message_id, ...c });
+    if (edited.ok || /not modified/iu.test(edited.description || "")) return edited;
+    return reply(cfg, m, c.text, { reply_markup: c.reply_markup });
+  }
+
   // t:<action>:<id>:<rev>[:<line>:<option>]. التعديل مشروط بـrev، فزر قديم أو ضغطة ثانية لا تغيّر شيئاً وتُحدَّث البطاقة إلى حالتها الفعلية.
   async function onTransfer(cfg, q) {
     const answer = (text) => telegram(cfg.token, "answerCallbackQuery", { callback_query_id: q.id, ...(text ? { text, show_alert: true } : {}) });
@@ -262,25 +278,11 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
       const t = await loadTransfer(id);
       if (!t) return answer("هذه المناقلة غير موجودة.");
       if (action === "view") { await answer(); return reply(cfg, q.message, card(t).text, { reply_markup: card(t).reply_markup }); }
-      let change = null;
-      let problem = "تغيّرت هذه المناقلة قبل ضغطتك. راجع حالتها الآن.";
-      if (t.rev === Number(rev)) {
-        if (action === "pick" && t.status === "draft" && line != null) {
-          const r = pickOption(t, Number(line), Number(option), (await loadStock()).items);
-          if (r.error) return answer(r.error);
-          change = { lines: r.lines };
-        } else if (allowed(t, action)) {
-          change = { status: ACTIONS[action].to, events: [...t.events, { action, by: person(q.from), by_id: q.from.id, at: new Date(now()).toISOString() }] };
-        }
-      }
+      const { change, error } = t.rev === Number(rev) ? await planChange(t, action, line, option, q.from) : {};
+      if (error) return answer(error);
       const [saved] = change ? await write("PATCH", `id=eq.${id}&rev=eq.${rev}`, { ...change, rev: t.rev + 1, updated_at: new Date(now()).toISOString() }) : [];
-      if (saved) problem = "";
-      await answer(problem);
-      const c = card(saved || (await loadTransfer(id)));
-      const edited = await telegram(cfg.token, "editMessageText", { chat_id: q.message.chat.id, message_id: q.message.message_id, ...c });
-      // تعذّر تعديل البطاقة ⇒ بطاقة جديدة، كي لا تبقى حالة قديمة هي الظاهرة. «not modified» تعني أنها صحيحة أصلاً.
-      if (!edited.ok && !/not modified/iu.test(edited.description || "")) return reply(cfg, q.message, c.text, { reply_markup: c.reply_markup });
-      return edited;
+      await answer(saved ? "" : "تغيّرت هذه المناقلة قبل ضغطتك. راجع حالتها الآن.");
+      return refreshCard(cfg, q.message, card(saved || (await loadTransfer(id))));
     } catch (err) {
       log(`stock-bot: transfer ${err instanceof HttpError ? err.code : "network"}`);
       return answer("تعذّر الحفظ الآن. حاول بعد دقائق.");

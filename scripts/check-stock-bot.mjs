@@ -109,6 +109,21 @@ const TOKEN = `7100000001:${"K".repeat(35)}`;
 const SECRET = "w".repeat(40);
 const CHAT = -1001234567890;
 const CRON = "c".repeat(64);
+// جدول المناقلات بدلالات PostgREST المستعملة: تكرار الرسالة ⇒ []، وPATCH مشروط بـrev.
+function transfersTable(db, p, init) {
+  const body = init.body && JSON.parse(init.body);
+  if (init.method === "POST") {
+    assert.match(init.headers.Prefer, /resolution=ignore-duplicates/);
+    if (db.some((t) => t.source_message_id === body.source_message_id)) return [201, []];
+    db.push({ id: db.length + 1, status: "draft", events: [], rev: 0, created_at: "2026-12-22T11:00:00Z", ...body });
+    return [201, [db.at(-1)]];
+  }
+  const eq = (t, k) => !p.has(k) || p.get(k) === `eq.${t[k]}`;
+  const inStatus = (t) => !p.has("status") || p.get("status").slice(4, -1).split(",").includes(t.status);
+  const rows = db.filter((t) => eq(t, "id") && eq(t, "rev") && inStatus(t));
+  if (init.method === "PATCH") { assert.ok(p.has("id") && p.has("rev")); for (const t of rows) Object.assign(t, body); }
+  return [200, structuredClone(rows)];
+}
 function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026-12-22T11:59:20Z" }, rest = 200, role = "owner", report = true, cronToken = CRON, db = [], dbStatus = 200 } = {}) {
   const env = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "svc", STOCK_TELEGRAM_BOT_TOKEN: TOKEN, STOCK_TELEGRAM_CHAT_ID: String(CHAT), STOCK_WEBHOOK_SECRET: SECRET, TELEGRAM_BOT_TOKEN: `600:${"O".repeat(35)}`, ...over };
   const s = { sent: [], logs: [], calls: 0, db };
@@ -118,21 +133,7 @@ function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026
     s.calls += 1;
     if (u.hostname === "api.telegram.org") { s.sent.push({ method: u.pathname.split("/").pop(), ...JSON.parse(init.body) }); return json(200, { ok: true, result: { message_id: 1 } }); }
     if (u.pathname === "/auth/v1/user") return json(200, { id: "u", app_metadata: { role } });
-    // جدول المناقلات بدلالات PostgREST المستعملة: تكرار الرسالة ⇒ []، وPATCH مشروط بـrev.
-    if (u.pathname.endsWith("/stock_bot_transfers")) {
-      if (dbStatus !== 200) return json(dbStatus, {});
-      const p = u.searchParams;
-      const body = init.body && JSON.parse(init.body);
-      if (init.method === "POST") {
-        assert.match(init.headers.Prefer, /resolution=ignore-duplicates/);
-        if (db.some((t) => t.source_message_id === body.source_message_id)) return json(201, []);
-        db.push({ id: db.length + 1, status: "draft", events: [], rev: 0, created_at: "2026-12-22T11:00:00Z", ...body });
-        return json(201, [db.at(-1)]);
-      }
-      const rows = db.filter((t) => (!p.has("id") || `eq.${t.id}` === p.get("id")) && (!p.has("rev") || `eq.${t.rev}` === p.get("rev")) && (!p.has("status") || p.get("status").slice(4, -1).split(",").includes(t.status)));
-      if (init.method === "PATCH") { assert.ok(p.has("id") && p.has("rev")); for (const t of rows) Object.assign(t, body); }
-      return json(200, structuredClone(rows));
-    }
+    if (u.pathname.endsWith("/stock_bot_transfers")) return dbStatus === 200 ? json(...transfersTable(db, u.searchParams, init)) : json(dbStatus, {});
     assert.equal(init.method, undefined, "ما عدا المناقلات قراءة فقط");
     if (u.pathname.endsWith("app_secrets")) return json(200, cronToken ? [{ value: cronToken }] : []);
     if (rest !== 200) return json(rest, {});
