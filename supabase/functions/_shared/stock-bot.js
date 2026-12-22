@@ -191,6 +191,16 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     });
   }
 
+  function isForBot(cfg, m) {
+    // STOCK_QUERY_THREAD_ID (اختياري): قسم «استعلام المخزون». حين يُضبط لا يجيب البوت في بقية الأقسام إلا رداً على رسالته.
+    const thread = get("STOCK_QUERY_THREAD_ID");
+    // داخل Topic أنشأه البوت تحمل كل رسالة reply_to_message لرسالة إنشاء القسم، وليست رداً عليه.
+    const parent = m.reply_to_message;
+    const toBot = Boolean(parent && !parent.forum_topic_created && parent.from && parent.from.id === cfg.botId);
+    if (thread && !toBot && String((m.is_topic_message && m.message_thread_id) || "") !== thread) return false;
+    return !parent || parent.forum_topic_created || toBot; // الرد على زميل حديث بين الموظفين
+  }
+
   async function onMessage(cfg, m) {
     const text = String(m.text || "").trim();
     if (!text || text.length > 2000 || !m.from || m.from.is_bot) return null;
@@ -201,14 +211,7 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     if (text.includes("\n")) {
       return parseHeader(text.split("\n")[0]) ? reply(cfg, m, join(["تسجيل المناقلات من البوت غير مفعّل بعد، فلم تُسجَّل هذه المناقلة."])) : null;
     }
-    if (text.length > 120) return null;
-    // STOCK_QUERY_THREAD_ID (اختياري): قسم «استعلام المخزون». حين يُضبط لا يجيب البوت في بقية الأقسام إلا رداً على رسالته.
-    const thread = get("STOCK_QUERY_THREAD_ID");
-    // داخل Topic أنشأه البوت تحمل كل رسالة reply_to_message لرسالة إنشاء القسم، وليست رداً عليه.
-    const parent = m.reply_to_message;
-    const toBot = Boolean(parent && !parent.forum_topic_created && parent.from && parent.from.id === cfg.botId);
-    if (thread && !toBot && String((m.is_topic_message && m.message_thread_id) || "") !== thread) return null;
-    if (parent && !parent.forum_topic_created && !toBot) return null; // حديث بين الموظفين
+    if (text.length > 120 || !isForBot(cfg, m)) return null;
     return answerQuery(cfg, m, text);
   }
 
