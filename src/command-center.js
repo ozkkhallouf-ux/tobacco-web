@@ -201,7 +201,7 @@
     const liveUpdated = liveTime(cachedLive?.updatedAt);
     return shell(`
       <section class="panel wide command-center"><div class="command-hero"><div><span class="command-kicker">OZK BUSINESS OS · EXECUTIVE TEAM</span><h2>🧠 مركز القيادة</h2><p>${escape(executiveBrief.headline)}</p></div><div class="command-health ${escape(metrics.overall.level)}"><small>ضغط العمل</small><strong>${Math.round(number(metrics.overall.riskScore))}/100</strong><span>${levelLabel(metrics.overall.level)}</span></div></div><div class="command-meta"><span>ثقة البيانات: <strong>${Math.round(number(metrics.overall.confidenceScore))}%</strong></span><span>آخر تحديث: <strong>${escape(updated)}</strong></span><span>وضع الفريق: <strong>قراءة وتحليل فقط</strong></span>${lastError ? `<span class="command-warning">${escape(lastError)}</span>` : ""}</div><div class="command-kpis"><article><small>إجمالي الذمم</small><strong dir="ltr">${money(receivables, "USD")}</strong><span>${debtors} زبون مدين</span></article><article><small>تحصيل اليوم</small><strong dir="ltr">${collectedToday === null ? "غير متاح" : money(collectedToday, currency)}</strong><span>من تقرير الحركة اليومي</span></article><article><small>مخزون يحتاج تدخل</small><strong>${urgentInventory}</strong><span>نافد + شراء عاجل</span></article><article><small>موردون عليهم التزامات</small><strong>${suppliers}</strong><span>بدون خلط العملات</span></article></div></section>
-      <section class="panel wide"><div class="panel-title-row"><div><h2 style="margin:0">🔌 الأمين مباشر</h2><p class="muted" style="margin:4px 0 0">${liveText}</p><p class="muted" style="margin:4px 0 0">آخر قراءة حية: <strong>${escape(liveUpdated)}</strong> · المواد <strong>${number(snapshot.inventory?.itemCount)}</strong> · النافد <strong>${number(snapshot.inventory?.outOfStockCount)}</strong> · منخفض التغطية <strong>${number(snapshot.inventory?.urgentReorderCount) + number(snapshot.inventory?.lowCoverCount)}</strong></p></div><button class="button" type="button" data-action="ameen-live-refresh" ${ameenLoading ? "disabled" : ""}>${ameenLoading ? "جاري التحديث…" : "تحديث من الأمين"}</button></div></section>
+      ${window.ozkAmeenLive ? `<section class="panel wide"><div class="panel-title-row"><div><h2 style="margin:0">🔌 الأمين مباشر</h2><p class="muted" style="margin:4px 0 0">${liveText}</p><p class="muted" style="margin:4px 0 0">آخر قراءة حية: <strong>${escape(liveUpdated)}</strong> · المواد <strong>${number(snapshot.inventory?.itemCount)}</strong> · النافد <strong>${number(snapshot.inventory?.outOfStockCount)}</strong> · منخفض التغطية <strong>${number(snapshot.inventory?.urgentReorderCount) + number(snapshot.inventory?.lowCoverCount)}</strong></p></div><button class="button" type="button" data-action="ameen-live-refresh" ${ameenLoading ? "disabled" : ""}>${ameenLoading ? "جاري التحديث…" : "تحديث من الأمين"}</button></div></section>` : ""}
       <section class="panel wide command-questions"><div class="panel-title-row"><div><h2 style="margin:0">💬 اسأل فريقك التنفيذي</h2><p class="muted" style="margin:4px 0 0">أسئلة سريعة مبنية على بياناتك الحالية، بدون تخمين.</p></div><button class="button secondary" type="button" data-action="command-refresh">تحديث البيانات</button></div><div class="command-question-buttons"><button class="button secondary" data-question="today">شو أعمل اليوم؟</button><button class="button secondary" data-question="risk">وين أكبر خطر؟</button><button class="button secondary" data-question="collections">مين لازم أراجع للتحصيل؟</button><button class="button secondary" data-question="buy">شو لازم أشتري؟</button></div><div class="command-answer-wrap">${quickAnswerHtml()}</div></section>
       <section class="panel wide command-priorities"><div class="panel-title-row"><div><h2 style="margin:0">👥 رأي الفريق الموحّد</h2><p class="muted" style="margin:4px 0 0">الأقسام لا ترمي عليك تقارير منفصلة. المدير يجمعها ويرتبها هنا.</p></div></div><div class="command-priority-list">${executiveBrief.executiveOrder.map(executiveCard).join("") || '<p class="muted">الوضع مستقر ولا توجد أولوية مرتفعة حالياً.</p>'}</div></section>
       <section class="panel wide command-team"><h2>🧩 الفريق الحالي</h2><div class="command-team-grid">${Object.values(executiveBrief.agents).map((agent) => `<article><strong>${escape(agent.icon)} ${escape(agent.name)}</strong><span>${agent.id === "ceo" ? "يجمع الأولويات ويعطيك الخلاصة" : agent.id === "controller" ? "يراقب جودة وحداثة البيانات" : "يحلل نطاقه ويرفع توصية للمدير"}</span></article>`).join("")}</div></section>
@@ -217,7 +217,8 @@
   }
 
   async function refreshFromAmeen() {
-    if (ameenLoading || !state?.session) return;
+    // الأمين متقاعد (2026-12-22): index.html لا يحمّل عميل القراءة الحية، فالمخزون من تقرير الإداري المزامَن وحده.
+    if (!window.ozkAmeenLive || ameenLoading || !state?.session) return;
     ameenLoading = true; ameenStatus = null; render();
     try {
       const { cache, errors } = await readAmeenLiveResources(window.ozkAmeenLive);
@@ -255,7 +256,7 @@
   // وفترة التهدئة) تضمن ألا يخرج أكثر من طلب شبكة تلقائي واحد فعلي كل خمس دقائق كحد أقصى عند فشل
   // stock (كلياً أو جزئياً مع نجاح health/customers)، ودون تعطيل زر "تحديث من الأمين".
   function ensureFreshAmeenLiveStock() {
-    if (ameenLoading || !state?.session || !window.ozkCanAccessRoute?.(ROUTE)) return;
+    if (!window.ozkAmeenLive || ameenLoading || !state?.session || !window.ozkCanAccessRoute?.(ROUTE)) return;
     if (ameenLiveFresh()) return;
     const now = Date.now();
     if (now - lastAmeenAttemptAt < AMEEN_LIVE_RETRY_COOLDOWN_MS) return;

@@ -374,10 +374,19 @@ jobs:
       # السيناريوهات الثلاثة تُنفَّذ على الدوال المستخرجة من الملف الإنتاجي نفسه،
       # وفخّ تفكيك المصفوفة أحادية العنصر لا يظهر إلا على 5.1.
       # المرحلة A (2026-12-05): بوابة مجالات المحاسبة لسكربتات رفع الأمين. أوضاع وهمية بلا شبكة:
-      # ameen ⇒ رفع، edari ⇒ خمول، تعذّر بلا ذاكرة ⇒ رفع، تعذّر وذاكرة edari ⇒ خمول؛ والوصل بالمجال الصحيح.
+      # منذ التقاعد خمول دائم؛ ومنطق ما قبله (ameen ⇒ رفع، edari ⇒ خمول) يُفحص بتاريخ تقاعد فارغ للرجوع.
       - name: Accounting domain gate - Ameen pushers idle only off Ameen
         shell: powershell
         run: .\tools\tests\Test-AccountingDomainGate.ps1
+
+      # الأمين متقاعد (2026-12-22): كل سكربت كان يقرأه يخمل بـexit 0، ومهمة المزامنة تحدّث مخزون النشرة من الإداري وحده.
+      - name: Ameen retired - every Ameen script is inert, bulletin stock still comes from Edari
+        shell: powershell
+        run: .\tools\tests\Test-AmeenRetired.ps1
+
+      - name: Ameen retired - task disabling script (fake task table)
+        shell: powershell
+        run: .\tools\tests\Test-RetireAmeenTasks.ps1
 
       - name: Supplier obligations - atomic replacement scenarios
         shell: powershell

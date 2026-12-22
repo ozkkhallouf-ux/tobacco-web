@@ -10,6 +10,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# الأمين متقاعد: لا قراءة ولا رفع ولا تنبيه (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'push-ameen-warehouse-transfers') { exit 0 }
+}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $OUT_NO_ENTRY = "ad2521dc-0981-4751-8542-fb52cad97b05"

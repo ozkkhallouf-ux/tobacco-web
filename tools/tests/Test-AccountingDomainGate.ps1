@@ -24,6 +24,15 @@ function Reset-Cache { if (Test-Path -LiteralPath $cache) { Remove-Item -Literal
 $unreadable = { throw 'network down' }
 
 try {
+  # ٠) الأمين متقاعد (الحالة الفعلية منذ 2026-12-22): خمول دائم، ولو قالت القراءة «ameen» أو تعذّرت بلا ذاكرة.
+  Assert 'متقاعد: التاريخ مضبوط في المستودع' ($script:OzkAmeenRetiredSince -eq '2026-12-22')
+  Assert 'متقاعد: قراءة ameen لا ترفع' ((Test-OzkAmeenDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader { All-Ameen }) -eq $false)
+  Assert 'متقاعد: تعذّر بلا ذاكرة لا يرفع' ((Test-OzkAmeenDomainActive -Domain invoices -CachePath $cache -FreshSeconds 0 -ModesReader $unreadable) -eq $false)
+  Assert 'متقاعد: مجال مجهول لا يرفع' ((Test-OzkAmeenDomainActive -Domain 'x' -CachePath $cache) -eq $false)
+  Assert 'متقاعد: الإداري لا يتأثر' ((Test-OzkEdariDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader { With 'stock' 'edari' }) -eq $true)
+  # ما يلي يثبت أن سلوك ما قبل التقاعد يعود كما كان إن فُرّغ التاريخ بـcommit.
+  $script:OzkAmeenRetiredSince = ''
+
   # ١) اليوم: كل المجالات على الأمين ⇒ رفع، بلا أي سطر في السجل.
   Reset-Cache
   $r = Test-OzkAmeenDomainActive -Domain stock -CachePath $cache -LogPath $log -FreshSeconds 0 -ModesReader { All-Ameen }

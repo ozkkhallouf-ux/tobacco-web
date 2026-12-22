@@ -71,6 +71,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# الأمين متقاعد: لا قراءة ولا رفع ولا تنبيه (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'ameen-invoice-event-agent') { exit 0 }
+}
 . (Join-Path $PSScriptRoot "ameen-invoice-events-lib.ps1")
 
 $RpcName = "apply_ameen_invoice_events"

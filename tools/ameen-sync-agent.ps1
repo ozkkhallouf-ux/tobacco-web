@@ -625,7 +625,6 @@ function Send-CustomerBalanceReport($SupabaseUrl, $ApiKey, $Session, $Report) {
 }
 
 function Sync-Once {
-  $connectionString = Require-Env "AMEEN_SQL_CONNECTION_STRING"
   $supabaseUrl = (Require-Env "TOBACCO_SUPABASE_URL").TrimEnd("/")
   $supabaseKey = Require-Env "TOBACCO_SUPABASE_PUBLIC_KEY"
   $syncEmail = Require-Env "TOBACCO_SYNC_EMAIL"
@@ -633,6 +632,8 @@ function Sync-Once {
 
   $stockActive = Test-OzkAmeenDomainActive -Domain "stock" -LogPath $LogPath
   $receivablesActive = Test-OzkAmeenDomainActive -Domain "receivables" -LogPath $LogPath
+  # اتصال الأمين مطلوب فقط إن بقي مجال عليه: مخزون النشرة من الإداري لا يتوقف على إعدادات الأمين.
+  $connectionString = if ($stockActive -or $receivablesActive) { Require-Env "AMEEN_SQL_CONNECTION_STRING" } else { "" }
 
   $report = $null
   if ($stockActive) {
@@ -677,6 +678,10 @@ function Sync-Once {
   } else {
     Write-AgentLog ("Stock not pushed (accounting gate). Customers={0}" -f $customerCount)
   }
+
+  # الأمين متقاعد: ما بعد هذا السطر رفع من الأمين وحده (الربح والفواتير والحركة وأرصدة الحسابات والموردين).
+  # عمل هذه المهمة الباقي هو مخزون النشرة approved_price_items.stock_qty من تقرير الإداري أعلاه.
+  if (Test-OzkAmeenRetired) { return }
 
   # حدّث تقرير الربح من نفس دورة الأمين الجارية. يبقى مستقلاً عن تقرير
   # المخزون، وفشله لا يلغي مزامنة المخزون التي اكتملت بالفعل.

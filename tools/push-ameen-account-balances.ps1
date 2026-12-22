@@ -12,6 +12,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Ameen is retired: no read, no push, no alert (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'push-ameen-account-balances') { exit 0 }
+}
 
 if (Test-Path -LiteralPath $EnvFile) {
     Get-Content -LiteralPath $EnvFile | Where-Object { $_ -match '^\s*[^#].+=.+' } | ForEach-Object {

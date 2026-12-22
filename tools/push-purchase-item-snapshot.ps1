@@ -19,6 +19,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# الأمين متقاعد: لا قراءة ولا رفع ولا تنبيه (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'push-purchase-item-snapshot') { exit 0 }
+}
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $producer = Join-Path $repoRoot "scripts\refresh-ameen-item-snapshot.mjs"
 

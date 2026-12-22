@@ -1,5 +1,11 @@
 param([int]$PollSeconds=3)
 $ErrorActionPreference="Stop"
+# Ameen is retired: no read, no push, no alert (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'ameen-read-worker') { exit 0 }
+}
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 # 30 ثانية: سقف زمني معقول لأبطأ حالة (cold start لدالة Supabase Edge) — قصير كفاية
 # ليمنع تعليق حلقة العامل للأبد عند تعثر شبكي، وطويل كفاية لتفادي فشل زائف بسبب بطء عابر.
