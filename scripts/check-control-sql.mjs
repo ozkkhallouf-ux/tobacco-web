@@ -22,7 +22,8 @@ const MIGRATIONS = [
   ["55", "supabase/proposed/55-control-cash-forecast.sql", "supabase/proposed/55-control-cash-forecast-rollback.sql"],
   ["56", "supabase/proposed/56-control-profitability.sql", "supabase/proposed/56-control-profitability-rollback.sql"],
   ["57", "supabase/proposed/57-control-integration.sql", "supabase/proposed/57-control-integration-rollback.sql"],
-  ["58", "supabase/proposed/58-control-sales-analytics.sql", "supabase/proposed/58-control-sales-analytics-rollback.sql"]
+  ["58", "supabase/proposed/58-control-sales-analytics.sql", "supabase/proposed/58-control-sales-analytics-rollback.sql"],
+  ["62", "supabase/proposed/62-control-audit-alert-text.sql", "supabase/proposed/62-control-audit-alert-text-rollback.sql"]
 ].filter(([, f]) => existsSync(f));
 
 test("الهجرات المقترحة: لا تطبيق على الإنتاج ولا حذف لجداول قائمة ولا تعديل أوضاع المزوّد", () => {
@@ -218,7 +219,8 @@ function runDbTests() {
 
 const MIG_NAMES = {
   52: "control_audit_trail", 53: "control_sales_compliance", 54: "control_payment_promises",
-  55: "control_cash_forecast", 56: "control_profitability", 57: "control_integration", 58: "control_sales_analytics"
+  55: "control_cash_forecast", 56: "control_profitability", 57: "control_integration", 58: "control_sales_analytics",
+  62: "control_audit_alert_text"
 };
 
 const hex = (n) => n.toString(16).padStart(64, "0");
@@ -836,6 +838,35 @@ const SUITES = {
     });
     test("58: العودة عن 52 مرفوضة ما دامت 58 مطبّقة", () => {
       psqlFile("supabase/proposed/52-control-audit-trail-rollback.sql", { expectError: true });
+    });
+  },
+  62({ psql, psqlFile, asWorker }) {
+    const ingest = (events) => JSON.parse(asWorker(`select public.control_ingest_batch('audit_events', ${lit({ events })})`));
+    const outboxField = (n, f) => psql(`select ${f} from public.control_alert_outbox where dedupe_key = 'audit:${hex(n)}'`);
+    test("62: عنوان التنبيه وجسمه من نص المحرك العربي (alert)", () => {
+      const out = ingest([ev(6201, { alert: { title: "مناقلة إدخال 7363: تغيير كمية", body: "✏️ كينغ دوم كوين أبيض: الكمية: 50 ← 100 (دوما الاحتياطي / مركز)" } })]);
+      assert.equal(out.alertsQueued, 1);
+      assert.equal(outboxField(6201, "title"), "مناقلة إدخال 7363: تغيير كمية");
+      assert.match(outboxField(6201, "body"), /الكمية: 50 ← 100/);
+    });
+    test("62: عامل أقدم بلا alert ⇒ عنوان عربي عام، لا رمز النوع الإنجليزي", () => {
+      ingest([ev(6202, { eventType: "line_removed" })]);
+      assert.equal(outboxField(6202, "title"), "فاتورة 6202: حذف مادة");
+      assert.equal(outboxField(6202, "body"), "زبون وهمي");
+    });
+    test("62: alert تالف (ليس نصاً) لا يكسر الإدخال ويعود للعنوان العام", () => {
+      const out = ingest([ev(6203, { alert: { title: 5, body: { x: 1 } } })]);
+      assert.equal(out.inserted, 1);
+      assert.equal(outboxField(6203, "title"), "فاتورة 6203: تغيير سعر");
+    });
+    test("62: العودة تعيد جسم 52 حرفياً، والحارس يرفض جسماً غير جسم 52", () => {
+      psqlFile("supabase/proposed/62-control-audit-alert-text-rollback.sql");
+      assert.equal(psql("select md5(prosrc) from pg_proc where oid = 'public.control_ingest_audit_events(jsonb)'::regprocedure"), "951dec1c5cb9434128ec9d412357cfa8");
+      psql("create table public.zz62 as select prosrc as src from pg_proc where oid = 'public.control_ingest_audit_events(jsonb)'::regprocedure");
+      psql("create or replace function public.control_ingest_audit_events(p_batch jsonb) returns jsonb language plpgsql security definer set search_path = '' as $g$ begin return '{}'::jsonb; end; $g$");
+      assert.match(psqlFile("supabase/proposed/62-control-audit-alert-text.sql", { expectError: true }), /differs from migration 52/);
+      psql("do $r$ begin execute format('create or replace function public.control_ingest_audit_events(p_batch jsonb) returns jsonb language plpgsql security definer set search_path = '''' as %L', (select src from public.zz62)); end $r$; drop table public.zz62;");
+      psqlFile("supabase/proposed/62-control-audit-alert-text.sql");
     });
   }
 };

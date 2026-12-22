@@ -21,6 +21,7 @@
 const normalize = require("../adapters/edari-odbc/normalize");
 const { isVoucherUnitLine } = require("../lib/edari-voucher-unit");
 const { evaluateEdariSettings } = require("../lib/edari-settings-guard");
+const { BOOK_NAMES } = require("../lib/edari-daily-summary");
 
 const s = (v) => (v == null ? "" : String(v).trim());
 const n = (v, d = 0) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? d : Number(v));
@@ -100,6 +101,8 @@ function buildInvoices(raw, mapping, ctx) {
       return {
         id: s(l.Seq), itemId: s(l.Mat), label: item.name || `مادة ${s(l.Mat)}`,
         qty: r6(n(l.Quant)), price: r6(n(l.Price)), bonus: r6(n(l.OBonus)), unit: s(l.OUnt) || "0", storeId: s(l.Mst) || null,
+        // اسم المستودع للعرض فقط (يبدأ بـ"_" ⇒ خارج البصمة والفرق).
+        _store: (mapping && mapping.stores && s(l.Mst) && mapping.stores[s(l.Mst)]) || null,
         _unitCost: l.OCurAvrg == null ? null : r6(n(l.OCurAvrg))
       };
     });
@@ -110,7 +113,9 @@ function buildInvoices(raw, mapping, ctx) {
       lines: docLines,
       meta: {
         amountUsd, changedAt: latestStamp(ls, ["DtModified", "DtCreated"]), changedAtEvidence: ls.length ? "edari_line_timestamp" : null,
-        actor, actorEvidence: actor ? actorEvidence : null, channel: bookInfo ? bookInfo.channel : null
+        actor, actorEvidence: actor ? actorEvidence : null, channel: bookInfo ? bookInfo.channel : null,
+        // اسم الدفتر (مبيعات، مناقلة إدخال، إخراج...) للعرض والتنبيه فقط؛ meta خارج البصمة.
+        docLabel: BOOK_NAMES[book] || null
       }
     });
     if (!outOfWindow && bookInfo && (bookInfo.kind === "sale" || bookInfo.kind === "sale_return")) {

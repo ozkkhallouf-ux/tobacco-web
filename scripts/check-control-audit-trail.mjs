@@ -113,14 +113,14 @@ test("تعديل فاتورة مؤرخة بأيام سابقة يرفع الخط
   const e = audit.runAuditPass(a.state, pass(T1, [inv(5, { date: "2026-12-10", lines: [{ id: "5-1", itemId: "I1", label: "x", qty: 40, price: 5.5, bonus: 0, unit: "unit1", storeId: "3" }] })])).events[0];
   assert.equal(e.eventType, "qty_change");
   assert.ok(e.tags.includes("backdated"));
-  assert.equal(e.severity, "high"); // medium + backdated
+  assert.equal(e.severity, "critical"); // تغيير الكمية high + backdated
 });
 
 test("أثر مالي كبير يرفع الخطورة درجة", () => {
   const a = audit.runAuditPass(null, pass(T0, [inv(1)]));
   const e = audit.runAuditPass(a.state, pass(T1, [inv(1, { lines: [{ id: "1-1", itemId: "I1", label: "x", qty: 200, price: 5.5, bonus: 0, unit: "unit1", storeId: "3" }] })])).events[0];
   assert.ok(e.tags.includes("large_amount"));
-  assert.equal(e.severity, "high");
+  assert.equal(e.severity, "critical"); // تغيير الكمية high + large_amount
 });
 
 test("إعادة التشغيل من الحالة نفسها لا تولّد مفاتيح جديدة (منع التكرار)", () => {
@@ -241,6 +241,105 @@ test("الأداء: 20,000 فاتورة × 8 أسطر، مروران، أقل م
   assert.equal(b.events.length, 1);
   assert.ok(ms < 20000, `استغرق ${ms}ms`);
   results.push(`     (الزمن ${ms}ms)`);
+});
+
+
+// ---- إعادة ترقيم الإداري (حادثة مناقلتي 7362/7363، 2026-12-21) -------------------------------------
+// الإداري يكتب كل الأسطر بمعرّفات جديدة عند كل حفظ؛ المقارنة بالمعرّف وحده كانت تعلن «حذف كل المواد».
+function transfer(lines, ids) {
+  // مناقلة إدخال وهمية: كل مادة سطران (المصدر ثم «مركز»)، بلا سعر وبلا طرف.
+  const ls = [];
+  let k = 0;
+  for (const [itemId, label, qty] of lines) {
+    for (const [storeId, store] of [["2", "مستودع وهمي أ"], ["1", "مستودع وهمي ب"]]) {
+      ls.push({ id: String(ids + k++), itemId, label, qty, price: 0, bonus: 0, unit: "0", storeId, _store: store });
+    }
+  }
+  return {
+    docKey: "invoice:9001", kind: "invoice", number: "7363", date: "2026-12-17", partyId: "0", partyName: null,
+    header: { book: "7:0", docType: "other", currency: "SYP", rate: 0.00007, discount: 0, total: 0, posted: true, remarks: "" },
+    lines: ls, meta: { amountUsd: 0, changedAt: "2026-12-17T07:00:00Z", changedAtEvidence: "edari_line_timestamp", docLabel: "مناقلة إدخال" }
+  };
+}
+const V1 = [["3", "مادة أ", 50], ["13", "مادة ب", 50]];
+
+test("إعادة ترقيم كل الأسطر بلا تغيير محاسبي ⇒ نسخة جديدة بلا حدث ولا تنبيه", () => {
+  const a = audit.runAuditPass(null, pass(T0, [transfer(V1, 100)]));
+  const b = audit.runAuditPass(a.state, pass(T1, [transfer(V1, 200)]));
+  assert.ok(b.ok);
+  assert.equal(b.events.length, 0);
+  assert.equal(b.versions.length, 1);
+  assert.equal(b.stats.renumbered, 1);
+  // المرور التالي يقارن بالمعرّفات الجديدة: لا شيء.
+  const c = audit.runAuditPass(b.state, pass(T2, [transfer(V1, 200)]));
+  assert.equal(c.events.length + c.versions.length, 0);
+});
+
+test("إعادة ترقيم + مادة جديدة ⇒ إضافة فقط (لا «حذف»)، والتنبيه بالعربي ويجمع المستودعين", () => {
+  const a = audit.runAuditPass(null, pass(T0, [transfer(V1, 100)]));
+  const b = audit.runAuditPass(a.state, pass(T1, [transfer([...V1, ["1", "مادة ج", 100]], 200)]));
+  assert.equal(b.events.length, 1);
+  const e = b.events[0];
+  assert.equal(e.eventType, "line_added");
+  assert.equal(e.changes.removed.length, 0);
+  assert.equal(e.changes.added.length, 2);
+  assert.equal(e.changes.rowChanged.length, 0);
+  assert.equal(e.changes.docLabel, "مناقلة إدخال");
+  assert.equal(e.alert.title, "مناقلة إدخال 7363: إضافة مادة");
+  assert.equal(e.alert.body, "➕ أُضيف: مادة ج 100 (مستودع وهمي أ / مستودع وهمي ب)");
+});
+
+test("إعادة ترقيم + تغيير كمية + سطر إضافي لنفس المادة ⇒ تغيير كمية 50 ← 100 وإضافة 150", () => {
+  const a = audit.runAuditPass(null, pass(T0, [transfer(V1, 100)]));
+  const b = audit.runAuditPass(a.state, pass(T1, [transfer([["3", "مادة أ", 50], ["13", "مادة ب", 100], ["13", "مادة ب", 150]], 300)]));
+  const e = b.events[0];
+  assert.equal(e.changes.removed.length, 0);
+  assert.deepEqual(e.changes.rowChanged.map((r) => [r.label, r.store, r.changes[0].field, r.changes[0].old, r.changes[0].new]),
+    [["مادة ب", "مستودع وهمي أ", "qty", 50, 100], ["مادة ب", "مستودع وهمي ب", "qty", 50, 100]]);
+  assert.equal(e.changes.added.length, 2);
+  assert.equal(e.eventType, "qty_change");
+  assert.deepEqual(e.alert.body.split("\n"), [
+    "✏️ مادة ب: الكمية: 50 ← 100 (مستودع وهمي أ / مستودع وهمي ب)",
+    "➕ أُضيف: مادة ب 150 (مستودع وهمي أ / مستودع وهمي ب)"
+  ]);
+});
+
+test("حذف حقيقي مع إعادة الترقيم ⇒ يبقى «حذف مادة» بخطورة عالية ويُسمّى المحذوف", () => {
+  const a = audit.runAuditPass(null, pass(T0, [transfer(V1, 100)]));
+  const b = audit.runAuditPass(a.state, pass(T1, [transfer([["3", "مادة أ", 50]], 200)]));
+  const e = b.events[0];
+  assert.equal(e.eventType, "line_removed");
+  assert.equal(e.severity, "high");
+  assert.equal(e.changes.added.length, 0);
+  assert.deepEqual(e.changes.removed.map((l) => l.label), ["مادة ب", "مادة ب"]);
+  assert.equal(e.alert.body, "➖ حُذف: مادة ب 50 (مستودع وهمي أ / مستودع وهمي ب)");
+});
+
+test("فاتورة بيع: تغيير سعر مع إعادة الترقيم ⇒ تغيير سعر لا حذف/إضافة، والتنبيه يذكر الطرف والأثر", () => {
+  const l1 = (id, price) => [{ id, itemId: "I1", label: "مادة تجريبية 1", qty: 50, price, bonus: 0, unit: "unit1", storeId: "3" }];
+  const a = audit.runAuditPass(null, pass(T0, [inv(77, { lines: l1("a1", 5.5) })]));
+  const b = audit.runAuditPass(a.state, pass(T1, [inv(77, { lines: l1("b1", 5) })]));
+  const e = b.events[0];
+  assert.equal(e.eventType, "price_change");
+  assert.equal(e.changes.added.length + e.changes.removed.length, 0);
+  assert.equal(e.alert.title, "فاتورة 77: تغيير سعر");
+  assert.deepEqual(e.alert.body.split("\n"), ["الطرف: زبون وهمي P1", "✏️ الإجمالي: 275 ← 250", "✏️ مادة تجريبية 1: السعر: 5.5 ← 5 (مستودع 3)", "الأثر المالي: -25$"]);
+});
+
+test("أسطر بلا مادة ولا حساب لا تُقرن بالمحتوى المختلف (لا تخمين)", () => {
+  const d = audit.diffDocs({ lines: [{ id: "1", note: "x" }] }, { lines: [{ id: "2", note: "y" }] });
+  assert.equal(d.added.length, 1);
+  assert.equal(d.removed.length, 1);
+  assert.equal(d.rowChanged.length, 0);
+});
+
+test("التنبيه يقتصر على 12 سطراً ويحيل الباقي إلى الموقع", () => {
+  const many = Array.from({ length: 20 }, (_, i) => [`M${i}`, `مادة ${i}`, 5]);
+  const a = audit.runAuditPass(null, pass(T0, [transfer(V1, 100)]));
+  const b = audit.runAuditPass(a.state, pass(T1, [transfer([...V1, ...many], 500)]));
+  const lines = b.events[0].alert.body.split("\n");
+  assert.equal(lines.length, 13);
+  assert.equal(lines[12], "… و8 تغييرات أخرى على الموقع");
 });
 
 console.log("check-control-audit-trail:");
