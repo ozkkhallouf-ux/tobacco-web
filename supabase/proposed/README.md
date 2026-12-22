@@ -558,6 +558,6 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 67 — استلام البضائع في سجل بوت «OZK STOCK» (2026-12-22، طلب المالك)
 
-`67-stock-bot-receipts.sql` والتراجع `67-stock-bot-receipts-rollback.sql`. **غير مطبَّقة.** تضيف `kind` و`supplier` إلى `stock_bot_transfers`
+`67-stock-bot-receipts.sql` والتراجع `67-stock-bot-receipts-rollback.sql`. **مطبَّقة 2026-12-22 = `20261222170500`.** تضيف `kind` و`supplier` إلى `stock_bot_transfers`
 وتسمح بـ`from_key` فارغاً للاستلام وحده. الصفوف القائمة تصير `transfer`. لا صلاحية جديدة. تُطبَّق قبل نشر `stock-bot` الجديدة، والنسخة السابقة تعمل بعدها.
 الفحص: `scripts/check-stock-bot.mjs`. المرجع: `docs/ai/topics/stock-bot.md`.
