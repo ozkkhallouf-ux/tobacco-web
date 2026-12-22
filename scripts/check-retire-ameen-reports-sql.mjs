@@ -146,7 +146,7 @@ function dbTests() {
     const mig0 = readFileSync(MIG, "utf8");
     let mig = mig0;
     for (const fn of FNS) {
-      const m = mig0.match(new RegExp(`\\('${fn.replace(/[().]/g, "\\$&")}', '([0-9a-f]{32})'\\)`));
+      const m = mig0.match(new RegExp(`\\('${fn.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}', '([0-9a-f]{32})'\\)`));
       assert.ok(m, `بصمة ${fn} غير مثبّتة`);
       if (fn.includes("daily_movement")) { assert.equal(m[1], MOVEMENT_PIN); assert.equal(md5(fn), MOVEMENT_PIN); } else mig = mig.replace(m[1], md5(fn));
     }
