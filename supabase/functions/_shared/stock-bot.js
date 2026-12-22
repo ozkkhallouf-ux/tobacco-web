@@ -1,8 +1,8 @@
 // ============================================================================
 // بوت المستودعات «OZK STOCK» — منطق دالة stock-bot بلا Deno (fetch والبيئة تُحقن) كي يُختبر في Node.
 //
-// استعلام المخزون، واقتراح مسائي للمناقلات الناقصة (رصيد سالب)، وسجل متابعة المناقلات. الكتابة الوحيدة: جدول stock_bot_transfers
-// (الهجرة 66). لا يغيّر أي مخزون ولا يكتب في الإداري. الشبكة: Supabase وتيليغرام.
+// استعلام المخزون، واقتراح مسائي للمناقلات الناقصة (رصيد سالب)، وسجل متابعة المناقلات والاستلامات. الكتابة الوحيدة: جدول stock_bot_transfers
+// (الهجرتان 66 و67). لا يغيّر أي مخزون ولا يكتب في الإداري. الشبكة: Supabase وتيليغرام.
 //
 // مستقل عن بوت الإدارة وOZK STAFF: أسراره STOCK_TELEGRAM_BOT_TOKEN وSTOCK_TELEGRAM_CHAT_ID وSTOCK_WEBHOOK_SECRET، بلا بديل
 // من أسرارهما. تساوي التوكن مع أحدهما، أو معرّف ليس مجموعة ⇒ رفض. لا يجيب إلا داخل المجموعة المعتمدة.
@@ -13,8 +13,8 @@
 // ============================================================================
 import "./telegram-format.js";
 import { timingSafeEqualText } from "./document-archive.js";
-import { WAREHOUSES, searchItems, suggestTransfers, parseHeader, findWarehouses, splitQuantity, formatQty, formatBase, formatFactor, factorMissing, totalOf } from "./stock-bot-text.js";
-import { ACTIONS, allowed, applyPending, draftFrom, pendingList, pickOption, transferCard } from "./stock-bot-transfers.js";
+import { WAREHOUSES, searchItems, suggestTransfers, parseReceiptHeader, findWarehouses, splitQuantity, formatQty, formatBase, formatFactor, factorMissing, totalOf } from "./stock-bot-text.js";
+import { ACTIONS, RECEIPT_EXAMPLE, allowed, applyPending, draftFrom, isRecord, pendingList, pickOption, transferCard } from "./stock-bot-transfers.js";
 
 const GROUP_ID_RE = /^-\d{5,20}$/;
 const TOKEN_RE = /^\d{5,15}:[A-Za-z0-9_-]{30,60}$/;
@@ -132,9 +132,12 @@ const HELP = join([
   "ماستر طويل ورق 5 كرتونة",
   "غلواز كوين أحمر 1 كرتونة و10 كروز",
   "",
+  "لتسجيل بضاعة وصلت من شركة:",
+  ...RECEIPT_EXAMPLE,
+  "",
   "ثم اضغط «تأكيد». لرؤية ما لم يُدخل بعد في الإداري اكتب: المعلقة",
 ]);
-const MENU = { inline_keyboard: [[{ text: "🔎 استعلام المخزون", callback_data: "ask" }], [{ text: "⏳ المناقلات المعلّقة", callback_data: "pending" }], [{ text: "ℹ️ طريقة الاستخدام", callback_data: "help" }]] };
+const MENU = { inline_keyboard: [[{ text: "🔎 استعلام المخزون", callback_data: "ask" }], [{ text: "⏳ المعلّقة، لم تُدخل في الإداري", callback_data: "pending" }], [{ text: "ℹ️ طريقة الاستخدام", callback_data: "help" }]] };
 
 export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Date.now() }) {
   const get = (k) => String(env(k) || "").trim();
@@ -216,7 +219,7 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     });
   }
 
-  // ── المناقلات ──
+  // ── المناقلات والاستلامات ──
   const TRANSFERS = "stock_bot_transfers";
   const write = (method, query, body, prefer = "return=representation") => rest(`${TRANSFERS}?${query}`, { method, body: JSON.stringify(body), headers: { "Content-Type": "application/json", "Content-Profile": "public", Prefer: prefer } });
   const loadTransfer = async (id) => (await rest(`${TRANSFERS}?select=*&id=eq.${id}`))[0];
@@ -228,14 +231,14 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     const quote = { reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } };
     return withStock(cfg, m, async ({ items, fr }) => {
       const draft = draftFrom(items, text);
-      if (draft.problems) return reply(cfg, m, join(["⚠️ لم تُسجَّل المناقلة. صحّح ما يلي وأرسل الرسالة كاملة من جديد:", "", ...draft.problems]), quote);
+      if (draft.problems) return reply(cfg, m, join(["⚠️ لم تُسجَّل الرسالة. صحّح ما يلي وأرسلها كاملة من جديد:", "", ...draft.problems]), quote);
       let created;
       try {
         // الرسالة نفسها مرتين (إعادة من تيليغرام) ⇒ صف واحد وبطاقة واحدة.
         created = await write("POST", "on_conflict=chat_id,source_message_id", { ...draft.row, chat_id: m.chat.id, source_message_id: m.message_id, sender_id: m.from.id, sender_name: person(m.from) }, "return=representation,resolution=ignore-duplicates");
       } catch (err) {
         log(`stock-bot: transfer-insert ${err instanceof HttpError ? err.code : "network"}`);
-        return reply(cfg, m, join(["🔴 تعذّر حفظ المناقلة الآن، فلم تُسجَّل. أرسلها من جديد بعد دقائق."]), quote);
+        return reply(cfg, m, join(["🔴 تعذّر الحفظ الآن، فلم تُسجَّل الرسالة. أرسلها من جديد بعد دقائق."]), quote);
       }
       if (!created[0]) return null;
       const c = card(created[0]);
@@ -247,7 +250,7 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     let p;
     try { p = pendingList(await openTransfers(), when); } catch (err) {
       log(`stock-bot: pending ${err instanceof HttpError ? err.code : "network"}`);
-      return reply(cfg, m, join(["🔴 تعذّرت قراءة المناقلات المعلّقة الآن. حاول بعد دقائق."]));
+      return reply(cfg, m, join(["🔴 تعذّرت قراءة المعلّقة الآن. حاول بعد دقائق."]));
     }
     return reply(cfg, m, join(p.text), { reply_markup: { inline_keyboard: p.keyboard } });
   }
@@ -276,12 +279,12 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     const [, action, id, rev, line, option] = parts;
     try {
       const t = await loadTransfer(id);
-      if (!t) return answer("هذه المناقلة غير موجودة.");
+      if (!t) return answer("هذا السجل غير موجود.");
       if (action === "view") { await answer(); return reply(cfg, q.message, card(t).text, { reply_markup: card(t).reply_markup }); }
       const { change, error } = t.rev === Number(rev) ? await planChange(t, action, line, option, q.from) : {};
       if (error) return answer(error);
       const [saved] = change ? await write("PATCH", `id=eq.${id}&rev=eq.${rev}`, { ...change, rev: t.rev + 1, updated_at: new Date(now()).toISOString() }) : [];
-      await answer(saved ? "" : "تغيّرت هذه المناقلة قبل ضغطتك. راجع حالتها الآن.");
+      await answer(saved ? "" : "تغيّر هذا السجل قبل ضغطتك. راجع حالته الآن.");
       return refreshCard(cfg, q.message, card(saved || (await loadTransfer(id))));
     } catch (err) {
       log(`stock-bot: transfer ${err instanceof HttpError ? err.code : "network"}`);
@@ -320,13 +323,14 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     if (command || text === "القائمة") {
       return !command || ["start", "menu", "help"].includes(command[1].toLowerCase()) ? reply(cfg, m, HELP, { reply_markup: MENU }) : null;
     }
-    if (text.includes("\n")) return parseHeader(text.split("\n")[0]) ? createTransfer(cfg, m, text) : null;
-    if (/^(?:المناقلات )?المعل[ّ]?ق[ةه]$/u.test(text)) return listPending(cfg, m);
+    if (text.includes("\n")) return isRecord(text) ? createTransfer(cfg, m, text) : null;
+    if (/^(?:(?:المناقلات|الاستلامات) )?المعل[ّ]?ق[ةه]$/u.test(text)) return listPending(cfg, m);
     if (text.length > 120 || !isForBot(cfg, m)) return null;
     // مناقلة مكتوبة في سطر واحد: لا تُخمَّن حدودها، ولا تُعامل كاستعلام.
     if (new Set(findWarehouses(text).found.map((w) => w.key)).size === 2 && splitQuantity(text).pairs) {
       return reply(cfg, m, join(["لم تُسجَّل. لتسجيل مناقلة اكتب المسار في السطر الأول وكل مادة في سطر:", "الرئيسي إلى المركز", "ماستر طويل ورق 5 كرتونة"]));
     }
+    if (parseReceiptHeader(text)) return reply(cfg, m, join(["لم تُسجَّل. لتسجيل استلام اكتب الشركة والمستودع في السطر الأول وكل مادة في سطر:", ...RECEIPT_EXAMPLE]));
     return answerQuery(cfg, m, text);
   }
 
@@ -357,7 +361,7 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
       if (open.length) out.push({ text: join(p.text), reply_markup: { inline_keyboard: p.keyboard } });
     } catch (err) {
       log(`stock-bot: pending ${err instanceof HttpError ? err.code : "network"}`);
-      out.push({ text: join(["🔴 تعذّرت قراءة المناقلات المعلّقة، وقد يتكرر بعضها في الاقتراح التالي."]) });
+      out.push({ text: join(["🔴 تعذّرت قراءة المناقلات والاستلامات المعلّقة، وقد يتكرر بعضها في الاقتراح التالي."]) });
     }
     let messages;
     try {

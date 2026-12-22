@@ -3,7 +3,7 @@
 // بلا شبكة ولا إرسال. الكميات كلها مصطنعة.
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { searchItems, parseTransfer, parseHeader, formatQty, splitQuantity, toBase, suggestTransfers } from "../supabase/functions/_shared/stock-bot-text.js";
+import { searchItems, parseTransfer, parseHeader, parseReceiptHeader, parseReceipt, formatQty, splitQuantity, toBase, suggestTransfers } from "../supabase/functions/_shared/stock-bot-text.js";
 import { applyPending, draftFrom, pendingList, transferCard } from "../supabase/functions/_shared/stock-bot-transfers.js";
 import { createStockBot, freshness, negativeStockMessages } from "../supabase/functions/_shared/stock-bot.js";
 
@@ -115,7 +115,7 @@ function transfersTable(db, p, init) {
   if (init.method === "POST") {
     assert.match(init.headers.Prefer, /resolution=ignore-duplicates/);
     if (db.some((t) => t.source_message_id === body.source_message_id)) return [201, []];
-    db.push({ id: db.length + 1, status: "draft", events: [], rev: 0, created_at: "2026-12-22T11:00:00Z", ...body });
+    db.push({ id: db.length + 1, kind: "transfer", from_key: null, supplier: null, status: "draft", events: [], rev: 0, created_at: "2026-12-22T11:00:00Z", ...body });
     return [201, [db.at(-1)]];
   }
   const eq = (t, k) => !p.has(k) || p.get(k) === `eq.${t[k]}`;
@@ -289,7 +289,7 @@ await test("المناقلة: زر قديم أو ضغطة مزدوجة أو رس
   assert.deepEqual([e.s.db.length, e.s.sent.length], [1, 1]);
   await Promise.all([e.press("t:ok:1:0"), e.press("t:no:1:0")]);
   assert.deepEqual([e.s.db[0].rev, e.s.db[0].events.length], [1, 1]);
-  assert.ok(e.s.sent.some((x) => x.show_alert && /تغيّرت هذه المناقلة/.test(x.text)));
+  assert.ok(e.s.sent.some((x) => x.show_alert && /تغيّر هذا السجل/.test(x.text)));
   const before = JSON.stringify(e.s.db);
   for (const d of ["t:done:1:0", "t:ok:1:1", "t:constructor:1:1", "t:pick:1:1:0:0", "t:ok:99:0", "t:ok:1:x"]) await e.press(d);
   assert.equal(JSON.stringify(e.s.db), before);
@@ -316,7 +316,7 @@ await test("المساء: المعلّقة تُذكَّر أولاً وتُخص�
   const e = edge({ db: [t()] });
   const r = await e.post("negative-stock", {}, { "x-ozk-stock-token": CRON });
   assert.deepEqual([r.body.sent, e.s.sent.length], [2, 2]);
-  assert.match(plain(e.s.sent[0].text), /بعد: 1[\s\S]*رقم 3/);
+  assert.match(plain(e.s.sent[0].text), /بعد: 1[\s\S]*مناقلة 3/);
   assert.match(last(e), /لا يوجد رصيد سالب/);
   const neg = (open) => applyPending([by("0000")], open)[0].stores;
   assert.deepEqual(neg([t({ status: "draft" })]), by("0000").stores);
@@ -337,6 +337,61 @@ await test("المناقلة: أطول بطاقة وقائمة ضمن حد تي�
   const size = transferCard(t, () => "2026-12-22 12:00").text.join("\n").length;
   assert.ok(size < 3900, String(size));
   assert.ok(pendingList(Array(200).fill(t), () => "2026-12-22 12:00").text.join("\n").length < 3900);
+});
+
+await test("الاستلام: الشركة والمستودع صريحان، ومن مستودع لنا هو مناقلة", () => {
+  for (const [h, to, supplier] of [
+    ["استلام من شركة النخلة إلى الرئيسي", "main", "شركة النخلة"], ["استلام بضاعة من الشرق الأوسط - على المستودع الاحتياطي", "reserve", "الشرق الأوسط"],
+    ["استلمنا بالمركز من أبو أحمد", "center", "أبو أحمد"], ["استلام من مركز النور إلى دوما الأساسي", "main", "مركز النور"],
+  ]) assert.deepEqual(parseReceiptHeader(h), { to, supplier }, h);
+  for (const [h, error] of [["استلام من شركة النخلة", "warehouse"], ["استلام إلى الرئيسي", "supplier"], ["استلام من الاحتياطي", "warehouse"], ["استلام من الاحتياطي إلى المركز", "internal"], ["استلام من النخلة إلى الرئيسي إلى المركز", "warehouse"]]) assert.deepEqual(parseReceiptHeader(h), { error }, h);
+  for (const h of ["الاحتياطي إلى المركز", "ماستر طويل", "وصلت البضاعة إلى الرئيسي", ""]) assert.equal(parseReceiptHeader(h), null, h);
+  const r = parseReceipt(ITEMS, "استلام من النخلة إلى الرئيسي\nغلواز كوين أصفر 100 كرتونة\nفاتورة رقم 4455\nملاحظة: ناقص كرتونة");
+  assert.deepEqual([r.ready, r.lines.map((l) => [l.qty, l.short]), r.notes], [true, [[5000, undefined]], ["فاتورة رقم 4455", "ناقص كرتونة"]]);
+});
+
+const RECEIPT = "استلام من شركة النخلة إلى المركز\nماستر كوين 2 كرتونة\nغلواز كوين أحمر 99 كرتونة\nفاتورة 4455";
+await test("الاستلام: مسودة ← اختيار المادة ← تأكيد ← سُجّل، بلا مقارنة برصيد، وفي قائمة المعلّقة", async () => {
+  const e = edge();
+  await e.say(RECEIPT);
+  const t = e.s.db[0];
+  assert.deepEqual([t.kind, t.from_key, t.to_key, t.supplier, t.notes], ["receipt", null, "center", "شركة النخلة", "فاتورة 4455"]);
+  await e.tap("ماستر كوين أزرق");
+  assert.deepEqual(t.lines.map((l) => [l.code, l.qty]), [["0007", 100], ["1111", 4950]]);
+  for (const x of ["📥 استلام رقم 1", "من شركة النخلة إلى المركز", "ملاحظة: فاتورة 4455"]) assert.ok(last(e).includes(x), `${x}\n${last(e)}`);
+  assert.doesNotMatch(last(e), /المتوفر/);
+  await e.tap("تأكيد");
+  await e.say("المعلقة", { message_id: 8 });
+  assert.match(last(e), /استلام 1: من شركة النخلة إلى المركز/);
+  await e.tap("استلام 1");
+  await e.tap("سُجّلت", 9);
+  assert.equal(t.status, "recorded");
+});
+
+await test("الاستلام: رسالة ناقصة لا تُحفظ مع السبب، وحديث الموظفين لا يُقاطع", async () => {
+  const e = edge();
+  await e.say("استلمنا البضاعة\nشكراً للجميع");
+  assert.equal(e.s.sent.length, 0);
+  for (const [text, why] of [["استلام من النخلة\nغلواز كوين أحمر 1 كرتونة", /بلا مستودع/], ["استلام إلى المركز\nغلواز كوين أحمر 1 كرتونة", /بلا اسم الشركة/], ["استلام من الاحتياطي إلى المركز\nغلواز كوين أحمر 1 كرتونة", /هذه مناقلة/],
+    ["استلام من النخلة إلى المركز\nغلواز كوين أحمر 1 كرتونة\nاستلام من النور إلى الرئيسي", /مسار ثانٍ/], ["استلام من النخلة إلى المركز غلواز كوين أحمر 1 كرتونة", /لم تُسجَّل/]]) {
+    await e.say(text);
+    assert.match(last(e), why, text);
+  }
+  assert.equal(e.s.db.length, 0);
+});
+
+await test("المساء: استلام معلّق يفسّر السالب في مستودعه وحده", () => {
+  const line = { ...by("0000"), stores: undefined, qty: 100 };
+  const neg = (to_key) => applyPending([by("0000")], [{ kind: "receipt", status: "pending", from_key: null, to_key, lines: [line] }])[0].stores;
+  assert.deepEqual(neg("center"), { [M]: 100, [V]: 4400, [C]: -71 });
+  assert.deepEqual(neg("main"), by("0000").stores);
+});
+
+await test("الهجرة 67: نوع الحركة على الجدول نفسه بلا صلاحية جديدة، والتراجع يرفض حذف استلامات", () => {
+  const up = read("supabase/proposed/67-stock-bot-receipts.sql");
+  assert.doesNotMatch(up, /^(grant|drop|delete|update|insert) /gm);
+  assert.match(up, /kind = 'receipt' and from_key is null and supplier is not null/);
+  assert.match(read("supabase/proposed/67-stock-bot-receipts-rollback.sql"), /raise exception 'migration 67 rollback: table has receipts'/);
 });
 
 await test("الهجرة 66: جدول واحد مغلق، والتراجع يرفض حذف مناقلات", () => {
