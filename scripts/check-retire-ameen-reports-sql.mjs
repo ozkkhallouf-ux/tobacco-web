@@ -162,7 +162,7 @@ function dbTests() {
     const syp = (key, balance, native, extra = {}) => cust(key, { balance, accountCurrency: "ل.س.", accountCurrencyIsBase: false, balanceAccountCcy: native, ...extra });
 
     // متابعات موروثة من الأمين: اسم قديم لم يعد في الإداري، وزبون حالي.
-    psql("insert into public.collection_followups(customer_key, customer_name, balance, status) values ('اسم أمين قديم', 'اسم أمين قديم', 28129.74, 'due'), ('زبون دولار', 'زبون دولار', 5, 'due'), ('بسطة', 'بسطة', 1212.3, 'due')");
+    psql("insert into public.collection_followups(customer_key, customer_name, balance, status) values ('اسم أمين قديم', 'اسم أمين قديم', 28129.74, 'due'), ('زبون دولار', 'زبون دولار', 5, 'due'), ('زبون سوري', 'زبون سوري', 14.5, 'due')");
     const before = state();
 
     test("64: دالة تغيّرت بعد المراجعة ⇒ رفض بلا أي تغيير", () => {
@@ -206,7 +206,8 @@ function dbTests() {
       cust("مورد", { balance: 900, accountClass: "supplier", isSupplier: true }), cust("دفع اليوم", { balance: 70, lastPaymentDate: today, lastPaymentAmount: 5 }),
       syp("ليرة مدين", 721.585, 10062499.757, { lastPaymentDate: "2026-01-03T00:00:00", lastPaymentAmount: 820.189 }),
       syp("ليرة دائن ومعادله موجب", 57.536, -1639047.527), syp("ليرة مدين ومعادله سالب", -1.236, 304444.428), syp("ليرة صفر", 3, 0.3),
-      syp("بسطة", 1212.299, 18769996.415, { customerGuid: "63102E1D-7063-4dcf-abad-37e4f94eb37f" })
+      syp("زبون سوري", 14.473, 8112778.328, { customerGuid: "2C7F511B-1cf7-4245-9b9c-973a0cb8c79d" }),
+      syp("بسطة", 1212.299, 18769996.415, { customerGuid: "63102e1d-7063-4dcf-abad-37e4f94eb37f" })
     ];
     const insBal = (items, provider = "edari") => psql(`insert into public.inventory_reports(source, summary, items) values ('ameen_customer_balances', ${json({ provider })}, ${json(items)})`);
     insBal(balances);
@@ -214,7 +215,7 @@ function dbTests() {
     const coll = out("collection_followup");
     test("التحصيل: المدين الحقيقي وحده، ولو كان سنتات", () => {
       const names = [...coll.matchAll(/الزبون: (.*)/g)].map((m) => m[1]).sort();
-      assert.deepEqual(names, ["زبون دولار", "دين صغير حقيقي", "ليرة مدين", "ليرة مدين ومعادله سالب"].sort());
+      assert.deepEqual(names, ["زبون دولار", "دين صغير حقيقي", "ليرة مدين", "ليرة مدين ومعادله سالب", "بسطة"].sort());
     });
     test("التحصيل: الرصيد بعملة الحساب بلا ضرب بسعر صرف، وآخر دفعة وقيمتها", () => {
       assert.match(coll, /الزبون: ليرة مدين\nالرصيد: 10,062,500 ل\.س\nآخر دفعة: 03-01-2026 — تعادل 820 \$/);
@@ -226,8 +227,9 @@ function dbTests() {
       assert.equal(psql("select status from public.collection_followups where customer_key = 'اسم أمين قديم'"), "resolved");
     });
     test("التحصيل: حساب نقدي عام (بالمعرّف) لا يُرسل، ومتابعته القديمة تُغلق", () => {
-      assert.doesNotMatch(coll, /بسطة/);
-      assert.equal(psql("select status from public.collection_followups where customer_key = 'بسطة'"), "resolved");
+      assert.doesNotMatch(coll, /زبون سوري/);
+      assert.match(coll, /الزبون: بسطة\nالرصيد: 18,769,996 ل\.س/);
+      assert.equal(psql("select status from public.collection_followups where customer_key = 'زبون سوري'"), "resolved");
     });
     test("التحصيل: تقرير أمين أحدث زمنياً لا يُقرأ", () => {
       insBal([cust("من الأمين", { balance: 99999 })], "ameen"); clear();
@@ -312,7 +314,7 @@ function dbTests() {
     });
 
     test("العودة: التعريفات والصلاحيات والمهام والمراقب والحالات مطابقة لما قبل", () => {
-      psql("delete from public.collection_followups where customer_key not in ('اسم أمين قديم', 'زبون دولار', 'بسطة')");
+      psql("delete from public.collection_followups where customer_key not in ('اسم أمين قديم', 'زبون دولار', 'زبون سوري')");
       psql(readFileSync(RB, "utf8"));
       assert.equal(state(), before);
       assert.equal(psql("select to_regclass('private.ameen_retirement_snapshot') is null"), "t");

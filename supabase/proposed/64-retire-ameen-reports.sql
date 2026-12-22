@@ -176,7 +176,7 @@ $$;
 -- زبائن الإداري برصيد عملة الحساب: حساب الليرة برصيده بالليرة كما هو في الإداري، بلا أي ضرب بسعر صرف.
 -- is_debtor: الرصيد بعد التقريب إلى أصغر وحدة تُعرض (سنت / ليرة) أكبر من صفر. لا عتبة أخرى، فلا يسقط دين حقيقي.
 -- حسابات المبيع النقدي العامة ليست ديوناً (قرار المالك 2026-12-22): بالمعرّف لا بالاسم، والقائمة نفسها في
--- src/customer-intelligence.js وedari-reports.mjs.
+-- edari-reports.mjs. «بسطة» ليست منها: رصيدها دين يظهر في الذمم (قراره في اليوم نفسه).
 create function private.edari_customer_balances()
 returns table(customer_key text, customer_name text, currency text, balance_native numeric, balance_usd numeric,
               last_payment_date date, last_payment_usd numeric, is_debtor boolean)
@@ -199,8 +199,7 @@ language sql stable security definer set search_path = '' as $$
        and lower(coalesce(e->>'customerGuid', '')) not in (
          'd470d1c2-bc09-4f30-a2a0-f81bea488b70',
          '2c7f511b-1cf7-4245-9b9c-973a0cb8c79d',
-         'c59375d7-488d-4f19-8f8f-26cf0da85356',
-         '63102e1d-7063-4dcf-abad-37e4f94eb37f'))
+         'c59375d7-488d-4f19-8f8f-26cf0da85356'))
   select k, n, ccy, native, usd, pay_date, case when pay_date is null then null else pay_usd end,
          coalesce(round(native, case when ccy = 'SYP' then 0 else 2 end) > 0, false)
     from c where k is not null

@@ -26,7 +26,7 @@ const balances = [
   { name: "ليرة مدين", accountClass: "customer", accountCurrencyIsBase: false, balance: 721.5, balanceAccountCcy: 10062499.76, recentPayments: [{ date: "2026-12-19", amount: 4.73 }] },
   { name: "ليرة دائن", accountClass: "customer", accountCurrencyIsBase: false, balance: 57.5, balanceAccountCcy: -1639047.5 },
   { name: "ليرة ناقص", accountClass: "customer", accountCurrencyIsBase: false, balance: 10, balanceAccountCcy: null },
-  { name: "بسطة", customerGuid: "63102E1D-7063-4dcf-abad-37e4f94eb37f", accountClass: "customer", accountCurrencyIsBase: false, balance: 1212.3, balanceAccountCcy: 18769996.4 },
+  { name: "زبون سوري", customerGuid: "2C7F511B-1cf7-4245-9b9c-973a0cb8c79d", accountClass: "customer", accountCurrencyIsBase: false, balance: 1212.3, balanceAccountCcy: 18769996.4 },
   { name: "زبون دولار", customerGuid: "d470d1c2-bc09-4f30-a2a0-f81bea488b70", accountClass: "customer", accountCurrencyIsBase: true, balance: 16.32 }
 ];
 const profit = (day, net) => ({ created_at: iso(5), summary: { provider: "edari", source: "edari", report_date: day, net_sales: net, sales_gross: net, sales_bill_count: 20, discounts: 0, returns: 0, expenses: 200, net_profit: -22.7089, sales_cost: 13508.19 } });
@@ -114,10 +114,12 @@ await test("الديون: زبائن فقط، بلا أصفار ولا دائن�
   assert.match(text, /المصدر: الإداري — آخر مزامنة/);
 });
 await test("الحسابات النقدية العامة: خارج الديون، ورصيدها بالاسم باقٍ، والقائمة واحدة في البوت والهجرة والموقع", async () => {
-  assert.doesNotMatch((await ask("الديون")).text, /بسطة|زبون دولار/);
-  assert.match((await ask("رصيد بسطة")).text, /18,769,996 ل\.س/);
+  assert.doesNotMatch((await ask("الديون")).text, /زبون سوري|زبون دولار/);
+  assert.match((await ask("رصيد زبون سوري")).text, /18,769,996 ل\.س/);
+  world.balances = [...world.balances, { name: "بسطة", customerGuid: "63102e1d-7063-4dcf-abad-37e4f94eb37f", accountClass: "customer", accountCurrencyIsBase: false, balance: 1212.3, balanceAccountCcy: 28769996.4 }];
+  assert.match((await ask("الديون")).text, /1\. بسطة: 28,769,996 ل\.س/);
   const list = readFileSync("supabase/functions/telegram-webhook/edari-reports.mjs", "utf8").match(/GENERIC_CASH_ACCOUNT_GUIDS = [\s\S]*?\]\)/)[0].match(/[0-9a-f]{8}-[0-9a-f-]{27}/g);
-  assert.equal(list.length, 4);
+  assert.equal(list.length, 3);
   for (const f of ["supabase/proposed/64-retire-ameen-reports.sql", "src/customer-intelligence.js"]) {
     const src = readFileSync(f, "utf8");
     for (const guid of list) assert.ok(src.includes(`'${guid}'`) || src.includes(`"${guid}"`), `${f}: ${guid}`);
