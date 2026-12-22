@@ -12,6 +12,12 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+# الأمين متقاعد: لا قراءة ولا رفع ولا تنبيه (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'ensure-ameen-sync') { exit 0 }
+}
 
 $logDirectory = Join-Path $PSScriptRoot "logs"
 if (-not (Test-Path -LiteralPath $logDirectory)) {

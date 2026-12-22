@@ -5,7 +5,12 @@
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 . (Join-Path $repoRoot "tools\ameen-invoice-events-lib.ps1")
-$agentPath = Join-Path $repoRoot "tools\ameen-invoice-event-agent.ps1"
+# الأمين متقاعد (2026-12-22) فالوكيل في مكانه يخمل فوراً (يختبره Test-AmeenRetired.ps1). هنا منطقه الداخلي وحده، من نسخة
+# مؤقتة بلا lib\ameen-retired.ps1.
+$agentDir = Join-Path ([IO.Path]::GetTempPath()) ("ameen-agent-copy-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $agentDir | Out-Null
+Copy-Item -Path (Join-Path $repoRoot "tools\ameen-invoice-event*.ps1") -Destination $agentDir
+$agentPath = Join-Path $agentDir "ameen-invoice-event-agent.ps1"
 
 $script:pass = 0
 $script:fail = 0

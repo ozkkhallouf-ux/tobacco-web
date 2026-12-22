@@ -15,6 +15,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# الأمين متقاعد: النشرات يولّدها GitHub Actions من Supabase، ولا بناء من الأمين (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+    . $ameenRetiredLib
+    if (Test-OzkAmeenRetired -ScriptName 'auto-sync-price-lists') { exit 0 }
+}
 $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 
 # نفس تطبيع الاسم المستخدم في push-item-details.ps1 / ameen-sync-agent.ps1

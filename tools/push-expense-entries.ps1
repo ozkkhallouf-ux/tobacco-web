@@ -34,6 +34,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# الأمين متقاعد: لا قراءة ولا رفع ولا تنبيه (tools/lib/ameen-retired.ps1).
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+  . $ameenRetiredLib
+  if (Test-OzkAmeenRetired -ScriptName 'push-expense-entries') { exit 0 }
+}
 
 # ترميز الإخراج UTF-8 صراحةً — بدونه، النص العربي (Write-Host/Format-Table)
 # يظهر كعلامات استفهام في بعض جلسات PowerShell غير التفاعلية (مثل SSH بدون

@@ -531,3 +531,15 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 `63-staff-telegram-bot.sql` والتراجع `63-staff-telegram-bot-rollback.sql`. **مطبَّق على الإنتاج 2026-12-22** (النسخة `20261222133000`). جداول ودوال جديدة فقط بالبادئة
 `staff_bot_`: إعدادات (كلها مطفأة)، حجز وحالة كل إرسال، سجل، ونبضة العامل. لا تمس بوت الإدارة ولا أي جدول قائم. قبل نشر
 `staff-voucher-notify`. الفحص: `scripts/check-staff-bot.mjs`. المرجع: `docs/ai/topics/staff-bot.md`.
+
+## Migration 64 — إنهاء الاعتماد على الأمين في تيليغرام (2026-12-22، طلب المالك)
+
+`64-retire-ameen-reports.sql` (النسخة `20261222140000`) والتراجع `64-retire-ameen-reports-rollback.sql`. **مقترح، غير مطبَّق.**
+يلغي التقرير الصباحي ومهام cron الخاصة بالأمين (`send-morning-report`، `sync-outage-tick`، `price-sync-monitor`،
+`retry-khalil-audit-notify-failures`)، ويُبقي `accounting-sync-watchdog` منبّهاً وحيداً لانقطاع الإداري. ويعيد كتابة التقرير
+المسائي وتقرير الصناديق والتحصيل على تقارير الإداري وحدها: بعملة الحساب الأصلية، بلا أصفار ولا دائنين، ومع «تعذّر» صريح
+بدل الأرقام حين تتقادم المزامنة. لا يمس أي سجل محاسبي، ولا يحذف جداول الأمين. يرفض العمل إن تغيّرت بصمة أي دالة أو كان
+أي مجال تقارير على الأمين. الحسابات النقدية العامة الثلاثة (زبون سوري/نقدي/دولار) خارج الذمم بالمعرّف، و«بسطة» تبقى ضمنها (قرار المالك 2026-12-22).
+الفحص: `scripts/check-retire-ameen-reports-sql.mjs`.
+`owner-cutover-remaining-domains.sql`: ملف لصق مستقل ينقل `items_prices_read` و`site` إلى الإداري.
+الترتيب مع نشر الدوال ومهام Windows في خطة المالك (تعطيل مهام الأمين: `tools/ameen-retirement/retire-ameen-tasks.ps1`).

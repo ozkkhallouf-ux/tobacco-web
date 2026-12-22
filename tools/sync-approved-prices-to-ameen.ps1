@@ -15,6 +15,13 @@ param(
     [string]$LogFile = "$PSScriptRoot\logs\approved-prices-sync.log"
 )
 
+# الأمين متقاعد: لا كتابة أسعار عليه ولا نبض ولا تنبيه (tools/lib/ameen-retired.ps1). الأسعار تُكتب على الإداري.
+$ameenRetiredLib = Join-Path $PSScriptRoot 'lib\ameen-retired.ps1'
+if ($MyInvocation.InvocationName -ne '.' -and (Test-Path -LiteralPath $ameenRetiredLib)) {
+    . $ameenRetiredLib
+    if (Test-OzkAmeenRetired -ScriptName 'sync-approved-prices-to-ameen') { exit 0 }
+}
+
 $attemptStartedAt = (Get-Date).ToUniversalTime().ToString("o")
 $heartbeat = @{
     AttemptStartedAt = $attemptStartedAt
