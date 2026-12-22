@@ -6,7 +6,7 @@
 // بلا معامل ⇒ خطأ صريح. المعامل من بطاقة المادة وحدها، ولا قيمة افتراضية له.
 // ============================================================================
 
-// أسماء المستودعات كما في accounting-provider/config/edari-odbc.mapping.json (stores). الأمانة مستبعدة من تقرير المخزون (قرار المالك).
+// أسماء المستودعات كما في خريطة الإداري edari-odbc.mapping.json (stores). الأمانة مستبعدة من تقرير المخزون (قرار المالك).
 export const WAREHOUSES = Object.freeze([
   { key: "main", store: "دوما الأساسي", label: "الرئيسي", words: ["رييسي", "اساسي"] },
   { key: "reserve", store: "دوما الاحتياطي", label: "الاحتياطي", words: ["احتياطي", "احتياط"] },
@@ -280,4 +280,28 @@ export function resolveLine(item, pairs, sourceStore) {
   if (r.error) return { status: r.error, item, options: [], qty: null };
   const available = item.stores[sourceStore] || 0;
   return { status: "ok", item, options: [], qty: r.qty, available, short: r.qty > available };
+}
+
+// ── اقتراح المناقلات الناقصة (رصيد سالب) ─────────────────────────────────────
+// الرصيد السالب في مستودع = بضاعة بيعت منه قبل تسجيل وصولها إليه. المصدر يُقترح فقط إن كان مستودع واحد وحده يغطي النقص.
+// { routes: [{ from, to, rows: [{ item, qty }] }], choose: [{ item, to, qty, sources }], uncovered: [{ item, to, qty, sources }] }
+//   choose     أكثر من مستودع يكفي: لا يُخمَّن المصدر.   uncovered  لا مستودع يكفي وحده: الأغلب إدخال بضاعة غير مسجّل، أو أكثر من مناقلة.
+export function suggestTransfers(items) {
+  const out = { routes: [], choose: [], uncovered: [] };
+  for (const item of items) {
+    const left = Object.fromEntries(WAREHOUSES.map((w) => [w.key, item.stores[w.store] || 0]));
+    for (const { key: to } of WAREHOUSES.filter((w) => left[w.key] < 0)) {
+      const qty = r3(-left[to]);
+      if (!qty) continue;
+      const sources = WAREHOUSES.filter((w) => left[w.key] > 0).map((w) => ({ key: w.key, qty: left[w.key] }));
+      const enough = sources.filter((x) => x.qty >= qty);
+      if (enough.length !== 1) { out[enough.length ? "choose" : "uncovered"].push({ item, to, qty, sources: enough.length ? enough : sources }); continue; }
+      const from = enough[0].key;
+      left[from] -= qty; // نقص ثانٍ للمادة نفسها لا يُغطّى من الكمية ذاتها مرتين
+      let route = out.routes.find((x) => x.from === from && x.to === to);
+      if (!route) out.routes.push(route = { from, to, rows: [] });
+      route.rows.push({ item, qty });
+    }
+  }
+  return out;
 }

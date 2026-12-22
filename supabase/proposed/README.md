@@ -531,3 +531,9 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 `63-staff-telegram-bot.sql` والتراجع `63-staff-telegram-bot-rollback.sql`. **مقترح، غير مطبَّق.** جداول ودوال جديدة فقط بالبادئة
 `staff_bot_`: إعدادات (كلها مطفأة)، حجز وحالة كل إرسال، سجل، ونبضة العامل. لا تمس بوت الإدارة ولا أي جدول قائم. قبل نشر
 `staff-voucher-notify`. الفحص: `scripts/check-staff-bot.mjs`. المرجع: `docs/ai/topics/staff-bot.md`.
+
+## Migration 65 — اقتراح المناقلات المسائي لبوت «OZK STOCK» (2026-12-22، طلب المالك)
+
+`65-stock-bot-evening-suggestion.sql` والتراجع `65-stock-bot-evening-suggestion-rollback.sql`. **مقترح، غير مطبَّق.** مهمة cron يومية
+(18:00 دمشق) تستدعي `stock-bot/negative-stock` برمز جديد في `app_secrets`. لا تمس أي جدول محاسبي أو مخزني. بعد نشر `stock-bot`.
+الفحص: `scripts/check-stock-bot.mjs`. المرجع: `docs/ai/topics/stock-bot.md`.

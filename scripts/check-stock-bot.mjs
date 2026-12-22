@@ -3,8 +3,8 @@
 // بلا شبكة ولا إرسال. الكميات كلها مصطنعة.
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { searchItems, parseTransfer, parseHeader, formatQty, splitQuantity, toBase } from "../supabase/functions/_shared/stock-bot-text.js";
-import { createStockBot, freshness } from "../supabase/functions/_shared/stock-bot.js";
+import { searchItems, parseTransfer, parseHeader, formatQty, splitQuantity, toBase, suggestTransfers } from "../supabase/functions/_shared/stock-bot-text.js";
+import { createStockBot, freshness, negativeStockMessages } from "../supabase/functions/_shared/stock-bot.js";
 
 let failed = 0;
 let passed = 0;
@@ -105,7 +105,8 @@ const NOW = Date.parse("2026-12-22T12:00:00Z");
 const TOKEN = `7100000001:${"K".repeat(35)}`;
 const SECRET = "w".repeat(40);
 const CHAT = -1001234567890;
-function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026-12-22T11:59:20Z" }, primary = "edari", rest = 200, role = "owner", report = true } = {}) {
+const CRON = "c".repeat(64);
+function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026-12-22T11:59:20Z" }, primary = "edari", rest = 200, role = "owner", report = true, cronToken = CRON } = {}) {
   const env = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "svc", STOCK_TELEGRAM_BOT_TOKEN: TOKEN, STOCK_TELEGRAM_CHAT_ID: String(CHAT), STOCK_WEBHOOK_SECRET: SECRET, TELEGRAM_BOT_TOKEN: `600:${"O".repeat(35)}`, ...over };
   const s = { sent: [], logs: [], calls: 0 };
   const json = (c, b) => new Response(JSON.stringify(b), { status: c });
@@ -115,6 +116,7 @@ function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026
     if (u.hostname === "api.telegram.org") { s.sent.push({ method: u.pathname.split("/").pop(), ...JSON.parse(init.body) }); return json(200, { ok: true, result: { message_id: 1 } }); }
     if (u.pathname === "/auth/v1/user") return json(200, { id: "u", app_metadata: { role } });
     assert.equal(init.method, undefined, "Supabase قراءة فقط");
+    if (u.pathname.endsWith("app_secrets")) return json(200, cronToken ? [{ value: cronToken }] : []);
     if (rest !== 200) return json(rest, {});
     const q = decodeURIComponent(u.search);
     if (u.pathname.endsWith("accounting_provider_status")) return json(200, [status]);
@@ -186,6 +188,52 @@ await test("المجموعة: لا يتدخل في حديث الموظفين، �
   assert.match(last(e), /لم تُسجَّل/);
   await e.say("/start@ozk_stock_bot");
   assert.equal(e.s.sent.at(-1).reply_markup.inline_keyboard.length, 2);
+});
+
+await test("الرصيد السالب: مصدر واحد كافٍ وحده يُقترح، والباقي يُعرض بلا تخمين", () => {
+  const item = (id, stores) => ({ id, code: id, name: `مادة ${id}`, unit1: "كروز", unit2: "كرتونة", factor: 50, stores });
+  const r = suggestTransfers([
+    item("a", { [M]: 10, [V]: 500, [C]: -171 }), item("b", { [M]: 200, [V]: 200, [C]: -50 }), item("c", { [M]: 60, [V]: 60, [C]: -100 }),
+    item("d", { [V]: -20, [C]: 20 }), item("e", { [M]: 100, [V]: -80, [C]: -30 }), item("f", { [M]: 5, [C]: 0 }), item("g", { [C]: -5 }),
+  ]);
+  assert.deepEqual(r.routes.map((x) => [x.from, x.to, x.rows.map((y) => [y.item.id, y.qty])]), [["reserve", "center", [["a", 171]]], ["center", "reserve", [["d", 20]]], ["main", "reserve", [["e", 80]]]]);
+  assert.deepEqual(r.choose.map((x) => [x.item.id, x.sources.map((y) => y.key)]), [["b", ["main", "reserve"]]]);
+  assert.deepEqual(r.uncovered.map((x) => [x.item.id, x.to, x.qty]), [["c", "center", 100], ["e", "center", 30], ["g", "center", 5]]);
+  // كل كتلة مسار مقروءة كرسالة مناقلة، بالكميات نفسها.
+  const block = plain(negativeStockMessages(ITEMS, { fr: { live: true, at: NOW }, now: NOW })[0]).split("\n\n")[1];
+  const t = parseTransfer(ITEMS, block);
+  assert.deepEqual([t.from, t.to, t.ready, t.lines.map((l) => [l.item.code, l.qty])], ["reserve", "center", true, [["0000", 171]]]);
+  const many = negativeStockMessages(Array.from({ length: 300 }, (_, i) => item(String(i), { [V]: 900, [C]: -171 })), { fr: { live: true, at: NOW }, now: NOW });
+  assert.ok(many.length > 1 && many.every((x) => x.length <= 4096));
+  assert.equal(many.join("\n").match(/مادة \d+/g).length, 300);
+  assert.match(plain(negativeStockMessages([item("f", { [M]: 5 })], { fr: { live: true, at: NOW }, now: NOW })[0]), /لا يوجد رصيد سالب/);
+});
+
+await test("الاقتراح المسائي: رمز الجدولة، القسم، وبيانات غير مباشرة بلا كميات", async () => {
+  const run = async (o, token = CRON) => { const e = edge(o); const r = await e.post("negative-stock", {}, { "x-ozk-stock-token": token }); return { e, r }; };
+  for (const [o, token] of [[{}, "x"], [{}, SECRET], [{ cronToken: "" }, ""]]) {
+    const { e, r } = await run(o, token);
+    assert.deepEqual([r.status, e.s.sent.length], [401, 0]);
+  }
+  const { e, r } = await run({ env: { STOCK_TRANSFERS_THREAD_ID: "44" } });
+  assert.deepEqual([r.body.status, r.body.sent, e.s.sent[0].message_thread_id, e.s.sent[0].chat_id], ["ok", 1, 44, String(CHAT)]);
+  assert.ok(last(e).includes("🔄 الاحتياطي إلى المركز\nماستر طويل ورق 3 كرتونة و21 كروز"), last(e));
+  for (const o of [{ status: { connection: "ok", last_sync_at: "2026-12-22T11:20:00Z" } }, { rest: 500 }]) {
+    const x = await run(o);
+    assert.match(last(x.e), /لم يُرسل اقتراح المناقلات اليوم/);
+    assert.doesNotMatch(last(x.e), /كرتونة|كروز/);
+  }
+});
+
+await test("الهجرة 65: مقترحة، يومية 18:00 دمشق، بلا رمز مكتوب، والتراجع يحذف ما أنشأته وحده", () => {
+  const up = read("supabase/proposed/65-stock-bot-evening-suggestion.sql");
+  const down = read("supabase/proposed/65-stock-bot-evening-suggestion-rollback.sql");
+  assert.match(up, /cron\.schedule\('stock-bot-negative-stock', '0 15 \* \* \*'/);
+  assert.match(up, /revoke all on function public\.dispatch_stock_bot_negative_stock\(\) from public, anon, authenticated/);
+  assert.match(up, /functions\/v1\/stock-bot\/negative-stock/);
+  assert.doesNotMatch(up, /[0-9a-f]{32,}/i);
+  assert.deepEqual([...up.matchAll(/insert into (\S+)/g)].map((m) => m[1]), ["public.app_secrets"]);
+  assert.deepEqual([...down.matchAll(/^(?:drop|delete|select) .*$/gm)].length, 3);
 });
 
 await test("المالك: ضبط الـwebhook بدوره وحده", async () => {

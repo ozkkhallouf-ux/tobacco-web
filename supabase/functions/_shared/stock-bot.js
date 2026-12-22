@@ -1,7 +1,7 @@
 // ============================================================================
 // بوت المستودعات «OZK STOCK» — منطق دالة stock-bot بلا Deno (fetch والبيئة تُحقن) كي يُختبر في Node.
 //
-// المرحلة الحالية: استعلام المخزون وحده، قراءة فقط. لا يكتب أي صف ولا يسجّل مناقلة. الشبكة: Supabase قراءةً، وتيليغرام.
+// المرحلة الحالية: استعلام المخزون، واقتراح مسائي للمناقلات الناقصة (رصيد سالب). قراءة فقط. لا يكتب أي صف ولا يسجّل مناقلة. الشبكة: Supabase قراءةً، وتيليغرام.
 //
 // مستقل عن بوت الإدارة وOZK STAFF: أسراره STOCK_TELEGRAM_BOT_TOKEN وSTOCK_TELEGRAM_CHAT_ID وSTOCK_WEBHOOK_SECRET، بلا بديل
 // من أسرارهما. تساوي التوكن مع أحدهما، أو معرّف ليس مجموعة ⇒ رفض. لا يجيب إلا داخل المجموعة المعتمدة.
@@ -12,7 +12,7 @@
 // ============================================================================
 import "./telegram-format.js";
 import { timingSafeEqualText } from "./document-archive.js";
-import { WAREHOUSES, searchItems, parseHeader, formatQty, formatBase, formatFactor, factorMissing, totalOf } from "./stock-bot-text.js";
+import { WAREHOUSES, searchItems, suggestTransfers, parseHeader, formatQty, formatBase, formatFactor, factorMissing, totalOf } from "./stock-bot-text.js";
 
 const GROUP_ID_RE = /^-\d{5,20}$/;
 const TOKEN_RE = /^\d{5,15}:[A-Za-z0-9_-]{30,60}$/;
@@ -84,6 +84,35 @@ export function itemMessage(item, { fr, now, warehouse = null }) {
     factorMissing(item) ? "⚠️ معامل الكرتونة غير معرّف في بطاقة المادة، فالكمية بالوحدة الأولى فقط." : null,
     freshnessLine(fr, now),
   ]);
+}
+
+// رسائل الاقتراح المسائي. كل كتلة مسار بصيغة رسالة المناقلة نفسها («من ← إلى» ثم أسطر المواد). تُقسَّم قبل حد تيليغرام (4096).
+export function negativeStockMessages(items, { fr, now, limit = 3500 }) {
+  const label = (key) => WAREHOUSES.find((w) => w.key === key).label;
+  const { routes, choose, uncovered } = suggestTransfers(items);
+  const count = routes.reduce((n, r) => n + r.rows.length, 0) + choose.length + uncovered.length;
+  if (!count) return [join(["✅ لا يوجد رصيد سالب في أي مستودع.", freshnessLine(fr, now)])];
+  const has = (list) => list.map((x) => `${label(x.key)} ${x.text}`).join("، ");
+  const withText = (r) => r.sources.map((x) => ({ ...x, text: formatQty(r.item, x.qty) }));
+  const row = (r) => `${f.name(r.item.name)} ${formatQty(r.item, r.qty)}`;
+  const blocks = [
+    ...routes.map((r) => [`🔄 ${label(r.from)} إلى ${label(r.to)}`, r.rows.map(row)]),
+    ["❓ أكثر من مستودع يكفي، حدّدوا المصدر:", choose.map((r) => `${row(r)} إلى ${label(r.to)} (المتوفر: ${has(withText(r))})`)],
+    ["⚠️ لا مستودع يغطي النقص وحده، راجعوا إدخال بضاعة غير مسجّل:", uncovered.map((r) => `${row(r)} في ${label(r.to)} (${r.sources.length ? `المتوفر: ${has(withText(r))}` : "لا رصيد في غيره"})`)],
+  ].filter(([, rows]) => rows.length);
+  const pages = [[
+    `📋 اقتراح مناقلات: ${count} رصيد سالب`,
+    "الأغلب أن المناقلة تمت ولم تُسجَّل. الكمية هي أقل ما يصفّر السالب؛ سجّلوا في الإداري الكمية التي نُقلت فعلاً.",
+    freshnessLine(fr, now),
+  ]];
+  for (const [title, rows] of blocks) {
+    pages.at(-1).push("", title);
+    for (const r of rows) {
+      if (join([...pages.at(-1), r]).length > limit) pages.push([`${title} (تتمة)`]);
+      pages.at(-1).push(r);
+    }
+  }
+  return pages.map(join);
 }
 
 const HELP = join([
@@ -227,6 +256,28 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     return { status: "ok" };
   }
 
+  // تستدعيه pg_cron مساءً (الهجرة 65) برمز app_secrets.stock_bot_cron_token. كمية غير مباشرة لا يُبنى عليها اقتراح.
+  async function handleNegativeStock(req) {
+    const cfg = config();
+    const [row] = await rest("app_secrets?select=value&name=eq.stock_bot_cron_token");
+    const expected = String((row && row.value) || "");
+    if (!SECRET_RE.test(expected) || !timingSafeEqualText(req.headers.get("x-ozk-stock-token"), expected)) throw new HttpError(401, "unauthorized");
+    let messages;
+    try {
+      const { items, fr } = await loadStock();
+      messages = fr.live ? negativeStockMessages(items, { fr, now: now() }) : [join(["📋 لم يُرسل اقتراح المناقلات اليوم.", freshnessLine(fr, now())])];
+    } catch (err) {
+      log(`stock-bot: negative-stock ${err instanceof HttpError ? err.code : "network"}`);
+      messages = [join(["🔴 لم يُرسل اقتراح المناقلات اليوم: تعذّر الوصول إلى بيانات المخزون."])];
+    }
+    const thread = Number(get("STOCK_TRANSFERS_THREAD_ID")); // اختياري: قسم «المناقلات»
+    for (const [i, text] of messages.entries()) {
+      const r = await telegram(cfg.token, "sendMessage", { chat_id: cfg.chat, ...(thread ? { message_thread_id: thread } : {}), text });
+      if (!r.ok) return { status: "failed", sent: i };
+    }
+    return { status: "ok", sent: messages.length };
+  }
+
   async function requireOwner(req) {
     const auth = req.headers.get("authorization") || "";
     if (!auth.startsWith("Bearer ")) throw new HttpError(401, "unauthorized");
@@ -248,6 +299,7 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
       const route = new URL(req.url).pathname.split("/").filter(Boolean).pop();
       let body;
       if (route === "telegram") body = await handleTelegram(req);
+      else if (route === "negative-stock") body = await handleNegativeStock(req);
       else if (route === "set-webhook") { await requireOwner(req); body = await handleSetWebhook(); } else throw new HttpError(404, "route");
       return { status: 200, body: { ok: true, ...body } };
     } catch (err) {
