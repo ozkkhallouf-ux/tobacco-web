@@ -18,10 +18,14 @@ param(
     [string]$EventType = "windows",
     [string]$DedupeKey = "",
     [int]$DedupeMinutes = 60,
-    [string]$EnvFile = "$PSScriptRoot\.env"
+    [string]$EnvFile = ""
 )
 
 try {
+    # الافتراضي هنا لا في param: مع powershell.exe -File يكون $PSScriptRoot فارغاً داخل القيم الافتراضية في PS 5.1،
+    # فلا يُقرأ .env ويُتخطى الإشعار بصمت.
+    if (-not $EnvFile) { $EnvFile = Join-Path $PSScriptRoot ".env" }
+
     # قراءة الإعدادات من tools\.env
     # (مع قص التعليقات داخل السطر "قيمة  # تعليق" وإزالة الاقتباسات)
     if (Test-Path $EnvFile) {
