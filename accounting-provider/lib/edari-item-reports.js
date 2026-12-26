@@ -112,28 +112,37 @@ function buildEdariItemSales({ invoices, undatedSaleBills = 0, stock, date, wind
   };
 }
 
+// المستودع المستبعد (مستودع الامانة) لا يدخل items إطلاقاً؛ يُرفع وحده في summary.separateStores لصفحته المستقلة.
+function buildSeparateStores({ edariStock, stock, storeNames, excluded }) {
+  return [...excluded].filter((id) => s(storeNames[id])).map((id) => {
+    const totals = new Map();
+    for (const r of edariStock || []) {
+      if (s(r.storeId).toLowerCase() !== id) continue;
+      const qty = Number(r.qty);
+      if (!Number.isFinite(qty)) throw new Error(`edari stock ${s(r.itemId)}|${id}: bad qty`);
+      const key = stock.keyByItemId[s(r.itemId).toLowerCase()];
+      if (key) totals.set(key, (totals.get(key) || 0) + qty);
+    }
+    const items = [...totals].map(([itemGuid, qty]) => ({ itemGuid, qty: r3(qty) })).filter((x) => x.qty !== 0);
+    return { name: s(storeNames[id]), items: items.sort((a, b) => (a.itemGuid < b.itemGuid ? -1 : 1)) };
+  });
+}
+
 // edariStock: adapter.getStock() ({ itemId, storeId, qty })؛ storeNames: mapping.stores.
 function buildEdariItemDetails({ edariStock, stock, storeNames = {}, excludedStores, now = Date.now() } = {}) {
   needStock(stock);
   if (!Array.isArray(excludedStores)) throw new Error("excludedStores must be an explicit array (even if empty)");
   const excluded = new Set(excludedStores.map((x) => s(x).toLowerCase()));
   const perKey = new Map();
-  // المستودع المستبعد (مستودع الامانة) لا يدخل items إطلاقاً؛ يُرفع وحده في summary.separateStores لصفحته المستقلة.
-  const separate = new Map([...excluded].filter((id) => s(storeNames[id])).map((id) => [id, new Map()]));
   const unknownStores = new Set();
   for (const r of edariStock || []) {
     const store = s(r.storeId).toLowerCase();
-    if (excluded.has(store) && !separate.has(store)) continue;
+    if (excluded.has(store)) continue;
     const qty = Number(r.qty);
     if (!Number.isFinite(qty)) throw new Error(`edari stock ${s(r.itemId)}|${store}: bad qty`);
     if (qty === 0) continue;
     const key = stock.keyByItemId[s(r.itemId).toLowerCase()];
     if (!key) continue;
-    if (excluded.has(store)) {
-      const m = separate.get(store);
-      m.set(key, (m.get(key) || 0) + qty);
-      continue;
-    }
     const name = s(storeNames[store]);
     if (!name) unknownStores.add(store);
     const m = perKey.get(key) || new Map();
@@ -169,11 +178,7 @@ function buildEdariItemDetails({ edariStock, stock, storeNames = {}, excludedSto
       item_count: items.length,
       with_stores: items.filter((x) => x.stores.length > 0).length,
       note: "stores_only_no_cost",
-      separateStores: [...separate].map(([id, m]) => ({
-        name: s(storeNames[id]),
-        items: [...m].map(([itemGuid, qty]) => ({ itemGuid, qty: r3(qty) })).filter((x) => x.qty !== 0)
-          .sort((a, b) => (a.itemGuid < b.itemGuid ? -1 : 1)),
-      })),
+      separateStores: buildSeparateStores({ edariStock, stock, storeNames, excluded }),
       generated_at: new Date(now).toISOString(),
     },
   };
