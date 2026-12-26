@@ -407,7 +407,7 @@ async function edariSalesTotals(period: Period, role: Role): Promise<EdariTotals
   let bills = sum("sales_bill_count");
   let partial = missingDays.length > 0;
   let text = `- المبيعات الإجمالية: **${money(gross)}** على ${num(sum("sales_bill_count"))} فاتورة\n`
-    + `- الحسومات: ${money(sum("discounts"))} / المرتجعات: ${money(sum("returns"))}\n`
+    + adjustmentsLine(sum("discounts"), sum("returns"))
     + `- صافي المبيعات: **${money(sum("net_sales"))}**`;
   if (!days.length) text = "لا يوجد تقرير من الإداري لهذه الأيام (هذا ليس صفراً).";
   if (before) {
@@ -657,6 +657,15 @@ function num(value: unknown) {
 
 function money(value: unknown, currency = "USD") {
   return `${num(value).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${currency}`;
+}
+
+// حسم رؤوس فواتير الإداري يحمل تدوير الكسور أيضاً: السالب زيادة على الفاتورة (قيدها دائن على 4111)، فيكون الصافي
+// أكبر من الإجمالي بحق. يُعرض باسمه وإشارته كي لا يبدو حسماً مطروحاً بالخطأ.
+function adjustmentsLine(discounts: number, returns: number, currency = "USD") {
+  const label = discounts < 0
+    ? `تدوير الكسور على الفواتير (زيادة): +${money(-discounts, currency)}`
+    : `الحسومات: ${money(discounts, currency)}`;
+  return `- ${label} / المرتجعات: ${money(returns, currency)}\n`;
 }
 
 function qty(value: unknown) {
@@ -2437,7 +2446,7 @@ const TOOLS: Tool[] = [
         const newestUsable = usable.reduce((latest, d) => (d.created_at > latest ? d.created_at : latest), usable[0].created_at);
         const text = `**المبيعات — ${usable.length === 1 ? usable[0].report_date : `${usable.length} يوم`}**\n`
           + `- المبيعات الإجمالية: **${money(add("sales_gross"), cur)}**\n`
-          + `- الحسومات: ${money(add("discounts"), cur)} / المرتجعات: ${money(add("returns"), cur)}\n`
+          + adjustmentsLine(add("discounts"), add("returns"), cur)
           + `- صافي المبيعات: **${money(add("net_sales"), cur)}**\n`
           + `- عدد الفواتير: ${num(add("sales_bill_count"))}`
           + `\n\n> ⏳ ${PROFIT_PENDING_TEXT}`
@@ -2466,7 +2475,7 @@ const TOOLS: Tool[] = [
 
       const text = `${heading}\n`
         + `- المبيعات الإجمالية: **${money(sum("sales_gross"), currency)}**\n`
-        + `- الحسومات: ${money(sum("discounts"), currency)} / المرتجعات: ${money(sum("returns"), currency)}\n`
+        + adjustmentsLine(sum("discounts"), sum("returns"), currency)
         + `- صافي المبيعات: **${money(sum("net_sales"), currency)}**\n`
         + `- تكلفة البضاعة المباعة: ${money(sum("sales_cost"), currency)}\n`
         + `- مجمل الربح: **${money(sum("gross_profit"), currency)}**\n`
