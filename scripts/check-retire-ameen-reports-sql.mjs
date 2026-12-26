@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// فحص الهجرة المقترحة 64 (إنهاء تقارير وإنذارات الأمين) على Postgres مؤقت معزول: initdb في مجلد مؤقت، مقبس محلي،
+// فحص الهجرة المقترحة 64 (إنهاء تقارير وإنذارات الأمين) و68 (آخر أرقام اليوم مع وقتها) على Postgres مؤقت معزول: initdb في مجلد مؤقت، مقبس محلي،
 // بلا شبكة وبلا بيانات إنتاج (كل الأسماء والمبالغ وهمية).
 // tg_notify_daily_movement جسمه حرفياً كالإنتاج (من proposed/19، والبصمة نفسها مثبّتة في 64) لأن 64 ترقعه نصياً. بقية
 // الدوال تُستبدل كاملة، فتكفي لها أجسام مصغّرة وتُستبدل بصماتها في نص الهجرة ببصمات هذه الأجسام.
@@ -11,6 +11,8 @@ import { createHash } from "node:crypto";
 
 const MIG = "supabase/proposed/64-retire-ameen-reports.sql";
 const RB = "supabase/proposed/64-retire-ameen-reports-rollback.sql";
+const MIG68 = "supabase/proposed/68-evening-last-synced.sql";
+const RB68 = "supabase/proposed/68-evening-last-synced-rollback.sql";
 const results = [];
 let failed = 0;
 const test = (name, fn) => {
@@ -313,6 +315,42 @@ function dbTests() {
       assert.equal(a("stock-priority:stale:1"), "t"); assert.equal(a("stock-priority:low:1"), "f");
     });
 
+    // ── الهجرة 68: آخر أرقام اليوم مع وقتها ──
+    const before68 = state();
+    const sendAll = () => { clear(); psql("select public.send_evening_report(); select public.send_evening_cash_report();"); };
+    const ALL = "select string_agg(message, E'\\n' order by id) from public.telegram_outbox";
+    // «غير حديثة» بتبديل edari_is_fresh لا بطرح ساعتين، كي لا يعبر الاختبار منتصف ليل دمشق.
+    const freshDef = psql("select pg_get_functiondef('private.edari_is_fresh(text)'::regprocedure)");
+    const syncAt = (expr) => psql(`update public.accounting_provider_status set last_sync_at = ${expr}`);
+    const DAY = "((now() at time zone 'Asia/Damascus')::date::timestamp at time zone 'Asia/Damascus')";
+    test("68: تُطبَّق على نسخة 64، وإعادة التطبيق مرفوضة", () => { psql(readFileSync(MIG68, "utf8")); psql(readFileSync(MIG68, "utf8"), { fail: true }); });
+    test("68: المزامنة حديثة ⇒ التقرير كما كان بلا سطر وقت", () => {
+      syncAt("now()"); sendAll();
+      assert.equal(out("evening_report"), eve); assert.doesNotMatch(psql(ALL), /⏱/);
+    });
+    test("68: توقف اليوم ⇒ أرقام اليوم مع سطر الوقت في كل رسالة محاسبية", () => {
+      psql("create or replace function private.edari_is_fresh(p_domain text) returns boolean language sql stable security definer set search_path = '' as $$ select false $$");
+      syncAt(`${DAY} + interval '1 second'`); sendAll();
+      const line = /⏱ أرقام الإداري حتى الساعة 00:00 \(آخر مزامنة ناجحة\)، وما سُجّل بعدها غير ظاهر\./;
+      for (const ev of ["evening_report", "evening_report_payments", "evening_report_purchases", "evening_report_purchase_returns", "evening_cash_report"]) assert.match(out(ev), line, ev);
+      assert.match(out("evening_report"), /الصافي: 13,685\.49 \$/); assert.match(out("evening_report"), /📦 المخزون: 1 نافد/);
+      assert.match(out("evening_cash_report"), /نهاية الصندوق: 42,527\.00 \$/); assert.doesNotMatch(psql(ALL), /غير متاح: |المخزون الآن/);
+      assert.doesNotMatch(out("evening_report_prices"), /⏱/);
+    });
+    test("68: مجال واحد من يوم سابق ⇒ «غير متاح» له وحده", () => {
+      psql(`update public.accounting_provider_status set last_sync_at = ${DAY} - interval '1 second' where domain = 'reports_profit'`); sendAll();
+      assert.match(out("evening_report"), /مبيعات اليوم: ⚠️ غير متاح/); assert.doesNotMatch(out("evening_report"), /13,685/);
+      assert.match(out("evening_report"), /2 دفعة — الإجمالي 7,139/);
+    });
+    test("68: آخر مزامنة من يوم سابق أو اتصال بخطأ ⇒ لا رقم", () => {
+      const none = () => { sendAll(); assert.doesNotMatch(psql(ALL), /13,685|10,000|42,527|دفعة — الإجمالي|نافد|⏱/); assert.match(out("evening_cash_report"), /غير متاح/); };
+      syncAt(`${DAY} - interval '1 second'`); none();
+      syncAt(`${DAY} + interval '1 second'`); psql("update public.accounting_provider_status set connection = 'error'"); none();
+      psql("update public.accounting_provider_status set connection = 'ok'"); syncAt("now()"); psql(freshDef);
+    });
+    test("68: الأدوات غير متاحة لأدوار العميل", () => assert.equal(psql("select has_function_privilege('authenticated', 'private.edari_day_usable(text)', 'execute') or has_function_privilege('anon', 'private.edari_asof_note(text[])', 'execute')"), "f"));
+    test("68: العودة ترجع نسخة 64 حرفياً", () => { psql(readFileSync(RB68, "utf8")); assert.equal(state(), before68); psql(readFileSync(RB68, "utf8"), { fail: true }); });
+
     test("العودة: التعريفات والصلاحيات والمهام والمراقب والحالات مطابقة لما قبل", () => {
       psql("delete from public.collection_followups where customer_key not in ('اسم أمين قديم', 'زبون دولار', 'زبون سوري')");
       psql(readFileSync(RB, "utf8"));
@@ -337,4 +375,4 @@ if (!pgBin || root) {
 
 console.log("check-retire-ameen-reports-sql:\n" + results.join("\n"));
 if (failed) { console.error(`❌ ${failed} فحص فشل`); process.exit(1); }
-console.log("✅ كل فحوص الهجرة 64 نجحت");
+console.log("✅ كل فحوص الهجرتين 64 و68 نجحت");

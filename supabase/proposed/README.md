@@ -534,7 +534,7 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 64 — إنهاء الاعتماد على الأمين في تيليغرام (2026-12-22، طلب المالك)
 
-`64-retire-ameen-reports.sql` (النسخة `20261222140000`) والتراجع `64-retire-ameen-reports-rollback.sql`. **مقترح، غير مطبَّق.**
+`64-retire-ameen-reports.sql` (النسخة `20261222140000`) والتراجع `64-retire-ameen-reports-rollback.sql`. **مطبَّقة 2026-12-22 = `20261222140000`.**
 يلغي التقرير الصباحي ومهام cron الخاصة بالأمين (`send-morning-report`، `sync-outage-tick`، `price-sync-monitor`،
 `retry-khalil-audit-notify-failures`)، ويُبقي `accounting-sync-watchdog` منبّهاً وحيداً لانقطاع الإداري. ويعيد كتابة التقرير
 المسائي وتقرير الصناديق والتحصيل على تقارير الإداري وحدها: بعملة الحساب الأصلية، بلا أصفار ولا دائنين، ومع «تعذّر» صريح
@@ -561,3 +561,9 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 `67-stock-bot-receipts.sql` والتراجع `67-stock-bot-receipts-rollback.sql`. **مطبَّقة 2026-12-22 = `20261222170500`.** تضيف `kind` و`supplier` إلى `stock_bot_transfers`
 وتسمح بـ`from_key` فارغاً للاستلام وحده. الصفوف القائمة تصير `transfer`. لا صلاحية جديدة. تُطبَّق قبل نشر `stock-bot` الجديدة، والنسخة السابقة تعمل بعدها.
 الفحص: `scripts/check-stock-bot.mjs`. المرجع: `docs/ai/topics/stock-bot.md`.
+
+## Migration 68 — آخر أرقام اليوم مع وقتها في تقرير المساء (2026-12-22)
+
+`68-evening-last-synced.sql` (النسخة `20261222210000`) والتراجع `68-evening-last-synced-rollback.sql`. **مقترح، غير مطبَّق.** إذا توقفت مزامنة الإداري
+قبل 23:00 وكانت آخر مزامنة ناجحة في اليوم نفسه، يعرض تقريرا المساء والصناديق أرقامها مع سطر «حتى الساعة ...» بدل «غير متاح». مزامنة من يوم سابق
+أو اتصال بخطأ: «غير متاح» كما في 64. تعتمد على 64، وتُرجَع قبلها. الفحص: `scripts/check-retire-ameen-reports-sql.mjs`.
