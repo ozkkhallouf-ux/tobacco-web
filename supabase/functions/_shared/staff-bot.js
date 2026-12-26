@@ -93,8 +93,13 @@ export function buildVoidNotice(r, reason, outcome) {
   return lines.map((l) => `\u200F${l}`).join("\n");
 }
 
+// «سند قبض RV 255 - اسم الزبون - 26-12-2026.pdf»: مسافات عادية، بلا محارف اتجاه غير مرئية ولا رموز يرفضها نظام ملفات.
+// الاسم يصل إلى تيليغرام كما هو؛ تغيّره عند المشاركة من Android يقع داخل التطبيق (docs/ai/topics/staff-bot.md).
 export function fileName(v) {
-  return `${DOC_LABELS[v.doc_type]} ${v.doc_no} - ${v.customer_name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").slice(0, 60).trim()} - ${v.doc_date}.pdf`;
+  const clean = (t) => t.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "").replace(/[\\/:*?"<>|\s\u0000-\u001f\u007f]+/g, " ").trim();
+  const customer = [...clean(v.customer_name)].slice(0, 60).join("").trim();
+  const date = v.doc_date.split("-").reverse().join("-");
+  return `${DOC_LABELS[v.doc_type]} ${v.doc_no.replace(".V ", "V ")} - ${customer} - ${date}.pdf`;
 }
 
 export function createStaffBot({ env, fetchImpl, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
