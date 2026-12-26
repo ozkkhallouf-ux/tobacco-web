@@ -1219,6 +1219,7 @@
       // (ameen_purchase_invoice_reports) وليس inventory_reports العام — البيانات
       // حساسة (موردون/أسعار/تكاليف/دفعات) ومحصورة بـRLS للمالك فقط. لا علاقة
       // بجدول purchase_invoices اليدوي (مسودة/معتمدة/مزامنة).
+      // صفوف الأمين توقفت، والإداري لا ينشر المشتريات بعد: لا تقرير بدل تقرير قديم.
       if (!client) {
         const local = readJson(INVENTORY_REPORTS_KEY, []).filter((report) => report.source === "ameen_purchase_invoices");
         return local[0] || null;
@@ -1230,6 +1231,7 @@
       const { data, error } = await client
         .from(purchaseInvoiceReportsTable)
         .select("id, report_date, summary, items, created_at")
+        .eq("summary->>provider", "edari")
         .order("created_at", { ascending: false })
         .limit(1);
 
@@ -2313,12 +2315,14 @@
       if (!client) return null;
       const session = await getSupabaseSession();
       if (!session) return null;
+      // تقارير الإداري وحدها (الهجرة 69): صفوف الأمين كمياتها مجمّدة منذ 09/12/2026.
       // نجلب أحدث بضع تقارير عامة ثم نختار أحدث تقرير يطابق المستودع فعلياً —
       // بما أن warehouse_key مخزّن داخل summary (JSON) لا كعمود مفهرس مستقل،
       // لا يمكن تصفيته بـ.eq() على مستوى الاستعلام مباشرة.
       const { data, error } = await client
         .from(warehouseStockReportsTable)
         .select("id, summary, items, created_at")
+        .eq("summary->>provider", "edari")
         .order("created_at", { ascending: false })
         .limit(20);
       if (error || !data) return null;
@@ -2335,6 +2339,7 @@
       const { data, error } = await client
         .from(warehouseStockReportsTable)
         .select("id, summary, items, created_at")
+        .eq("summary->>provider", "edari")
         .order("created_at", { ascending: false })
         .limit(100);
       if (error) throw new Error(translateDbError(error.message));
@@ -2356,6 +2361,7 @@
       const { data, error } = await client
         .from(warehouseStockReportsTable)
         .select("summary, created_at")
+        .eq("summary->>provider", "edari")
         .order("created_at", { ascending: false })
         .limit(50);
       if (error || !data) return [];
@@ -2378,6 +2384,7 @@
       const { data, error } = await client
         .from(warehouseTransferReportsTable)
         .select("id, report_date, summary, items, created_at")
+        .eq("summary->>provider", "edari")
         .order("created_at", { ascending: false })
         .limit(1);
       if (error) throw new Error(translateDbError(error.message));

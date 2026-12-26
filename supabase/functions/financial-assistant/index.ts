@@ -26,7 +26,7 @@
 //      اعترافاً صريحاً بعدم توفر البيانات.
 // ============================================================================
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { profitDisplayState, frozenProfitText, PROFIT_PENDING_TEXT } from "../_shared/daily-profit-source.mjs";
+import { AMEEN_FROZEN_SINCE, profitDisplayState, frozenProfitText, PROFIT_PENDING_TEXT } from "../_shared/daily-profit-source.mjs";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
@@ -124,9 +124,9 @@ async function requireActor(request: Request): Promise<Actor> {
 // مسار كتابة حتى لو أراده كود لاحق. المسارات ثابتة بالكود وتُبنى من قيم مُتحقَّق
 // منها فقط (تواريخ ISO وأعداد) — لا يدخل أي نص من المستخدم في مسار PostgREST.
 const READABLE_TABLES = new Set([
+  "accounting_provider_status",
   "ameen_account_balance_reports",
   "ameen_purchase_invoice_reports",
-  "ameen_warehouse_stock_reports",
   "ameen_warehouse_transfer_reports",
   "approved_price_items",
   "daily_movement_reports",
@@ -222,6 +222,8 @@ async function movementReports(period: Period): Promise<{
   for (const row of rows) {
     const date = String(row.report_date ?? "");
     if (!date || seen.has(date)) continue;
+    // تقرير الأمين بعد تجميده صفرٌ فارغ لا حركة حقيقية: يُعدّ يومه بلا تقرير.
+    if (date >= AMEEN_FROZEN_SINCE && (row.payload as Record<string, unknown> | null)?.provider !== "edari") continue;
     seen.add(date);
     days.push(row as unknown as MovementDay);
   }
@@ -331,7 +333,205 @@ async function latestReport(table: string, source?: string) {
   const rows = await readRest(
     `${table}?select=report_date,summary,items,created_at&order=created_at.desc&limit=1${filter}`
   );
-  return Array.isArray(rows) && rows[0] ? rows[0] : null;
+  const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
+  return row && source ? withEdariSyncTime(row, source) : row;
+}
+
+// ناشر الإداري يرفع التقرير عند تغيّر محتواه فقط، فعمر الصف ليس عمر البيانات: آخر مزامنة ناجحة
+// لمجاله تشهد أنه ما زال مطابقاً. وعند غيابها أو خطأ الاتصال يبقى وقت الصف نفسه.
+const EDARI_REPORT_DOMAIN: Record<string, string> = {
+  ameen_sql_agent: "stock",
+  ameen_item_sales: "stock",
+  ameen_item_details: "stock",
+  ameen_customer_balances: "receivables",
+  ameen_customer_invoices: "invoices",
+  ameen_daily_profit: "reports_profit"
+};
+
+async function withEdariSyncTime(row: Record<string, any>, source: string) {
+  const domain = EDARI_REPORT_DOMAIN[source];
+  if (!domain || row.summary?.provider !== "edari") return row;
+  try {
+    const rows = await readRest(
+      `accounting_provider_status?select=last_sync_at,connection&domain=eq.${domain}&provider=eq.edari&limit=1`
+    );
+    const status = Array.isArray(rows) ? rows[0] : null;
+    const synced = status?.connection === "ok" ? String(status.last_sync_at ?? "") : "";
+    if (synced && new Date(synced).getTime() > new Date(row.created_at).getTime()) return { ...row, created_at: synced };
+  } catch { /* الحداثة ميزة عرض: يبقى وقت الصف */ }
+  return row;
+}
+
+// ── ما بعد تجميد الأمين (10/12/2026) ─────────────────────────────────────────
+// سطور المبيعات وحركة المصاريف وتقارير المشتريات والمناقلات ودليل الحسابات كانت من الأمين وتوقفت.
+// الأيام من تاريخ التجميد تُقرأ من تقارير الإداري، وما لا ينشره الإداري يُقال «غير متاح» لا رقم قديم.
+const touchesFrozen = (period: Period) => period.to >= AMEEN_FROZEN_SINCE;
+const ameenFrozenNow = () => damascusDate() >= AMEEN_FROZEN_SINCE;
+
+function edariUnavailable(what: string, sources: string[] = []): ToolResult {
+  return {
+    ok: false,
+    text: `**${what}: غير متاح حالياً.**\n`
+      + `هذه البيانات كانت تصل من الأمين، وقد توقف في ${AMEEN_FROZEN_SINCE}. الإداري لا يرسلها إلى النظام بعد،`
+      + ` ولن أعرض أرقام الأمين القديمة كأنها حالية. راجعها في برنامج الإداري مباشرة.`,
+    sources
+  };
+}
+
+type EdariDays = { days: ProfitDay[]; missingDays: string[]; before: Period | null };
+
+// أيام الفترة من تقرير الإداري اليومي، والجزء السابق للتجميد (إن وُجد) يُعاد منفصلاً.
+async function edariDays(period: Period): Promise<EdariDays> {
+  const before = period.from < AMEEN_FROZEN_SINCE
+    ? { ...period, to: damascusDateFrom(AMEEN_FROZEN_SINCE, -1), explicit: true }
+    : null;
+  const part: Period = { ...period, from: before ? AMEEN_FROZEN_SINCE : period.from, explicit: true };
+  const read = await profitReports(part);
+  const days = read.days.filter((d) => profitDisplayState(d.summary, d.report_date) !== "frozen");
+  const have = new Set(days.map((d) => d.report_date));
+  return { days, missingDays: datesInPeriod(part).filter((d) => !have.has(d)), before };
+}
+
+const newestOf = (days: ProfitDay[]) =>
+  days.reduce((latest, d) => (d.created_at > latest ? d.created_at : latest), days[0]?.created_at ?? "");
+
+type EdariTotals = { total: number; bills: number; partial: boolean; text: string; asOf: string; found: boolean };
+
+// مبيعات فترة تمسّ ما بعد التجميد. الأساس الإجمالي قبل الحسم والمرتجع هو نفسه أساس سطور الأمين القديمة،
+// فيصحّ جمع الجزأين؛ والصافي يُعرض من الإداري وحده.
+async function edariSalesTotals(period: Period, role: Role): Promise<EdariTotals> {
+  const { days, missingDays, before } = await edariDays(period);
+  const sum = (field: string) => days.reduce((t, d) => t + num((d.summary as Record<string, unknown>)[field]), 0);
+  const gross = sum("sales_gross");
+  let total = gross;
+  let bills = sum("sales_bill_count");
+  let partial = missingDays.length > 0;
+  let text = `- المبيعات الإجمالية: **${money(gross)}** على ${num(sum("sales_bill_count"))} فاتورة\n`
+    + `- الحسومات: ${money(sum("discounts"))} / المرتجعات: ${money(sum("returns"))}\n`
+    + `- صافي المبيعات: **${money(sum("net_sales"))}**`;
+  if (!days.length) text = "لا يوجد تقرير من الإداري لهذه الأيام (هذا ليس صفراً).";
+  if (before) {
+    const old = await readSales(before, role);
+    const s = summarizeSales(old.rows);
+    const state = await salesCompleteness(before, old.partial);
+    text = `**من الإداري (${AMEEN_FROZEN_SINCE} → ${period.to})**\n${text}`
+      + `\n\n**من أرشيف الأمين (${before.from} → ${before.to})**\n- الإجمالي: **${money(s.total)}** على ${s.bills} فاتورة${state.note}`
+      + `\n\n**إجمالي الفترة: ${money(gross + s.total)}** على ${bills + s.bills} فاتورة`;
+    total += s.total;
+    bills += s.bills;
+    partial = partial || old.partial;
+  }
+  return { total, bills, partial, text: text + missingDaysNote(missingDays), asOf: newestOf(days), found: days.length > 0 || (!!before && total > 0) };
+}
+
+async function edariSalesResult(period: Period, role: Role, comparePeriod: Period | null): Promise<ToolResult> {
+  const sources = ["inventory_reports:ameen_daily_profit"];
+  const now = await edariSalesTotals(period, role);
+  if (!now.found) {
+    const latest = await latestReport("inventory_reports", "ameen_daily_profit");
+    return noProfitReport(period, latest ? String(latest.report_date) : null);
+  }
+  let text = `**مبيعات ${period.label} (${period.from} → ${period.to})**\n${now.text}`;
+  let partial = now.partial;
+  if (comparePeriod) {
+    const prev = touchesFrozen(comparePeriod)
+      ? { ...await edariSalesTotals(comparePeriod, role), note: "" }
+      : await (async () => {
+        const read = await readSales(comparePeriod, role);
+        const s = summarizeSales(read.rows);
+        return { total: s.total, bills: s.bills, partial: read.partial, note: (await salesCompleteness(comparePeriod, read.partial)).note };
+      })();
+    const delta = now.total - prev.total;
+    const pct = prev.total ? (delta / prev.total) * 100 : null;
+    partial = partial || prev.partial;
+    text += `\n\n**مقارنة بـ${comparePeriod.label} (${comparePeriod.from} → ${comparePeriod.to})**\n`
+      + `- الفترة المُقارَن بها: **${money(prev.total)}** على ${prev.bills} فاتورة\n`
+      + `- الفرق: **${delta >= 0 ? "+" : ""}${money(delta)}**`
+      + (pct === null ? " (لا نسبة: الفترة المُقارَن بها صفر)" : ` (${delta >= 0 ? "+" : ""}${pct.toFixed(1)}%)`)
+      + (prev.partial ? `\n- ⚠️ الفترة المُقارَن بها ناقصة الأيام، فالفرق والنسبة **غير نهائيين**.` : "")
+      + prev.note;
+  }
+  if (period.from < AMEEN_FROZEN_SINCE || (comparePeriod && comparePeriod.from < AMEEN_FROZEN_SINCE)) {
+    sources.push("sales_line_items", "sales_line_items_sync_state");
+  }
+  return { ok: true, text: text + freshnessNote(period.to >= damascusDate() ? now.asOf : null), sources, asOf: now.asOf, partial };
+}
+
+async function edariExpensesResult(period: Period): Promise<ToolResult> {
+  const { days, missingDays, before } = await edariDays(period);
+  if (!days.length && !before) {
+    const latest = await latestReport("inventory_reports", "ameen_daily_profit");
+    return noProfitReport(period, latest ? String(latest.report_date) : null);
+  }
+  const amount = (d: ProfitDay) => num((d.summary as Record<string, unknown>).expenses);
+  const total = days.reduce((t, d) => t + amount(d), 0);
+  const listed = days.filter((d) => amount(d) !== 0);
+  let text = `**مصاريف ${period.label} (${period.from} → ${period.to})**: `;
+  const lines = listed.slice(0, 31).map((d) => `- ${d.report_date}: **${money(amount(d))}**`).join("\n");
+  const sources = ["inventory_reports:ameen_daily_profit"];
+  let partial = missingDays.length > 0;
+  if (before) {
+    const { rows, partial: cut } = await readPagedPinned((range) =>
+      `expense_entries?select=id,entry_date,account_name,amount,notes`
+      + `&entry_date=gte.${safeDate(before.from)}&entry_date=lte.${safeDate(before.to)}`
+      + `&order=entry_date.desc,id.asc${range}`,
+      "expense_entries_sync_state", "ameen_expense_entries"
+    );
+    const old = rows.reduce((t, r) => t + num(r.amount), 0);
+    partial = partial || cut;
+    sources.push("expense_entries", "expense_entries_sync_state");
+    text += `إجمالي **${money(total + old)}**\n`
+      + `- من الإداري (منذ ${AMEEN_FROZEN_SINCE}): **${money(total)}**\n`
+      + `- من أرشيف الأمين (${before.from} → ${before.to}): **${money(old)}** على ${rows.length} حركة\n`
+      + (await expenseCompleteness(before, cut)).note;
+  } else {
+    text += `إجمالي **${money(total)}**\n`;
+  }
+  return {
+    ok: true,
+    text: text + (lines ? `\n**حسب اليوم (الإداري)**\n${lines}` : "\nلا مصاريف مسجّلة في الإداري ضمن هذه الأيام.")
+      + `\n\nالإداري يرسل مجموع كل يوم؛ تفصيل البنود في برنامج الإداري.`
+      + missingDaysNote(missingDays) + freshnessNote(period.to >= damascusDate() ? newestOf(days) || null : null),
+    sources, asOf: newestOf(days) || null, partial
+  };
+}
+
+type ItemSales = {
+  rows: SalesRow[]; partial: boolean; period: Period; sources: string[];
+  completeness: () => Promise<{ complete: boolean; note: string }>;
+};
+
+// مبيع الأصناف لنافذة تنتهي اليوم. بعد التجميد: تقرير الإداري لمبيع آخر 30 يوماً، كل صنف سطر بيع
+// وسطر مرتجع سالب، فيبقى حساب الأدوات كما هو. قبله: سطور المبيعات كما كانت.
+async function readItemSales(days: number, role: Role): Promise<ItemSales> {
+  if (!ameenFrozenNow()) {
+    const period = { from: damascusDate(-(days - 1)), to: damascusDate(), label: `آخر ${days} يوم`, explicit: true };
+    const sales = await readSales(period, role);
+    return {
+      ...sales, period, sources: ["sales_line_items", "sales_line_items_sync_state"],
+      completeness: () => salesCompleteness(period, sales.partial)
+    };
+  }
+  const sources = ["inventory_reports:ameen_item_sales"];
+  const report = await latestReport("inventory_reports", "ameen_item_sales");
+  const s = (report?.summary ?? {}) as Record<string, unknown>;
+  const windowDays = num(s.windowDays) || 30;
+  const usable = s.provider === "edari" && Array.isArray(report?.items);
+  const period = {
+    from: String(s.fromDate ?? damascusDate(-(windowDays - 1))), to: String(s.toDate ?? damascusDate()),
+    label: `آخر ${windowDays} يوم`, explicit: true
+  };
+  const rows = usable
+    ? (report.items as Array<Record<string, unknown>>).flatMap((x) => {
+      const base = { sale_date: period.to, item_key: String(x.itemGuid ?? ""), item_name: String(x.name ?? "") };
+      return [
+        ...(num(x.saleQty) > 0 ? [{ ...base, qty: num(x.saleQty) }] : []),
+        ...(num(x.returnQty) > 0 ? [{ ...base, qty: -num(x.returnQty) }] : [])
+      ];
+    }) as SalesRow[]
+    : [];
+  const note = usable ? freshnessNote(report.created_at) : `\n\n> ⚠️ لا يوجد تقرير مبيعات أصناف من الإداري حالياً.`;
+  return { rows, partial: !usable, period, sources, completeness: () => Promise.resolve({ complete: usable && !note, note }) };
 }
 
 // نسخة latestReport التي تحترم فترة صريحة: لفترة تاريخية (ctx.period.explicit)
@@ -1580,11 +1780,41 @@ function appendOwnerItemSalesStats(
   return out;
 }
 
+// حركة صنف من تقرير الإداري: نافذة واحدة (آخر 30 يوماً) بلا زبائن ولا قيمة، فتُعرض بتاريخها الفعلي
+// ويُقال صراحةً إن لم تكن هي الفترة المطلوبة.
+async function appendEdariItemMovement(
+  text: string,
+  ctx: ToolContext,
+  name: string
+): Promise<{ text: string; partial: boolean; sources: string[] }> {
+  const sales = await readItemSales(30, ctx.role);
+  const { from, to, label } = sales.period;
+  const state = await sales.completeness();
+  const mine = sales.rows.filter((row) => normalize(row.item_name) === normalize(name));
+  const sold = mine.reduce((sum, row) => sum + Math.max(0, num(row.qty)), 0);
+  const returned = mine.reduce((sum, row) => sum + Math.max(0, -num(row.qty)), 0);
+  let out = `${text}\n\n**الحركة من الإداري (${label}: ${from} → ${to})**\n`;
+  if (sold) {
+    out += `- الكمية المباعة: **${qty(sold)}**\n- متوسط ${(sold / Math.max(1, datesInPeriod(sales.period).length)).toFixed(1)} بالوحدة يومياً`;
+  } else {
+    out += state.complete ? "- لم أجد مبيعات بهذا الاسم في تقرير الإداري لهذه النافذة." : "- قراءة المبيعات غير مكتملة، فلا أجزم بغيابها.";
+  }
+  if (returned) out += `\n- مرتجعات: **${qty(returned)}** (لا تُحسب ضمن الكمية المباعة أعلاه)`;
+  if (ctx.period.explicit && (ctx.period.from !== from || ctx.period.to !== to)) {
+    out += `\n\n> ⚠️ سألت عن ${ctx.period.label} (${ctx.period.from} → ${ctx.period.to})، والإداري يرسل مبيع الأصناف لنافذة ${label} فقط.`
+      + ` الأرقام أعلاه لهذه النافذة لا للفترة المطلوبة.`;
+  }
+  return { text: out + state.note, partial: sales.partial, sources: sales.sources };
+}
+
 async function appendItemSalesMovement(
   text: string,
   ctx: ToolContext,
   name: string
-): Promise<{ text: string; partial: boolean }> {
+): Promise<{ text: string; partial: boolean; sources: string[] }> {
+  if (ctx.period.explicit ? touchesFrozen(ctx.period) : ameenFrozenNow()) {
+    return appendEdariItemMovement(text, ctx, name);
+  }
   const period = ctx.period.explicit
     ? ctx.period
     : { from: damascusDate(-59), to: damascusDate(), label: "آخر 60 يوم", explicit: true };
@@ -1623,7 +1853,7 @@ async function appendItemSalesMovement(
     }
     if (ctx.role === "owner" && sold.length) out = appendOwnerItemSalesStats(out, sold);
   }
-  return { text: out + itemState.note, partial: sales.partial };
+  return { text: out + itemState.note, partial: sales.partial, sources: ["sales_line_items", "sales_line_items_sync_state"] };
 }
 
 type PurchaseSupplierAgg = {
@@ -1836,7 +2066,7 @@ function matchCustomerBalanceRow(
   if (!matches.length) {
     return {
       ok: false,
-      text: `لم أجد زبوناً باسم «${entityText.trim()}» في تقرير الأرصدة (${rows.length} حساب بتاريخ ${reportDate}). تأكد من الاسم كما هو مسجّل في الأمين.`,
+      text: `لم أجد زبوناً باسم «${entityText.trim()}» في تقرير الأرصدة (${rows.length} حساب بتاريخ ${reportDate}). تأكد من الاسم كما هو مسجّل في الإداري.`,
       sources: ["inventory_reports:ameen_customer_balances"]
     };
   }
@@ -1975,7 +2205,7 @@ const TOOLS: Tool[] = [
       return {
         ok: true,
         text: `**رصيد الصناديق — تقرير ${row.report_date}**\n${totalLines.join("\n")}${detail}`
-          + `\n\nالمجموع معروض بكل عملة على حدة كما يسجّلها الأمين — لا يُجمع الدولار مع الليرة.`
+          + `\n\nالمجموع معروض بكل عملة على حدة كما هي مسجّلة — لا يُجمع الدولار مع الليرة.`
           + (ctx.period.explicit && ctx.period.from !== ctx.period.to
             ? `\n\n> ℹ️ الرصيد مقدار لحظي لا يُجمع عبر الأيام. الرقم أعلاه رصيد **${row.report_date}**`
               + ` وهو أحدث يوم له تقرير داخل ${ctx.period.label} (${ctx.period.from} → ${ctx.period.to}) — لا رصيد الفترة كلها.`
@@ -2079,6 +2309,7 @@ const TOOLS: Tool[] = [
       { re: /كم دفع/, w: 4 }
     ],
     async run(ctx) {
+      if (touchesFrozen(ctx.period)) return edariExpensesResult(ctx.period);
       // مُصفَّح: الحدّ الثابت 200 كان يعيد أحدث 200 حركة فقط ثم يعرض مجموعها
       // على أنه إجمالي الفترة كلها — فسؤال «آخر 365 يوم» كان يبخس المصاريف
       // بصمت. (رصدها Codex على PR #205.)
@@ -2142,6 +2373,9 @@ const TOOLS: Tool[] = [
     async run(ctx) {
       const period = ctx.period;
       const compare = /قارن|مقارنه|مقابل|بالمقارنه|نسبه التغير|اكثر من|اقل من الشهر/.test(normalize(ctx.question));
+      if (touchesFrozen(period)) {
+        return edariSalesResult(period, ctx.role, compare ? namedComparisonPeriod(ctx.question, period) : null);
+      }
       const current = await readSales(period, ctx.role);
       if (!current.rows.length) return salesEmptyPeriodResult(period, current.partial);
 
@@ -2314,7 +2548,7 @@ const TOOLS: Tool[] = [
           + "ما أملكه هو **ذمم الزبائن المدينة** (ما لهم علينا من الزبائن) من تقرير `ameen_customer_balances` — "
           + "ولن أعرضها جواباً عن «علينا» لأنها الجانب المعاكس من الميزانية.\n\n"
           + "اسأل مثلاً: `من أكبر الزبائن مديونية؟` إن أردت الذمم المدينة، "
-          + "أو راجع أرصدة الموردين من الأمين مباشرة حتى يتوفّر مصدر خصوم للمساعد.",
+          + "أو راجع أرصدة الموردين من الإداري مباشرة حتى يتوفّر مصدر خصوم للمساعد.",
         sources: []
       };
     }
@@ -2438,8 +2672,8 @@ const TOOLS: Tool[] = [
       if (!items.length) return noData("المخزون", ["inventory_reports:ameen_sql_agent"]);
       // الركود = مخزون موجود بلا مبيعات خلال النافذة. يُحسب من سطور المبيعات
       // الحقيقية لا من حقل جاهز، لأن staleItems في التقرير يعتمد تعريفاً آخر.
-      const period = { from: damascusDate(-59), to: damascusDate(), label: "آخر 60 يوم", explicit: true };
-      const sales = await readSales(period, ctx.role);
+      const sales = await readItemSales(60, ctx.role);
+      const period = sales.period;
       // مرتجع (كمية سالبة) بلا بيع موجب مقابل ليس بيعاً — إدخاله بمجموعة
       // «المُباع» يُخفي صنفاً راكداً فعلياً. الركود = بلا بيعٍ موجب، لا بلا
       // أي سطر مبيعات إطلاقاً. (رصدها Codex بعد bea03ea.)
@@ -2475,7 +2709,7 @@ const TOOLS: Tool[] = [
       // الحكم الموجب أخطر من السالب هنا: قراءةٌ ناقصة تُصغّر مجموعة المُباع،
       // فتنتقل أصنافٌ تُباع فعلاً إلى قائمة «الراكد». والقائمة تُغري بتصفية
       // مخزون رائج. فكلا الفرعين يُحجب حكمه عند النقص. (رصدها Codex بعد aca9bb2.)
-      const stagnantState = await salesCompleteness(period, sales.partial);
+      const stagnantState = await sales.completeness();
       if (!stagnant.length) {
         // نفس منطق توصية الشراء: «لا يوجد صنف راكد» نفيٌ قاطع مبنيّ على أن
         // قائمة المبيعات شاملة. وقراءة ناقصة تعني أصنافاً بيعت ولم تُقرأ —
@@ -2487,14 +2721,14 @@ const TOOLS: Tool[] = [
               + `لم يظهر صنف بمخزون بلا مبيعات خلال ${period.label}، لكن قراءة المبيعات المقارَن بها **غير مكتملة**.`
               + `\n\nفلن أقول «لا يوجد صنف راكد» — الحكم يفترض قائمة مبيعات شاملة، وهي ليست كذلك هنا.`
               + stagnantState.note,
-            sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+            sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
             partial: sales.partial
           };
         }
         return {
           ok: true,
           text: `**الأصناف الراكدة (${period.label})**\nكل مادة عليها مخزون سُجّلت لها مبيعات خلال ${period.label}. لا يوجد صنف راكد بهذا التعريف.`,
-          sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+          sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
           partial: sales.partial
         };
       }
@@ -2512,7 +2746,7 @@ const TOOLS: Tool[] = [
               .join("\n")
             + (stagnant.length > 25 ? `\n- _و${stagnant.length - 25} صنف آخر._` : "")
             + stagnantState.note,
-          sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+          sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
           partial: sales.partial,
           asOf: report.created_at
         };
@@ -2528,7 +2762,7 @@ const TOOLS: Tool[] = [
           + (stagnant.length > 25 ? `\n- _و${stagnant.length - 25} صنف آخر._` : "")
           + `\n\nالمقارنة بين مخزون ${report.report_date} وسطور المبيعات ${period.from} → ${period.to}.`
           + stagnantState.note,
-        sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+        sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
         partial: sales.partial,
         asOf: report.created_at
       };
@@ -2554,17 +2788,17 @@ const TOOLS: Tool[] = [
       // قواعد الترتيب نفسها، فقط يُحجب الحكم القاطع عند القدم. (رصدها Codex على PR #205.)
       const staleNote = freshnessNote(report.created_at);
       const stale = staleNote !== "";
-      const period = { from: damascusDate(-29), to: damascusDate(), label: "آخر 30 يوم", explicit: true };
-      const sales = await readSales(period, ctx.role);
+      const sales = await readItemSales(30, ctx.role);
+      const period = sales.period;
       if (!sales.rows.length) {
         return {
           ok: false,
           text: `عندي حالة المخزون بتاريخ ${report.report_date}، لكن لا توجد سطور مبيعات في ${period.label} لأحسب منها معدّل الاستهلاك. بدون معدّل بيع حقيقي لا أستطيع ترتيب أولوية الشراء، ولن أرتّبها بالتخمين.`
-            + (await salesCompleteness(period, sales.partial)).note,
-          sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"]
+            + (await sales.completeness()).note,
+          sources: ["inventory_reports:ameen_sql_agent", ...sales.sources]
         };
       }
-      const days = 30;
+      const days = datesInPeriod(period).length || 30;
       // الربط بـ MatGUID (sales.item_key ↔ inventory.itemGuid) لا بالاسم
       // المطبَّع: بطاقتان بنفس الاسم بعد التطبيع كانت تدمجان مبيعاتهما ثم
       // تُنسَب كاملةً لكل صف، فتُضاعَف الحاجة وتُبخَس أيام التغطية.
@@ -2601,7 +2835,7 @@ const TOOLS: Tool[] = [
           if (soldQty === null) return null;
           const perDay = soldQty / days;
           const stock = num(row.stockQty);
-          // المخزون السالب يقع فعلاً في الأمين (بيع قبل إدخال، أو خطأ إدخال).
+          // المخزون السالب يقع فعلاً في البرنامج المحاسبي (بيع قبل إدخال، أو خطأ إدخال).
           // «يكفي -13 يوم» جملة بلا معنى، فالتغطية تُقصّ عند الصفر ويُعلَن أن
           // الرصيد سالب ويحتاج مراجعة — لا يُخفى ولا يُعرض كأنه رقم تغطية.
           const usable = Math.max(0, stock);
@@ -2616,7 +2850,7 @@ const TOOLS: Tool[] = [
         .filter((entry): entry is NonNullable<typeof entry> => !!entry && entry.perDay > 0 && entry.coverDays < 21)
         .sort((a, b) => a.coverDays - b.coverDays || b.perDay - a.perDay);
 
-      const state = await salesCompleteness(period, sales.partial);
+      const state = await sales.completeness();
       if (!ranked.length) {
         // «لا حاجة شراء عاجلة» حكمٌ نهائي يوقف تصرّفاً. وقراءةٌ ناقصة تبخس
         // معدّل البيع فتُدخل الجواب في هذا الفرع بالذات وتكتم طلباً لازماً.
@@ -2630,7 +2864,7 @@ const TOOLS: Tool[] = [
               + ` والنقص يخفض المعدّل، وهو بعينه ما قد يكون أدخل الجواب في هذه النتيجة.`
               + `\n\nفلن أقول «لا حاجة شراء عاجلة» — لا أملك ما يكفي للبتّ، وقولها قد يكتم طلباً لازماً.`
               + state.note,
-            sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+            sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
             partial: sales.partial
           };
         }
@@ -2641,7 +2875,7 @@ const TOOLS: Tool[] = [
               + `لم يظهر صنف تحت 21 يوم تغطية حسب معدّل ${period.label}، لكن تقرير المخزون الذي بُني عليه الحكم **قديم**.`
               + `\n\nفلن أقول «لا حاجة شراء عاجلة» بثقة — حدّث المخزون أولاً ثم أعد السؤال.`
               + staleNote,
-            sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+            sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
             partial: sales.partial,
             asOf: report.created_at
           };
@@ -2649,7 +2883,7 @@ const TOOLS: Tool[] = [
         return {
           ok: true,
           text: `**توصية الشراء**\nلا يوجد صنف يبيع فعلياً ومخزونه يكفي أقل من 21 يوماً حسب معدّل ${period.label}. لا حاجة شراء عاجلة بهذا المعيار.`,
-          sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+          sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
           partial: sales.partial,
           asOf: report.created_at
         };
@@ -2673,11 +2907,11 @@ const TOOLS: Tool[] = [
               .map((e) =>
                 `- ${String(e.row.name ?? e.row.key)}: مخزون ${qty(e.stock)} ${String(e.row.unit1Name ?? "")}`
                 + `، بيع ${e.perDay.toFixed(1)}/يوم ⇒ يكفي ${e.coverDays.toFixed(1)} يوم`
-                + (e.negative ? " ⚠️ الرصيد **سالب** في الأمين — يحتاج مراجعة إدخال" : ""))
+                + (e.negative ? " ⚠️ الرصيد **سالب** في البرنامج المحاسبي — يحتاج مراجعة إدخال" : ""))
               .join("\n")
             + `\n\nهذه قراءة وتحليل فقط — لا يُنشئ المساعد أي طلب شراء ولا يعدّل أي مخزون.`
             + state.note,
-          sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+          sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
           partial: sales.partial,
           asOf: report.created_at
         };
@@ -2693,10 +2927,10 @@ const TOOLS: Tool[] = [
               .map((e) =>
                 `- ${String(e.row.name ?? e.row.key)}: مخزون ${qty(e.stock)} ${String(e.row.unit1Name ?? "")}`
                 + `، بيع ${e.perDay.toFixed(1)}/يوم ⇒ يكفي ${e.coverDays.toFixed(1)} يوم`
-                + (e.negative ? " ⚠️ الرصيد **سالب** في الأمين — يحتاج مراجعة إدخال" : ""))
+                + (e.negative ? " ⚠️ الرصيد **سالب** في البرنامج المحاسبي — يحتاج مراجعة إدخال" : ""))
               .join("\n")
             + staleNote,
-          sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+          sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
           partial: sales.partial,
           asOf: report.created_at
         };
@@ -2710,11 +2944,11 @@ const TOOLS: Tool[] = [
             .map((e) =>
               `- ${String(e.row.name ?? e.row.key)}: مخزون ${qty(e.stock)} ${String(e.row.unit1Name ?? "")}`
               + `، بيع ${e.perDay.toFixed(1)}/يوم ⇒ **يكفي ${e.coverDays.toFixed(1)} يوم**`
-              + (e.negative ? " ⚠️ الرصيد **سالب** في الأمين — يحتاج مراجعة إدخال قبل الشراء" : ""))
+              + (e.negative ? " ⚠️ الرصيد **سالب** في البرنامج المحاسبي — يحتاج مراجعة إدخال قبل الشراء" : ""))
             .join("\n")
           + `\n\nهذه قراءة وتحليل فقط — لا يُنشئ المساعد أي طلب شراء ولا يعدّل أي مخزون.`
-          + (await salesCompleteness(period, sales.partial)).note,
-        sources: ["inventory_reports:ameen_sql_agent", "sales_line_items", "sales_line_items_sync_state"],
+          + (await sales.completeness()).note,
+        sources: ["inventory_reports:ameen_sql_agent", ...sales.sources],
         partial: sales.partial,
         asOf: report.created_at
       };
@@ -2783,7 +3017,7 @@ const TOOLS: Tool[] = [
       return {
         ok: true,
         text: movement.text,
-        sources: ["approved_price_items", "sales_line_items", "sales_line_items_sync_state"],
+        sources: ["approved_price_items", ...movement.sources],
         partial: movement.partial
       };
     }
@@ -2799,6 +3033,7 @@ const TOOLS: Tool[] = [
       { re: /مشتريات|مورد|موردين|فواتير الشراء|اشترينا/, w: 7 }
     ],
     async run(ctx) {
+      if (ctx.period.explicit ? touchesFrozen(ctx.period) : ameenFrozenNow()) return edariUnavailable("فواتير المشتريات والموردون");
       const report = await latestReport("ameen_purchase_invoice_reports");
       const items = Array.isArray(report?.items) ? report.items : [];
       if (!items.length) return noData("فواتير المشتريات", ["ameen_purchase_invoice_reports"]);
@@ -2856,26 +3091,32 @@ const TOOLS: Tool[] = [
     minRole: "employee",
     patterns: [{ re: /مستودع|مستودعات|مخازن|مخزن/, w: 7 }],
     async run() {
-      const rows = await readRest(
-        "ameen_warehouse_stock_reports?select=report_date,summary,created_at&order=created_at.desc&limit=40"
-      );
-      const list: Array<Record<string, unknown>> = Array.isArray(rows) ? rows : [];
-      if (!list.length) return noData("مخزون المستودعات", ["ameen_warehouse_stock_reports"]);
-      const seen = new Map<string, Record<string, unknown>>();
-      for (const row of list) {
-        const summary = (row.summary ?? {}) as Record<string, unknown>;
-        const key = String(summary.warehouseKey ?? "");
-        if (key && !seen.has(key)) seen.set(key, { ...summary, report_date: row.report_date, created_at: row.created_at });
+      const sources = ["inventory_reports:ameen_item_details"];
+      const report = await latestReport("inventory_reports", "ameen_item_details");
+      const items: Array<Record<string, unknown>> = report?.summary?.provider === "edari" && Array.isArray(report.items) ? report.items : [];
+      const stores = new Map<string, { inStock: number; negative: number }>();
+      for (const item of items) {
+        for (const store of (Array.isArray(item.stores) ? item.stores : []) as Array<Record<string, unknown>>) {
+          const name = String(store.name ?? "").trim();
+          if (!name) continue;
+          const entry = stores.get(name) ?? { inStock: 0, negative: 0 };
+          if (num(store.qty) > 0) entry.inStock += 1;
+          if (num(store.qty) < 0) entry.negative += 1;
+          stores.set(name, entry);
+        }
       }
+      if (!stores.size) return noData("مخزون المستودعات", sources);
       return {
         ok: true,
-        text: `**المستودعات التي تصل تقاريرها فعلياً (${seen.size})**\n`
-          + [...seen.values()]
-            .map((w) => `- **${String(w.warehouseName ?? "بدون اسم")}**: ${num(w.item_count)} صنف — آخر تقرير ${String(w.report_date ?? "")}`)
+        text: `**مستودعات الإداري (${stores.size})**\n`
+          + [...stores.entries()]
+            .map(([name, w]) => `- **${name}**: ${w.inStock} صنف عليه رصيد`
+              + (w.negative ? `، و${w.negative} صنف رصيده سالب يحتاج مراجعة` : ""))
             .join("\n")
-          + `\n\nهذه المستودعات مقروءة من الأمين كما هي؛ لم تُخترع أي تسمية.`,
-        sources: ["ameen_warehouse_stock_reports"],
-        asOf: String(list[0].created_at ?? "")
+          + `\n\nالأسماء والأرصدة كما هي في الإداري؛ مستودع الأمانة لا يدخل هنا.`
+          + freshnessNote(report.created_at),
+        sources,
+        asOf: String(report.created_at ?? "")
       };
     }
   },
@@ -2889,6 +3130,7 @@ const TOOLS: Tool[] = [
     // كلمة «مستودعات» أيضاً، والنية فيه المناقلات لا قائمة المستودعات.
     patterns: [{ re: /مناقل|تحويلات? بين|نقل بين|نقل بضاعه|تحويلات المستودع/, w: 9 }],
     async run(ctx) {
+      if (ctx.period.explicit ? touchesFrozen(ctx.period) : ameenFrozenNow()) return edariUnavailable("مناقلات المستودعات");
       // اللقطة أحدث رفع من المنتِج (افتراضياً ~60 يوماً). الأسئلة بفترة صريحة
       // («مناقلات اليوم») كانت تتجاهل ctx.period وتعيد كل عناصر اللقطة —
       // فتختلط مناقلات قديمة بعدّ اليوم. أسماء المستودعات من المنتِج هي
@@ -2965,6 +3207,7 @@ const TOOLS: Tool[] = [
       { re: /رصيد (?:ال)?حساب/, w: 7 }
     ],
     async run(ctx) {
+      if (ctx.period.explicit ? touchesFrozen(ctx.period) : ameenFrozenNow()) return edariUnavailable("أرصدة دليل الحسابات");
       // لفترة تاريخية صريحة («رصيد حساب البنك الوطني الشهر الماضي») يجب لقطة
       // تغطي ذاك التاريخ — لا أحدث لقطة معروضة كأنها تاريخية. (رصدها Codex على
       // PR #205 بعد f5cabd6 — discussion_r4017908937.)
@@ -3107,6 +3350,13 @@ const TOOLS: Tool[] = [
         // فيعرض «0 USD» أو صفوفاً غير محدَّثة كأنها مبيعات اليوم المؤكَّدة.
         // (رصدها Codex على PR #205 بعد df4b3df.)
         const period = { from: damascusDate(), to: damascusDate(), label: "اليوم", explicit: true };
+        if (touchesFrozen(period)) {
+          sources.push("inventory_reports:ameen_daily_profit");
+          const { days } = await edariDays(period);
+          if (!days.length) return "**مبيعات اليوم**: لا يوجد تقرير من الإداري لليوم بعد (هذا ليس صفراً).";
+          const d = days[0].summary as Record<string, unknown>;
+          return `**مبيعات اليوم**: ${money(d.sales_gross)} على ${num(d.sales_bill_count)} فاتورة.${freshnessNote(newestOf(days))}`;
+        }
         const today = await readSales(period, ctx.role);
         sources.push("sales_line_items", "sales_line_items_sync_state");
         const s = summarizeSales(today.rows);
