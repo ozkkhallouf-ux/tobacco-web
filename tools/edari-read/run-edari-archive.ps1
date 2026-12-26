@@ -205,7 +205,9 @@ function Send-Alert([string]$Message, [string]$Key, [int]$Minutes) {
         $msg = ($Message -replace '"', "'")
         $r = Invoke-Bounded $psExe @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $NotifyScript,
             '-Message', $msg, '-EventType', 'edari_archive', '-DedupeKey', $Key, '-DedupeMinutes', [string]$Minutes) 60 'notify'
+        # The notify script always exits 0; its last line is the only sign of a skipped or failed send.
         if ($r.TimedOut -or $r.Code -ne 0) { Write-RunnerLog ('WARN alert not sent: exit={0} {1}' -f $r.Code, (Limit $r.Err 200)) }
+        elseif ($r.Last -match '^TELEGRAM-NOTIFY (SKIPPED|FAILED)') { Write-RunnerLog ('WARN alert not sent: ' + (Limit $r.Last 200)) }
     } catch { Write-RunnerLog ('WARN alert not sent: ' + (Limit $_.Exception.Message 200)) }
 }
 

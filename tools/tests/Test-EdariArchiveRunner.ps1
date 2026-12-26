@@ -244,6 +244,29 @@ try {
     [IO.File]::WriteAllText((Join-Path $s8 'staff-failures.txt'), '9', $utf8)
     $r = Invoke-Runner $s8 @()
     Assert-True ($r.Code -eq 0 -and @(Read-Alerts | Where-Object { [string]$_.key -eq 'edari-staff-bot-failing' }).Count -eq 1) 'the tenth consecutive staff failure alerts the owner'
+
+    Write-Host '9. the real notify script reads tools/.env under -File, and a skipped send is logged'
+    # 2026-12-23: $PSScriptRoot is empty in param() defaults under powershell.exe -File (5.1), so .env was never read
+    # and every runner alert was skipped silently. Nothing leaves this machine: the URL is a closed local port.
+    $toolsDir = Join-Path $base 'tools'
+    New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
+    $realNotify = Join-Path $toolsDir 'send-telegram-notification.ps1'
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'tools/send-telegram-notification.ps1') -Destination $realNotify
+    $names = @('SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'TOBACCO_SUPABASE_PUBLIC_KEY')
+    $saved = @{}
+    foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process'); [Environment]::SetEnvironmentVariable($n, $null, 'Process') }
+    try {
+        [IO.File]::WriteAllText((Join-Path $toolsDir '.env'), "SUPABASE_URL=http://127.0.0.1:9`nSUPABASE_SERVICE_KEY=fake-key`n", $utf8)
+        $out = (& $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $realNotify -Message 'x' -EventType 'test' | Out-String)
+        Assert-True ($out -match 'TELEGRAM-NOTIFY FAILED') "credentials come from .env beside the script ($($out.Trim()))"
+        Remove-Item -LiteralPath (Join-Path $toolsDir '.env') -Force
+        $s9 = New-State 'state9'
+        [IO.File]::WriteAllText((Join-Path $s9 'expense-alerts.flag'), '', $utf8)
+        $fakeNotify = $realNotify
+        Set-Mode 'ok'
+        $r = Invoke-Runner $s9 @()
+        Assert-True ($r.Code -eq 0 -and (Read-Log $s9) -match 'WARN alert not sent: TELEGRAM-NOTIFY SKIPPED') "a skipped alert is logged as WARN (got $($r.Code))"
+    } finally { foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n], 'Process') } }
 } finally {
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='node.exe'" -ErrorAction SilentlyContinue |
         Where-Object { [string]$_.CommandLine -like ('*' + $base + '*') } |
