@@ -64,6 +64,8 @@ function fakeLedger({ m43 = false } = {}) {
       // كالخادم: وقت إنشاء قبل التحويل ⇒ رفض (coalesce(telegram, invoices) = CUTOVER هنا).
       if (a.p_created_at && Date.parse(a.p_created_at) < Date.parse(CUTOVER)) return { emit: false, reason: "suppress_before_cutover" };
       const r = rows.get(key(a));
+      // كالخادم: المفتاح المحاسبي فريد لكل (emitter, doc_type)؛ معرّف آخر بالمفتاح نفسه ⇒ doc_key_conflict.
+      if (!r && [...rows].some(([k, x]) => k.startsWith(`${a.p_emitter}|`) && k.split("|")[2] === a.p_doc_type && x.docKey === a.p_doc_key)) return { emit: false, reason: "doc_key_conflict" };
       if (!r) { rows.set(key(a), { token: a.p_token, confirmed: false, started: false, docKey: a.p_doc_key }); return { emit: true, reason: "claimed" }; }
       return { emit: false, reason: r.confirmed ? "already_emitted" : "in_progress" };
     }
@@ -1253,4 +1255,65 @@ test("19/12 NordVPN reconnect: worker RPC retries network drops without double-s
   await assert.rejects(W.withNetworkRetry(async () => { tries++; throw netErr("ECONNREFUSED", "connect"); }, { sleep: async () => {} }), /fetch failed/);
   assert.equal(tries, W.RETRY_DELAYS_MS.length + 1);
   assert.equal(W.RETRY_DELAYS_MS.reduce((a, b) => a + b, 0), 67000);
+});
+
+// ─── رقم أُعيد استعماله بعد حذف الفاتورة (حادثة 7294، 2026-12-22) ───
+const A7294 = { h: head(2, { Num: 7294 }), l: [line(2)] };
+const B7294 = { h: head(8, { Num: 7294, Total: 310 }), l: [line(8, { Quant: 1 })] };
+const run = async (t, snap) => { await t.cycle(snap); t.advance(300); return t.cycle(snap); };
+
+test("invoice number reused after the first one was deleted: the new invoice is archived and sent once, the old ledger row is untouched", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  await run(t, full([HIST, A7294]));
+  const before = JSON.stringify([...t.ledger.rows]);
+  const r = await run(t, full([HIST, B7294]));
+  assert.equal(r.ledgerBlocked, 0);
+  const jobs = t.store.jobs().filter((j) => j.number === "7294");
+  assert.deepEqual(jobs.map((j) => [j.edariDocId, j.amount, j.status, j.version]).sort(), [["2", 620, "notified", 1], ["8", 310, "notified", 1]]);
+  assert.match(jobs.find((j) => j.edariDocId === "8").edariDocKey, /~8$/);
+  assert.equal(JSON.stringify([...t.ledger.rows].slice(0, 2)), before);
+  assert.ok([...t.ledger.rows.values()].every((x) => x.confirmed), "archive and telegram both confirmed under the distinct key");
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  t.restart();
+  await run(t, full([HIST, B7294]));
+  assert.equal(t.edgeFake.state.sent.length, 2, "never sent again");
+  assert.equal(t.logs.filter((e) => e.event === "ledger_number_reused").length, 1);
+});
+
+test("same number while the first invoice still exists: held for the owner, nothing sent", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  await run(t, full([HIST, A7294]));
+  const r = await run(t, full([HIST, A7294, B7294]));
+  assert.equal(r.ledgerBlocked, 1);
+  const job = t.store.jobs().find((j) => j.edariDocId === "8");
+  assert.equal(job.ownerRetryOnly, true);
+  assert.match(job.lastError, /doc_key_conflict_previous_exists/);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+test("number held by a document this worker does not know: held for the owner", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  await run(t, full([HIST, A7294]));
+  const old = t.store.jobs().find((j) => j.edariDocId === "2");
+  old.ledger = {};
+  t.store.saveJob(old);
+  await run(t, full([HIST, B7294]));
+  assert.match(t.store.jobs().find((j) => j.edariDocId === "8").lastError, /doc_key_conflict_unknown_holder/);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+test("an incomplete snapshot never proves a deletion: held for the owner", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  await run(t, full([HIST, A7294]));
+  const snap = full([HIST, B7294]);
+  const partial = { ...snap, invoice_heads_changed: snap.invoice_heads_raw };
+  delete partial.invoice_heads_raw;
+  await run(t, partial);
+  const job = t.store.jobs().find((j) => j.edariDocId === "8");
+  if (job) assert.match(job.lastError || "", /doc_key_conflict$/);
+  assert.equal(t.edgeFake.state.sent.length, 1);
 });
