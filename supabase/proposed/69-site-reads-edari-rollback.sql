@@ -67,6 +67,8 @@ $function$;
 
 drop function private.refresh_edari_warehouse_stock();
 drop function private.latest_edari_report(text);
+drop policy inventory_reports_edari_insert_rpc_only on public.inventory_reports;
+drop policy inventory_reports_edari_update_rpc_only on public.inventory_reports;
 
 delete from supabase_migrations.schema_migrations where version = '20261226150000';
 

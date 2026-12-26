@@ -68,6 +68,11 @@ insert into public.accounting_provider_modes values ('stock', 'edari');
 insert into public.accounting_provider_status values ('stock', 'edari', 'ok', now());
 insert into public.accounting_provider_workers values ('${WORKER}');
 create table public.inventory_reports (id uuid primary key default gen_random_uuid(), report_date date default current_date, source text, summary jsonb, items jsonb, created_by uuid, created_at timestamptz default clock_timestamp());
+grant usage on schema public, auth to authenticated; grant all on public.inventory_reports to authenticated;
+alter table public.inventory_reports enable row level security;
+create policy inventory_reports_staff_select on public.inventory_reports for select to authenticated using (public.is_staff());
+create policy inventory_reports_staff_insert on public.inventory_reports for insert to authenticated with check (public.is_staff());
+create policy inventory_reports_staff_update on public.inventory_reports for update to authenticated using (public.is_staff()) with check (public.is_staff());
 create table public.item_costs (item_guid text, avg_cost numeric, currency text, updated_at timestamptz default now());
 create table public.ameen_warehouse_stock_reports (id uuid primary key default gen_random_uuid(), report_date date, summary jsonb, items jsonb, created_by uuid, created_at timestamptz default clock_timestamp());
 create table public.ameen_item_snapshot (id uuid primary key default gen_random_uuid(), item_key text not null, item_guid text, item_number text, item_name text not null,
@@ -122,7 +127,7 @@ if (!pgBin) {
     psql(STUB);
     for (const f of ["available_warehouses", "start_or_join", "owner_dashboard", "enqueue_daily_summary"]) psql(fnText(SMART, `smart_inventory_${f}`));
     psql(fnText(M24, "list_ameen_item_snapshot"));
-    const state = () => psql("select string_agg(p.oid::regprocedure::text || md5(prosrc) || coalesce(proacl::text, ''), '|' order by p.oid::regprocedure::text) from pg_proc p where pronamespace in ('public'::regnamespace, 'private'::regnamespace)");
+    const state = () => psql("select string_agg(p.oid::regprocedure::text || md5(prosrc) || coalesce(proacl::text, ''), '|' order by p.oid::regprocedure::text) from pg_proc p where pronamespace in ('public'::regnamespace, 'private'::regnamespace)") + psql("select string_agg(polname, '|' order by polname) from pg_policy");
     // صفوف الأمين المجمّدة.
     for (const [key, name] of [[KEY_MAIN, "مركز"], [KEY_AMANA, "مستودع الامانة"], [KEY_OLD, "حرستا"]]) {
       psql(`insert into public.ameen_warehouse_stock_reports(report_date, summary, items, created_by, created_at) values ('2026-12-22', ${j({ source: "ameen_warehouse_stock", warehouseKey: key, warehouseName: name })}, ${j([{ itemKey: "x", itemGuid: A, itemName: "ماستر", qty: 999 }])}, '${WRITER}', now() - interval '4 days')`);
@@ -167,6 +172,17 @@ if (!pgBin) {
     });
     test("تقرير يزرعه موظف باسم الإداري لا يُقرأ", () => {
       report("ameen_item_details", details({}, [[{ name: "مركز", qty: 5000 }], []]), STAFF);
+      refresh();
+      assert.equal(latest("مركز").q["ماستر"], -71);
+    });
+    test("موظف ينتحل معرّف العامل: الإدراج والتعديل مرفوضان، وتقاريره العادية تعمل", () => {
+      const direct = (sql, opts) => psql(`set t.role = 'employee'; set role authenticated; ${sql}`, opts);
+      const insert = (summary) => `insert into public.inventory_reports(source, summary, items, created_by) values ('ameen_item_details', ${j(summary)}, '[]', '${WORKER}')`;
+      assert.match(direct(insert({ provider: "edari" }), { fail: true }), /row-level security/);
+      direct(insert({ note: "عادي" }));
+      assert.match(direct("update public.inventory_reports set summary = summary || '{\"provider\":\"edari\"}' where summary->>'note' = 'عادي'", { fail: true }), /row-level security/);
+      direct("update public.inventory_reports set items = '[]' where summary->>'provider' = 'edari'");
+      assert.equal(psql("select count(*) from public.inventory_reports where summary->>'provider' = 'edari' and items = '[]'"), "0");
       refresh();
       assert.equal(latest("مركز").q["ماستر"], -71);
     });

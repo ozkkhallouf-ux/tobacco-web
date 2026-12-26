@@ -26,7 +26,18 @@ begin
   end if;
 end $$;
 
--- آخر تقرير إداري لمصدر ما، من حساب العامل المحاسبي وحده (سياسة الإدراج في الجدول مفتوحة للموظفين).
+-- سياسات inventory_reports تكتفي بـis_staff() ولا تتحقق من created_by، فموظف يستطيع انتحال معرّف العامل.
+-- تقارير الإداري لا تُكتب إلا عبر accounting_edari_publish_report (SECURITY DEFINER يتحقق من العامل ويتجاوز RLS)،
+-- فيُمنع وسم provider=edari وتعديل صفوفه على كل كتابة مباشرة. الحذف كما هو: لا يزرع رقماً.
+create policy inventory_reports_edari_insert_rpc_only on public.inventory_reports
+  as restrictive for insert to authenticated
+  with check ((summary ->> 'provider') is distinct from 'edari');
+create policy inventory_reports_edari_update_rpc_only on public.inventory_reports
+  as restrictive for update to authenticated
+  using ((summary ->> 'provider') is distinct from 'edari')
+  with check ((summary ->> 'provider') is distinct from 'edari');
+
+-- آخر تقرير إداري لمصدر ما، من حساب العامل المحاسبي وحده.
 create function private.latest_edari_report(p_source text)
 returns public.inventory_reports language sql stable security definer set search_path = '' as $$
   select r.* from public.inventory_reports r
