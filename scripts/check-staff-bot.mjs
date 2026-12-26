@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, readdirSync, 
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { createStaffBot, buildCaption, validateDoc } from "../supabase/functions/_shared/staff-bot.js";
+import { createStaffBot, buildCaption, fileName, validateDoc } from "../supabase/functions/_shared/staff-bot.js";
 
 const results = [];
 let failed = 0;
@@ -43,7 +43,7 @@ function edge(over = {}, tg = {}) {
     if (u.hostname === "api.telegram.org") {
       const method = u.pathname.split("/").pop();
       const body = init.body instanceof FormData ? Object.fromEntries(init.body.entries()) : JSON.parse(init.body);
-      s.tg.push({ method, token: u.pathname.split("/")[1].slice(3), body });
+      s.tg.push({ method, token: u.pathname.split("/")[1].slice(3), body, form: init.body });
       const r = tg[method] || { ok: true, result: { message_id: 900 + s.tg.length } };
       if (r === "network") throw new TypeError("fetch failed");
       if (r === "garbage") return new Response("<html>", { status: 502 });
@@ -68,8 +68,22 @@ await test("الإرسال: مستند واحد إلى الوجهة المعتم
   assert.equal(s.tg.length, 1);
   assert.deepEqual([s.tg[0].method, s.tg[0].token, s.tg[0].body.chat_id], ["sendDocument", TOKEN, "-1001234567890"]);
   assert.equal(bare(s.tg[0].body.caption), "📄 سند قبض رقم R.V 11\nالزبون: محل تجريبي\nالتاريخ: 2026-12-22\nالمبلغ: $ 250\nOZK TOBACCO");
-  assert.equal(s.tg[0].body.document.name, "سند قبض R.V 11 - محل تجريبي - 2026-12-22.pdf");
+  assert.equal(s.tg[0].body.document.name, "سند قبض RV 11 - محل تجريبي - 22-12-2026.pdf");
   assert.deepEqual(s.rpc.map((x) => x[0]), ["staff_bot_claim", "staff_bot_finish"]);
+});
+await test("اسم الملف: صيغة موحّدة للأنواع الأربعة، ويصل صريحاً بـUTF-8 في طلب sendDocument", async () => {
+  const name = (o) => fileName({ ...DOC, doc_date: "2026-12-26", ...o });
+  assert.equal(name({ doc_type: "wholesale_invoice", doc_no: "7001" }), "فاتورة 7001 - محل تجريبي - 26-12-2026.pdf");
+  assert.equal(name({ doc_no: "R.V 255" }), "سند قبض RV 255 - محل تجريبي - 26-12-2026.pdf");
+  assert.equal(name({ doc_no: "12001" }), "سند قبض 12001 - محل تجريبي - 26-12-2026.pdf");
+  assert.equal(name({ doc_type: "payment_voucher", doc_no: "P.V 9" }), "سند دفع PV 9 - محل تجريبي - 26-12-2026.pdf");
+  assert.equal(name({ doc_type: "sale_return", doc_no: "14" }), "مرتجع مبيعات 14 - محل تجريبي - 26-12-2026.pdf");
+  assert.equal(name({ customer_name: "\u200fمحل\u00a0 تجريبي/فرع: \u2066٢\u2069\t" }), "سند قبض RV 11 - محل تجريبي فرع ٢ - 26-12-2026.pdf");
+  assert.equal(name({ customer_name: "م".repeat(200) }), `سند قبض RV 11 - ${"م".repeat(60)} - 26-12-2026.pdf`);
+  const { s, send } = edge();
+  await send();
+  const raw = await new Response(s.tg[0].form).text(); // بايتات الطلب كما تخرج إلى تيليغرام
+  assert.ok(raw.includes('name="document"; filename="سند قبض RV 11 - محل تجريبي - 22-12-2026.pdf"'));
 });
 await test("محادثة المحاسب الخاصة: الإرسال والسحب إليها وحدها", async () => {
   const e = edge({ STAFF_TELEGRAM_CHAT_ID: "987654321" });
