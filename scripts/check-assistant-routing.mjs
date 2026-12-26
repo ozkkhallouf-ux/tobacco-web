@@ -45,7 +45,7 @@ const ROUTES = [
   ["ما الأرباح؟", "profit", "inventory_reports"],
   ["ما المشتريات؟", "purchases", "ameen_purchase_invoice_reports"],
   ["ما التحويلات بين المستودعات؟", "transfers", "ameen_warehouse_transfer_reports"],
-  ["ما المستودعات لدينا؟", "warehouses", "ameen_warehouse_stock_reports"],
+  ["ما المستودعات لدينا؟", "warehouses", "inventory_reports"],
   ["ما رصيد حساب شام كاش؟", "accounts", "ameen_account_balance_reports"],
   ["ما نتائج الجرد؟", "stocktaking", null],
   ["ما أهم الأمور التي تحتاج انتباهي اليوم؟", "briefing", "daily_movement_reports"]
@@ -2645,6 +2645,111 @@ ok(`${ROUTES.length} سؤالاً وصل كلٌّ منها لأداته ومصد
   assert.ok(/2026-09-15/.test(text) && /2026-09-01/.test(text),
     `لم يذكر يومي المقارنة منفصلين:\n${text}`);
   ok("مقارنة تاريخين صريحين تفصل الأساس عن المقارنة ولا تدمجهما في مدى واحد");
+}
+
+// ── بعد تجميد الأمين (10/12/2026) بالقاعدة الحقيقية: الأرقام من الإداري، وما لا ينشره «غير متاح» ──────
+{
+  const stamp = new Date().toISOString();
+  const day = (offset) => new Date(Date.now() + 180 * 60_000 + offset * 86_400_000).toISOString().slice(0, 10);
+  const today = day(0);
+  const profit = (date, gross, extra = {}) => ({
+    report_date: date, created_at: stamp, items: [],
+    summary: { provider: "edari", sales_gross: gross, discounts: 5, returns: 10, net_sales: gross - 15, expenses: 40, sales_bill_count: 3, complete: true, ...extra }
+  });
+  const frozenFixtures = () => {
+    const f = defaultFixtures();
+    // سطور الأمين المؤرخة «اليوم» في التجهيزات الأصلية يجب ألا تظهر في أي جواب.
+    f["inventory_reports:ameen_daily_profit"] = [profit(today, 777)];
+    f["inventory_reports:ameen_item_sales"] = [{
+      report_date: today, created_at: stamp,
+      summary: { provider: "edari", windowDays: 30, fromDate: day(-29), toDate: today },
+      items: [{ itemGuid: "g1", name: "ماستر طويل ورق", saleQty: 60, returnQty: 6, saleInvoiceCount: 4 }]
+    }];
+    f["inventory_reports:ameen_item_details"] = [{
+      report_date: today, created_at: stamp, summary: { provider: "edari" },
+      items: [{ itemGuid: "g1", stores: [{ name: "دوما الأساسي", qty: 40 }, { name: "مركز", qty: -2 }] }]
+    }];
+    return f;
+  };
+  const open = (fixtures = frozenFixtures()) => loadAssistant({ realProfitSource: true, fixtures });
+  const reply = async (a, q) => (await a.ask(TOKENS.owner, q)).body;
+
+  const a = await open();
+  let r = await reply(a, "كم مبيعات اليوم؟");
+  assert.match(r.reply, /777/, r.reply);
+  assert.doesNotMatch(r.reply, /10,?745/, `سطور الأمين ظهرت:\n${r.reply}`);
+  ok("مبيعات ما بعد التجميد من تقرير الإداري لا من سطور الأمين");
+
+  r = await reply(a, "كم مصاريف اليوم؟");
+  assert.match(r.reply, /40/, r.reply);
+  assert.doesNotMatch(r.reply, /محروقات|165/, r.reply);
+  ok("مصاريف ما بعد التجميد من الإداري");
+
+  for (const q of ["ما المشتريات؟", "ما المناقلات بين المستودعات؟", "دليل الحسابات", "مشتريات اليوم"]) {
+    r = await reply(a, q);
+    assert.match(r.reply, /غير متاح حالياً/, `${q}\n${r.reply}`);
+    assert.doesNotMatch(r.reply, /ايمن الذهبي|شام كاش/, r.reply);
+  }
+  ok("المشتريات والمناقلات ودليل الحسابات: غير متاح بدل أرقام الأمين القديمة");
+
+  r = await reply(a, "ما المستودعات لدينا؟");
+  assert.match(r.reply, /دوما الأساسي.*1 صنف/, r.reply);
+  assert.match(r.reply, /مركز.*سالب/, r.reply);
+  assert.doesNotMatch(r.reply, /المشترك/, r.reply);
+  ok("المستودعات وأرصدتها من الإداري");
+
+  r = await reply(a, "حركة صنف ماستر طويل ورق");
+  assert.match(r.reply, /الكمية المباعة: \*\*60\*\*/, r.reply);
+  assert.match(r.reply, /مرتجعات: \*\*6\*\*/, r.reply);
+  r = await reply(a, "كم بعنا من ماستر طويل ورق اليوم؟");
+  assert.match(r.reply, /لا للفترة المطلوبة/, r.reply);
+  ok("حركة الصنف من نافذة الإداري، وتُعلن حين لا تطابق الفترة المطلوبة");
+
+  r = await reply(a, "ما الأصناف الراكدة؟");
+  assert.match(r.reply, /صنف راكد قديم/, r.reply);
+  assert.doesNotMatch(r.reply, /ماستر طويل ورق/, r.reply);
+  assert.match(r.reply, /30 يوم/, r.reply);
+  ok("الراكد من نافذة مبيع الإداري");
+
+  const noSales = frozenFixtures();
+  noSales["inventory_reports:ameen_item_sales"] = [{ ...noSales["inventory_reports:ameen_item_sales"][0], summary: {} }];
+  r = await reply(await open(noSales), "ما الأصناف الراكدة؟");
+  assert.equal(r.answered, false, `حكم الركود بلا تقرير إداري:\n${r.reply}`);
+  ok("بلا تقرير مبيع من الإداري: لا حكم بالركود");
+
+  // فترة تمتد على الطرفين: أرشيف الأمين قبل 10/12 منفصلاً، وأصفار الأمين بعده أيام غائبة لا مبيعات صفر.
+  const mixed = frozenFixtures();
+  mixed.sales_line_items = [
+    { sale_date: "2026-12-09", bill_no: "1", bill_type: "wholesale", item_name: "س", qty: 1, line_total: 100 },
+    { sale_date: "2026-12-10", bill_no: "2", bill_type: "wholesale", item_name: "س", qty: 1, line_total: 5000 }
+  ];
+  mixed["inventory_reports:ameen_daily_profit"] = [
+    profit("2026-12-13", 300), profit("2026-12-10", 0, { provider: undefined, net_sales: 0 })
+  ];
+  r = await reply(await open(mixed), "مبيعات من 2026-12-09 إلى 2026-12-13");
+  assert.match(r.reply, /إجمالي الفترة: 400/, r.reply);
+  assert.match(r.reply, /2026-12-10/, r.reply);
+  assert.doesNotMatch(r.reply, /5,?000/, r.reply);
+  ok("فترة مختلطة: أرشيف الأمين منفصل، والأيام بلا تقرير إداري معلنة");
+
+  const stale = frozenFixtures();
+  stale.daily_movement_reports[0].payload.provider = "ameen";
+  r = await reply(await open(stale), "كم المقبوضات اليوم؟");
+  assert.doesNotMatch(r.reply, /10,?000/, r.reply);
+  ok("حركة صناديق الأمين بعد التجميد لا تُعرض");
+
+  // الناشر لا يرفع إلا عند التغيّر: آخر مزامنة ناجحة تمنع تحذير تقادم كاذباً، وخطأ الاتصال يعيده.
+  const quiet = frozenFixtures();
+  const old = new Date(Date.now() - 30 * 3_600_000).toISOString();
+  const stock = quiet["inventory_reports:ameen_sql_agent"][0];
+  quiet["inventory_reports:ameen_sql_agent"] = [{ ...stock, created_at: old, summary: { ...stock.summary, provider: "edari" } }];
+  quiet.accounting_provider_status = [{ last_sync_at: stamp, connection: "ok" }];
+  r = await reply(await open(quiet), "ما المواد النافدة؟");
+  assert.doesNotMatch(r.reply, /آخر تحديث لهذا المصدر/, r.reply);
+  quiet.accounting_provider_status = [{ last_sync_at: stamp, connection: "error" }];
+  r = await reply(await open(quiet), "ما المواد النافدة؟");
+  assert.match(r.reply, /آخر تحديث لهذا المصدر/, r.reply);
+  ok("حداثة تقارير الإداري من آخر مزامنة ناجحة");
 }
 
 console.log(`\nتوجيه المساعد الذكي: ${passed}/${passed} تحقق ناجح`);

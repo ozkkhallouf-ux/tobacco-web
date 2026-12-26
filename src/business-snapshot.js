@@ -150,7 +150,7 @@
         report?.source || "ameen_customer_balances",
         report?.created_at || report?.createdAt || report?.report_date,
         report ? "complete" : "missing",
-        report ? "Receivables are derived from the latest Ameen customer balance report." : "No customer balance report is available."
+        report ? "Receivables are derived from the latest Edari customer balance report." : "No customer balance report is available."
       )
     };
   }
@@ -336,7 +336,7 @@
         ameenPurchaseReport ? "ameen_purchase_invoice_reports + purchase_invoices" : "purchase_invoices",
         newestIso([ameenPurchaseReport?.created_at, ameenPurchaseReport?.report_date, ...local.map((row) => row.updatedAt || row.updated_at || row.createdAt || row.created_at)]),
         ameenPurchaseReport ? "complete" : (local.length ? "partial" : "missing"),
-        ameenPurchaseReport ? "Includes read-only purchase invoices synchronized from Ameen plus local workflow invoices." : "Ameen purchase report is unavailable."
+        ameenPurchaseReport ? "Includes read-only purchase invoices synchronized from Ameen plus local workflow invoices." : "Purchase report is unavailable (Edari does not publish it yet)."
       )
     };
   }
@@ -496,7 +496,7 @@
     return {
       schemaVersion: SNAPSHOT_VERSION,
       generatedAt: new Date().toISOString(),
-      identity: { business: "OZK TOBACCO", accountingSourceOfTruth: "Ameen" },
+      identity: { business: "OZK TOBACCO", accountingSourceOfTruth: "Edari" },
       ...parts,
       syncHealth: buildSyncHealth(parts),
       alerts: buildAlerts(parts),

@@ -175,6 +175,7 @@ export const CHECKS = [
   'check-serena-project.mjs',
   'check-service-worker-update-cycle.mjs',
   'check-shared-document-links-sql.mjs',
+  'check-site-reads-edari-sql.mjs',
   'check-smart-inventory-bulk-recount.mjs',
   'check-smart-inventory.mjs',
   'check-staff-bot-ui.mjs',

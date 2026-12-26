@@ -75,6 +75,7 @@ test("item details: stores by name, trust store excluded, zero rows dropped, sam
   assert.deepEqual(r.warnings, [{ kind: "STORE_WITHOUT_NAME", storeId: "9" }]);
   assert.equal(r.summary.source, "ameen_item_details");
   assert.equal(r.summary.with_stores, 2);
+  assert.deepEqual(r.summary.separateStores, [{ name: "مستودع الامانة", items: [{ itemGuid: "edari-item:5", qty: 999 }] }], "excluded store only in its own section");
   assert.ok(!/"[^"]*cost[^"]*":/i.test(JSON.stringify(r)), "no cost field");
   assert.throws(() => buildEdariItemDetails({ edariStock, stock, storeNames: {} }), /excludedStores/);
   const args = buildArgs("item_details", r, { date: DATE, nowIso: new Date(NOW).toISOString() });

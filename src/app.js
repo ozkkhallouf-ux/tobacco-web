@@ -13260,7 +13260,7 @@ function poInfoCard() {
         <dt>متوسط التكلفة</dt><dd>${avgCost || na}</dd>
         <dt>آخر مورّد</dt><dd>${snap && snap.lastSupplierName ? escapeHtml(snap.lastSupplierName) : na}</dd>
       </dl>
-      ${!state.poItemSnapshotsAt ? '<p class="muted" style="margin:8px 0 0;font-size:12px">لم تُفعَّل بعد تغذية بيانات الأمين لهذا الصنف (تقرير قطة الأصناف).</p>' : ""}
+      ${!state.poItemSnapshotsAt ? '<p class="muted" style="margin:8px 0 0;font-size:12px">لم تصل بيانات هذا الصنف من الإداري بعد.</p>' : ""}
     </div>
   `;
 }
@@ -13387,8 +13387,8 @@ function poAmeenPanelHtml() {
   if (!report) {
     return `
       <section class="panel wide" style="margin-top:16px">
-        <h2 style="margin:0">فواتير مشتريات الأمين (قراءة فقط)</h2>
-        <p class="muted">لا يوجد تقرير محفوظ بعد. يُعبَّأ هذا القسم تلقائياً بعد أول تشغيل لسكربت <code>pull-purchase-invoices-from-ameen.ps1</code> على جهاز Windows.</p>
+        <h2 style="margin:0">فواتير المشتريات (قراءة فقط)</h2>
+        <p class="muted">غير متاح حالياً: الأمين متوقف منذ 10/12/2026 والإداري لا يرسل فواتير الشراء إلى الموقع بعد. راجعها في برنامج الإداري.</p>
       </section>
     `;
   }
@@ -13405,7 +13405,7 @@ function poAmeenPanelHtml() {
   return `
     <section class="panel wide" style="margin-top:16px">
       <div class="panel-title-row">
-        <h2 style="margin:0">فواتير مشتريات الأمين (قراءة فقط)</h2>
+        <h2 style="margin:0">فواتير المشتريات (قراءة فقط)</h2>
         ${report.report_date ? `<small class="muted">آخر تحديث: ${escapeHtml(report.report_date)}</small>` : ""}
       </div>
 
@@ -13524,7 +13524,7 @@ function warehouses() {
         <tbody>${itemRows}</tbody>
       </table></div></div>
     </details>`;
-  }).join("") || `<p class="muted">لا يوجد تقرير مناقلات لهذا المستودع بعد.</p>`;
+  }).join("") || `<p class="muted">${state.warehouseTransferReport ? "لا مناقلات لهذا المستودع ضمن التقرير." : "غير متاح حالياً: الإداري لا يرسل المناقلات إلى الموقع بعد. راجعها في برنامج الإداري."}</p>`;
 
   const purchaseGroups = state.poAmeenReport && Array.isArray(state.poAmeenReport.items) ? state.poAmeenReport.items : [];
   const allPurchases = purchaseGroups.flatMap((supplier) =>
@@ -13544,12 +13544,12 @@ function warehouses() {
       <tbody>${(invoice.items || []).map((item) => `<tr><td>${escapeHtml(item.itemNumber || "—")}</td><td>${escapeHtml(item.itemName || "")}</td><td>${escapeHtml(item.unit || "—")}</td><td class="inv-num">${escapeHtml(String(item.qty ?? 0))}</td></tr>`).join("")}</tbody>
       </table></div>
     </div>
-  </details>`).join("") || `<p class="muted">${state.poAmeenReport ? "لا توجد فواتير شراء لهذا المستودع ضمن الفترة المتزامنة." : "بيانات فواتير الشراء محمية وتظهر فقط للحساب المخوّل بعد مزامنة التقرير."}</p>`;
+  </details>`).join("") || `<p class="muted">${state.poAmeenReport ? "لا توجد فواتير شراء لهذا المستودع ضمن الفترة المتزامنة." : "غير متاح حالياً: الإداري لا يرسل فواتير الشراء إلى الموقع بعد. راجعها في برنامج الإداري."}</p>`;
 
   return shell(`
     <section class="panel wide">
       <div class="panel-title-row">
-        <div><h2 style="margin:0">المخزون حسب المستودع</h2><p class="muted" style="margin:4px 0 0">قراءة مباشرة متزامنة من Ameen؛ لا يمكن تعديل الكميات من هذه الصفحة.</p></div>
+        <div><h2 style="margin:0">المخزون حسب المستودع</h2><p class="muted" style="margin:4px 0 0">الأرصدة من برنامج الإداري؛ لا يمكن تعديل الكميات من هذه الصفحة.</p></div>
         <button class="button secondary" type="button" data-action="warehouse-refresh" ${state.warehouseLoading ? "disabled" : ""}>${state.warehouseLoading ? "جاري التحديث…" : "↻ تحديث"}</button>
       </div>
       <div class="inv-actions" style="margin-top:12px">${warehouseCards || '<span class="muted">لا توجد تقارير مستودعات بعد.</span>'}</div>
