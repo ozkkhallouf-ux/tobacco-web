@@ -2679,6 +2679,18 @@ ok(`${ROUTES.length} سؤالاً وصل كلٌّ منها لأداته ومصد
   assert.match(r.reply, /777/, r.reply);
   assert.doesNotMatch(r.reply, /10,?745/, `سطور الأمين ظهرت:\n${r.reply}`);
   ok("مبيعات ما بعد التجميد من تقرير الإداري لا من سطور الأمين");
+  assert.match(r.reply, /الحسومات: 5 USD \/ المرتجعات: 10 USD/, r.reply);
+
+  // تدوير الكسور بالزيادة يصل حسماً سالباً، فالصافي أكبر من الإجمالي بحق: يُسمّى باسمه ولا يظهر «حسم -0.3».
+  const rounded = frozenFixtures();
+  rounded["inventory_reports:ameen_daily_profit"] = [profit(today, 14921.5657, { discounts: -0.2952, returns: 0, net_sales: 14921.8609 })];
+  for (const q of ["كم مبيعات اليوم؟", "ما الأرباح اليوم؟"]) {
+    r = await reply(await open(rounded), q);
+    assert.match(r.reply, /تدوير الكسور على الفواتير \(زيادة\): \+0\.3 USD/, `${q}\n${r.reply}`);
+    assert.doesNotMatch(r.reply, /الحسومات/, `${q}\n${r.reply}`);
+    assert.match(r.reply, /صافي المبيعات: \*\*14,921\.86 USD\*\*/, `${q}\n${r.reply}`);
+  }
+  ok("تدوير الكسور بالزيادة يظهر باسمه لا حسماً سالباً");
 
   r = await reply(a, "كم مصاريف اليوم؟");
   assert.match(r.reply, /40/, r.reply);
