@@ -25,7 +25,7 @@ $Retire = @(
     'TOBACCO Invoice Series Push', 'TOBACCO Item Costs Push', 'TOBACCO Item Details Push', 'TOBACCO Item Sales Push', 'TOBACCO Item Numbers Pull',
     'TOBACCO Sales Line Items Push', 'TOBACCO Expense Entries Push', 'TOBACCO Purchase Invoices Pull', 'TOBACCO Ameen Warehouse Reports',
     'TOBACCO Ameen Account Balances Push', 'TOBACCO Ameen Item Snapshot Refresh', 'TOBACCO Supplier Obligations Push',
-    'TOBACCO Daily Profit Recompute 30d', 'TOBACCO Daily Profit Recompute Year', 'TOBACCO Ameen Backup Pull',
+    'TOBACCO Daily Profit Recompute 30d', 'TOBACCO Daily Profit Recompute Year', 'TOBACCO Ameen Backup Pull', 'TOBACCO Ameen Backup Monitor',
     'OZK Ameen Verified Backup', 'OZK Ameen Backup Health Monitor', 'OZK Ameen Full Backup', 'OZK-AmeenAutoPrint', 'OZK Cost Anomaly Watch',
     'OZK Bill Audit Daily', 'OZK-PriceListSync'
 )
