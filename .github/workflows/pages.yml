@@ -20,8 +20,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
+  # إعادة نشر البيانات وحدها (إخفاء صنف، سعر، مخزون) تعيد نشر الكود نفسه. إن سبق أن
+  # نجحت وظيفة check كاملة على هذا الـcommit بعينه فلا تُعاد (كانت ~21 دقيقة من ~24).
+  # أي push، وأي commit لم يُفحص، وأي تعذّر في التحقق ⇒ الفحص الكامل كالسابق.
+  verified:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      code: ${{ steps.lookup.outputs.code }}
+    steps:
+      - name: Look for a full check that passed on this exact commit
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=false
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pages.yml/runs?head_sha=$GITHUB_SHA&branch=main&per_page=50" --jq '.workflow_runs[].id') || runs=""
+            for run in $runs; do
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '[.jobs[] | select(.name == "check" and .conclusion == "success")] | length') || passed=0
+              if [ "$passed" = "1" ]; then code=true; echo "الفحص الكامل نجح على $GITHUB_SHA في التشغيل $run"; break; fi
+            done
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: verified
+    if: needs.verified.outputs.code != 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -66,7 +94,11 @@ jobs:
         run: npm run check
 
   deploy:
-    needs: check
+    needs: [verified, check]
+    # check تُتخطّى فقط حين يثبت verified أن الـcommit نفسه فُحص ونجح.
+    if: >-
+      !cancelled() && needs.verified.result == 'success' &&
+      (needs.check.result == 'success' || (needs.check.result == 'skipped' && needs.verified.outputs.code == 'true'))
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
@@ -126,7 +158,10 @@ jobs:
       - name: Install Playwright Chromium browser
         run: npx playwright install --with-deps chromium
 
+      # النشرة التي لم يتغيّر محتواها تُعاد ملفاتها المنشورة كما هي (بمطابقة SHA-256).
       - name: Generate PDFs
+        env:
+          BULLETIN_REUSE_URL: https://ozktobacco.com/public/downloads
         run: node scripts/generate-pdfs.mjs
 
       # ------------------------------------------------------------

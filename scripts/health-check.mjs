@@ -97,13 +97,13 @@ export const NON_INCIDENT_CONCLUSIONS = new Set(["success", "skipped"]);
 export const isIncidentConclusion = (conclusion) => !NON_INCIDENT_CONCLUSIONS.has(conclusion);
 
 // ⚠️ "ليست حادثة" ≠ "دليل تعافٍ" — وهذا هو جوهر ملاحظة Codex الأخيرة.
-// pages.yml ("Deploy TOBACCO Web") فيه `check` مشروط بـ
-// github.event.workflow_run.conclusion == 'success'، و`deploy` عليه needs: check.
-// فإذا شُغِّل عبر workflow_run بعد فشل توليد النشرات، تُتخطّى الوظيفتان وينتهي
+// pages.yml ("Deploy TOBACCO Web") فيه `verified` مشروط بـ
+// github.event.workflow_run.conclusion == 'success'، و`check` و`deploy` يعتمدان عليه.
+// فإذا شُغِّل عبر workflow_run بعد فشل توليد النشرات، تُتخطّى الوظائف كلها وينتهي
 // التشغيل بنتيجة skipped **بلا أي نشر فعلي**. لذلك skipped سببٌ وجيه لعدم إطلاق
 // إنذار، لكنه ليس إطلاقاً دليلاً على أن النشر تعافى. الدليل الوحيد هو success:
-// في pages.yml لا توجد على deploy أي شرط عدا needs: check، فنتيجة success على
-// مستوى التشغيل تعني أن deploy نُفِّذ ونجح فعلاً.
+// في pages.yml متى نجح verified فإما أن يُنفَّذ deploy وإما أن يفشل check، فنتيجة
+// success على مستوى التشغيل تعني أن deploy نُفِّذ ونجح فعلاً.
 export const isRecoveryConclusion = (conclusion) => conclusion === "success";
 
 // دالة نقية (قابلة للاختبار بلا شبكة): تصنّف قائمة تشغيلات إلى واحدة من ثلاث حالات.

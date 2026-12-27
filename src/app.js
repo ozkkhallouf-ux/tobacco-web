@@ -4663,24 +4663,6 @@ function dispatchBulletinWorkflow(token) {
   );
 }
 
-// بعد تغيير ظهور صنف: إعادة توليد ملفات النشرة (HTML وPDF) بلا أي مساس بالأسعار أو
-// سعر الصرف، بخلاف publishBulletin الذي يحفظ سعر الصرف أولاً. بلا رمز محفوظ
-// يتكفّل التوليد الدوري، وصفحات النشرة نفسها تُسقط المخفي عند فتحها.
-let bulletinRebuildTimer = null;
-function scheduleBulletinRebuild() {
-  clearTimeout(bulletinRebuildTimer);
-  const token = localStorage.getItem("gh_publish_token");
-  if (!token) return;
-  bulletinRebuildTimer = setTimeout(async () => {
-    try {
-      const resp = await dispatchBulletinWorkflow(token);
-      if (resp.status !== 204) console.error("[OZK Error] bulletin rebuild", resp.status);
-    } catch (error) {
-      console.error("[OZK Error] bulletin rebuild", error);
-    }
-  }, 15000);
-}
-
 async function publishBulletin(options = {}) {
   clearTimeout(bulletinPublishTimer);
   let rate;
@@ -6794,7 +6776,6 @@ async function saveBulletinVisibility(button) {
     await dataStore.setItemBulletinVisibility({ itemGuid, hidden, itemKey, itemName });
     applySavedBulletinVisibility({ itemGuid, hidden, itemKey, itemName });
     text = hidden ? `أُخفي «${itemName}» عن نشرة الزبائن. يبقى في المخزون والفواتير كما هو.` : `أُظهر «${itemName}» في نشرة الزبائن.`;
-    scheduleBulletinRebuild();
   } catch (error) {
     type = "error";
     text = `تعذّر تعديل الظهور: ${safeErrorMessage(error)}`;
