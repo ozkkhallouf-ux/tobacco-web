@@ -6704,6 +6704,14 @@ async function saveBulletinClassification(form) {
   render();
 }
 
+// نتيجة آخر حفظ لظهور هذا الصنف، داخل بطاقته نفسها.
+function bulletinVisibilityFeedbackLine(guid) {
+  const feedback = state.bulletinVisibilityFeedback;
+  if (feedback?.guid !== guid) return "";
+  const style = feedback.type === "error" ? ' style="color:var(--danger)"' : "";
+  return `<small role="status"${style}>${escapeHtml(feedback.text)}</small>`;
+}
+
 // سطر الظهور على بطاقة التسعير. الحالة يراها الجميع (كما سطر التصنيف)؛ زرّا
 // الإظهار/الإخفاء للمالك وحده — القاعدة ترفض أي محاولة من غيره (Migration 30).
 // الأصناف المدموجة (sourceKeys) بلا GUID واحد: بلا سطر ظهور، كسطر التصنيف تماماً.
@@ -6718,10 +6726,6 @@ function pricingVisibilityLine(item) {
   const guid = normGuid(item.itemGuid);
   const canEdit = Boolean(guid) && Boolean(dataStore.setItemBulletinVisibility);
   const saving = state.bulletinVisibilitySaving.has(guid);
-  const feedback = state.bulletinVisibilityFeedback;
-  const feedbackLine = feedback && feedback.guid === guid
-    ? `<small role="status"${feedback.type === "error" ? ' style="color:var(--danger)"' : ""}>${escapeHtml(feedback.text)}</small>`
-    : "";
   const statusLine = `<small>النشرة: <b>${hidden ? "مخفي عن الزبائن" : "ظاهر للزبائن"}</b></small>`;
   const buttons = canEdit
     ? `<div class="bulletin-visibility-actions">
@@ -6732,7 +6736,7 @@ function pricingVisibilityLine(item) {
   return `<div class="bulletin-visibility-line" data-hidden="${hidden ? "true" : "false"}">
       ${statusLine}
       ${buttons}
-      ${feedbackLine}
+      ${bulletinVisibilityFeedbackLine(guid)}
     </div>`;
 }
 

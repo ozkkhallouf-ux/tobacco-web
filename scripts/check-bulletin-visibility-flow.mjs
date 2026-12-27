@@ -130,7 +130,22 @@ const rpcCalls = [];
 const writes = [];
 const READ_RPCS = new Set(["staff_bot_status", "list_ameen_item_snapshot", "accounting_read_sync_status", "edari_price_sync_status"].map((n) => `POST rpc/${n}`));
 let rpcDelay = 0;
-let fail = null; // "500" | "lost-reply" | "hidden-read"
+let fail = null; // "500" | "lost-reply"
+async function visibilityRpc(claims, args, send, req) {
+  rpcCalls.push(args);
+  if (rpcDelay) await new Promise((done) => setTimeout(done, rpcDelay));
+  if (fail === "500") return send(500, JSON.stringify({ code: "XX000", message: "internal" }));
+  const out = asRequester(claims, `select public.set_item_bulletin_visibility(${lit(args.p_item_guid)}, ${args.p_hidden}, ${lit(args.p_item_key)}, ${lit(args.p_item_name)}, ${lit(args.p_reason)})`);
+  if (fail === "lost-reply") return req.socket.destroy();
+  return send(out.status, out.body);
+}
+function upsertPrices(claims, rows, send) {
+  const cols = Object.keys(rows[0]);
+  const out = asRequester(claims, `with s as (insert into public.approved_price_items (${cols.join(",")})
+    select ${cols.join(",")} from jsonb_populate_recordset(null::public.approved_price_items, ${lit(JSON.stringify(rows))}::jsonb)
+    on conflict (item_key) do update set ${cols.map((c) => `${c}=excluded.${c}`).join(",")} returning *) select json_agg(s) from s`);
+  return send(out.status, out.body);
+}
 const api = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -145,24 +160,8 @@ const api = createServer(async (req, res) => {
   if (url.pathname === "/auth/v1/user") return send(claims ? 200 : 401, JSON.stringify(claims ? sessionOf(claims.app_metadata.role).user : {}));
   const name = url.pathname.replace("/rest/v1/", "");
   if (req.method !== "GET") writes.push(`${req.method} ${name}`);
-  if (name === "rpc/set_item_bulletin_visibility") {
-    rpcCalls.push(JSON.parse(text));
-    if (rpcDelay) await new Promise((done) => setTimeout(done, rpcDelay));
-    if (fail === "500") return send(500, JSON.stringify({ code: "XX000", message: "internal" }));
-    const a = JSON.parse(text);
-    const out = asRequester(claims, `select public.set_item_bulletin_visibility(${lit(a.p_item_guid)}, ${a.p_hidden}, ${lit(a.p_item_key)}, ${lit(a.p_item_name)}, ${lit(a.p_reason)})`);
-    if (fail === "lost-reply") return req.socket.destroy();
-    return send(out.status, out.body);
-  }
-  if (name === "bulletin_hidden_items_feed" && fail === "hidden-read") return send(500, "{}");
-  if (name === "approved_price_items" && req.method === "POST") {
-    const rows = [].concat(JSON.parse(text));
-    const cols = Object.keys(rows[0]);
-    const out = asRequester(claims, `with s as (insert into public.approved_price_items (${cols.join(",")})
-      select ${cols.join(",")} from jsonb_populate_recordset(null::public.approved_price_items, ${lit(JSON.stringify(rows))}::jsonb)
-      on conflict (item_key) do update set ${cols.map((c) => `${c}=excluded.${c}`).join(",")} returning *) select json_agg(s) from s`);
-    return send(out.status, out.body);
-  }
+  if (name === "rpc/set_item_bulletin_visibility") return visibilityRpc(claims, JSON.parse(text), send, req);
+  if (name === "approved_price_items" && req.method === "POST") return upsertPrices(claims, [].concat(JSON.parse(text)), send);
   if (req.method === "GET" && TABLES.has(name)) {
     const out = asRequester(claims, `select coalesce(json_agg(t), '[]') from public.${name} t`);
     return send(out.status, out.body);
@@ -190,8 +189,9 @@ const step = async (label, fn) => { await fn(); results.push(`  PASS ${label}`);
 const wire = (context) => context.route("**", async (route) => {
   const request = route.request();
   const url = request.url();
-  if (url.startsWith(BASE)) return route.continue();
-  if (!url.startsWith(SUPABASE)) return route.abort();
+  const { origin } = new URL(url);
+  if (origin === BASE) return route.continue();
+  if (origin !== SUPABASE) return route.abort();
   try {
     const response = await fetch(API + url.slice(SUPABASE.length), {
       method: request.method(), body: request.postData() || undefined,
@@ -255,7 +255,7 @@ const work = mkdtempSync(path.join(tmpdir(), "ozk-bulletin-"));
 for (const p of ["package.json", "scripts", "src", "public"]) cpSync(path.join(root, p), path.join(work, p), { recursive: true });
 rmSync(path.join(work, "scripts/.cache"), { recursive: true, force: true });
 writeFileSync(path.join(work, "preload.mjs"), `const real = globalThis.fetch;
-globalThis.fetch = (u, o) => { if (!String(u).startsWith(${JSON.stringify(SUPABASE)})) throw new Error("external " + u);
+globalThis.fetch = (u, o) => { if (new URL(u).origin !== ${JSON.stringify(SUPABASE)}) throw new Error("external " + u);
   const headers = { ...(o?.headers || {}) }; delete headers.Authorization; return real(${JSON.stringify(API)} + String(u).slice(${SUPABASE.length}), { ...o, headers }); };`);
 const BULLETINS = ["price-list-usd", "price-list-syp-14050", "price-list-wazari-usd", "price-list-wazari-syp-14050"];
 async function generate() {
