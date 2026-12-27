@@ -6,9 +6,13 @@
 // الأمين GUID) هو الاستثناء الوحيد الممكن: الصنف مخفي عن الزبائن. إظهار الصنف
 // يحذف السطر فيعود للحالة الافتراضية — بلا قيمتين متقابلتين تحتاجان تمييزاً.
 //
-// المطابقة بالـGUID أولاً، تماماً كما في bulletin-classification.js. المفتاح
-// (item_key) احتياط لصف لا يحمل GUID أصلاً (نافذة المولّد العامة، لأن
-// available_price_sync_feed لا تكشف item_guid).
+// الهوية: معرّف الأمين (GUID) أو معرّف مادة الإداري "edari-item:<Seq>" لبطاقة بلا
+// ربط معتمد بالأمين (ITEM_NS في edari-stock-rows.js). المطابقة
+// بالهوية أولاً، والمفتاح (item_key) احتياط في حالتين فقط:
+//   • صف لا يحمل هوية أصلاً (نافذة المولّد العامة لا تكشف item_guid).
+//   • أحد الطرفين بمعرّف إداري: الهويتان من نظامين مختلفين فلا تُقارنان، ولائحة
+//     الأسعار نفسها صف واحد لكل مفتاح. معرّفا أمين مختلفان لا يتوارثان أبداً.
+// القاعدة نفسها في SQL: price_feed_private.bulletin_rule_matches (Migration 70).
 //
 // لا شيء هنا يقرأ الأمين أو يكتب فيه، ولا يغيّر سعراً أو كميةً أو مخزوناً.
 // التوثيق: docs/ai/topics/price-bulletins.md
@@ -24,8 +28,18 @@
   }
   const { normalizeGuid, normalizeName } = classification;
 
-  function itemGuidOf(item) {
-    return normalizeGuid(item && (item.itemGuid ?? item.item_guid ?? item.guid));
+  const EDARI_ITEM_ID = /^EDARI-ITEM:[0-9]+$/;
+
+  // معرّف أمين أو معرّف مادة إداري بأحرف كبيرة (صيغة الحفظ في القاعدة)، وإلا "".
+  function normalizeIdentity(value) {
+    const guid = normalizeGuid(value);
+    if (guid) return guid;
+    const id = String(value ?? "").trim().toUpperCase();
+    return EDARI_ITEM_ID.test(id) ? id : "";
+  }
+
+  function itemIdentityOf(item) {
+    return normalizeIdentity(item && (item.itemGuid ?? item.item_guid ?? item.guid));
   }
 
   function itemKeyOf(item) {
@@ -38,25 +52,30 @@
   function buildHiddenIndex(rows) {
     const byGuid = new Set();
     const byKey = new Set();
+    // مفاتيح القواعد المحفوظة بمعرّف إداري: وحدها تُطابق صنفاً يحمل معرّف أمين.
+    const byEdariKey = new Set();
     (Array.isArray(rows) ? rows : []).forEach((row) => {
       if (!row) return;
-      const guid = normalizeGuid(row.itemGuid ?? row.item_guid);
+      const guid = normalizeIdentity(row.itemGuid ?? row.item_guid);
       if (guid) byGuid.add(guid);
       const key = normalizeName(row.itemKey ?? row.item_key ?? "");
       if (key) byKey.add(key);
+      if (key && EDARI_ITEM_ID.test(guid)) byEdariKey.add(key);
     });
-    return { byGuid, byKey };
+    return { byGuid, byKey, byEdariKey };
   }
 
   function isHiddenItem(item, index) {
-    const idx = index || { byGuid: new Set(), byKey: new Set() };
-    const guid = itemGuidOf(item);
-    if (guid) return idx.byGuid.has(guid);
-    return idx.byKey.has(itemKeyOf(item));
+    const idx = index || buildHiddenIndex([]);
+    const id = itemIdentityOf(item);
+    if (id && idx.byGuid.has(id)) return true;
+    const keys = id && !EDARI_ITEM_ID.test(id) ? idx.byEdariKey : idx.byKey;
+    return keys.has(itemKeyOf(item));
   }
 
   const api = Object.freeze({
-    VERSION: 1,
+    VERSION: 2,
+    normalizeIdentity,
     buildHiddenIndex,
     isHiddenItem
   });

@@ -34,13 +34,13 @@
 والتقارير والجرد، ولا يتغيّر سعره أو كميته، والمالك وحده يملك صلاحية التغيير.
 
 - **المصدر الوحيد:** `src/bulletin-visibility.js` (نفس نمط `bulletin-classification.js`):
-  `buildHiddenIndex(rows)` يبني `{byGuid, byKey}`، و`isHiddenItem(item, index)`
-  يطابق بـGUID أولاً **ولا يرتدّ إلى المفتاح إطلاقاً إن وُجد GUID على الصنف** (فصنف
+  `buildHiddenIndex(rows)` يبني `{byGuid, byKey, byEdariKey}`، و`isHiddenItem(item, index)`
+  يطابق بـGUID أولاً **ولا يرتدّ إلى مفتاح قاعدة أمين إن وُجد GUID على الصنف** (فصنف
   بـGUID مختلف لا يرث إخفاء صنف آخر بالاسم نفسه)، ويرتدّ إلى المفتاح المطبَّع فقط
   حين لا يحمل الصنف GUID (حال صفوف المولّد القادمة من `available_price_sync_feed`
   التي لا GUID فيها أصلاً). الحالة الافتراضية عند غياب أي قاعدة: **ظاهر**.
 - **الحفظ:** Migration 30 (`supabase/proposed/30-item-bulletin-visibility.sql`،
-  غير مطبَّقة على الإنتاج بعد) — جدول `item_bulletin_visibility` (مفتاحه
+  مطبَّقة = `20261112120000`) — جدول `item_bulletin_visibility` (مفتاحه
   `item_guid`) + `item_bulletin_visibility_audit` (كل تغيير يُسجَّل، لا حذف) +
   RPC وحيد للكتابة `set_item_bulletin_visibility` (المالك وحده، سبب اختياري
   يُعبَّأ تلقائياً بنص عربي إن تُرك فارغاً) + نافذة عامة مصغّرة
@@ -76,7 +76,19 @@
   لصنف موجود فعلاً — هذا سطح مختلف تماماً عن مسار النشر أعلاه: شاشة قراءة
   فقط لا تصدر نشرة ولا تصل الزبون، فلا يتعارض مع قرار عمر الذي يخصّ «توليد أو
   نشر نشرة جديدة» تحديداً.
-- **الفحوص:** `scripts/check-bulletin-visibility.mjs` (منطق الفهرسة + تطابق
+- **مواد الإداري (Migration 70، مطبَّقة 2026-12-27 = `20261227120000`):** مادة بلا ربط أمين معرّفها
+  `edari-item:<Seq>`، وكانت الدالة والقيد يرفضانها بـ`invalid_item_guid` فلا يعمل زر الإخفاء. الآن:
+  الصيغتان مقبولتان؛ التطابق بالمعرّف أولاً، وقاعدة محفوظة على معرّف إداري تطابق أيضاً بالمفتاح (صف السعر
+  قد يحمل معرّف أمين قديماً لنفس المادة)، ومادة بمعرّف إداري تطابق أي قاعدة بمفتاحها. صنفان بمعرّفَي أمين
+  مختلفين لا يتوارثان أبداً. الشرط نفسه في SQL: `price_feed_private.bulletin_rule_matches`.
+  المخفي يسقط كذلك من `available_price_sync_feed` العامة.
+- **الحفظ في الواجهة:** طلب واحد لكل صنف حتى يصل الرد، والحالة المعروضة من القاعدة بعد كل محاولة (نجحت أو
+  فشلت)، ورسالة النتيجة داخل البطاقة. فشل القراءة يُبقي آخر حالة مقروءة ولا يقلب المخفي ظاهراً.
+- **الصفحة المنشورة:** التوليد المجدول قد يتأخر ساعات على GitHub، فتقرأ كل نشرة عند فتحها
+  `bulletin_hidden_items_feed` وتُسقط صفوف المخفي، وزر PDF عندها يطبع الصفحة المصفّاة بدل الملف القديم.
+  رابط ملف PDF المباشر يبقى قديماً حتى التوليد التالي، وكذلك عودة صنف أُظهر بعد غيابه عن الصفحة.
+- **الفحوص:** `scripts/check-bulletin-visibility-flow.mjs` (المسار الكامل: زر حقيقي ← SQL حي ← المولّد ← صفحة
+  الزبون) و`scripts/check-bulletin-visibility.mjs` (منطق الفهرسة + تطابق
   حرفي للهجرة والتراجع مع `supabase/migrations/` + نسخة المولّد المحفوظة
   احتياطياً وخطوات `actions/cache` بالـworkflows + SQL حي عبر كل الأدوار:
   مالك/موظف/عدّاد/غريب/anon + تبديل إخفاء↔إظهار مع سجل تدقيق + بصمة الأسعار
@@ -389,7 +401,7 @@ Google Fonts الفرعية (لاتينية/عربية) تصل مستقلّةً 
 
 ## نطاق الملفات
 
-`src/app.js`, `src/price-list-template.js`, `src/bulletin-classification.js`, `src/bulletin-visibility.js`, `src/supabase-client.js`, `scripts/generate-price-lists.mjs`, `scripts/generate-pdfs.mjs`, `scripts/check.mjs`, `scripts/check-smart-inventory.mjs`, `scripts/check-bulletin-classification.mjs`, `scripts/check-bulletin-classification-ui.mjs`, `scripts/check-bulletin-visibility.mjs`, `scripts/check-bulletin-visibility-ui.mjs`, `scripts/exchange-rate.json`, `scripts/price-data.json`, `public/downloads/`, `index.html`, `public/service-worker.js`, `.github/workflows/generate-price-lists.yml`, `tools/verify-prices.ps1`, `supabase/proposed/30-item-bulletin-visibility.sql`, `supabase/proposed/30-item-bulletin-visibility-rollback.sql`.
+`src/app.js`, `src/price-list-template.js`, `src/bulletin-classification.js`, `src/bulletin-visibility.js`, `src/supabase-client.js`, `scripts/generate-price-lists.mjs`, `scripts/generate-pdfs.mjs`, `scripts/check.mjs`, `scripts/check-smart-inventory.mjs`, `scripts/check-bulletin-classification.mjs`, `scripts/check-bulletin-classification-ui.mjs`, `scripts/check-bulletin-visibility.mjs`, `scripts/check-bulletin-visibility-flow.mjs`, `scripts/check-bulletin-visibility-ui.mjs`, `scripts/exchange-rate.json`, `scripts/price-data.json`, `public/downloads/`, `index.html`, `public/service-worker.js`, `.github/workflows/generate-price-lists.yml`, `tools/verify-prices.ps1`, `supabase/proposed/30-item-bulletin-visibility.sql`, `supabase/proposed/30-item-bulletin-visibility-rollback.sql`, `supabase/proposed/70-bulletin-visibility-edari-items.sql`, `supabase/proposed/70-bulletin-visibility-edari-items-rollback.sql`.
 
 ## قيود ثابتة
 

@@ -96,7 +96,8 @@ check(feedWhere.test(read("supabase/available-price-sync-feed.sql"))
   && feedWhere.test(read("supabase/migrations/20260929235655_price_feeds_security_invoker.sql")),
   "available_price_sync_feed (الملف المرجعي وهجرة الإنتاج): التوفر = approved_price_items.stock_qty > 0 فقط");
 const generator = read("scripts/generate-price-lists.mjs");
-const generatorSources = [...generator.matchAll(/\/rest\/v1\/(\w+)/g)].map((m) => m[1]).sort();
+// المصادر الفريدة: نافذة الإخفاء تُقرأ مرتين، عند التوليد ومن الصفحة عند فتحها.
+const generatorSources = [...new Set([...generator.matchAll(/\/rest\/v1\/(\w+)/g)].map((m) => m[1]))].sort();
 // bulletin_item_classification_feed (Migration 28) وbulletin_hidden_items_feed (Migration 30)
 // لا يحملان كمية: item_key فقط، ومصدرهما approved_price_items وحدها
 // (يُثبته scripts/check-bulletin-classification.mjs وscripts/check-bulletin-visibility.mjs).
@@ -106,6 +107,9 @@ check(!WAREHOUSE_REF.test(read("supabase/proposed/28-item-bulletin-classificatio
   "Migration 28 (نافذة التصنيف): لا يذكر تقارير المستودعات ولا الامانة");
 check(!WAREHOUSE_REF.test(read("supabase/proposed/30-item-bulletin-visibility.sql")),
   "Migration 30 (نافذة الظهور): لا يذكر تقارير المستودعات ولا الامانة");
+const migration70 = read("supabase/proposed/70-bulletin-visibility-edari-items.sql");
+check(!WAREHOUSE_REF.test(migration70) && feedWhere.test(migration70),
+  "Migration 70 (تعيد تعريف نافذة الأسعار): التوفر من stock_qty وحده، بلا تقارير المستودعات ولا الامانة");
 
 // ── 4) الواجهة: حفظ الأسعار من الجرد الحي، وتقارير المستودعات للعرض فقط ───────
 const appJs = read("src/app.js");

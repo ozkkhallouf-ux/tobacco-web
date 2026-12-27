@@ -386,6 +386,13 @@
     }
   }
 
+  // مفاتيح لائحة الأسعار التي يمثّلها السطر (أكثر من واحد عند الدمج). يمرّرها مولّد
+  // صفحات الزبائن وحده كي تُسقط الصفحة المنشورة ما أُخفي بعد توليدها.
+  function itemKeysAttribute(item) {
+    const keys = Array.isArray(item?.keys) ? item.keys.filter(Boolean) : [];
+    return keys.length ? ` data-item-keys="${escapeHtml(JSON.stringify(keys))}"` : "";
+  }
+
   function renderedOverflow(section, host, groups, layout, options) {
     section.style.setProperty("--fs", `${layout.fontPx}px`);
     return Math.max(0, ...layout.pages.map((page) => {
@@ -435,7 +442,7 @@
   function renderRow(item, index, baseUnit) {
     const unit = shownUnit(item, baseUnit);
     return `
-          <tr class="${index % 2 === 0 ? "odd" : "even"}" data-unit="${escapeHtml(cleanUnit(item?.unit))}">
+          <tr class="${index % 2 === 0 ? "odd" : "even"}" data-unit="${escapeHtml(cleanUnit(item?.unit))}"${itemKeysAttribute(item)}>
             <td class="name">${escapeHtml(item?.name)}</td>
             <td class="price"><span class="price-value">${escapeHtml(item?.price)}</span>${unit ? `<span class="price-unit">${escapeHtml(unit)}</span>` : ""}</td>
           </tr>`;

@@ -158,6 +158,7 @@ if (feed.length) {
     const name = canonicalDisplayName(r.item_name);
     return {
       key: String(r.item_key || "").trim(),
+      keys: [String(r.item_key || "").trim()],
       name,
       group: groupByName.get(name) ?? name.split(" ")[0],
       unit: r.unit2_name || "كرتونة",
@@ -361,7 +362,7 @@ const consolidateGeneral = (items, mode) => {
     const selected = candidates.findLast((candidate) =>
       (mode === "syp" ? Number(candidate.retailCarton || 0) : Number(candidate.usd || 0)) === selectedPrice
     ) || candidates.at(-1);
-    result.push({ ...selected, name, group: "معسل", keys: candidates.map((candidate) => candidate.key) });
+    result.push({ ...selected, name, group: "معسل", keys: candidates.flatMap((candidate) => candidate.keys || []) });
   }
   return result;
 };
@@ -397,7 +398,7 @@ const mergeNamedGroups = (items, mode) => {
     const exact = entries.find(({ item }) => normalizeMergeName(item.name) === base);
     const rep = exact || entries[0];
     const anchor = Math.min(...entries.map(({ index }) => index));
-    result[anchor] = { ...rep.item, name: display, keys: entries.map(({ item }) => item.key) };
+    result[anchor] = { ...rep.item, name: display, keys: entries.flatMap(({ item }) => item.keys || []) };
     const dropped = entries.map(({ index }) => index).filter((index) => index !== anchor);
     for (const index of dropped.sort((a, b) => b - a)) result.splice(index, 1);
   }
@@ -522,6 +523,60 @@ const orderedGroups = (list) => {
     : globalThis.OZKPriceListTemplate.defaultGroupOrder(groups);
 };
 
+// ── الإخفاء الفوري داخل الصفحة المنشورة ────────────────────────────────────────
+// ملفات النشرة تُعاد مع كل نشر فقط، والتوليد الدوري على GitHub يتأخر ساعات. لذلك
+// تقرأ الصفحة عند فتحها (وعند العودة إليها) نافذة المخفيات العامة نفسها وتُسقط
+// السطر الذي أُخفيت كل مفاتيحه. فشل القراءة يترك الصفحة كما وُلّدت (مصفّاة وقتها).
+// وحين يُخفى سطر، يكون ملف PDF المنشور أقدم من قرار الإخفاء، فيُحوَّل زراه إلى
+// طباعة الصفحة المصفّاة نفسها حتى التوليد التالي.
+const LIVE_HIDDEN_SCRIPT = `
+  let pdfIsStale = false;
+  function applyHiddenKeys(hiddenKeys) {
+    const hidden = new Set(hiddenKeys);
+    pdfIsStale = false;
+    // المجموعة قد تُقسم على عمودين: العدد والتناوب يتبعان المجموعة كلها لا الجزء.
+    const totals = new Map();
+    document.querySelectorAll('.price-list-group').forEach((group) => {
+      const name = group.querySelector('.price-list-group-name').textContent;
+      const total = totals.get(name) || { shown: 0, badge: group.querySelector('.price-list-group-count') };
+      totals.set(name, total);
+      const before = total.shown;
+      group.querySelectorAll('tr').forEach((row) => {
+        const keys = JSON.parse(row.dataset.itemKeys || '[]');
+        const hide = keys.length > 0 && keys.every((key) => hidden.has(key));
+        row.style.display = hide ? 'none' : '';
+        if (hide) { pdfIsStale = true; return; }
+        row.className = total.shown % 2 === 0 ? 'odd' : 'even';
+        total.shown += 1;
+      });
+      group.style.display = total.shown > before ? '' : 'none';
+    });
+    totals.forEach(({ shown, badge }) => { if (badge) badge.textContent = String(shown); });
+  }
+  async function refreshHiddenItems() {
+    try {
+      const response = await fetch('${SUPABASE_URL}/rest/v1/bulletin_hidden_items_feed?select=item_key&limit=5000', {
+        headers: { apikey: '${SUPABASE_KEY}', 'Accept-Profile': 'public' },
+        cache: 'no-store'
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      applyHiddenKeys((await response.json()).map((row) => row.item_key));
+    } catch (error) {
+      console.error('[OZK] bulletin hidden items', error);
+    }
+  }
+  document.querySelectorAll('[data-pdf-open], [data-pdf-download]').forEach((link) => {
+    link.addEventListener('click', (event) => {
+      if (!pdfIsStale) return;
+      event.preventDefault();
+      window.print();
+    });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshHiddenItems();
+  });
+  refreshHiddenItems();`;
+
 // ── بناء HTML ─────────────────────────────────────────────────────────────────
 const priceListTemplate = globalThis.OZKPriceListTemplate;
 if (!priceListTemplate) throw new Error("تعذر تحميل قالب النشرة المشترك.");
@@ -532,7 +587,8 @@ const buildHtml = ({ pageItems, titleSuffix, badgeClass, badgeLabel, unitLabel, 
     items: items.map((item) => ({
       name: item.note ? `${item.name} — ${item.note}` : item.name,
       unit: unitFormatter(item),
-      price: priceFormatter(item)
+      price: priceFormatter(item),
+      keys: item.keys
     }))
   }));
   const pdfVersion = createHash("sha256")
@@ -595,6 +651,7 @@ ${bulletinMarkup}
     syncPdfLinks();
   }
   syncPdfLinks();
+${LIVE_HIDDEN_SCRIPT}
 </script>
 </body>
 </html>`.replace(/[ \t]+$/gm, "");
