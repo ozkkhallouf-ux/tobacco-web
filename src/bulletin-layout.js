@@ -449,6 +449,12 @@
       Math.round((column.height / column.capacity) * 1000) / 10));
   }
 
+  // عبوات الفاخر الخاصة (1 كيلو، ربع) لها سعر مستقل بقرار المالك 2026-12-27: سطر وبطاقة
+  // تسعير باسمها، ولا تُدمج مع «فاخر نكهات» ولا يصلها السعر المحفوظ من بطاقتها.
+  function isFakherSpecialPack(name) {
+    return /فاخر/u.test(name) && /كيلو|(^|\s)ربع(\s|$)/u.test(name);
+  }
+
   // أصناف القيمة الأكثر تكراراً. التكرار يُعدّ في pool، والاختيار من items وحدها.
   function mostFrequent(items, pool, keyOf, breakTie) {
     const counts = new Map(items.map((item) => [keyOf(item), 0]));
@@ -484,6 +490,7 @@
     salesRanks,
     bestRank,
     pickRepresentative,
+    isFakherSpecialPack,
     planLayout,
     layoutMetrics
   });

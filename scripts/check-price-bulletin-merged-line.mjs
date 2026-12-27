@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// السطر المدموج في النشرة («فاخر نكهات») يأخذ سعر النكهات ووحدتها، لا سعر عبوة خاصة سبقتها أبجدياً.
+// السطر المدموج في النشرة («مزايا مشكل») يأخذ سعر النكهات ووحدتها، لا سعر عبوة خاصة سبقتها أبجدياً.
 // يشغّل دالة الموقع الفعلية من src/app.js مع المحرك المشترك، على بيانات وهمية.
 import "../src/bulletin-layout.js";
 import { readFileSync } from "node:fs";
@@ -17,24 +17,27 @@ const context = vm.createContext({
   normalizeItemName: (value) => String(value).replace(/[أإآ]/g, "ا").replace(/ة/g, "ه"),
   isWazariPriceItem: () => false,
   mergeBulletinNamedGroups: (items) => items,
+  state: {},
+  itemQty: (item) => item.qty,
+  hasFullSecondUnit: (item) => item.qty >= item.factor,
   itemUnit1Name: (item) => item.unit1Name,
   itemUnit2Name: (item) => item.unit2Name,
   itemUnit2Factor: (item) => item.factor,
   itemUnit2Price: (item) => item.unit2Price,
   itemRetailPrice: (item) => item.retail
 });
-vm.runInContext(["isGeneralShishaPriceItem", "shishaPriceLabel", "consolidateGeneralPriceItems"].map(functionSource).join("\n"), context);
+vm.runInContext(["isGeneralShishaPriceItem", "shishaPriceLabel", "consolidateGeneralPriceItems", "generalPricingWorklistItems"].map(functionSource).join("\n"), context);
 
 const row = (name, price, factor, qty, unit1Name = "كروز") =>
   ({ key: name, name, groupName: "معسل", unit1Name, unit2Name: "شرحة", unit2Price: price, retail: price, factor, qty });
-const flavours = [row("معسل فاخر عنب", 100, 12, 3), row("معسل فاخر علكة", 100, 12, 5), row("معسل الفاخر نعنع", 100, 12, 20)];
-const special = [row("معسل الفاخر 1 كيلو", 130, 6, 50), row("معسل الفاخر ربع", 130, 20, 90, "علبة")];
+const flavours = [row("معسل مزايا عنب", 100, 12, 3), row("معسل مزايا علكة", 100, 12, 5), row("معسل مزايا نعنع", 100, 12, 20)];
+const special = [row("مزايا 1 كيلو", 130, 6, 50), row("مزايا فواكه 250 غ", 130, 20, 90, "علبة")];
 const available = [...special, ...flavours];
 const full = available.filter((item) => item.qty >= item.factor);
 const line = (items, mode, pool) => {
   const lines = context.consolidateGeneralPriceItems(items, mode, pool);
   assert.equal(lines.length, 1);
-  assert.equal(lines[0].name, "فاخر نكهات");
+  assert.equal(lines[0].name, "مزايا مشكل");
   return lines[0];
 };
 
@@ -53,4 +56,23 @@ assert.equal(line(samePrice, "mufrak").factor, 12);
 // بلا أي سعر: السطر يبقى ظاهراً في صفحة التسعير كي يُسعَّر.
 assert.equal(line(available.map((item) => ({ ...item, retail: 0 })), "mufrak").sourceKeys.length, 5);
 
-console.log("check-price-bulletin-merged-line: passed (السطر المدموج بسعر النكهات ووحدتها في الجملة والمفرق).");
+// الفاخر 1 كيلو والربع لهما سعر مستقل (قرار المالك 2026-12-27): بطاقتان باسميهما، ومفتاحاهما
+// لا يصلان بطاقة «فاخر نكهات» لأن الحفظ يكتب على كل sourceKeys. تُشغَّل قائمة التسعير نفسها.
+const fakher = [
+  row("معسل الفاخر 1 كيلو الحرة", 130, 6, 50), row("معسل الفاخر ربع محزر", 131, 20, 90, "علبة"),
+  row("معسل فاخر عنب", 100, 12, 3), row("معسل الفاخر نعنع", 100, 12, 20)
+];
+for (const priceMode of ["jumla", "mufrak"]) {
+  context.state.priceMode = priceMode;
+  context.pricingWorklistItems = () => fakher;
+  const cards = new Map(context.generalPricingWorklistItems().map((item) => [item.name, item]));
+  assert.deepEqual([...cards.keys()].sort(), ["فاخر نكهات", "معسل الفاخر 1 كيلو الحرة", "معسل الفاخر ربع محزر"].sort());
+  assert.deepEqual([...cards.get("فاخر نكهات").sourceKeys].sort(), ["معسل الفاخر نعنع", "معسل فاخر عنب"].sort(), `${priceMode}: حفظ النكهات لا يصل العبوات الخاصة`);
+  assert.equal(cards.get("فاخر نكهات").unit2Price, 100);
+  for (const item of fakher.slice(0, 2)) {
+    assert.equal(cards.get(item.name).unit2Price, item.unit2Price, "السعر المستقل يبقى كما هو");
+    assert.equal(cards.get(item.name).sourceKeys, undefined, "بطاقة مفردة: الحفظ يكتب على صنفها وحده");
+  }
+}
+
+console.log("check-price-bulletin-merged-line: passed (السطر المدموج بسعر النكهات ووحدتها، والفاخر 1 كيلو والربع مستقلان).");

@@ -332,6 +332,7 @@ const shishaLabel = (item) => {
   if (includes(name, "الاسطورة")) return "أسطورة مشكل";
   if (includes(name, "معسل روز")) return "روز مشكل";
   if (includes(name, "الصفوة")) return "صفوة جميع النكهات";
+  if (globalThis.ozkBulletinLayout.isFakherSpecialPack(name)) return name;
   if (includes(name, "فاخر")) {
     const black = includes(name, "اسود") || includes(name, "أسود");
     const red = includes(name, "احمر") || includes(name, "أحمر");
