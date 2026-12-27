@@ -33,6 +33,7 @@ tobacco-web/
 ├── src/
 │   ├── config.js                # إعدادات التطبيق (Supabase URL, مفاتيح API)
 │   ├── app.js                   # كل منطق التطبيق
+│   ├── bulletin-layout.js       # محرك نشرة الأسعار (ترتيب المبيعات + 3 أعمدة) — يُحمَّل قبل price-list-template.js
 │   ├── styles.css               # كل التصاميم
 │   └── supabase-client.js       # wrapper لـ Supabase REST
 ├── public/

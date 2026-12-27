@@ -171,18 +171,21 @@ function linesFromBlocks(blocks) {
   });
 }
 
-// أسطر الصفحة **مرتّبة بالعمود**: النشرة عمودان متجاوران، فصفّان متقابلان
-// يتشاركان نفس المدى الرأسي تقريباً. لو بُنيت الأسطر للصفحة كاملة لاختلط
-// سطرُ العمود الآخر بسطور العمود الأول، فينكسر ضمّ الالتفاف ويسقط اسم مطبوع
-// فعلاً. سطر فاصل فارغ بين العمودين يمنع أي مطابقة من العبور بينهما.
+// أسطر الصفحة **مرتّبة بالعمود**: النشرة ثلاثة أعمدة متساوية متجاورة، فصفوفها
+// المتقابلة تتشارك نفس المدى الرأسي تقريباً. لو بُنيت الأسطر للصفحة كاملة لاختلط
+// سطرُ عمود بسطور جاره فيسقط اسم مطبوع فعلاً. الحدود أثلاث عرض الورقة نفسها لا
+// أثلاث مدى النصوص، لأن مدى النصوص يتغيّر بطول أول اسم. وسطر فاصل فارغ بين
+// الأعمدة يمنع أي مطابقة من العبور بينها.
 const COLUMN_SEPARATOR_LINE = [];
+const PAGE_WIDTH_PX = 794;
+const BULLETIN_COLUMNS = 3;
 function pageLinesByColumn(blocks) {
-  if (!blocks.length) return [];
-  const xs = blocks.map((b) => b.x);
-  const midX = (Math.min(...xs) + Math.max(...xs)) / 2;
-  const right = blocks.filter((b) => b.x >= midX);
-  const left = blocks.filter((b) => b.x < midX);
-  return [...linesFromBlocks(right), COLUMN_SEPARATOR_LINE, ...linesFromBlocks(left)];
+  const columns = Array.from({ length: BULLETIN_COLUMNS }, () => []);
+  for (const block of blocks) {
+    const fromLeft = Math.floor(block.x / (PAGE_WIDTH_PX / BULLETIN_COLUMNS));
+    columns[BULLETIN_COLUMNS - 1 - Math.max(0, Math.min(BULLETIN_COLUMNS - 1, fromLeft))].push(block);
+  }
+  return columns.flatMap((column) => [...linesFromBlocks(column), COLUMN_SEPARATOR_LINE]);
 }
 
 function pdfPageLines(pdf) {
@@ -253,8 +256,8 @@ function lineText(line) {
 // **مطابقة صفّ كامل، بترتيب مصون بالكامل.**
 //
 // السطر المُعاد بناؤه = مقاطع منطقية متسلسلة. الصفّ المطبوع يجب أن يساوي
-// نصَّ خلاياه الثلاث **حرفياً**: الاسم ثم الوحدة ثم السعر — بلا احتواء جزئي،
-// وبلا أي إعادة ترتيب حرّة.
+// نصَّه **حرفياً**: الاسم ثم الوحدة (إن طُبعت) ثم السعر — بلا احتواء جزئي، وبلا أي
+// إعادة ترتيب حرّة. `row.unit` هي الوحدة **المطبوعة**: فارغة حين تطابق وحدة الترويسة.
 //
 // الاستثناء الوحيد المسموح، وهو معروف السبب ومحصور بموضعه: خلية السعر تُرسم
 // `direction:ltr` داخل نشرة `rtl`، فيخرج جزء العملة قبل الرقم في نصف الحالات.
@@ -273,10 +276,24 @@ function priceOrderings(price) {
   return split ? [normalized, `${split[2]}${split[1]}`] : [normalized];
 }
 
+//
+// **الاسم الملتفّ يُعاد بناؤه هندسياً لا بالتسامح.** السعر يتوسّط الصف رأسياً، فاسمٌ
+// من سطرين يقع سعره وحده على السطر الذي بينهما، واسمٌ من ثلاثة يقع سعره مع أوسطها.
+// فنقبل نافذة أسطر **متتالية** في العمود نفسه (3 أو 5) تساوي مجتمعةً نصّ الصف حرفياً:
+// أسطر الاسم بترتيبها، والسعر في منتصفها بالضبط — لا مقاطع تُجمع من أرجاء الصفحة.
+const WRAPPED_WINDOWS = [3, 5];
 function printedRow(pageLines, row) {
-  const prefix = normalizeArabic(row.name) + normalizeArabic(row.unit);
-  const wanted = new Set(priceOrderings(row.price).map((price) => prefix + price));
-  return pageLines.some((line) => wanted.has(line.join("")));
+  const name = normalizeArabic(row.name);
+  const prices = priceOrderings(row.price).map((price) => normalizeArabic(row.unit) + price);
+  const texts = pageLines.map(lineText);
+  if (texts.some((text) => prices.some((price) => text === name + price))) return true;
+  return texts.some((first, at) => first && name.startsWith(first) && WRAPPED_WINDOWS.some((size) => {
+    const lines = texts.slice(at, at + size);
+    if (lines.length < size || lines.some((line) => !line)) return false;
+    const middle = (size - 1) / 2;
+    return prices.some((price) => lines[middle].endsWith(price)
+      && lines.map((line, i) => (i === middle ? line.slice(0, -price.length) : line)).join("") === name);
+  }));
 }
 
 // رأس المجموعة سطرٌ يحمل اسمها وعدّاد أصنافها — بنفس الصرامة، وبالترتيبين
@@ -287,16 +304,6 @@ function printedGroup(pageLines, group) {
   const wanted = new Set([`${name}${count}`, `${count}${name}`]);
   return pageLines.some((line) => wanted.has(line.join("")));
 }
-
-// شرط صحة قراءة الملف: قارئ نص PDF يقرأ **سطوراً**، فالاسم الذي يُرسم بسطر
-// واحد يُقارَن متّصلاً بلا أي تسامح — وهو ما يغلق ثغرة المرور الزائف (ملاحظة
-// Codex P1 على d0c229f6). أما الاسم الذي يلتفّ داخل خليته فتتوزّع حروفه على
-// مقطعَي رسم يفصل بينهما في الملف محتوى خليتَي الوحدة والسعر (بمحاور رأسية
-// مختلفة، لأن الخليتين تتوسّطان صفاً أطول) — ولا سبيل لإعادة تجميعه إلا
-// بإعادة بناء الخلايا هندسياً.
-//
-// بدل التسامح (الذي يُعيد فتح الثغرة) أو التخمين الهندسي (الهشّ)، **نفرض
-// الشرط صراحةً**: لا اسم يلتفّ في هندسة الطباعة. أي اسم جديد يلتفّ يُفشل هذا
 
 export {
   pdfPageLines,

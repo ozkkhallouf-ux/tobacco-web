@@ -77,40 +77,6 @@ import {
 import { prepareBulletinFont } from "./lib/bulletin-font-ready.mjs";
 import { createMarkupRowReader } from "./lib/markup-rows.mjs";
 
-// الفحص برسالة صريحة تطلب توسيع القارئ إلى إعادة بناء الخلايا قبل اعتماده.
-//
-// **الكشف: عدد صناديق النص الفعلية، لا تخمين ارتفاع.** المحاولة السابقة قارنت
-// ارتفاع الخلية بـ`line-height` مقروءاً بـ`parseFloat`، لكن `.name` لا يضبط
-// `line-height` صراحةً فيرجع المتصفح الكلمة `"normal"` لا رقماً — `parseFloat`
-// يُرجع `NaN` فيسقط الحساب على افتراض `14px` لم يتحقق قطّ في هذا الخط/الحشو،
-// فارتفاع كل خليةٍ بسطر واحد (~21-22px مع الحشو) يتجاوزه دائماً ويُبلّغ التفافاً
-// زائفاً حتى بلا أي التفاف — نفس العطل المُصلَح في حارس توزيع الصفحة الأولى
-// (check-price-bulletin-first-page-content.mjs)، بنفس المبدأ هنا.
-// البديل المستقلّ عن أي تخمين لـ`line-height` أو حشو: نطاق `Range` يحيط بنصّ
-// الخلية، وصناديق `getClientRects()` عليه هي الصناديق التي رُسم فيها النص فعلياً.
-// **لكن عدد الصناديق وحده لا يكفي**: اسمٌ يخلط أرقاماً لاتينية بنصّ عربي (مثل
-// "1970 سليم أزرق") يُقسَّمه خوارزمية bidi إلى صندوقين على **نفس السطر** —
-// صندوقان بنفس `y` تماماً رغم كونها سطراً واحداً بصرياً. القياس الصحيح إذن هو
-// **عدد الأسطر المتمايزة** — نقيسه بعدد قيم `top` المختلفة (مقرَّبة لتفادي غبار
-// الفاصلة العائمة)، لا عدد الصناديق الخام.
-const WRAP_PROBE = `(markup) => {
-  const probe = document.createElement("div");
-  probe.style.cssText = "position:fixed;left:-10000px;top:0;width:794px;visibility:hidden;pointer-events:none";
-  probe.innerHTML = markup;
-  probe.querySelector(".ozk-price-list").setAttribute("data-measure-print", "");
-  document.body.appendChild(probe);
-  try {
-    return [...probe.querySelectorAll("td.name, .price-list-group-name")]
-      .filter((cell) => {
-        const range = document.createRange();
-        range.selectNodeContents(cell);
-        const lineTops = new Set([...range.getClientRects()].map((r) => Math.round(r.top)));
-        return lineTops.size > 1;
-      })
-      .map((cell) => cell.textContent.trim());
-  } finally { probe.remove(); }
-}`;
-
 // ===== بيانات بشكل بيانات الإنتاج =====
 const raw = JSON.parse(readFileSync(resolve(root, "scripts/price-data.json"), "utf8"));
 const ITEMS = raw.map((r) => ({
@@ -245,30 +211,21 @@ for (const sc of [
   const expected = await page.evaluate(() => ({
     rows: [...document.querySelectorAll(".price-preview-scroll .ozk-price-list tbody tr")].map((tr) => ({
       name: tr.querySelector("td.name").textContent.trim(),
-      unit: tr.querySelector("td.unit").textContent.trim(),
-      price: tr.querySelector("td.price").textContent.trim()
+      unit: tr.querySelector(".price-unit")?.textContent.trim() || "",
+      price: tr.querySelector(".price-value").textContent.trim()
     })),
     groups: [...document.querySelectorAll(".price-preview-scroll .ozk-price-list .price-list-group")].map((g) => ({
       name: g.querySelector(".price-list-group-name").textContent.trim(),
-      count: g.querySelector(".price-list-group-count").textContent.trim()
+      count: g.querySelector(".price-list-group-count, .price-list-group-part").textContent.trim()
     })),
     pageCount: Number((document.querySelector(".price-preview-titles p")?.textContent.match(/(\d+)\s*صفحة/) || [])[1] || 0)
   }));
-
-  const wrapped = await page.evaluate(
-    ([markup, probe]) => new Function(`return ${probe}`)()(markup),
-    [await page.evaluate(() => window.bulletinRenderPlan(window.buildBulletinDataset(
-      (0, eval)("state").pricePreview.useSyria, (0, eval)("state").pricePreview.theme).dataset).markup), WRAP_PROBE]);
 
   await page.click("[data-action='export-price-preview']");
   await page.waitForFunction(() => Boolean(document.querySelector("iframe[data-print-frame]")), null, { timeout: 10000 });
   const documentHtml = await page.evaluate(() =>
     document.querySelector("iframe[data-print-frame]").getAttribute("srcdoc"));
   await context.close();
-
-  check(`${sc.label}: لا اسم يلتفّ في هندسة الطباعة (شرط قراءة الملف سطراً سطراً)`,
-    wrapped.length === 0,
-    `أسماء ملتفّة: ${JSON.stringify(wrapped.slice(0, 5))} — وسّع قارئ الملف إلى إعادة بناء الخلايا قبل اعتماد هذه الأسماء`);
 
   check(`${sc.label}: زر التصدير ينتج مستند طباعة فعلياً`,
     typeof documentHtml === "string" && documentHtml.includes("ozk-price-list"),
@@ -329,10 +286,9 @@ for (const sc of [
     `تجاوز: ${JSON.stringify(overflowing)} — ارتفاع A4 = ${A4_HEIGHT_PX.toFixed(2)}px`);
 }
 
-// ===== 2) الشكل الذي كان يُطلق «إنقاذ الصفحة الأولى» =====
-// مجموعتان أوليان متوسطتان لا تتّسعان معاً تحت الرأس: هذا بالضبط ما كان
-// يجعل الصفحة الأولى مستغلّة أقل من نصف ميزانيتها فتُعاد تعبئتها بميزانية
-// الورقة الكاملة وتفيض. نبنيه بارتفاعات مقاسة حقيقية من نفس القالب.
+// ===== 2) نشرة متعددة الصفحات: مجموعات كبيرة لا تتّسع كلها على ورقة =====
+// نشرة تفيض عن ورقة واحدة حتى بأصغر خط مسموح، فتُفتح ورقة ثانية وتُقسم مجموعات.
+// نبنيها بنفس مدخل القياس المستعمل في التطبيق (measureLayout).
 {
   const { context, page, fontReady } = await bootApp(1440, 900);
   const built = await page.evaluate(() => {
@@ -346,11 +302,9 @@ for (const sc of [
         name: `${name} صنف رقم ${i + 1}`, unit: "كرتونة", price: "12,345 ل.س"
       }))
     });
-    // 23 ثم 29 صنفاً: القياس الفعلي يعطي ~500px ثم ~530px — لا تتّسعان معاً
-    // تحت الرأس، وهو الشكل الذي كان يفيض بـ26px فوق حدّ الورقة.
     const groups = [
-      mk(RIGHT[0], 23), mk(RIGHT[1], 29), mk(RIGHT[2], 10), mk(RIGHT[3], 10),
-      mk(LEFT[0], 23), mk(LEFT[1], 29), mk(LEFT[2], 10), mk(LEFT[3], 10),
+      mk(RIGHT[0], 60), mk(RIGHT[1], 70), mk(RIGHT[2], 40), mk(RIGHT[3], 30),
+      mk(LEFT[0], 60), mk(LEFT[1], 70), mk(LEFT[2], 40), mk(LEFT[3], 30),
       ...SPECIAL.map((n) => mk(n, 5))
     ];
     const renderOptions = {
@@ -359,37 +313,21 @@ for (const sc of [
       badgeClass: "badge-syp", badgeLabelHtml: "ليرة — مفرق — صرف 14,050",
       unitLabel: "سعر المفرق للوحدة", theme: "dark"
     };
-    // نفس مجس القياس المستعمل داخل التطبيق (buildMeasuredBulletinLayout).
-    const probe = document.createElement("div");
-    probe.style.cssText = "position:fixed;left:-10000px;top:0;width:794px;visibility:hidden;pointer-events:none";
-    probe.innerHTML = T.render({ ...renderOptions, groups });
-    probe.querySelector(".ozk-price-list").setAttribute("data-measure-print", "");
-    document.body.appendChild(probe);
-    let layout, headerHeightPx;
-    try {
-      const header = probe.querySelector(".price-list-header");
-      const sub = probe.querySelector(".price-list-subheader");
-      headerHeightPx = header.getBoundingClientRect().height + sub.getBoundingClientRect().height
-        + (parseFloat(getComputedStyle(sub).marginBottom) || 0);
-      const stack = document.createElement("div");
-      stack.className = "price-list-column-stack";
-      stack.style.width = `${probe.querySelector(".price-list-column-stack").getBoundingClientRect().width}px`;
-      probe.querySelector(".ozk-price-list").appendChild(stack);
-      const heights = new Map();
-      groups.forEach((g) => {
-        stack.innerHTML = T.renderGroup(g);
-        const el = stack.firstElementChild;
-        heights.set(String(g.name), el.getBoundingClientRect().height + (parseFloat(getComputedStyle(el).marginBottom) || 0));
-      });
-      layout = T.layoutGroupsMeasured(groups, heights, { pageWidthPx: 794, headerHeightPx, safetyMarginPx: 6 });
-    } finally { probe.remove(); }
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:-10000px;top:0;width:794px;visibility:hidden;pointer-events:none";
+    host.innerHTML = T.render({ ...renderOptions, groups });
+    document.body.appendChild(host);
+    let layout;
+    try { layout = T.measureLayout(host.querySelector(".ozk-price-list"), groups, renderOptions); }
+    finally { host.remove(); }
     const markup = T.render({ ...renderOptions, groups, layout });
     return {
-      headerHeightPx,
-      pageCount: layout.mainPages.length + layout.specialPages.length,
+      headerHeightPx: layout.headerHeightPx,
+      pageCount: layout.pages.length,
       rows: groups.flatMap((g) => g.items),
-      groups: groups.map((g) => ({ name: g.name, count: String(g.items.length) })),
-      documentHtml: T.printDocument({ theme: "dark", title: "rescue-shape", bodyHtml: markup })
+      groups: layout.pages.flatMap((p) => p.columns.flatMap((c) => c.fragments)).map((f) =>
+        ({ name: groups[f.g].name, count: f.start ? "متابعة" : String(groups[f.g].items.length) })),
+      documentHtml: T.printDocument({ theme: "dark", title: "multi-page", bodyHtml: markup })
     };
   });
   await context.close();
@@ -398,20 +336,21 @@ for (const sc of [
   const text = printed.pages;
 
   const overflowing = blocksOverflowingTheirPage(printed.geometry);
-  check("شكل الإنقاذ: لا كتلة أعمدة تتجاوز ورقتها (الصفحة الأولى + الرأس)",
+  check("متعددة الصفحات: لا كتلة أعمدة تتجاوز ورقتها (الصفحة الأولى + الرأس)",
     overflowing.length === 0,
     `تجاوز: ${JSON.stringify(overflowing)} — الرأس ${built.headerHeightPx.toFixed(1)}px`);
-  check("شكل الإنقاذ: عدد أوراق الملف = عدد الصفحات المخطَّطة",
+  check("متعددة الصفحات: السيناريو يفتح أكثر من ورقة فعلاً", built.pageCount > 1, `صفحات = ${built.pageCount}`);
+  check("متعددة الصفحات: عدد أوراق الملف = عدد الصفحات المخطَّطة",
     printed.pages.length === built.pageCount,
     `مخطَّط ${built.pageCount} · مطبوع ${printed.pages.length}`);
   const missing = built.rows.filter((row) => !text.some((lines) => printedRow(lines, row)));
-  checkWithFont(fontReady, "شكل الإنقاذ: كل صفوف الأصناف مطبوعة كاملةً داخل الملف",
+  checkWithFont(fontReady, "متعددة الصفحات: كل صفوف الأصناف مطبوعة كاملةً داخل الملف",
     missing.length === 0, `مفقودة: ${JSON.stringify(missing.slice(0, 6))}`);
   const missingGroups = built.groups.filter((g) => !text.some((lines) => printedGroup(lines, g)));
-  checkWithFont(fontReady, "شكل الإنقاذ: كل رؤوس المجموعات مطبوعة كاملةً داخل الملف",
+  checkWithFont(fontReady, "متعددة الصفحات: كل رؤوس المجموعات مطبوعة كاملةً داخل الملف",
     missingGroups.length === 0, `مفقودة: ${JSON.stringify(missingGroups)}`);
   const perPage = text.map((lines) => built.rows.filter((row) => printedRow(lines, row)).length);
-  checkWithFont(fontReady, "شكل الإنقاذ: لا ورقة بالرأس وحده", perPage.every((n) => n > 0), `[${perPage.join(", ")}]`);
+  checkWithFont(fontReady, "متعددة الصفحات: لا ورقة بالرأس وحده", perPage.every((n) => n > 0), `[${perPage.join(", ")}]`);
 }
 
 // ===== 2ب) شاهد سالب: الحارس يرصد فقدان صنف فعلاً (لا يمرّ زوراً) =====
@@ -435,7 +374,8 @@ for (const sc of [
     await window.loadPublicBulletinHidden();
     const ds = window.buildBulletinDataset(true, "dark").dataset;
     const plan = window.bulletinRenderPlan(ds);
-    const rows = window.bulletinTemplateGroups(ds).flatMap((g) => g.items);
+    const rows = window.bulletinTemplateGroups(ds).flatMap((g) => g.items)
+      .map((item) => ({ ...item, unit: window.OZKPriceListTemplate.shownUnit(item, "كروز") }));
     const flat = (v) => String(v).normalize("NFKC").replace(/\s+/g, "");
     const words = (n) => n.trim().split(/\s+/).filter(Boolean);
 
@@ -532,16 +472,16 @@ for (const sc of [
     };
 
     const rowEl = [...doc.querySelectorAll("tbody tr")]
-      .find((tr) => swapDigits(tr.querySelector("td.price").textContent.trim()));
+      .find((tr) => swapDigits(tr.querySelector(".price-value").textContent.trim()));
     const priceRow = {
       name: rowEl.querySelector("td.name").textContent.trim(),
-      unit: rowEl.querySelector("td.unit").textContent.trim(),
-      price: rowEl.querySelector("td.price").textContent.trim()
+      unit: rowEl.querySelector(".price-unit")?.textContent.trim() || "",
+      price: rowEl.querySelector(".price-value").textContent.trim()
     };
-    rowEl.querySelector("td.price").textContent = swapDigits(priceRow.price);
+    rowEl.querySelector(".price-value").textContent = swapDigits(priceRow.price);
 
     const groupEl = [...doc.querySelectorAll(".price-list-group")]
-      .find((g) => swapDigits(g.querySelector(".price-list-group-count").textContent.trim()));
+      .find((g) => swapDigits(g.querySelector(".price-list-group-count")?.textContent.trim() || ""));
     const group = groupEl && {
       name: groupEl.querySelector(".price-list-group-name").textContent.trim(),
       count: groupEl.querySelector(".price-list-group-count").textContent.trim()
@@ -618,8 +558,8 @@ for (const sc of [
     const rowEl = cell.closest("tr");
     const original = {
       name: cell.textContent.trim(),
-      unit: rowEl.querySelector("td.unit").textContent.trim(),
-      price: rowEl.querySelector("td.price").textContent.trim()
+      unit: rowEl.querySelector(".price-unit")?.textContent.trim() || "",
+      price: rowEl.querySelector(".price-value").textContent.trim()
     };
     cell.textContent = swapWords(original.name);
 
@@ -659,71 +599,26 @@ for (const sc of [
     `«${built.original.name}» بُدّلت كلماته ومع ذلك اعتبره الحارس مطبوعاً سليماً`);
 }
 
-// ===== 2ج) كاشف الالتفاف نفسه يعمل (وإلا كان الشرط أعلاه بلا معنى) =====
-// شاهد موجب على الكاشف: اسم أطول من خليته يجب أن يُرصد ملتفّاً، واسم عادي لا.
+// ===== 2ج) الاسم الملتفّ: يُقرأ كاملاً من الملف، ويُرصد أي نقص فيه =====
 {
-  const { context, page } = await bootApp(1440, 900);
+  const { context, page, fontReady } = await bootApp(1440, 900);
   const LONG = "ماستر طويل أزرق سليم نعنع مثلج بعلبة مزدوجة طويلة الاسم جداً للاختبار";
-  const probe = await page.evaluate(([LONG, wrapProbe]) => {
+  const row = { name: LONG, unit: "", price: "1,000 ل.س" };
+  const documentHtml = await page.evaluate((row) => {
     const T = window.OZKPriceListTemplate;
-    const options = {
+    return T.printDocument({ theme: "dark", title: "wrapped-name", bodyHtml: T.render({
       logoSrc: `${location.origin}/public/icons/ozk-logo-2026-lockup.png`, issueDate: T.formatArabicIssueDate(new Date()),
-      badgeClass: "badge-syp", badgeLabelHtml: "ليرة", unitLabel: "سعر", theme: "dark"
-    };
-    const row = (name) => ({ name, unit: "كرتونة", price: "1,000 ل.س" });
-    const detect = new Function(`return ${wrapProbe}`)();
-    // اسمٌ يخلط أرقاماً لاتينية بنصّ عربي: bidi كروم يرسمه في صندوقين على نفس
-    // السطر (نفس y)، لا سطرين — شاهد سالب يضمن أن عدّ الصناديق الخام لا يعود.
-    const BIDI = "1970 سليم أزرق";
-    return {
-      withLong: detect(T.render({ ...options, groups: [{ name: "ماستر", items: [row(LONG), row("ماستر صنف قصير")] }] })),
-      withoutLong: detect(T.render({ ...options, groups: [{ name: "ماستر", items: [row("ماستر صنف قصير")] }] })),
-      withBidiDigits: detect(T.render({ ...options, groups: [{ name: "ماستر", items: [row(BIDI)] }] }))
-    };
-  }, [LONG, WRAP_PROBE]);
+      badgeClass: "badge-syp", badgeLabelHtml: "ليرة", unitLabel: "سعر", theme: "dark",
+      groups: [{ name: "ماستر", items: [row, { name: "ماستر صنف قصير", unit: "", price: "2,000 ل.س" }] }]
+    }) });
+  }, row);
   await context.close();
-
-  check("كاشف الالتفاف: يرصد الاسم الأطول من خليته", probe.withLong.includes(LONG),
-    `رصد: ${JSON.stringify(probe.withLong)}`);
-  check("كاشف الالتفاف: لا ينذر على الأسماء العادية", probe.withoutLong.length === 0,
-    JSON.stringify(probe.withoutLong));
-  check("كاشف الالتفاف: لا ينذر زوراً على اسم يخلط أرقاماً لاتينية بالعربية على سطر واحد (bidi)",
-    probe.withBidiDigits.length === 0, JSON.stringify(probe.withBidiDigits));
-}
-
-// ===== 3) حارس بنيوي: الصفحة الأولى لا تُعبَّأ بميزانية أكبر من ميزانيتها =====
-// فحص مباشر على المُوزِّع بلا DOM: ميزانية الصفحة الأولى = الورقة - الرأس،
-// وأي إعادة تعبئة تتجاوزها هي عين العطل الذي أُغلق.
-{
-  const context = await browser.newContext({ bypassCSP: true, serviceWorkers: "block" });
-  const page = await context.newPage();
-  await page.goto(`${BASE}/index.html`, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => typeof window.OZKPriceListTemplate === "object", null, { timeout: 20000 });
-  const probe = await page.evaluate(() => {
-    const T = window.OZKPriceListTemplate;
-    const g = (name) => ({ name, items: [{ name: `${name} صنف`, unit: "ك", price: "1.00 $" }] });
-    const groups = [g("ماستر"), g("كابتن بلاك"), g("غلواز"), g("اليغانس")];
-    // 470px ثم 500px: لا تتّسعان معاً تحت رأس 156px، وتتّسعان معاً بلا رأس.
-    const heights = new Map([["ماستر", 470], ["كابتن بلاك", 500], ["غلواز", 470], ["اليغانس", 500]]);
-    const headerHeightPx = 156;
-    const layout = T.layoutGroupsMeasured(groups, heights, { pageWidthPx: 794, headerHeightPx, safetyMarginPx: 6 });
-    const pageHeight = T.computePageContentHeightPx(794);
-    const first = layout.mainPages[0];
-    return {
-      firstPageHeight: Math.max(first.rightHeight, first.leftHeight),
-      firstPageBudget: pageHeight - 8 - headerHeightPx,
-      pageHeight,
-      placed: layout.mainPages.reduce((n, p) => n + p.right.length + p.left.length, 0)
-        + layout.specialPages.reduce((n, p) => n + p.right.length + p.left.length, 0),
-      total: groups.length
-    };
-  });
-  await context.close();
-  check("المُوزِّع: أطول عمود بالصفحة الأولى ضمن ميزانيتها المخفَّضة بالرأس",
-    probe.firstPageHeight <= probe.firstPageBudget + 1e-6,
-    `عمود ${probe.firstPageHeight}px مقابل ميزانية ${probe.firstPageBudget.toFixed(2)}px`);
-  check("المُوزِّع: لا مجموعة تُفقد رغم تقييد الصفحة الأولى",
-    probe.placed === probe.total, `وُزّعت ${probe.placed} من ${probe.total}`);
+  const sheets = (await printDocument(documentHtml)).pages;
+  const found = (candidate) => sheets.some((lines) => printedRow(lines, candidate));
+  checkWithFont(fontReady, "اسم ملتفّ: لا يقع على سطر واحد (الحالة بُنيت) ويُقرأ كاملاً من الملف",
+    !sheets.some((lines) => lines.some((line) => lineText(line).includes(normalizeArabic(LONG)))) && found(row), "لم يُعثر عليه");
+  checkWithFont(fontReady, "اسم ملتفّ: كلمة ناقصة من آخره تُرصد", !found({ ...row, name: LONG.replace(" للاختبار", "") }), "مرّ اسم ناقص");
+  checkWithFont(fontReady, "اسم ملتفّ: سعر صفّ آخر لا يُنسب إليه", !found({ ...row, price: "2,000 ل.س" }), "مرّ سعر خاطئ");
 }
 
 await browser.close();

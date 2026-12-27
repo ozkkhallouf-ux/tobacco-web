@@ -95,6 +95,15 @@ jobs:
           restore-keys: |
             bulletin-hidden-items-
 
+      # آخر رتب مبيعات ناجحة (Migration 71) لترتيب النشرة إن تعذّرت قراءتها وقت التوليد.
+      - name: Restore last known-good sales-rank cache
+        uses: actions/cache/restore@v4
+        with:
+          path: scripts/.cache/bulletin-sales-rank.json
+          key: bulletin-sales-rank-${{ github.run_id }}
+          restore-keys: |
+            bulletin-sales-rank-
+
       # النشرات تُولَّد هنا وقت النشر بدل رفعها بـ commit إلى main،
       # لأن حماية الفرع تمنع البوتات من الدفع المباشر (GH013).
       - name: Generate price list HTML
@@ -106,6 +115,13 @@ jobs:
         with:
           path: scripts/.cache/bulletin-hidden-items.json
           key: bulletin-hidden-items-${{ github.run_id }}
+
+      - name: Save last known-good sales-rank cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: scripts/.cache/bulletin-sales-rank.json
+          key: bulletin-sales-rank-${{ github.run_id }}
 
       - name: Install Playwright Chromium browser
         run: npx playwright install --with-deps chromium

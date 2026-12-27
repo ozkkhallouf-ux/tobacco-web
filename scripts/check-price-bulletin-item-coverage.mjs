@@ -5,15 +5,12 @@
 // (عدد صفحات الملف = عدد كتل الصفحات)، وأساسيات الهاتف. هذا الملف يغطّي ما لا
 // يقيسه أيٌّ منها:
 //
-//   1) مجموعة «نخلة» (4 أصناف) كانت تختفي من النشرة بلا أثر: SPECIAL_GROUPS
-//      كانت تُكتب يدوياً وتضمّ «مزايا» و«نخلة» بلا وجود لهما في SPECIAL_RIGHT_GROUPS
-//      ولا SPECIAL_LEFT_GROUPS — فيستبعدهما layoutGroups من `remaining` ولا
-//      يلتقطهما `take()`. 224 صنفاً في البيانات مقابل 220 في الملف الذي يصل الزبون.
-//   2) ترويسة المعاينة كانت تقول «2 صفحة» بينما الملف 3، لأن عدّادها يمرّ بمسار
-//      تقديري مستقل (layoutGroupsLegacyPages) بدل الـlayout المقاس الذي يُبنى
-//      منه الرسم فعلاً. هنا نقارن **رقم الترويسة** بعدد صفحات ملف PDF حقيقي.
-//   3) بعد تفعيل ملء فراغ آخر صفحة بمجموعات القسم الخاص: لا مجموعة تُقسَّم، ولا
-//      تبقى صفحة شبه فارغة.
+//   1) مجموعة «نخلة» (4 أصناف) كانت تختفي من النشرة بلا أثر لأن قوائم المجموعات
+//      الخاصة كُتبت يدوياً بلا وجهة لها. التوزيع اليوم بلا قوائم وجهة أصلاً، ويبقى
+//      الفحص السلوكي: كل مجموعة تدخل تخرج.
+//   2) ترويسة المعاينة كانت تقول «2 صفحة» بينما الملف 3، لأن عدّادها كان تقديراً
+//      مستقلاً. هنا نقارن **رقم الترويسة** بعدد صفحات ملف PDF حقيقي.
+//   3) سعر كل صف ووحدته كما في الـdataset حرفياً، والوحدة المخالفة لوحدة الترويسة ظاهرة.
 //
 // المبدأ: نقارن **هويات الأصناف** (أسماء العرض، وهي فريدة عبر النشرة) بين
 // الـdataset والمعاينة والمستند المصدَّر. أي فارق = فشل.
@@ -62,16 +59,6 @@ const PRICES = raw.map((r) => ({
   pricePayload: { retail: { price: r.usd } }, updatedAt: "2026-08-31T00:00:00.000Z"
 }));
 
-// ===== 0) حارس المصدر: SPECIAL_GROUPS مشتقّة، لا مكتوبة يدوياً =====
-// إعادة كتابتها يدوياً هي بعينها الطريقة التي وُلد بها عطل «نخلة».
-{
-  const src = readFileSync(resolve(root, "src/price-list-template.js"), "utf8");
-  const line = src.match(/const\s+SPECIAL_GROUPS\s*=\s*new\s+Set\(\[([^\]]*)\]\)/);
-  check("SPECIAL_GROUPS مشتقّة من قائمتَي الوجهة فقط (بلا أسماء يدوية)",
-    Boolean(line) && /^\s*\.\.\.SPECIAL_RIGHT_GROUPS\s*,\s*\.\.\.SPECIAL_LEFT_GROUPS\s*$/.test(line[1]),
-    `SPECIAL_GROUPS = new Set([${line ? line[1].trim() : "غير موجودة"}]) — أي اسم يدوي هنا يسقط بلا وجهة`);
-}
-
 const browser = await chromium.launch();
 
 async function boot(vw, vh) {
@@ -100,22 +87,21 @@ async function boot(vw, vh) {
   return { ctx, page };
 }
 
-// ===== 1) كل مجموعة لها وجهة — بما فيها «مزايا» و«نخلة» =====
-// فحص سلوكي لا يقرأ ثوابت داخلية: نُغذّي layoutGroups بأسماء القسم الخاص كلها
-// ونطالب بألا يسقط أي اسم.
+// ===== 1) كل مجموعة لها مكان — بما فيها «مزايا» و«نخلة» وأي اسم مجهول =====
 {
   const { ctx, page } = await boot(1440, 900);
   const probe = await page.evaluate(() => {
     const names = ["معسل", "مزايا", "نخلة", "فحم", "ورق", "فيبات", "قداحات", "سلفان", "ماستر", "غلواز", "مجموعة مجهولة"];
     const groups = names.map((n) => ({ name: n, items: [{ name: `${n} صنف`, unit: "كرتونة", price: "1.00 $" }] }));
-    const lg = window.OZKPriceListTemplate.layoutGroups(groups);
-    return { dropped: lg.dropped || [], specialLeft: lg.specialLeft.map((g) => g.name) };
+    const T = window.OZKPriceListTemplate;
+    const ordered = T.defaultGroupOrder(groups).map((g) => g.name);
+    const drawn = [...new DOMParser().parseFromString(T.render({ groups }), "text/html")
+      .querySelectorAll(".price-list-group-name")].map((el) => el.textContent.trim());
+    return { names, ordered, drawn };
   });
-  check("لا مجموعة تسقط من التصنيف (بما فيها مزايا ونخلة)",
-    probe.dropped.length === 0, `سقطت: ${JSON.stringify(probe.dropped)}`);
-  check("«مزايا» و«نخلة» لهما وجهة صريحة في عمود القسم الخاص",
-    probe.specialLeft.includes("مزايا") && probe.specialLeft.includes("نخلة"),
-    `specialLeft = ${JSON.stringify(probe.specialLeft)}`);
+  const same = (list) => [...list].sort().join("|") === [...probe.names].sort().join("|");
+  check("الترتيب الافتراضي لا يُسقط مجموعة ولا يكررها", same(probe.ordered), JSON.stringify(probe.ordered));
+  check("التوزيع يرسم كل مجموعة مرة واحدة (بما فيها مزايا ونخلة)", same(probe.drawn), JSON.stringify(probe.drawn));
   await ctx.close();
 }
 
@@ -157,14 +143,25 @@ for (const sc of [
     const exportIds = [...doc.querySelectorAll(".ozk-price-list tbody tr td.name")].map((td) => td.textContent.trim());
     const exportGroups = [...doc.querySelectorAll(".ozk-price-list .price-list-group")].map((g) => {
       const h = g.querySelector(".price-list-group-header").cloneNode(true);
-      h.querySelectorAll(".price-list-group-count").forEach((n) => n.remove());
-      return { name: h.textContent.replace(/\s+/g, " ").trim(), rows: g.querySelectorAll("tbody tr").length };
+      h.querySelectorAll(".price-list-group-count, .price-list-group-part").forEach((n) => n.remove());
+      return { name: h.textContent.replace(/\s+/g, " ").trim(), rows: g.querySelectorAll("tbody tr").length,
+        continued: Boolean(g.querySelector(".price-list-group-part")) };
     });
+    // كل صف كما رُسم، مقابل الصنف نفسه في الـdataset: الاسم والسعر حرفياً، والوحدة
+    // الحقيقية على الصف، وظاهرةٌ بجانب السعر حين تخالف وحدة الترويسة وحدها.
+    const base = sc.useSyria ? "كروز" : "كرتونة";
+    const source = new Map(groups.flatMap((g) => g.items).map((i) => [i.name, i]));
+    const wrongCells = [...doc.querySelectorAll(".ozk-price-list tbody tr")].filter((tr) => {
+      const item = source.get(tr.querySelector("td.name").textContent.trim());
+      return !item || tr.querySelector(".price-value").textContent !== String(item.price)
+        || tr.dataset.unit !== String(item.unit).trim()
+        || (tr.querySelector(".price-unit")?.textContent || base) !== String(item.unit).trim();
+    }).map((tr) => tr.textContent.replace(/\s+/g, " ").trim());
 
     return {
       datasetItems: ds.items.length, datasetIds, previewIds, exportIds,
       previewPageCount, planPageCount: plan.pageCount, dropped: plan.dropped,
-      exportGroups, groupNames: groups.map((g) => g.name),
+      wrongCells, exportGroups, groupNames: groups.map((g) => g.name),
       printDoc: window.OZKPriceListTemplate.printDocument({
         theme: ds.theme, title: "coverage", bodyHtml: plan.markup
       })
@@ -186,14 +183,16 @@ for (const sc of [
   check(`${sc.label}: لا هوية صنف زائدة في التصدير`, extra.length === 0, JSON.stringify(extra.slice(0, 8)));
   check(`${sc.label}: لا هوية صنف مكررة في التصدير`, dupExport.length === 0, JSON.stringify(dupExport.slice(0, 8)));
 
+  check(`${sc.label}: سعر كل صف ووحدته مطابقان للـdataset`, got.wrongCells.length === 0, JSON.stringify(got.wrongCells.slice(0, 5)));
+
   const nakhla = got.exportGroups.find((g) => g.name === "نخلة");
   check(`${sc.label}: مجموعة «نخلة» موجودة بأصنافها الأربعة`,
     Boolean(nakhla) && nakhla.rows === 4, `نخلة = ${JSON.stringify(nakhla)}`);
 
-  // كل مجموعة كتلة واحدة — أي تكرار يعني مجموعة قُسّمت بين عمودين أو صفحتين.
+  // المجموعة تُقسم عند الضرورة فقط، وكل جزء بعد الأول يحمل عنوانها و«متابعة».
   const names = got.exportGroups.map((g) => g.name);
-  const dupGroups = names.filter((n, i) => names.indexOf(n) !== i);
-  check(`${sc.label}: كل مجموعة كتلة واحدة غير مقسّمة`, dupGroups.length === 0, JSON.stringify(dupGroups));
+  const badParts = got.exportGroups.filter((g, i) => g.continued !== (names.indexOf(g.name) !== i));
+  check(`${sc.label}: كل جزء متابعة موسوم، ولا جزء أول موسوم زوراً`, badParts.length === 0, JSON.stringify(badParts));
   check(`${sc.label}: كل مجموعات الـdataset ظهرت في المستند`,
     got.groupNames.every((n) => names.includes(n)),
     `مفقودة: ${JSON.stringify(got.groupNames.filter((n) => !names.includes(n)))}`);

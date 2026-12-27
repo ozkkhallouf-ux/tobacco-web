@@ -78,7 +78,7 @@ export function createMarkupRowReader(browser) {
     if (typeof documentHtml !== "string" || !documentHtml) return [...rows];
     const keys = await markupRowKeys(documentHtml);
     return rows.filter((row) => !keys.has(
-      [row.name, row.unit, row.price].map(flattenForMarkup).join(MARKUP_CELL_SEPARATOR)));
+      [row.name, `${row.price}${row.unit}`].map(flattenForMarkup).join(MARKUP_CELL_SEPARATOR)));
   };
 
   return { markupRowKeys, rowsMissingFromMarkup };

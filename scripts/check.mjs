@@ -4,6 +4,7 @@ import vm from "node:vm";
 const required = [
   "index.html",
   "src/app.js",
+  "src/bulletin-layout.js",
   "src/price-list-template.js",
   "src/config.js",
   "src/supabase-client.js",
@@ -608,7 +609,8 @@ for (const contract of ["const merged = new Map();", "counts.set(price", "findLa
 // الخلل الذي يحرسه هذا الفحص هو تكرار السطر (٢+) لا غيابه.
 for (const [label, bulletin] of [["USD", usdBulletin], ["SYP", sypBulletin]]) {
   for (const name of ["ماستر طويل ورق", "ماستر قصير أزرق"]) {
-    const count = bulletin.split(name).length - 1;
+    // صفوف الجدول وحدها؛ بيانات التوزيع المضمَّنة (JSON) تحمل الاسم نفسه ولا تُرسم.
+    const count = bulletin.split(`<td class="name">${name}`).length - 1;
     if (count > 1) {
       console.error(`${label} bulletin must contain at most one merged row for ${name}; found ${count}.`);
       failed = true;
@@ -700,7 +702,7 @@ for (const contract of [
 // المعاينة والمولّد العام يجب أن يستخدما القالب الجديد نفسه؛ وجود قالبين منفصلين
 // أعاد التصميم القديم إلى زر «حفظ التعديلات ومعاينة PDF الآن».
 for (const contract of [
-  "2026-08-31-native-print-pagination",
+  "2026-12-27-smart-three-columns",
   "price-list-header-title",
   "price-list-columns",
   "price-list-group-header"
@@ -710,16 +712,21 @@ for (const contract of [
     failed = true;
   }
 }
-if (!priceListTemplateSource.includes("white-space:nowrap") || !priceListTemplateSource.includes("padding-inline-end:32px")) {
-  console.error("The bulletin currency/rate badge must stay on one line without clipping RTL text in PDF exports.");
+if (!/price-list-currency-badge\s*\{[^}]*white-space:nowrap/.test(priceListTemplateSource)) {
+  console.error("The bulletin currency/rate badge must stay on one line.");
   failed = true;
 }
-// جذر الانكسار المتكرر في النشرة: table-layout:auto الافتراضي يسمح لجدول
-// الأسعار بالتمدد أوسع من حاويته عند اسم/ملاحظة طويلين، وoverflow:hidden على
-// الجذر يقصّ الفائض بصمت بدل إظهاره. table-layout:fixed + word-break يمنعان
-// حدوث الفيضان أصلاً، بدل إخفائه — راجع docs/ai/topics/price-bulletins.md.
-if (!priceListTemplateSource.includes("table-layout:fixed") || !priceListTemplateSource.includes("word-break:break-word")) {
-  console.error("The bulletin table must use table-layout:fixed with word-break on the name cell so long names/notes wrap inside the cell instead of overflowing the page (silently hidden by overflow:hidden otherwise).");
+// جذر الانكسار المتكرر في النشرة: اسم/ملاحظة طويلة توسّع الجدول أعرض من عموده،
+// وoverflow:hidden على الجذر يقصّ الفائض بصمت. السعر يأخذ عرضه الفعلي بلا التفاف،
+// والاسم يلتفّ في كل الباقي حتى داخل كلمة طويلة (overflow-wrap:anywhere وحدها تُنقص
+// الحد الأدنى لعرض الخلية) — راجع docs/ai/topics/price-bulletins.md.
+if (!/td\.name\s*\{[^}]*overflow-wrap:anywhere/.test(priceListTemplateSource)
+  || !/td\.price\s*\{[^}]*width:1%;\s*white-space:nowrap/.test(priceListTemplateSource)) {
+  console.error("The bulletin name cell must wrap anywhere and the price cell must keep its own width on one line, or long names overflow the column and are silently clipped.");
+  failed = true;
+}
+if (!html.includes('src/bulletin-layout.js?v=') || html.indexOf("src/bulletin-layout.js") > html.indexOf("src/price-list-template.js")) {
+  console.error("The bulletin layout engine must load before the shared price-list template.");
   failed = true;
 }
 if (!html.includes('src/price-list-template.js?v=') || html.indexOf("src/price-list-template.js") > html.indexOf("src/app.js")) {
@@ -737,6 +744,7 @@ if (!priceGenerator.includes('import "../src/price-list-template.js"') || !price
 {
   const templateContext = vm.createContext({ console });
   templateContext.globalThis = templateContext;
+  vm.runInContext(readFileSync("src/bulletin-layout.js", "utf8"), templateContext);
   vm.runInContext(priceListTemplateSource, templateContext);
   const templateApi = templateContext.OZKPriceListTemplate;
   const arabicIssueDate = templateApi?.formatArabicIssueDate?.(new Date(2026, 7, 23));
