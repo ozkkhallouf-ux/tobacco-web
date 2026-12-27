@@ -593,7 +593,11 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 72 — تحديث ملفات PDF تلقائياً بعد إخفاء/إظهار صنف (2026-12-27، طلب المالك)
 
-`72-bulletin-rebuild-dispatch.sql` (النسخة `20261227140000`) والتراجع `72-bulletin-rebuild-dispatch-rollback.sql`. وافق عمر على تطبيقها 2026-12-27؛ المطبَّق فعلاً يُعرف من `schema_migrations`. محفّز على
+`72-bulletin-rebuild-dispatch.sql` (النسخة `20261227140000`) والتراجع `72-bulletin-rebuild-dispatch-rollback.sql`. **مطبَّقة على الإنتاج 2026-12-27 13:59Z.** محفّز على
 `item_bulletin_visibility` ومهمة كل دقيقة (`bulletin-rebuild`) تطلب نشراً واحداً من GitHub بعد هدوء 30 ثانية، وتُبقي الطلب مفتوحاً حتى يُظهر الموقع الحي نشرة أحدث من آخر تعديل. تحتاج رمز GitHub محدوداً في Vault باسم
 `github_bulletin_deploy_token` (هذا المستودع وحده، Actions: Read and write)؛ بلا رمز لا تطلب شيئاً. لا تمسّ الأسعار ولا المخزون ولا قواعد الإخفاء.
 تعتمد على 70. **تُطبَّق مع دمج تعديل `pages.yml`**، وإلا بقي كل تحديث نحو 25 دقيقة. الفحص: `scripts/check-bulletin-rebuild.mjs`.
+
+### Migration 73 — إصلاح محفّز 72 لجلسات الموقع (2026-12-27)
+
+`73-bulletin-rebuild-safeupdate.sql` (النسخة `20261227150000`) والتراجع `73-bulletin-rebuild-safeupdate-rollback.sql`. المطبَّق فعلاً يُعرف من `schema_migrations`. أول ضغطة حيّة بعد 72 حُفظت ولم تطلب تحديثاً: Supabase يحمّل `safeupdate` لدور `authenticator`، فيرفض `UPDATE` بلا `WHERE`. **القاعدة: أي `UPDATE`/`DELETE` داخل دالة أو محفّز يُستدعى من الموقع يحتاج `WHERE` صريحاً، حتى على جدول بصف واحد.** لا تُطبَّق إلا بعد 72.
