@@ -53,4 +53,4 @@ assert.equal(line(samePrice, "mufrak").factor, 12);
 // بلا أي سعر: السطر يبقى ظاهراً في صفحة التسعير كي يُسعَّر.
 assert.equal(line(available.map((item) => ({ ...item, retail: 0 })), "mufrak").sourceKeys.length, 5);
 
-console.log("check-bulletin-merged-price: passed (السطر المدموج بسعر النكهات ووحدتها في الجملة والمفرق).");
+console.log("check-price-bulletin-merged-line: passed (السطر المدموج بسعر النكهات ووحدتها في الجملة والمفرق).");
