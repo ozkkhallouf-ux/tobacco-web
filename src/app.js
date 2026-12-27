@@ -3824,6 +3824,7 @@ function shishaPriceLabel(item) {
   if (name.includes("اسطوره")) return "أسطورة مشكل";
   if (name.includes("معسل روز")) return "روز مشكل";
   if (name.includes("صفوه")) return "صفوة جميع النكهات";
+  if (window.ozkBulletinLayout.isFakherSpecialPack(name)) return item.name || item.itemName || "";
   if (name.includes("فاخر")) {
     if (name.includes("اسود") && name.includes("كف")) return "فاخر أسود كف";
     if (name.includes("اسود")) return "فاخر أسود كروز";
@@ -3849,6 +3850,10 @@ function consolidateGeneralPriceItems(items, mode, pool = items) {
     if (isGeneralShishaPriceItem(item) && /100\s*غ/u.test(normalizedName)) return;
     if (!isGeneralShishaPriceItem(item) || normalizedName.includes("نخله")) {
       regular.push(item);
+      return;
+    }
+    if (window.ozkBulletinLayout.isFakherSpecialPack(normalizedName)) {
+      regular.push({ ...item, groupName: "معسل" });
       return;
     }
     const label = shishaPriceLabel(item);
