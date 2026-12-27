@@ -12,7 +12,7 @@
  *   public/downloads/price-list-wazari-syp-14050.pdf
  *   public/downloads/price-list-wazari-syp-14050-light.pdf
  *
- *   public/downloads/bulletin-build.json   (بصمة كل نشرة وملفيها)
+ *   public/downloads/bulletin-build.json   (وقت قراءة الحالة، وبصمة كل نشرة وملفيها)
  *
  * BULLETIN_REUSE_URL (اختياري، يضبطه pages.yml): عنوان النشرات المنشورة. النشرة التي لم
  * يتغيّر محتواها تُنزَّل ملفاتها المنشورة كما هي بدل إعادة طباعتها.
@@ -139,9 +139,15 @@ if (reuseUrl) {
     console.warn(`لا سجل نشرات سابق صالح (${error.message}) — تُطبع كل النشرات.`);
   }
 }
+const buildFile = resolve(downloadsDir, "bulletin-build.json");
+const readAt = existsSync(buildFile) ? JSON.parse(readFileSync(buildFile, "utf8")).readAt : null;
+if (Date.parse(published?.readAt) > Date.parse(readAt)) {
+  console.error(`✗ النشرة المنشورة أحدث (${published.readAt}) من هذه (${readAt}) — أُوقف النشر كي لا تعود ملفات قديمة فوق أحدث.`);
+  process.exit(1);
+}
 const build = {};
 const reusePublished = async (name, source, targets) => {
-  const previous = published?.[name];
+  const previous = published?.bulletins?.[name];
   if (!previous || previous.source !== source) return false;
   try {
     const contents = await Promise.all(targets.map(async (target) => {
@@ -198,5 +204,5 @@ for (const { html, pdf, lightPdf, label } of files) {
 }
 
 await browser.close();
-writeFileSync(resolve(downloadsDir, "bulletin-build.json"), `${JSON.stringify(build, null, 2)}\n`);
+writeFileSync(buildFile, `${JSON.stringify({ readAt, bulletins: build }, null, 2)}\n`);
 console.log("\nتم توليد ملفات PDF بنجاح.");

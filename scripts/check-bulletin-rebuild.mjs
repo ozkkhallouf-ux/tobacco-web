@@ -77,6 +77,7 @@ const NAMES = ["price-list-usd", "price-list-syp-14050", "price-list-wazari-usd"
 const writePages = (itemsOf) => NAMES.forEach((name) => {
   const groups = [{ name: "مالبورو", items: itemsOf(name).map((item) => ({ name: item, unit: "كرتونة", price: "10.00 $", keys: [item] })) }];
   const markup = T.render({ groups, logoSrc: "", issueDate: "27 كانون الأول 2026", badgeClass: "badge-usd", badgeLabelHtml: "$", unitLabel: "سعر", baseUnit: "كرتونة", tools: { pdfFile: `${name}.pdf` }, theme: "dark" });
+  writeFileSync(path.join(downloads, "bulletin-build.json"), JSON.stringify({ readAt: new Date().toISOString() }));
   writeFileSync(path.join(downloads, `${name}.html`), `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"></head><body>${markup}<script type="application/json" data-ozk-bulletin>${JSON.stringify({ groups, baseUnit: "كرتونة" })}</script></body></html>`);
 });
 const live = path.join(work, "live");
@@ -89,13 +90,14 @@ const cdn = createServer((req, res) => {
   return res.end(readFileSync(file));
 });
 await new Promise((done) => cdn.listen(0, "127.0.0.1", done));
-const generate = async () => {
+const generate = async ({ ok = true } = {}) => {
   requests.length = 0;
   const child = spawn(process.execPath, ["scripts/generate-pdfs.mjs"], { cwd: site, env: { ...process.env, BULLETIN_REUSE_URL: `http://127.0.0.1:${cdn.address().port}` } });
   let log = "";
   child.stdout.on("data", (d) => { log += d; });
   child.stderr.on("data", (d) => { log += d; });
   const code = await new Promise((done) => child.on("close", done));
+  if (!ok) return { code, log };
   assert.equal(code, 0, log);
   return { printed: (log.match(/✓ price/g) || []).length, reused: (log.match(/= لم تتغيّر/g) || []).length };
 };
@@ -129,6 +131,18 @@ try {
     publish();
     writeFileSync(path.join(live, "bulletin-build.json"), "<html>");
     assert.deepEqual(await generate(), { printed: 4, reused: 0 });
+  });
+  await step("حالة أقدم من المنشورة: يتوقف النشر ولا تعود ملفات قديمة فوق أحدث", async () => {
+    publish();
+    writeFileSync(path.join(downloads, "bulletin-build.json"), JSON.stringify({ readAt: "2020-01-01T00:00:00Z" }));
+    const { code, log } = await generate({ ok: false });
+    assert.equal(code, 1);
+    assert.match(log, /أُوقف النشر/);
+  });
+  await step("المولّد يسجّل وقت القراءة قبلها، ووقت النسخة المحفوظة إن استعملها", () => {
+    const G = read("scripts/generate-price-lists.mjs");
+    assert.ok(G.indexOf("let bulletinReadAt = new Date()") < G.indexOf("await fetch("));
+    assert.match(G, /hiddenRows = cached\.rows;\s*bulletinReadAt = cached\.savedAt;/);
   });
 } finally { cdn.close(); }
 
@@ -173,6 +187,8 @@ create table net._http_response(id bigint, status_code int, content text, error_
 create table net.sent(id bigserial, url text, headers jsonb, body jsonb);
 create function net.http_post(url text, body jsonb default '{}', params jsonb default '{}', headers jsonb default '{}', timeout_milliseconds int default 5000) returns bigint
   language sql as $$ insert into net.sent(url, headers, body) values ($1, $4, $2) returning id $$;
+create function net.http_get(url text, params jsonb default '{}', headers jsonb default '{}', timeout_milliseconds int default 5000) returns bigint
+  language sql as $$ insert into net.sent(url, headers) values ($1, $3) returning id $$;
 create table vault.decrypted_secrets(name text, decrypted_secret text);
 create table cron.job(jobname text, schedule text, command text);
 create function cron.schedule(text, text, text) returns bigint language sql as $$ insert into cron.job values ($1,$2,$3) returning 1::bigint $$;
@@ -188,8 +204,10 @@ create function private.notify_telegram_dispatch(text, text, text, integer, json
     const press = (guid, key, hidden) => run(`select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000f1","email":"o@example.invalid"}', false);
       select public.set_item_bulletin_visibility('${guid}', ${hidden}, '${key}', '${key}')`);
     const tick = (seconds) => run(`select private.dispatch_bulletin_rebuild(now() + interval '${seconds} seconds')`);
-    const sent = () => Number(run("select count(*) from net.sent"));
-    const reply = (status) => run(`insert into net._http_response select max(id), ${status}, 'x', null from net.sent`);
+    const sent = () => Number(run("select count(*) from net.sent where url like '%/dispatches'"));
+    const reply = (status) => run(`insert into net._http_response select max(id), ${status}, 'x', null from net.sent where url like '%/dispatches'`);
+    // ما يراه الموقع الحي: وقت قراءة النشرة المنشورة، بالثواني من الآن.
+    const live72 = (seconds) => run(`insert into net._http_response select probe_id, 200, json_build_object('readAt', now() + interval '${seconds} seconds')::text, null from private.bulletin_rebuild_state where probe_id is not null`);
     const MARL = "edari-item:130";
 
     await step("بلا تعديل: لا طلب", () => { assert.equal(tick(0), "idle"); assert.equal(sent(), 0); });
@@ -211,9 +229,13 @@ create function private.notify_telegram_dispatch(text, text, text, integer, json
         "https://api.github.com/repos/ozkkhallouf-ux/tobacco-web/actions/workflows/pages.yml/dispatches main Bearer test-token");
       assert.equal(tick(60), "waiting_reply");
       reply(204);
-      assert.equal(tick(90), "idle");
-      assert.equal(tick(150), "idle");
+      assert.equal(tick(90), "waiting_publish");
+      live72(-3600);
+      assert.equal(tick(150), "waiting_publish", "نشرة أقدم من التعديل ليست دليلاً");
+      live72(120);
+      assert.equal(tick(210), "idle");
       assert.equal(sent(), 1);
+      assert.equal(run("select string_agg(distinct coalesce(headers->>'Authorization', '-'), ',') from net.sent where url like 'https://ozktobacco%'"), "-", "الرمز لا يُرسل لغير GitHub");
     });
     await step("إعادة إخفاء صنف مخفي، أو إخفاء صنف غير متوفر: لا طلب", () => {
       press("edari-item:7", "احمر", true);
@@ -229,18 +251,32 @@ create function private.notify_telegram_dispatch(text, text, text, integer, json
       reply(204);
       assert.equal(tick(80), "requested");
       reply(204);
-      assert.equal(tick(120), "idle");
+      assert.equal(tick(120), "waiting_publish");
+      live72(100);
+      assert.equal(tick(180), "idle");
       assert.equal(sent(), 3);
+    });
+    await step("تعديل أثناء نشر جارٍ: يُطلب نشر آخر، ولا يُغلق إلا بنشرة أحدث من التعديل الأخير", () => {
+      press("edari-item:7", "احمر", false);
+      tick(40); reply(204);
+      assert.equal(tick(41), "waiting_publish");
+      press("edari-item:7", "احمر", true);
+      live72(-1);
+      assert.equal(tick(42 + 30), "requested");
+      reply(204);
+      assert.equal(tick(75), "waiting_publish");
+      live72(60);
+      assert.equal(tick(135), "idle");
+      assert.equal(sent(), 5);
     });
     await step("تعديلات متواصلة: لا تأجيل أكثر من 3 دقائق", () => {
       press("edari-item:7", "احمر", false);
       run("update private.bulletin_rebuild_state set dirty_since = now() - interval '3 minutes'");
       assert.equal(tick(1), "requested");
-      reply(204);
-      tick(30);
-      assert.equal(sent(), 4);
+      reply(204); tick(30); live72(60); assert.equal(tick(90), "idle");
+      assert.equal(sent(), 6);
     });
-    await step("رفض GitHub أو انقطاع الرد: 3 محاولات ثم تنبيه واحد وتوقف", () => {
+    await step("رفض GitHub أو انقطاع الرد: 3 محاولات ثم تنبيه واحد بلا الرمز", () => {
       press("edari-item:7", "احمر", true);
       assert.equal(tick(40), "requested");
       reply(401);
@@ -249,8 +285,23 @@ create function private.notify_telegram_dispatch(text, text, text, integer, json
       assert.equal(tick(280), "requested", "بلا رد خلال دقيقتين");
       reply(500);
       assert.equal(tick(340), "idle");
-      assert.equal(sent(), 7);
+      assert.equal(sent(), 9);
       assert.equal(run("select count(*) from private.alerts"), "1");
+    });
+    await step("طلب قُبل ثم أُلغي أو فشل نشره: يُعاد بعد ساعة، ثم تنبيه", () => {
+      press("edari-item:7", "احمر", false);
+      tick(40); reply(204);
+      assert.equal(tick(60), "waiting_publish");
+      assert.equal(tick(60 + 3600), "requested");
+      reply(204);
+      assert.equal(tick(3720), "waiting_publish");
+      assert.equal(tick(3720 + 3600), "idle");
+      assert.equal(sent(), 11);
+      assert.equal(run("select count(*) from private.alerts"), "2");
+      assert.equal(run("select count(*) from private.alerts where message like '%test-token%'"), "0");
+      assert.equal(run("select count(*) from private.bulletin_rebuild_state s where to_jsonb(s)::text like '%test-token%'"), "0");
+      press("edari-item:7", "احمر", true);
+      assert.equal(tick(40), "requested", "تعديل جديد يعمل بعد الفشل النهائي");
     });
     await step("عطل في خطوة التحديث لا يُفشل زر الإخفاء", () => {
       run("alter table private.bulletin_rebuild_state rename to t");
