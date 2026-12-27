@@ -3690,6 +3690,7 @@ details[open]>.acc-summary::after{transform:rotate(180deg)}
 }
 .price-preview-titles h2{margin:0;font-size:1.02rem}
 .price-preview-titles p{margin:3px 0 0;font-size:.78rem}
+.price-preview-titles .price-preview-font-warning{color:#d9534f;font-weight:700}
 .price-preview-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .price-preview-theme-label{font-weight:700;font-size:.85rem}
 .price-preview-actions .button{min-height:44px}

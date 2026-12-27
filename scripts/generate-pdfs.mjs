@@ -18,11 +18,12 @@
 import { chromium } from "playwright";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 // نفس تعريف ألوان الثيم وقواعد خلفية المستند المستخدمة داخل الموقع، بدل قيم
 // حرفية مكررة هنا. تكرارها سابقاً هو ما سمح لتصدير الموقع أن يختلف عن النشرات
 // المنشورة (خلفية داكنة سليمة هنا، وأبيض/أسود مقطّع هناك).
 import "../src/ozk-font.js";
+import "../src/bulletin-layout.js";
 import "../src/price-list-template.js";
 
 const priceListTemplate = globalThis.OZKPriceListTemplate;
@@ -88,8 +89,35 @@ const applyPdfTheme = async (selectedTheme) => {
   }, selectedTheme);
 };
 
+// ملف HTML القادم من generate-price-lists.mjs موزَّع بتقدير Node. هنا يُقاس كل صف بالخط
+// الحقيقي داخل المتصفح بنفس دالة الموقع (measureLayout)، ويُكتب التوزيع النهائي في
+// الملف نفسه، فتطابق صفحةُ الويب المنشورة ملفَّ الـPDF.
+// بلا src/ozk-font.js: الصفحة تحمل @font-face بعناوينها الصحيحة أصلاً.
+const engineSources = ["src/bulletin-layout.js", "src/price-list-template.js"]
+  .map((file) => readFileSync(resolve(root, file), "utf8"));
+
+const applyMeasuredLayout = async (html) => {
+  for (const content of engineSources) await page.addScriptTag({ content });
+  const { layout, groups, options } = await page.evaluate(async () => {
+    // لا fallback صامت: كل وزن × (عربي، لاتيني) يجب أن يُحمَّل فعلاً وإلا يفشل التوليد.
+    const faces = [...document.fonts].filter((face) => face.family.replace(/["']/g, "") === "Cairo");
+    await Promise.all(faces.map((face) => face.load()));
+    if (!faces.length || faces.some((face) => face.status !== "loaded")) {
+      throw new Error("خط النشرة الرسمي Cairo لم يُحمَّل — أُوقف توليد الـPDF.");
+    }
+    const { groups, baseUnit } = JSON.parse(document.querySelector("[data-ozk-bulletin]").textContent);
+    const options = { baseUnit };
+    const layout = window.OZKPriceListTemplate.measureLayout(document.querySelector(".ozk-price-list"), groups, options);
+    return { layout, groups, options };
+  });
+  writeFileSync(html, priceListTemplate.replacePages(readFileSync(html, "utf8"), groups, layout, options));
+  return layout;
+};
+
 for (const { html, pdf, lightPdf, label } of files) {
   process.stdout.write(`توليد ${label}... `);
+  await page.goto(`file://${html}`, { waitUntil: "networkidle" });
+  const layout = await applyMeasuredLayout(html);
   await page.goto(`file://${html}`, { waitUntil: "networkidle" });
   await applyPdfTheme("dark");
   const darkBackground = await page.addStyleTag({ content: priceListTemplate.documentBackgroundCss("dark") });
@@ -111,7 +139,7 @@ for (const { html, pdf, lightPdf, label } of files) {
     margin: { top: "0", bottom: "0", left: "0", right: "0" },
   });
   await lightBackground.evaluate((element) => element.remove());
-  console.log(`✓ ${pdf.split("/").pop()} + ${lightPdf.split("/").pop()}`);
+  console.log(`✓ ${pdf.split("/").pop()} + ${lightPdf.split("/").pop()} — ${layout.pages.length} صفحة، خط ${layout.fontPx}px`);
 }
 
 await browser.close();

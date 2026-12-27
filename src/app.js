@@ -4202,26 +4202,6 @@ function pricePdfBook(groups, pdfTitle = "قائمة أسعار OZK TOBACCO") {
     .join("");
 }
 
-// أهم المجموعات تظهر أول النشرة/التقرير دائمًا (طلب الإدارة). أضِف مجموعات هنا بالترتيب المطلوب.
-const PRIORITY_PRICE_GROUPS = ["غلواز", "ماستر"];
-
-// رتبة المجموعة حسب الأولوية: 0 لأول مجموعة أولوية، فالأكبر لغير الأولوية (تُرتَّب بعدها أبجديًا).
-function priorityGroupRank(name) {
-  const n = normalizeItemName(name || "");
-  const i = PRIORITY_PRICE_GROUPS.findIndex((g) => n.includes(normalizeItemName(g)));
-  return i === -1 ? PRIORITY_PRICE_GROUPS.length : i;
-}
-
-function orderPriorityGroups(groups) {
-  return [...groups].sort(
-    (a, b) => priorityGroupRank(a.name) - priorityGroupRank(b.name) || String(a.name || "").localeCompare(String(b.name || ""), "ar")
-  );
-}
-
-function bulletinDisplayGroups(items, useSyria = false) {
-  return orderPriorityGroups(groupCustomerPriceItems(items));
-}
-
 function normalizedBulletinPdfTheme(theme = state.bulletinPdfTheme) {
   return theme === "light" ? "light" : "dark";
 }
@@ -4252,14 +4232,10 @@ function bulletinItemDisplayName(item) {
   return note ? `${name} — ${note}` : name;
 }
 
-// يقيس ارتفاع كل مجموعة فعلياً من DOM (رأس المجموعة + الجدول كاملاً + الحدود
-// + margin-bottom الذي لا يدخل ضمن getBoundingClientRect) داخل حاوية مخفية
-// بنفس عرض العمود الحقيقي، ثم يحسب توزيع المجموعات على الأعمدة/الصفحات عبر
-// layoutGroupsMeasured — بلا تقدير ثابت بعدد الأسطر وبلا قصّ لأي مجموعة.
-// يُستخدم من نفس الدالة (customerPricePdfMarkup) في المعاينة والتصدير معاً،
-// فتحصل الشاشتان على نفس نتيجة التوزيع تماماً.
-// مقاس صفحة A4 عند 96dpi — المصدر الواحد لهندسة النشرة. يستخدمه القياس
-// والطباعة وتوليد الـPDF معاً كي لا ينحرف أحدهما عن الآخر.
+// التوزيع كله في القالب المشترك (template.measureLayout) بمحرك src/bulletin-layout.js:
+// يقيس كل صف من DOM الحقيقي داخل المجسّ أدناه، ثم يوزّع المجموعات على ثلاثة أعمدة.
+// نفس النتيجة تُرسم في المعاينة وتُطبع في الـPDF.
+// مقاس صفحة A4 عند 96dpi — المصدر الواحد لهندسة المستندات المطبوعة من الموقع.
 const BULLETIN_PAGE_WIDTH_PX = 794;
 const BULLETIN_PAGE_HEIGHT_PX = 1123;
 
@@ -4352,59 +4328,103 @@ async function awaitBulletinFontReady() {
   return bulletinFontUsable();
 }
 
+// آخر توزيع محفوظ بمحتواه: تبديل اللون والتصدير يعيدان بناء البيانات نفسها، فلا يُعاد
+// القياس إلا إذا تغيّر شيء مما يُرسم فعلاً (صنف، سعر، وحدة، ترتيب، ترويسة، أو الخط).
+let bulletinLayoutMemo = { key: "", layout: null };
+
 function buildMeasuredBulletinLayout(template, groups, renderOptions) {
-  if (typeof document === "undefined" || typeof template?.layoutGroupsMeasured !== "function") return null;
+  const key = JSON.stringify([groups, renderOptions.issueDate, renderOptions.badgeLabelHtml,
+    renderOptions.unitLabel, renderOptions.fallbackFontOnly]);
+  if (bulletinLayoutMemo.key === key) return bulletinLayoutMemo.layout;
   const probe = document.createElement("div");
-  probe.style.position = "fixed";
-  probe.style.left = "-10000px";
-  probe.style.top = "0";
-  probe.style.width = `${BULLETIN_PAGE_WIDTH_PX}px`;
-  probe.style.visibility = "hidden";
-  probe.style.pointerEvents = "none";
-  // تمريرة أولية بالتوزيع التقليدي فقط لالتقاط ارتفاع الرأس الحقيقي وعرض
-  // العمود الحقيقي (نفس CSS المستخدم فعلياً)، وليست هي التوزيع النهائي.
-  probe.innerHTML = template.render({ ...renderOptions, groups });
-  // الوسم الذي يستثني هذه النسخة من قواعد `max-width:720px` في القالب.
-  probe.querySelector(".ozk-price-list")?.setAttribute("data-measure-print", "");
+  probe.style.cssText = `position:fixed;left:-10000px;top:0;width:${template.PAGE_WIDTH_PX}px;visibility:hidden;pointer-events:none`;
+  // الترويسة وحدها تكفي هنا: المجموعات يرسمها القياس بنفسه.
+  probe.innerHTML = template.render({ ...renderOptions, groups: [] });
   document.body.appendChild(probe);
   try {
-    const header = probe.querySelector(".price-list-header");
-    const subheader = probe.querySelector(".price-list-subheader");
-    const stackEl = probe.querySelector(".price-list-column-stack");
-    const headerHeightPx = (header?.getBoundingClientRect().height || 0)
-      + (subheader?.getBoundingClientRect().height || 0)
-      + (subheader ? (parseFloat(getComputedStyle(subheader).marginBottom) || 0) : 0);
-    const columnWidthPx = stackEl?.getBoundingClientRect().width || 385;
-
-    const measureStack = document.createElement("div");
-    measureStack.className = "price-list-column-stack";
-    measureStack.style.width = `${columnWidthPx}px`;
-    probe.querySelector(".ozk-price-list")?.appendChild(measureStack);
-    const heights = new Map();
-    groups.forEach((group) => {
-      measureStack.innerHTML = template.renderGroup(group);
-      const el = measureStack.firstElementChild;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const marginBottom = parseFloat(getComputedStyle(el).marginBottom) || 0;
-      heights.set(String(group.name || ""), rect.height + marginBottom);
-    });
-
-    return template.layoutGroupsMeasured(groups, heights, {
-      pageWidthPx: BULLETIN_PAGE_WIDTH_PX,
-      headerHeightPx,
-      safetyMarginPx: 6
-    });
+    const layout = template.measureLayout(probe.querySelector(".ozk-price-list"), groups, renderOptions);
+    bulletinLayoutMemo = { key, layout };
+    return layout;
   } finally {
     probe.remove();
   }
+}
+
+// ===== ترتيب النشرة حسب المبيعات =====
+//
+// المصدر: آخر تقرير ameen_item_sales (الإداري، صافي البيع بعد المرتجع، آخر 30 يوماً).
+// قراءة واحدة عند فتح المعاينة، وتبقى صالحة عشر دقائق. تعذّرت القراءة ⇒ آخر ترتيب
+// محفوظ في هذا المتصفح (رتب بلا كميات)، وإلا فالتسلسل المعتمد. الترتيب لا يمنع
+// النشرة أبداً، ومصدره يُذكر في شريط المعاينة.
+const BULLETIN_SALES_TTL_MS = 10 * 60 * 1000;
+const BULLETIN_SALES_TIMEOUT_MS = 4000;
+const BULLETIN_SALES_RANKS_KEY = "bulletin-sales-ranks";
+let bulletinSales = { mode: "none" };
+
+async function loadBulletinSales() {
+  if (bulletinSales.mode === "live" && Date.now() - bulletinSales.loadedAt < BULLETIN_SALES_TTL_MS) return;
+  const engine = window.ozkBulletinLayout;
+  const report = await Promise.race([
+    Promise.resolve(dataStore.getLatestItemSalesReport?.()).catch(() => null),
+    new Promise((resolve) => setTimeout(() => resolve(null), BULLETIN_SALES_TIMEOUT_MS))
+  ]);
+  const index = engine.buildSalesIndex(report);
+  if (index) {
+    const toDate = String(index.summary.toDate || report.created_at || "").slice(0, 10);
+    bulletinSales = { mode: "live", index, toDate, windowDays: Number(index.summary.windowDays) || 30, loadedAt: Date.now() };
+    writeJson(BULLETIN_SALES_RANKS_KEY, {
+      toDate, windowDays: bulletinSales.windowDays, ranks: engine.salesRanks(reportItems(latestStockReport()), index)
+    });
+    return;
+  }
+  const cached = readJson(BULLETIN_SALES_RANKS_KEY, null);
+  bulletinSales = Array.isArray(cached?.ranks) && cached.ranks.length
+    ? {
+        mode: "cached",
+        toDate: cached.toDate,
+        windowDays: cached.windowDays,
+        ranks: new Map(cached.ranks.map(([guid, groupRank, itemRank]) => [guid, { groupRank, itemRank }]))
+      }
+    : { mode: "none" };
+}
+
+function bulletinSalesNote() {
+  const { mode, windowDays, toDate } = bulletinSales;
+  if (mode === "live") return `الترتيب حسب مبيعات آخر ${windowDays} يوماً حتى ${toDate}`;
+  if (mode === "cached") return `تعذّرت قراءة المبيعات الآن — الترتيب حسب آخر مبيعات موثوقة (${toDate})`;
+  return "بيانات المبيعات غير متاحة — الترتيب المعتمد السابق";
+}
+
+// معرّفات الأصناف التي يمثّلها سطر النشرة: السطر المدموج يمثّل كل أصنافه (sourceKeys).
+function bulletinItemGuids(item, guidByKey) {
+  const keys = Array.isArray(item.sourceKeys) && item.sourceKeys.length ? item.sourceKeys : [item.key];
+  const guids = keys.map((key) => guidByKey.get(key)).filter(Boolean);
+  return guids.length ? guids : [String(item.itemGuid || "").toLowerCase()].filter(Boolean);
+}
+
+function orderBulletinGroups(groups) {
+  const engine = window.ozkBulletinLayout;
+  if (bulletinSales.mode === "none") return window.OZKPriceListTemplate.defaultGroupOrder(groups);
+  const guidByKey = new Map(reportItems(latestStockReport()).map((item) =>
+    [item.key || normalizeItemName(item.name), String(item.itemGuid || "").toLowerCase()]));
+  // أسماء الدمج الإداري مادة واحدة عند الزبون: مبيع السطر يشمل كل أسمائها البديلة، ومنها
+  // ما نفد مخزونه فلم يدخل السطر (sourceKeys تحمل المتوفر وحده).
+  const aliasKeys = (name) => {
+    const base = normalizeItemName(name);
+    return [...guidByKey.keys()].filter((key) => key === base || key.startsWith(`${base} `));
+  };
+  const guidsOf = (item) => bulletinItemGuids(
+    BULLETIN_MERGE_NAMES.includes(item.name) ? { ...item, sourceKeys: aliasKeys(item.name) } : item, guidByKey);
+  return bulletinSales.mode === "live"
+    ? engine.orderGroupsBySales(groups, (item) => engine.salesScoreForGuids(bulletinSales.index, guidsOf(item)))
+    : engine.orderGroupsByRank(groups, (item) => engine.bestRank(bulletinSales.ranks, guidsOf(item)));
 }
 
 // صفوف النشرة كما تُرسم حرفياً (اسم/وحدة/سعر منسّق). كل ما يظهر في المعاينة
 // وفي ملف PDF يمرّ من هنا وحده، فأي مقارنة بينهما تقارن نفس البنية بالضبط.
 function bulletinTemplateGroups(dataset) {
   const { items, useSyria } = dataset;
-  return bulletinDisplayGroups(items, useSyria).map((group) => ({
+  return orderBulletinGroups(groupCustomerPriceItems(items)).map((group) => ({
     name: group.name,
     items: group.items.map((item) => ({
       name: bulletinItemDisplayName(item),
@@ -4454,7 +4474,8 @@ function bulletinRenderPlan(dataset) {
     badgeLabelHtml: useSyria
       ? `${syriaFlag} ليرة — مفرق — صرف ${formatBulletinEnglishInteger(exchangeRate)}`
       : "💵 دولار أمريكي — جملة",
-    unitLabel: useSyria ? "سعر المفرق للوحدة" : "سعر الكرتونة (جملة)",
+    unitLabel: useSyria ? "سعر المفرق للكروز" : "سعر الكرتونة (جملة)",
+    baseUnit: useSyria ? "كروز" : "كرتونة",
     theme: normalizedBulletinPdfTheme(theme)
   };
   // **قرار الخط يُتَّخذ مرة واحدة هنا، ويسافر مع الترميز.** إن لم يكن خط النشرة
@@ -4464,20 +4485,25 @@ function bulletinRenderPlan(dataset) {
   // (ملاحظة Codex P1 على 20d0c44).
   renderOptions.fallbackFontOnly = !bulletinFontUsable();
   const layout = buildMeasuredBulletinLayout(template, templateGroups, renderOptions);
-  if (layout?.oversized?.length) {
-    console.warn("نشرة الأسعار: مجموعة أطول من عمود صفحة كاملة، لم تُقصّ ولم توضع:", layout.oversized);
-  }
-  // مجموعة بلا وجهة = أصناف تختفي من نشرة الزبون. نُبلّغ صراحةً ونمنع التصدير.
-  const dropped = (layout || template.layoutGroups(templateGroups)).dropped || [];
+  // حارس: كل صف يجب أن يكون له مكان واحد بالضبط في التوزيع. نقص صف = صنف يختفي
+  // من نشرة الزبون، فنُبلّغ صراحةً ونمنع التصدير.
+  const placed = templateGroups.map(() => 0);
+  layout.pages.forEach((page) => page.columns.forEach((column) => column.fragments.forEach((fragment) => {
+    placed[fragment.g] += fragment.end - fragment.start;
+  })));
+  const dropped = templateGroups.filter((group, g) => placed[g] !== group.items.length).map((group) => group.name);
   if (dropped.length) {
-    console.error("نشرة الأسعار: مجموعات لم تدخل التوزيع وستختفي أصنافها:", dropped);
+    console.error("نشرة الأسعار: مجموعات لم تدخل التوزيع كاملةً:", dropped);
   }
-  const markup = template.render({ ...renderOptions, groups: templateGroups, layout: layout || undefined });
-  // عدد الصفحات من نفس الـlayout المستخدَم للرسم — لا من مسار تقديري ثانٍ.
-  const pageCount = layout
-    ? layout.mainPages.length + layout.specialPages.length
-    : template.pageCount(templateGroups);
-  return { markup, pageCount, dropped, layout, groups: templateGroups };
+  const markup = template.render({ ...renderOptions, groups: templateGroups, layout });
+  return {
+    markup,
+    pageCount: layout.pages.length,
+    dropped,
+    layout,
+    groups: templateGroups,
+    fallbackFont: renderOptions.fallbackFontOnly
+  };
 }
 
 // غلاف متوافق: يُبقي المستهلكين الحاليين (والفحوص) يطلبون الرسم وحده.
@@ -4782,9 +4808,8 @@ async function openPricePreview(useSyria = false, theme = state.bulletinPdfTheme
   // تحديث فهرس الإخفاء العام قبل كل فتح معاينة — يضمن أن المعاينة والتصدير
   // اللاحق (exportPricePreview، متزامن ولا يستطيع الانتظار بنفسه) يستعملان
   // أحدث حالة متاحة بدل ما حُمِّل عند بدء التشغيل فقط.
-  await loadPublicBulletinHidden();
-  // الترقيم يُقاس عند كل رسم للمعاينة، فلا نرسمها قبل أن يجهز الخط.
-  await awaitBulletinFontReady();
+  // والمبيعات للترتيب. الترقيم يُقاس عند كل رسم للمعاينة، فلا نرسمها قبل أن يجهز الخط.
+  await Promise.all([loadPublicBulletinHidden(), loadBulletinSales(), awaitBulletinFontReady()]);
   const built = buildBulletinDataset(useSyria, theme);
   if (!built.ok) {
     setNotice("error", built.message);
@@ -15093,6 +15118,8 @@ function render() {
             <div class="price-preview-titles">
               <h2>👁 معاينة النشرة قبل التصدير</h2>
               <p class="muted">${escapeHtml(dataset.items.length)} صنف — ${escapeHtml(pageCount)} صفحة${useSyria ? ` — مفرّق بالليرة — صرف ${escapeHtml(formatBulletinEnglishInteger(dataset.exchangeRate))}` : " — جملة بالدولار"}</p>
+              <p class="muted">${escapeHtml(bulletinSalesNote())}</p>
+              ${plan.fallbackFont ? '<p class="price-preview-font-warning" role="alert">⚠️ لم يُحمَّل خط النشرة الرسمي (Cairo) — أغلق المعاينة وحدّث الصفحة قبل التصدير.</p>' : ""}
             </div>
             <div class="price-preview-actions">
               <button class="button secondary price-preview-close" type="button" data-action="close-price-preview" aria-label="إغلاق المعاينة والرجوع">✕ رجوع</button>

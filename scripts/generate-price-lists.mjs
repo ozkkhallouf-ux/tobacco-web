@@ -8,6 +8,8 @@ import { dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
 // الخط الرسمي أولاً: القالب يقرأ اسمه وأوجهه منه (src/ozk-font.js).
 import "../src/ozk-font.js";
+// محرك التوزيع قبل القالب: القالب يبني عليه (src/bulletin-layout.js).
+import "../src/bulletin-layout.js";
 import "../src/price-list-template.js";
 // تصنيف عامة/وزاري من مصدر واحد مشترك مع الموقع (src/app.js).
 import "../src/bulletin-classification.js";
@@ -18,6 +20,7 @@ const __dir = dirname(fileURLToPath(import.meta.url));
 const root  = resolve(__dir, "..");
 const pdfRendererSignature = createHash("sha256")
   .update(readFileSync(resolve(root, "src/ozk-font.js"), "utf8"))
+  .update(readFileSync(resolve(root, "src/bulletin-layout.js"), "utf8"))
   .update(readFileSync(resolve(root, "src/price-list-template.js"), "utf8"))
   .update(readFileSync(resolve(root, "scripts/generate-pdfs.mjs"), "utf8"))
   .digest("hex");
@@ -358,7 +361,7 @@ const consolidateGeneral = (items, mode) => {
     const selected = candidates.findLast((candidate) =>
       (mode === "syp" ? Number(candidate.retailCarton || 0) : Number(candidate.usd || 0)) === selectedPrice
     ) || candidates.at(-1);
-    result.push({ ...selected, name, group: "معسل" });
+    result.push({ ...selected, name, group: "معسل", keys: candidates.map((candidate) => candidate.key) });
   }
   return result;
 };
@@ -394,7 +397,7 @@ const mergeNamedGroups = (items, mode) => {
     const exact = entries.find(({ item }) => normalizeMergeName(item.name) === base);
     const rep = exact || entries[0];
     const anchor = Math.min(...entries.map(({ index }) => index));
-    result[anchor] = { ...rep.item, name: display };
+    result[anchor] = { ...rep.item, name: display, keys: entries.map(({ item }) => item.key) };
     const dropped = entries.map(({ index }) => index).filter((index) => index !== anchor);
     for (const index of dropped.sort((a, b) => b - a)) result.splice(index, 1);
   }
@@ -454,287 +457,77 @@ const buildGroups = (list) => {
   return [...groupMap.entries()];
 };
 
-const buildColumnLayout = (list) => {
-  const groups = buildGroups(list);
-  const byName = new Map(groups);
-  const take = (names) => names.map(name => byName.get(name) ? [name, byName.get(name)] : null).filter(Boolean);
+// ── ترتيب المبيعات ────────────────────────────────────────────────────────────
+// النافذة العامة bulletin_sales_rank_feed (هجرة 71) تعطي رتباً فقط {item_key,
+// group_rank, item_rank} من صافي مبيع آخر 30 يوماً في الإداري — بلا كمية ولا قيمة.
+// ترتيب لا بيانات: أي تعذّر يعود إلى آخر رتب محفوظة، ثم إلى التسلسل المعتمد في
+// القالب، ولا يوقف التوليد أبداً (بخلاف إعدادات الإخفاء أعلاه).
+const SALES_RANK_CACHE_PATH = resolve(root, "scripts/.cache/bulletin-sales-rank.json");
 
-  // التسلسل المتفق عليه، وكل عمود مستقل عن ارتفاع العمود المقابل.
-  const right = take(["ماستر", "كابتن بلاك", "اوسكار", "اختمار", "روز", "1970", "كينغ دوم", "مانشستر"]);
-  const left = take(["غلواز", "اليغانس", "تي اس", "أوريس", "حمرا", "يونايتد", "ولسون", "نابولي"]);
-  const reserved = new Set([...right, ...left].map(([name]) => name));
-  const specialNames = new Set(["معسل", "مزايا", "نخلة", "فحم", "فيبات", "ورق", "قداحات", "سلفان"]);
-  const remaining = groups.filter(([name]) => !reserved.has(name) && !specialNames.has(name));
+function validSalesRanks(rows) {
+  return Array.isArray(rows) && rows.length > 0 && rows.every((row) =>
+    row && String(row.item_key || "").trim() && Number(row.group_rank) > 0 && Number(row.item_rank) > 0);
+}
 
-  // توزيع بقية دخان وسيغار حسب عدد الأسطر لإكمال العمودين بأقرب ارتفاع ممكن.
-  const height = (stack) => stack.reduce((sum, [, items]) => sum + items.length + 1, 0);
-  for (const group of remaining) {
-    (height(right) <= height(left) ? right : left).push(group);
+async function loadSalesRanks() {
+  let reason;
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/bulletin_sales_rank_feed?select=item_key,group_rank,item_rank&limit=5000`,
+      {
+        headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, "Accept-Profile": "public" },
+        signal: AbortSignal.timeout(15000)
+      }
+    );
+    const rows = res.ok ? await res.json() : null;
+    if (validSalesRanks(rows)) {
+      mkdirSync(dirname(SALES_RANK_CACHE_PATH), { recursive: true });
+      writeFileSync(SALES_RANK_CACHE_PATH, JSON.stringify({ rows, savedAt: new Date().toISOString() }), "utf8");
+      return { rows, source: "مبيعات آخر 30 يوماً" };
+    }
+    reason = res.ok ? "النافذة فارغة" : `HTTP ${res.status}`;
+  } catch (error) {
+    reason = error instanceof Error ? error.message : String(error);
   }
+  try {
+    const cached = JSON.parse(readFileSync(SALES_RANK_CACHE_PATH, "utf8"));
+    if (validSalesRanks(cached.rows)) return { rows: cached.rows, source: `آخر رتب موثوقة (${cached.savedAt}) — ${reason}` };
+  } catch {
+    // لا نسخة محفوظة: التسلسل المعتمد.
+  }
+  return { rows: [], source: `التسلسل المعتمد — ${reason}` };
+}
 
-  const specialMap = new Map(groups.filter(([name]) => specialNames.has(name)));
-  // المعسل عمود مستقل، وفي مقابله الفحم ثم الورق فالفيب والقداحات.
-  const specialRight = take(["فحم", "ورق", "فيبات", "قداحات", "سلفان"]).filter(([name]) => specialMap.has(name));
-  const specialLeft = take(["معسل"]).filter(([name]) => specialMap.has(name));
-  return { right, left, specialRight, specialLeft };
+const layoutEngine = globalThis.ozkBulletinLayout;
+const salesRanks = await loadSalesRanks();
+console.log(`ترتيب النشرة: ${salesRanks.source}`);
+const rankByKey = new Map(salesRanks.rows.map((row) =>
+  [String(row.item_key).trim(), { groupRank: Number(row.group_rank), itemRank: Number(row.item_rank) }]));
+
+// السطر المدموج إدارياً يأخذ رتبة كل أسمائه البديلة ولو نفد مخزون بعضها (نفس قاعدة الموقع
+// في orderBulletinGroups).
+const rankKeysOf = (item) => {
+  if (!BULLETIN_MERGE_NAMES.includes(item.name)) return item.keys || [item.key];
+  const base = normalizeMergeName(item.name);
+  return [...rankByKey.keys()].filter((key) => {
+    const name = normalizeMergeName(key);
+    return name === base || name.startsWith(`${base} `);
+  });
 };
 
-// ── CSS ───────────────────────────────────────────────────────────────────────
-// الصفحات تُكتب في public/downloads/، فالأوجه نسبية إلى جذر الموقع بـ"../../".
-const OZK_FONT_FACES = globalThis.OZK_FONT.faceCss("../../");
-const OZK_FONT_STACK = globalThis.OZK_FONT.STACK;
-const CSS = `
-  ${OZK_FONT_FACES}
-
-  * { margin:0; padding:0; box-sizing:border-box; }
-
-  body {
-    font-family: ${OZK_FONT_STACK};
-    --page: #0c0a07;
-    --surface: #141009;
-    --surface-alt: #0f0c07;
-    --surface-strong: #1a1208;
-    --text: #f3ead2;
-    --muted: #a88d61;
-    --line: #33240d;
-    --gold: #d7a83f;
-    --gold-strong: #efc45d;
-    --button-text: #0c0a07;
-    background: var(--page);
-    color: var(--text);
-    direction: rtl;
-    transition: background .2s ease, color .2s ease;
-  }
-
-  body[data-theme="light"] {
-    --page: #fffdf8;
-    --surface: #ffffff;
-    --surface-alt: #f8f3e8;
-    --surface-strong: #5b3a09;
-    --text: #211b12;
-    --muted: #796a54;
-    --line: #e4d8c1;
-    --gold: #a56f09;
-    --gold-strong: #7a4f00;
-    --button-text: #ffffff;
-  }
-
-  @page { size: A4 portrait; margin: 0; }
-
-  @media print {
-    html, body, .columns, .column-stack {
-      background: var(--page) !important;
-    }
-    body::before {
-      content: "";
-      position: fixed;
-      inset: 0;
-      background: var(--page) !important;
-      z-index: -1;
-    }
-    body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .no-print { display: none !important; }
-    .theme-switch { display: none !important; }
-    .secondary-page {
-      break-before: page;
-      page-break-before: always;
-      break-inside: avoid-page;
-      page-break-inside: avoid;
-      margin-top: 0;
-    }
-  }
-
-  /* ── رأس ─────────────────────────────────── */
-  .header {
-    background: var(--page);
-    padding: 10px 14px 8px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    border-bottom: 2px solid var(--gold);
-  }
-  .header-logo {
-    height: 48px;
-    width: auto;
-  }
-  .header-center {
-    flex: 1;
-    text-align: center;
-  }
-  .header-title {
-    font-size: 20px;
-    font-weight: 900;
-    color: var(--gold-strong);
-    letter-spacing: 1px;
-  }
-  .header-date {
-    font-size: 10.5px;
-    color: var(--muted);
-    margin-top: 2px;
-    font-weight: 600;
-    direction: ltr;
-  }
-  .currency-badge {
-    display: inline-block;
-    padding: 3px 12px;
-    border-radius: 20px;
-    font-size: 10.5px;
-    font-weight: 700;
-    margin-top: 4px;
-    letter-spacing: .3px;
-  }
-  .badge-usd { background: var(--gold); color: var(--button-text); }
-  .badge-syp { background: #2d6a2d; color: #c8f0c8; }
-  .new-syria-flag {
-    display:inline-grid; grid-template-rows:repeat(3, 3px); width:16px; height:9px;
-    overflow:hidden; border:1px solid rgba(255,255,255,.45); border-radius:1px;
-    vertical-align:middle; direction:ltr; margin-inline-end:4px;
-  }
-  .new-syria-flag .green { background:#16813b; }
-  .new-syria-flag .white { background:#fff; color:#d71920; font-size:4px; line-height:3px; letter-spacing:1px; text-align:center; }
-  .new-syria-flag .black { background:#111; }
-  .header-right {
-    min-width: 62px;
-    text-align: left;
-  }
-
-  /* ── شريط فرعي ──────────────────────────── */
-  .subheader {
-    background: var(--surface-alt);
-    border-bottom: 1px solid var(--line);
-    padding: 4px 14px;
-    font-size: 9px;
-    color: var(--muted);
-    display: flex;
-    justify-content: space-between;
-    font-weight: 600;
-    letter-spacing: .2px;
-    margin-bottom: 6px;
-  }
-  .subheader strong { color: var(--gold-strong); }
-
-  /* ── عمودان مستقلان بلا فراغات بين المجموعات ── */
-  .columns {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    align-items: start;
-    padding: 0 8px 8px;
-    background: var(--page);
-    position: relative;
-  }
-  .columns::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 8px;
-    left: 50%;
-    width: 2px;
-    transform: translateX(-50%);
-    background: var(--gold);
-    border-radius: 2px;
-  }
-  .column-stack { min-width: 0; background: var(--page); position: relative; z-index: 1; }
-  .secondary-page { break-before: page; page-break-before: always; margin-top: 8px; }
-
-  @media screen and (max-width: 720px) {
-    .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 0 4px 6px; }
-    .header { padding-top: 102px; }
-    .document-tools { right: 10px; left: 10px; justify-content: center; }
-    .group-block { margin-bottom: 3px; }
-    .group-header { padding: 4px 5px; font-size: 9px; }
-    td { padding: 3px 4px; font-size: 8px; }
-    td.name { width: 55%; }
-    td.unit { width: 15%; font-size: 7px; }
-    td.price { width: 30%; font-size: 8px; }
-  }
-
-  /* ── مجموعة مواد ────────────────────────── */
-  .group-block {
-    break-inside: avoid;
-    -webkit-column-break-inside: avoid;
-    margin-bottom: 5px;
-    border: 1px solid var(--line);
-    border-radius: 3px;
-    overflow: hidden;
-  }
-  .group-header {
-    background: var(--surface-strong);
-    border-bottom: 1px solid var(--line);
-    padding: 3.5px 9px;
-    font-size: 11px;
-    font-weight: 900;
-    color: #f2c55c;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    letter-spacing: .3px;
-  }
-  .group-count {
-    font-size: 8.5px;
-    background: rgba(255,255,255,.12);
-    color: #f4d184;
-    border-radius: 8px;
-    padding: 1px 6px;
-    font-weight: 700;
-  }
-
-  /* ── جدول ───────────────────────────────── */
-  table { width: 100%; border-collapse: collapse; }
-  td { padding: 2.5px 8px; border-bottom: 1px solid var(--line); font-size: 10px; }
-  td.name  { font-weight: 700; color: var(--text); width: 54%; }
-  td.unit  { color: var(--muted); text-align: center; width: 16%; font-size: 9px; }
-  td.price { font-weight: 900; text-align: left; direction: ltr; font-size: 10.5px; color: var(--gold-strong); width: 30%; }
-  tr.odd   { background: var(--surface); }
-  tr.even  { background: var(--surface-alt); }
-  tr:last-child td { border-bottom: none; }
-
-  /* ── أرقام الهاتف في الشريط الفرعي ─────── */
-  .phones { display: flex; flex-direction: column; align-items: flex-end; gap: 0px; }
-  .phones span { font-size: 11px; color: var(--muted); font-weight: 800; direction: ltr; line-height: 1.35; }
-  .phones .location { color: var(--gold-strong); direction: rtl; }
-
-  /* ── زر طباعة ───────────────────────────── */
-  .document-tools {
-    position: fixed; top: 12px; left: 12px; z-index: 999;
-    display: flex; flex-wrap: wrap; gap: 6px;
-  }
-  .document-tools button,
-  .document-tools a {
-    background: var(--gold); color: var(--button-text); border: 1px solid var(--gold);
-    padding: 8px 12px; border-radius: 6px; font-size: 11px;
-    font-weight: 900; cursor: pointer;
-    font-family: ${OZK_FONT_STACK};
-    text-decoration: none;
-  }
-  .document-tools .theme-switch {
-    background: var(--surface); color: var(--text); border-color: var(--line);
-  }
-`;
-
-// ── مجموعة HTML ───────────────────────────────────────────────────────────────
-const renderGroup = ([name, its], priceFormatter, unitFormatter = (item) => item.unit) => `
-<div class="group-block">
-  <div class="group-header">
-    <span>${name}</span>
-    <span class="group-count">${its.length}</span>
-  </div>
-  <table><tbody>${its.map((item, i) => `
-    <tr class="${i%2===0?"odd":"even"}">
-      <td class="name">${item.name}</td>
-      <td class="unit">${unitFormatter(item)}</td>
-      <td class="price">${priceFormatter(item)}</td>
-    </tr>`).join("")}
-  </tbody></table>
-</div>`;
+const orderedGroups = (list) => {
+  const groups = buildGroups(list).map(([name, items]) => ({ name, items }));
+  return rankByKey.size
+    ? layoutEngine.orderGroupsByRank(groups, (item) => layoutEngine.bestRank(rankByKey, rankKeysOf(item)))
+    : globalThis.OZKPriceListTemplate.defaultGroupOrder(groups);
+};
 
 // ── بناء HTML ─────────────────────────────────────────────────────────────────
 const priceListTemplate = globalThis.OZKPriceListTemplate;
 if (!priceListTemplate) throw new Error("تعذر تحميل قالب النشرة المشترك.");
 
-const buildHtml = ({ pageItems, titleSuffix, badgeClass, badgeLabel, unitLabel, pdfFile, priceFormatter, unitFormatter = (item) => item.unit }) => {
-  const groups = buildGroups(pageItems).map(([name, items]) => ({
+const buildHtml = ({ pageItems, titleSuffix, badgeClass, badgeLabel, unitLabel, baseUnit, pdfFile, priceFormatter, unitFormatter = (item) => item.unit }) => {
+  const groups = orderedGroups(pageItems).map(({ name, items }) => ({
     name,
     items: items.map((item) => ({
       name: item.note ? `${item.name} — ${item.note}` : item.name,
@@ -764,6 +557,7 @@ const buildHtml = ({ pageItems, titleSuffix, badgeClass, badgeLabel, unitLabel, 
     badgeClass,
     badgeLabelHtml: badgeLabel,
     unitLabel,
+    baseUnit,
     tools: { pdfFile: versionedPdfFile },
     theme: "dark"
   });
@@ -779,6 +573,7 @@ const buildHtml = ({ pageItems, titleSuffix, badgeClass, badgeLabel, unitLabel, 
 </head>
 <body>
 ${bulletinMarkup}
+<script type="application/json" data-ozk-bulletin>${JSON.stringify({ groups, baseUnit }).replace(/</g, "\\u003c")}</script>
 <script>
   const sheet = document.querySelector('.ozk-price-list');
   const savedTheme = localStorage.getItem('ozk-price-theme');
@@ -816,6 +611,7 @@ writeFileSync(
     badgeClass: "badge-usd",
     badgeLabel: "💵 دولار أمريكي — جملة",
     unitLabel: "سعر الكرتونة (جملة)",
+    baseUnit: "كرتونة",
     pdfFile: "price-list-usd.pdf",
     priceFormatter: (item) => `${item.usd.toFixed(2)} $`,
   })
@@ -830,7 +626,8 @@ writeFileSync(
     titleSuffix: "سوري",
     badgeClass: "badge-syp",
     badgeLabel: `${newSyriaFlag} ليرة — مفرق — صرف ${formatBulletinEnglishInteger(SYP_RATE)}`,
-    unitLabel: "سعر المفرق للوحدة",
+    unitLabel: "سعر المفرق للكروز",
+    baseUnit: "كروز",
     pdfFile: `price-list-syp-${SYP_FILE_TAG}.pdf`,
     priceFormatter: (item) => {
       const cartonUsd = item.retailCarton > 0 ? item.retailCarton : item.usd;
@@ -851,6 +648,7 @@ writeFileSync(
     badgeClass: "badge-usd",
     badgeLabel: "💵 نشرة الوزاري — جملة",
     unitLabel: "سعر الكرتونة (جملة)",
+    baseUnit: "كرتونة",
     pdfFile: "price-list-wazari-usd.pdf",
     priceFormatter: (item) => `${item.usd.toFixed(2)} $`,
   })
@@ -864,13 +662,18 @@ writeFileSync(
     titleSuffix: "الوزاري — سوري",
     badgeClass: "badge-syp",
     badgeLabel: `${newSyriaFlag} نشرة الوزاري — مفرق`,
-    unitLabel: "سعر المفرق للوحدة",
+    unitLabel: "سعر المفرق للكروز",
+    baseUnit: "كروز",
     pdfFile: `price-list-wazari-syp-${SYP_FILE_TAG}.pdf`,
     priceFormatter: (item) => `${formatBulletinEnglishInteger((item.retailCarton * SYP_RATE) / item.unitFactor)} ل.س`,
     unitFormatter: (item) => item.unit1 || (item.unit === "كرتونة" ? "علبة" : item.unit),
   })
 );
 console.log(`✓ price-list-wazari-syp-${SYP_FILE_TAG}.html — صرف ${SYP_RATE}`);
+
+// الصفحات تُكتب في public/downloads/، فالأوجه نسبية إلى جذر الموقع بـ"../../".
+const OZK_FONT_FACES = globalThis.OZK_FONT.faceCss("../../");
+const OZK_FONT_STACK = globalThis.OZK_FONT.STACK;
 
 // ── index ─────────────────────────────────────────────────────────────────────
 const indexHtml = `<!DOCTYPE html>

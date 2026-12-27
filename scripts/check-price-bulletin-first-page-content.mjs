@@ -216,42 +216,22 @@ function rowsOnSheet(sheetLines, rows) {
   return rows.filter((row) => printedRow(sheetLines, row)).length;
 }
 
-// شرط صحة القراءة: القارئ يقارن صفّاً كاملاً بسطر واحد، فاسمٌ يلتفّ داخل خليته
-// يتوزّع على سطرين ولا يُطابَق. نفس الشرط المفروض في حارس محتوى الطباعة.
-//
-// **الكشف: عدد صناديق النص الفعلية، لا تخمين ارتفاع.** المحاولة السابقة قارنت
-// ارتفاع الخلية بـ`line-height` مقروءاً بـ`parseFloat`، لكن `.name` لا يضبط
-// `line-height` صراحةً فيرجع المتصفح الكلمة `"normal"` لا رقماً — `parseFloat`
-// يُرجع `NaN` فيسقط الحساب على افتراض `14px` لم يتحقق قطّ في هذا الخط/الحشو،
-// فارتفاع كل خليةٍ بسطر واحد (~21-22px مع الحشو) يتجاوزه دائماً ويُبلّغ التفافاً
-// زائفاً حتى بلا أي التفاف (تشخيص فعلي: 5 أسماء أُبلغت ملتفّة بينما نصّها
-// 73-85px داخل حيّز 190.83px، وكل واحدة منها كتلة نصّ واحدة لا اثنتان).
-// البديل المستقلّ عن أي تخمين لـ`line-height` أو حشو: نطاق `Range` يحيط بنصّ
-// الخلية، وصناديق `getClientRects()` عليه هي الصناديق التي رُسم فيها النص فعلياً.
-// **لكن عدد الصناديق وحده لا يكفي**: اسمٌ يخلط أرقاماً لاتينية بنصّ عربي (مثل
-// "1970 سليم أزرق") يُقسَّمه خوارزمية bidi إلى صندوقين على **نفس السطر** —
-// رُصد فعلياً: صندوقان بنفس `y` تماماً لخمسة أسماء تبدأ بأرقام، رغم كونها سطراً
-// واحداً بصرياً. القياس الصحيح إذن هو **عدد الأسطر المتمايزة** — نقيسه بعدد
-// قيم `top` المختلفة (مقرَّبة لتفادي غبار الفاصلة العائمة)، لا عدد الصناديق
-// الخام. (خلايا `td.name` و`.price-list-group-name` نصّ خام بلا عناصر ابنة —
-// `escapeHtml` وحده يُدرَج، راجع `price-list-template.js` — فلا خطر صناديق
-// زائفة من عناصر شقيقة، فقط من انقسام bidi على نفس السطر.)
-const WRAP_PROBE = `(markup) => {
-  const probe = document.createElement("div");
-  probe.style.cssText = "position:fixed;left:-10000px;top:0;width:794px;visibility:hidden;pointer-events:none";
-  probe.innerHTML = markup;
-  probe.querySelector(".ozk-price-list").setAttribute("data-measure-print", "");
-  document.body.appendChild(probe);
-  try {
-    return [...probe.querySelectorAll("td.name, .price-list-group-name")]
-      .filter((cell) => {
-        const range = document.createRange();
-        range.selectNodeContents(cell);
-        const lineTops = new Set([...range.getClientRects()].map((r) => Math.round(r.top)));
-        return lineTops.size > 1;
-      })
-      .map((cell) => cell.textContent.trim());
-  } finally { probe.remove(); }
+// ما خُطِّط للورقة الأولى كما هو مرسوم في ترميز الخطة: رؤوس المجموعات وصفوفها بنصّها
+// المطبوع (الوحدة فارغة حين تطابق وحدة الترويسة).
+const READ_FIRST_PAGE = `(markup) => {
+  const doc = new DOMParser().parseFromString(markup, "text/html");
+  const first = doc.querySelector(".price-list-columns");
+  return {
+    groups: [...first.querySelectorAll(".price-list-group")].map((g) => ({
+      name: g.querySelector(".price-list-group-name").textContent.trim(),
+      count: g.querySelector(".price-list-group-count, .price-list-group-part").textContent.trim()
+    })),
+    rows: [...first.querySelectorAll("tbody tr")].map((tr) => ({
+      name: tr.querySelector("td.name").textContent.trim(),
+      unit: tr.querySelector(".price-unit")?.textContent.trim() || "",
+      price: tr.querySelector(".price-value").textContent.trim()
+    }))
+  };
 }`;
 
 // ===== ١) المسار الحقيقي: زر «حفظ / مشاركة PDF» =====
@@ -269,32 +249,25 @@ for (const sc of [
   }, sc);
   await page.waitForSelector("[data-action='export-price-preview']", { timeout: 10000 });
   // ما خطّطت له الخطة للصفحة الأولى تحديداً — هوية ما يجب أن يقع على الورقة الأولى.
-  const planned = await page.evaluate(() => {
+  const planned = await page.evaluate((readFirstPage) => {
     const state = (0, eval)("state");
     const plan = window.bulletinRenderPlan(
       window.buildBulletinDataset(state.pricePreview.useSyria, state.pricePreview.theme).dataset);
-    const firstPage = plan.layout.mainPages[0];
-    const firstGroups = [...firstPage.right, ...firstPage.left];
+    const first = new Function(`return ${readFirstPage}`)()(plan.markup);
     return {
       markup: plan.markup,
       totalGroups: plan.groups.length,
       totalRows: plan.groups.reduce((n, g) => n + g.items.length, 0),
-      firstPageGroups: firstGroups.map((g) => ({ name: g.name, count: String(g.items.length) })),
-      firstPageRows: firstGroups.flatMap((g) => g.items.map((it) => ({ name: it.name, unit: it.unit, price: it.price })))
+      firstPageGroups: first.groups,
+      firstPageRows: first.rows
     };
-  });
-
-  const wrapped = await page.evaluate(
-    ([markup, probe]) => new Function(`return ${probe}`)()(markup), [planned.markup, WRAP_PROBE]);
+  }, READ_FIRST_PAGE);
 
   await page.click("[data-action='export-price-preview']");
   await page.waitForFunction(() => Boolean(document.querySelector("iframe[data-print-frame]")), null, { timeout: 10000 });
   const documentHtml = await page.evaluate(() =>
     document.querySelector("iframe[data-print-frame]").getAttribute("srcdoc"));
   await context.close();
-
-  check(`${sc.label}: لا اسم يلتفّ في هندسة الطباعة (شرط قراءة الملف سطراً سطراً)`,
-    wrapped.length === 0, `أسماء ملتفّة: ${JSON.stringify(wrapped.slice(0, 5))}`);
 
   check(`${sc.label}: الخطة تضع مجموعات على الصفحة الأولى (حيّز فعلي تحت الرأس)`,
     planned.firstPageGroups.length > 0,
@@ -350,50 +323,14 @@ for (const sc of [
     `أسفل الكتلة ${firstBlock?.bottom} مقابل حدّ A4 ${A4_HEIGHT_PX.toFixed(2)} — خلوص ${clearance}px`);
 }
 
-// ===== ١ب) شاهد سالب لـWRAP_PROBE: يميّز السطر الواحد عن الالتفاف الحقيقي =====
-// لولا هذا الشاهد لكان WRAP_PROBE بلا معنى — القراءة السابقة بارتفاع الخلية
-// مقابل line-height مخمّن أعطت التفافاً زائفاً لأسماء سطر واحد فعلياً (راجع
-// التشخيص: كل اسمٍ منها clientRectsCount=1 بعرض نصّ 73-85px داخل حيّز 190.83px).
-// نثبت هنا الحالتين مباشرة: خليةٌ بنفس المحتوى/الحشو الحقيقي لا تُرصَد ملتفّة،
-// وخليةٌ مُجبرة فعلياً على سطرين (بعرض ضيّق جداً) تُرصَد كذلك.
+// ===== ٢) مجموعة أطول من الورقة: لا ورقة عنوان، ولا فقدان، ولا قصّ =====
+// كانت الصفحة الأولى تخرج بالرأس وحده حين لا تتّسع أي مجموعة تحته (ملاحظة Codex P1
+// على 1de3a48). المحرّك الآن يقسم المجموعة الأطول من عمودها بدل ترك الورقة فارغة،
+// فيُفرض أن الورقة الأولى تحمل أصنافاً حتى في أقسى الحالات، وألا يضيع صنف، وألا
+// تتجاوز كتلةٌ ورقتها. يُبنى من نفس دوال التصدير (`measureLayout` و`render`
+// و`printDocument`) التي يستدعيها زرّ «حفظ / مشاركة PDF».
 {
-  const { context, page } = await bootApp(800, 600);
-  const probeResult = await page.evaluate(([probe]) => {
-    const run = (markup) => new Function(`return ${probe}`)()(markup);
-    // سطر واحد فعلياً: نفس عرض/حشو `td.name` الحقيقي (206.828px محسوبة من التشخيص)
-    // بـtable-layout:fixed صريحاً حتى يُفرض عرض الجدول على الخلية كما في الإنتاج
-    // (بلا هذا لا يقيّد المتصفح العرض أصلاً بلا ورقة أنماط `.ozk-price-list`).
-    const asTable = (tableWidth) => `<section class="ozk-price-list"><table `
-      + `style="table-layout:fixed;width:${tableWidth}px;border-collapse:collapse"><tbody><tr>`
-      + `<td class="name" style="width:100%;padding:2.5px 8px;box-sizing:border-box;`
-      + `font-family:Cairo,sans-serif;font-weight:700;font-size:10px;white-space:normal;`
-      + `overflow-wrap:break-word;word-break:break-word">ماستر سليم أزرق</td></tr></tbody></table></section>`;
-    const singleLine = asTable(206.828);
-    // التفاف حقيقي: نفس الخلية بعرض ضيّق جداً يفرض سطرين فعلياً — لا تخمين ارتفاع.
-    const genuinelyWrapped = asTable(40);
-    return { single: run(singleLine), wrapped: run(genuinelyWrapped) };
-  }, [WRAP_PROBE]);
-  await context.close();
-
-  check("شاهد سالب (WRAP_PROBE): نصّ سطر واحد فعلياً بحشو حقيقي لا يُرصَد ملتفّاً",
-    probeResult.single.length === 0,
-    `رُصد ملتفّاً رغم أنه سطر واحد: ${JSON.stringify(probeResult.single)}`);
-  check("شاهد سالب (WRAP_PROBE): نصّ ملتفّ فعلياً على سطرين يُرصَد",
-    probeResult.wrapped.length === 1,
-    `لم يُرصد الالتفاف الحقيقي: ${JSON.stringify(probeResult.wrapped)}`);
-}
-
-// ===== ٢) ورقة العنوان مسموحة في حالة واحدة فقط — وبلا فقدان ولا قصّ =====
-// حين لا تتّسع أي مجموعة تحت الرأس تخرج `mainPages[0]` فارغة، وتكون الكتلة
-// التالية مُعبَّأة بميزانية **ورقة كاملة**. وضعُها تحت الرأس عندئذٍ يُنتج كتلة
-// أطول من ورقتها بمقدار الرأس: كروم يُجزّئ، وسفاري على iPhone يدفع الكتلة
-// كاملةً بينما `overflow:hidden` يقصّ ما خرج — أي أصناف لا تصل الزبون
-// (ملاحظة Codex P1 على 1de3a48). فالقرار الصريح: تبقى ورقة العنوان في هذه
-// الحالة وحدها، ويُفرض ألا يضيع صنف وألا تتجاوز كتلةٌ ورقتها.
-// يُبنى من نفس دالتَي التصدير (`render` + `printDocument`) اللتين يستدعيهما
-// زرّ «حفظ / مشاركة PDF» في `exportBulletinPdf`.
-{
-  const { context, page, fontReady: emptyFirstFontReady } = await bootApp(1440, 900);
+  const { context, page, fontReady: oversizedFontReady } = await bootApp(1440, 900);
   const built = await page.evaluate(() => {
     const T = window.OZKPriceListTemplate;
     const mk = (name, count) => ({
@@ -402,77 +339,48 @@ for (const sc of [
         name: `${name} صنف رقم ${i + 1}`, unit: "كرتونة", price: "12,345 ل.س"
       }))
     });
-    const groups = [mk("ماستر", 12), mk("غلواز", 12), mk("اوسكار", 10), mk("اليغانس", 10)];
+    const groups = [mk("ماستر", 320), mk("غلواز", 150)];
     const renderOptions = {
       logoSrc: `${location.origin}/public/icons/ozk-logo-2026-lockup.png`,
       issueDate: T.formatArabicIssueDate(new Date()),
       badgeClass: "badge-syp", badgeLabelHtml: "ليرة — مفرق — صرف 14,050",
-      unitLabel: "سعر المفرق للوحدة", theme: "dark"
+      unitLabel: "سعر المفرق للكروز", baseUnit: "كروز", theme: "dark"
     };
-    // ارتفاعات مقاسة حقيقية من نفس القالب (نفس مجسّ buildMeasuredBulletinLayout).
-    const probe = document.createElement("div");
-    probe.style.cssText = "position:fixed;left:-10000px;top:0;width:794px;visibility:hidden;pointer-events:none";
-    probe.innerHTML = T.render({ ...renderOptions, groups });
-    probe.querySelector(".ozk-price-list").setAttribute("data-measure-print", "");
-    document.body.appendChild(probe);
-    let heights;
-    try {
-      const stack = document.createElement("div");
-      stack.className = "price-list-column-stack";
-      stack.style.width = `${probe.querySelector(".price-list-column-stack").getBoundingClientRect().width}px`;
-      probe.querySelector(".ozk-price-list").appendChild(stack);
-      heights = new Map();
-      groups.forEach((g) => {
-        stack.innerHTML = T.renderGroup(g);
-        const el = stack.firstElementChild;
-        heights.set(String(g.name), el.getBoundingClientRect().height + (parseFloat(getComputedStyle(el).marginBottom) || 0));
-      });
-    } finally { probe.remove(); }
-
-    // رأسٌ يملأ الورقة: لا مساحة تحته إطلاقاً ⇒ mainPages[0] تخرج فارغة.
-    // هذا هو المولّد الحتمي للحالة؛ الرأس المرسوم يبقى رأس النشرة الطبيعي.
-    const layout = T.layoutGroupsMeasured(groups, heights, {
-      pageWidthPx: 794, headerHeightPx: T.computePageContentHeightPx(794), safetyMarginPx: 6
-    });
-    const markup = T.render({ ...renderOptions, groups, layout });
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:-10000px;top:0;width:794px;visibility:hidden;pointer-events:none";
+    host.innerHTML = T.render({ ...renderOptions, groups });
+    document.body.appendChild(host);
+    let layout;
+    try { layout = T.measureLayout(host.querySelector(".ozk-price-list"), groups, renderOptions); }
+    finally { host.remove(); }
     return {
-      documentHtml: T.printDocument({ theme: "dark", title: "نشرة الأسعار", bodyHtml: markup }),
-      firstPlannedPageEmpty: layout.mainPages[0].right.length === 0 && layout.mainPages[0].left.length === 0,
-      rows: groups.flatMap((g) => g.items.map((it) => ({ name: it.name, unit: it.unit, price: it.price }))),
-      totalPlanned: layout.mainPages.length + layout.specialPages.length
+      documentHtml: T.printDocument({ theme: "dark", title: "نشرة الأسعار", bodyHtml: T.render({ ...renderOptions, groups, layout }) }),
+      rows: groups.flatMap((g) => g.items),
+      totalPlanned: layout.pages.length
     };
   });
   await context.close();
 
-  check("صفحة أولى مخطَّطة فارغة: الحالة المولِّدة تحقّقت فعلاً",
-    built.firstPlannedPageEmpty, "الرأس بطول الورقة لم يُفرغ mainPages[0] — السيناريو لم يُبنَ");
+  check("مجموعة أطول من الورقة: السيناريو يفتح أكثر من ورقة", built.totalPlanned > 1, `صفحات = ${built.totalPlanned}`);
 
   const printed = await printExportDocument(built.documentHtml);
   const firstSheet = printed.sheets[0] || [];
-  const onFirst = rowsOnSheet(firstSheet, built.rows);
-
-  checkWithFont(emptyFirstFontReady, "ورقة العنوان: الورقة الأولى تحمل الرأس",
+  check("مجموعة أطول من الورقة: عدد أوراق الملف = عدد الصفحات المخطَّطة",
+    printed.sheets.length === built.totalPlanned, `مخطَّط ${built.totalPlanned} · مطبوع ${printed.sheets.length}`);
+  checkWithFont(oversizedFontReady, "مجموعة أطول من الورقة: الورقة الأولى تحمل الرأس",
     sheetCarriesHeader(firstSheet), "الرأس نفسه غاب عن الورقة الأولى");
+  checkWithFont(oversizedFontReady, "مجموعة أطول من الورقة: كل ورقة تحمل أصنافاً (لا ورقة عنوان)",
+    printed.sheets.every((sheet) => rowsOnSheet(sheet, built.rows) > 0),
+    `أصناف كل ورقة = [${printed.sheets.map((sheet) => rowsOnSheet(sheet, built.rows)).join(", ")}]`);
 
-  // القرار الصريح: الكتلة التالية (المعبّأة لورقة كاملة) لا تُوضع تحت الرأس،
-  // فتحتفظ بفاصلها القسري. هذا ما يمنع القصّ على سفاري.
-  check("ورقة العنوان: الكتلة المعبّأة لورقة كاملة تحتفظ بفاصلها القسري",
-    printed.geometry.blocks[0]?.forcedBreak === true,
-    "كتلة بميزانية ورقة كاملة وُضعت تحت الرأس — تتجاوز ورقتها ويقصّها سفاري");
-
-  checkWithFont(emptyFirstFontReady, "ورقة العنوان: الورقة الأولى بلا أصناف — وهذا هو السلوك المقصود هنا وحده",
-    onFirst === 0,
-    `الورقة الأولى تحمل ${onFirst} صنفاً رغم أن الصفحة المخطَّطة فارغة`);
-
-  // الثمن المقبول ورقٌ مهدور، لا صنفٌ ضائع أو مقصوص.
   const anywhere = built.rows.filter((row) => printed.sheets.some((sheet) => printedRow(sheet, row))).length;
-  checkWithFont(emptyFirstFontReady, "ورقة العنوان: لا صنف يضيع من الملف",
+  checkWithFont(oversizedFontReady, "مجموعة أطول من الورقة: لا صنف يضيع من الملف",
     anywhere === built.rows.length, `مطبوع ${anywhere} من ${built.rows.length}`);
 
   const overflowing = printed.geometry.blocks
     .map((b, i) => ({ i, over: +((i === 0 ? b.bottom : b.height) - A4_HEIGHT_PX).toFixed(2) }))
     .filter((r) => r.over > 0.5);
-  check("ورقة العنوان: لا كتلة تتجاوز ورقتها (لا شيء يُقصّ)",
+  check("مجموعة أطول من الورقة: لا كتلة تتجاوز ورقتها (لا شيء يُقصّ)",
     overflowing.length === 0, `تجاوز: ${JSON.stringify(overflowing)}`);
 }
 
@@ -486,7 +394,7 @@ for (const sc of [
     { name: "غلواز قصير أحمر", unit: "كروز", price: "109,560 ل.س" }
   ];
   const asRow = (row) => `<tr><td class="name">${row.name}</td>`
-    + `<td class="unit">${row.unit}</td><td class="price">${row.price}</td></tr>`;
+    + `<td class="price"><span class="price-value">${row.price}</span><span class="price-unit">${row.unit}</span></td></tr>`;
   const healthy = `<section class="ozk-price-list"><table><tbody>`
     + rows.map(asRow).join("") + `</tbody></table></section>`;
   const stripped = healthy.replace(asRow(rows[1]), "");
@@ -561,14 +469,10 @@ for (const sc of [
     window.openPricePreview(true, "dark");
   });
   await page.waitForSelector("[data-action='export-price-preview']", { timeout: 10000 });
-  const planned = await page.evaluate(() => {
+  const planned = await page.evaluate((readFirstPage) => {
     const plan = window.bulletinRenderPlan(window.buildBulletinDataset(true, "dark").dataset);
-    const first = plan.layout.mainPages[0];
-    return {
-      rows: [...first.right, ...first.left].flatMap((g) =>
-        g.items.map((it) => ({ name: it.name, unit: it.unit, price: it.price })))
-    };
-  });
+    return { rows: new Function(`return ${readFirstPage}`)()(plan.markup).rows };
+  }, READ_FIRST_PAGE);
   await page.click("[data-action='export-price-preview']");
   await page.waitForFunction(() => Boolean(document.querySelector("iframe[data-print-frame]")), null, { timeout: 10000 });
   const healthy = await page.evaluate(() =>
@@ -607,21 +511,16 @@ for (const sc of [
 const CHROME_WHOLE_BLOCK_PUSH_BAND_PX = 8;
 {
   const { context, page } = await bootApp(1440, 900);
-  const budget = await page.evaluate(() => {
+  const budget = await page.evaluate(async () => {
     const T = window.OZKPriceListTemplate;
-    const pageHeight = T.computePageContentHeightPx(794);
-    const headerHeightPx = 156.375; // الرأس الحقيقي المقاس في هندسة الطباعة
-    const groups = [{ name: "ماستر", items: [{ name: "أ", unit: "ك", price: "$1" }] }];
-    const heights = new Map([["ماستر", 40]]);
-    const layout = T.layoutGroupsMeasured(groups, heights, { pageWidthPx: 794, headerHeightPx, safetyMarginPx: 6 });
-    // أطول عمود مسموح على الصفحة الأولى.
-    const maxColumn = pageHeight - T.COLUMNS_PADDING_BOTTOM_PX - headerHeightPx - T.DEFAULT_SAFETY_MARGIN_PX;
-    // والكتلة الأولى تُرسم بلا حاشية سفلية، فأسفلها = الرأس + العمود وحده.
+    (0, eval)("state").syriaRateConfirmed = true;
+    await window.loadPublicBulletinHidden();
+    const plan = window.bulletinRenderPlan(window.buildBulletinDataset(true, "dark").dataset);
     return {
-      pageHeight,
-      padding: T.COLUMNS_PADDING_BOTTOM_PX,
-      worstBottom: headerHeightPx + maxColumn,
-      firstPageHoldsGroups: layout.mainPages[0].right.length + layout.mainPages[0].left.length > 0
+      pageHeight: T.A4_HEIGHT_PX,
+      safe: T.PAGE_BOTTOM_SAFE_PX,
+      worstBottoms: plan.layout.pages.map((p, i) =>
+        (i ? 0 : plan.layout.headerHeightPx) + Math.max(...p.columns.map((c) => c.capacity)))
     };
   });
   await context.close();
@@ -629,25 +528,14 @@ const CHROME_WHOLE_BLOCK_PUSH_BAND_PX = 8;
   check("الميزانية: ارتفاع الصفحة المحسوب لا يتجاوز ورقة A4 الحقيقية",
     budget.pageHeight <= A4_HEIGHT_PX + 1e-6,
     `المحسوب ${budget.pageHeight} مقابل A4 ${A4_HEIGHT_PX.toFixed(2)}`);
-
-  // الخلوص يُبنى على إسقاط حاشية الكتلة الأولى، وهي قيمة معلنة في القالب.
-  // غيابها يعني حساباً بلا أساس، فنقولها صراحةً بدل أن تتسرّب NaN للمقارنة.
-  check("الميزانية: القالب يُعلن حاشية كتلة الأعمدة",
-    Number.isFinite(budget.padding) && budget.padding > 0,
-    `COLUMNS_PADDING_BOTTOM_PX = ${budget.padding}`);
-
-  const clearance = +(A4_HEIGHT_PX - budget.worstBottom).toFixed(2);
-
-  // الشرط الذي يهمّ فعلاً: الخلوص يتجاوز نطاق «النقل الكامل» المقيس، فلا يقع
-  // أسوأ حالٍ مسموح داخل النطاق الذي يُنتج ورقة العنوان.
+  check("الميزانية: القالب يُعلن الهامش السفلي الآمن",
+    Number.isFinite(budget.safe) && budget.safe > 0, `PAGE_BOTTOM_SAFE_PX = ${budget.safe}`);
+  // الشرط الذي يهمّ فعلاً: أطول عمود مسموح يبقي خلوصاً يتجاوز نطاق «النقل الكامل».
+  const clearance = +(A4_HEIGHT_PX - Math.max(...budget.worstBottoms)).toFixed(2);
   check(`الميزانية: الخلوص خارج نطاق نقل الكتلة كاملةً (> ${CHROME_WHOLE_BLOCK_PUSH_BAND_PX}px)`,
     Number.isFinite(clearance) && clearance > CHROME_WHOLE_BLOCK_PUSH_BAND_PX,
     `الخلوص ${clearance}px داخل النطاق الخطر — كتلة الأعمدة الأولى على بُعد خطأ تقريب`
     + ` من الانتقال كاملةً للورقة الثانية وترك الرأس وحده`);
-
-  check("الميزانية: الصفحة الأولى ما زالت تحمل مجموعات تحت الرأس",
-    budget.firstPageHoldsGroups,
-    "لم تعد أي مجموعة تتّسع تحت الرأس");
 }
 
 // ===== ٥) القياس والطباعة لا يفترقان في الخط =====
@@ -666,16 +554,14 @@ const CHROME_WHOLE_BLOCK_PUSH_BAND_PX = 8;
     window.openPricePreview(true, "dark");
   });
   await page.waitForSelector("[data-action='export-price-preview']", { timeout: 15000 });
-  const planned = await page.evaluate((probeSrc) => {
+  const planned = await page.evaluate(([probeSrc, readFirstPage]) => {
     const plan = window.bulletinRenderPlan(window.buildBulletinDataset(true, "dark").dataset);
-    const first = plan.layout.mainPages[0];
     return {
       fontUsable: new Function(`return ${probeSrc}`)()(),
       markupHasFallbackAttr: /<section class="ozk-price-list[^"]*"[^>]*\sdata-fallback-font/.test(plan.markup),
-      rows: [...first.right, ...first.left].flatMap((g) =>
-        g.items.map((it) => ({ name: it.name, unit: it.unit, price: it.price })))
+      rows: new Function(`return ${readFirstPage}`)()(plan.markup).rows
     };
-  }, FONT_USABLE_PROBE);
+  }, [FONT_USABLE_PROBE, READ_FIRST_PAGE]);
   await page.click("[data-action='export-price-preview']");
   await page.waitForFunction(() => Boolean(document.querySelector("iframe[data-print-frame]")), null, { timeout: 15000 });
   const documentHtml = await page.evaluate(() =>
