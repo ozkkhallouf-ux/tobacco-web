@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (p) => readFileSync(path.join(root, p), "utf8");
+const read = (p) => readFileSync(path.join(root, p), "utf8").replace(/\r\n/g, "\n");
 const work = mkdtempSync(path.join(tmpdir(), "ozk-bulletin-rebuild-"));
 const results = [];
 const step = async (label, fn) => { await fn(); results.push(`  PASS ${label}`); };
@@ -33,14 +33,21 @@ case "$2" in
 esac
 `);
 chmodSync(path.join(bin, "gh"), 0o755);
+const fakePath = `${bin}${path.delimiter}${process.env.PATH}`;
+// تجربة فعلية: bash موجود ويرى gh الوهمي. على Windows بلا Bash (أو Bash لا يرى مسارنا) يُتخطّى
+// هذا الجزء وحده بإعلان صريح، وفي CI غيابه فشل لا تخطٍّ.
+const probeBash = spawnSync("bash", ["-c", 'echo "$RUNS" | tr " " "\\n" && gh api "x/runs/7/jobs"'], { encoding: "utf8", env: { ...process.env, PATH: fakePath, RUNS: "ok", PASSED: "7" } });
+const hasBash = probeBash.status === 0 && probeBash.stdout.trim().split(/\s+/).join(" ") === "ok 1";
+if (!hasBash && process.env.CI === "true") throw new Error(`bash مطلوب في CI: ${probeBash.error?.message || probeBash.stderr}`);
 const verified = ({ event, runs, passed = "" }) => {
   const output = path.join(work, "out");
   writeFileSync(output, "");
-  const r = spawnSync("bash", ["-e", "-c", lookup], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_EVENT_NAME: event, GITHUB_SHA: "SHA1", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: output, RUNS: runs, PASSED: passed } });
+  const r = spawnSync("bash", ["-e", "-c", lookup], { encoding: "utf8", env: { ...process.env, PATH: fakePath, GITHUB_EVENT_NAME: event, GITHUB_SHA: "SHA1", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: output, RUNS: runs, PASSED: passed } });
   assert.equal(r.status, 0, r.stderr);
   return readFileSync(output, "utf8").trim();
 };
-await step("بوابة النشر: تُتخطّى إعادة الفحص فقط حين نجح check على الـcommit نفسه", () => {
+if (!hasBash) results.push("  SKIP بوابة النشر: bash غير متوفر في هذه البيئة (يُشغَّل إلزامياً في CI)");
+else await step("بوابة النشر: تُتخطّى إعادة الفحص فقط حين نجح check على الـcommit نفسه", () => {
   assert.equal(verified({ event: "workflow_dispatch", runs: "11 12", passed: "12" }), "code=true");
   assert.equal(verified({ event: "workflow_run", runs: "11", passed: "11" }), "code=true");
   assert.equal(verified({ event: "push", runs: "11", passed: "11" }), "code=false", "كل push يُفحص كاملاً");
@@ -71,7 +78,7 @@ cpSync(path.join(root, "src"), path.join(site, "src"), { recursive: true });
 cpSync(path.join(root, "public/fonts"), path.join(site, "public/fonts"), { recursive: true });
 cpSync(path.join(root, "scripts/generate-pdfs.mjs"), path.join(site, "scripts/generate-pdfs.mjs"));
 cpSync(path.join(root, "package.json"), path.join(site, "package.json"));
-symlinkSync(path.join(root, "node_modules"), path.join(site, "node_modules"));
+symlinkSync(path.join(root, "node_modules"), path.join(site, "node_modules"), "junction");
 const downloads = path.join(site, "public/downloads");
 const NAMES = ["price-list-usd", "price-list-syp-14050", "price-list-wazari-usd", "price-list-wazari-syp-14050"];
 const writePages = (itemsOf) => NAMES.forEach((name) => {
