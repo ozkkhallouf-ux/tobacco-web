@@ -36,7 +36,7 @@ const ROWS = [
   { name: "غلواز قصير أحمر", unit: "كروز", price: "109,560 ل.س" }
 ];
 const cells = (row, nameHtml = row.name) => `<td class="name">${nameHtml}</td>`
-  + `<td class="unit">${row.unit}</td><td class="price">${row.price}</td>`;
+  + `<td class="price"><span class="price-value">${row.price}</span><span class="price-unit">${row.unit}</span></td>`;
 const asRow = (row, nameHtml) => `<tr>${cells(row, nameHtml)}</tr>`;
 const HEALTHY = doc(ROWS.map((r) => asRow(r)).join(""));
 
@@ -119,7 +119,7 @@ console.log("\n٣) لا إنذار كاذب — ما هو مطبوع يُقرأ 
     onSplit.length === 0, JSON.stringify(onSplit));
 
   const unclosed = doc(ROWS.map((r) => `<tr><td class="name">${r.name}`
-    + `<td class="unit">${r.unit}<td class="price">${r.price}`).join(""));
+    + `<td class="price">${r.price} ${r.unit}`).join(""));
   const onUnclosed = await missingNames(unclosed);
   check("<td> غير مغلق: الصفوف تُقرأ ولا تُبلَّغ كلّها مفقودة",
     onUnclosed.length === 0, JSON.stringify(onUnclosed));
@@ -157,7 +157,7 @@ console.log("\n٤) الحمولات المتداخلة والمشوّهة");
     `<span title="${ATTR_ONLY}" data-n="${ATTR_ONLY}">OZK_TEXT_8</span>`
   ];
   const payloadDoc = doc(PAYLOADS.map((p, i) =>
-    `<tr><td class="name">${p}</td><td class="unit">كروز</td><td class="price">${i}</td></tr>`).join("")
+    `<tr><td class="name">${p}</td><td class="price">${i} كروز</td></tr>`).join("")
     + ROWS.map((r) => asRow(r)).join(""));
 
   const keys = [...await markupRowKeys(payloadDoc)];
@@ -221,7 +221,7 @@ console.log("\n٥) التطبيع");
 
   const spaced = doc(ROWS.map((r) =>
     `<tr>\n  <td class="name">\n  ${r.name}  \n</td>\n`
-    + `  <td class="unit"> ${r.unit} </td>\n  <td class="price"> ${r.price} </td>\n</tr>`).join("\n"));
+    + `  <td class="price"> <span>${r.price}</span>\n <span>${r.unit}</span> </td>\n</tr>`).join("\n"));
   const onSpaced = await missingNames(spaced);
   check("الفراغات والأسطر داخل الخلايا لا تكسر المطابقة",
     onSpaced.length === 0, JSON.stringify(onSpaced));

@@ -10,7 +10,8 @@ import { chromium } from "playwright";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-const templateSrc = readFileSync(path.resolve("src/price-list-template.js"), "utf8");
+const templateSrc = ["src/bulletin-layout.js", "src/price-list-template.js"]
+  .map((file) => readFileSync(path.resolve(file), "utf8")).join("\n");
 
 const LONG_NOTE_ITEM = {
   name: "صنف باسم طويل جداً جداً جداً يتجاوز عرض الخلية بشكل واضح جداً — مع ملاحظة طويلة أيضاً تشرح تفاصيل كثيرة عن هذا الصنف بالذات ولماذا هو مختلف",

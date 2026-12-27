@@ -181,6 +181,9 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const BASE = `http://127.0.0.1:${server.address().port}`;
 const SUPABASE = "https://dyxbirfpxeocqffnfdeb.supabase.co";
 
+await import("../src/ozk-font.js");
+await import("../src/bulletin-layout.js");
+await import("../src/price-list-template.js");
 const { chromium } = await import("playwright");
 const browser = await chromium.launch();
 const results = [];
@@ -326,6 +329,18 @@ try {
         await view.context.close();
       }
     }
+  });
+  await step("مجموعة مقسومة على عمودين: جزء «متابعة» بلا عدّاد لا يوقف الإخفاء، والعدد يتبع المجموعة كلها", async () => {
+    const template = globalThis.OZKPriceListTemplate;
+    const row = (item, name) => ({ name, unit: "كرتونة", price: "1.00 $", keys: [item.key] });
+    const group = { name: "مجموعة طويلة", items: [row(ITEMS.OTHER, "سطر أول"), row(ITEMS.MARL, ITEMS.MARL.name), row(ITEMS.OTHER, "سطر أخير")] };
+    const parts = [{ start: 0, end: 1 }, { start: 1, end: 3 }].map((part) => template.renderGroup(group, { baseUnit: "كرتونة" }, part)).join("");
+    const html = before["price-list-usd"].replace('<div class="price-list-group">', `${parts}<div class="price-list-group">`);
+    const view = await customerView(html);
+    assert.equal(await view.sees(ITEMS.MARL), false);
+    assert.equal(await view.sees({ name: "سطر أخير" }), true);
+    assert.equal(await view.page.locator(".price-list-group-count").first().textContent(), "2");
+    await view.context.close();
   });
   await step("5/17. النشرات الأربع المولّدة والنافذة العامة بلا الصنف المخفي ولا سعره", async () => {
     const pages = await generate();

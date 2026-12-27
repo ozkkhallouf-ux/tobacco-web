@@ -579,8 +579,14 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 70 — إخفاء/إظهار مواد الإداري في النشرة (2026-12-27، طلب المالك)
 
-`70-bulletin-visibility-edari-items.sql` (النسخة `20261227120000`) والتراجع `70-bulletin-visibility-edari-items-rollback.sql`. **غير مطبّقة.**
+`70-bulletin-visibility-edari-items.sql` (النسخة `20261227120000`) والتراجع `70-bulletin-visibility-edari-items-rollback.sql`. **مطبَّقة على الإنتاج 2026-12-27 = `20261227120000` بموافقة عمر، لا تُعاد.**
 `set_item_bulletin_visibility` والقيد على الجدول كانا يقبلان معرّف الأمين (GUID) وحده، فيفشل زر الإخفاء على كل مادة معرّفها
 `edari-item:<Seq>` بالخطأ `invalid_item_guid`. تقبل الهجرة الصيغتين، وتطابق قاعدة مادة الإداري بالمعرّف أو بمفتاح المادة، وتُسقط
 المخفي من `available_price_sync_feed` العامة. لا صلاحية ولا سياسة جديدة (`is_owner()` كما هي)، ولا كتابة على أي سعر أو مخزون أو صنف.
-**تُطبَّق قبل نشر الموقع.** التراجع يُبقي القواعد والتدقيق. الفحص: `scripts/check-bulletin-visibility-flow.mjs`.
+التراجع يُبقي القواعد والتدقيق. الفحص: `scripts/check-bulletin-visibility-flow.mjs`.
+
+## Migration 71 — رتب مبيعات النشرة المنشورة (2026-12-27)
+
+`71-bulletin-sales-rank-feed.sql` (النسخة `20261227130000`) والتراجع `71-bulletin-sales-rank-feed-rollback.sql`. **مقترحة، غير مطبَّقة.** نافذة عامة
+للقراءة فقط (`item_key`, `group_rank`, `item_rank`) يقرأها مولّد النشرات ليرتّب المجموعات والأصناف بمبيعات آخر 30 يوماً من الإداري، بلا أي كمية أو
+قيمة. قبل تطبيقها تُولَّد النشرة المنشورة بالتسلسل المعتمد، ونشرة الموقع لا تحتاجها. تعتمد على 69. الفحص: `scripts/check-bulletin-sales-rank-sql.mjs`.
