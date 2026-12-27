@@ -119,7 +119,7 @@ if (!feed.length) {
   throw new Error(`تعذّر توليد النشرة: لا يوجد جرد أمين متاح بكمية موجبة في available_price_sync_feed. ${feedError}`);
 }
 
-let usdItems, sypItems;
+let usdItems, sypItems, usdAvailable;
 if (feed.length) {
   // قد تعيد النافذة مفتاحين قديم/جديد للاسم المعروض نفسه بسبب اختلافات إملائية
   // في item_key. نفصل الاختيار بين الجملة والمفرق كي لا يلغي تحديث أحدهما الآخر.
@@ -174,6 +174,11 @@ if (feed.length) {
       note: String(r.bulletin_note || "").trim(),
     };
   };
+  // المتوفر بسعر جملة، ومنه ما دون وحدة كاملة: يحدد السعر الغالب للسطر المدموج وحده.
+  usdAvailable = latestEligibleRows((row) =>
+    Number(row.unit2_price || 0) > 0 && Number(row.stock_qty || 0) > 0
+  ).map(mapRow);
+
   // الجملة: سعر دولار صالح + كرتونة/طرد/شرحة كاملة واحدة على الأقل.
   usdItems = latestEligibleRows((row) => {
     const stockQty = Number(row.stock_qty || 0);
@@ -340,12 +345,14 @@ const shishaLabel = (item) => {
   return name;
 };
 
-const consolidateGeneral = (items, mode) => {
+const isShisha = (item) => ["معسل", "مزايا", "نخلة"].includes(item.group);
+const isMergedShisha = (item) => !isWazari(item) && isShisha(item) && !/100\s*غ/.test(item.name);
+
+const consolidateGeneral = (items, mode, pool = items) => {
   const result = [];
   const merged = new Map();
   for (const item of items.filter(item => !isWazari(item))) {
-    const isShisha = ["معسل", "مزايا", "نخلة"].includes(item.group);
-    if (!isShisha) { result.push(item); continue; }
+    if (!isShisha(item)) { result.push(item); continue; }
     // عبوات 100غ لا تدخل أي نشرة معسل عامة مهما كانت العلامة.
     if (/100\s*غ/.test(item.name)) continue;
     const name = shishaLabel(item);
@@ -354,19 +361,14 @@ const consolidateGeneral = (items, mode) => {
     merged.set(name, candidates);
   }
 
-  // إذا بقي صنف قديم بسعر مختلف، لا نسمح لترتيب البيانات أن يعيده إلى النشرة.
-  // نعتمد السعر الأكثر تكراراً داخل المجموعة، وعند التعادل نأخذ آخر قيمة ظاهرة.
+  // السعر الأكثر تكراراً ثم الوحدة الأكثر تكراراً: صنف قديم بسعر مختلف، أو عبوة
+  // بعامل مختلف (1 كيلو)، لا يحدد سعر السطر المدموج. القاعدة مشتركة مع نشرة الموقع.
   for (const [name, candidates] of merged) {
-    const counts = new Map();
-    for (const candidate of candidates) {
-      const price = mode === "syp" ? Number(candidate.retailCarton || 0) : Number(candidate.usd || 0);
-      if (price > 0) counts.set(price, (counts.get(price) || 0) + 1);
-    }
-    const selectedPrice = [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0];
-    const selected = candidates.findLast((candidate) =>
-      (mode === "syp" ? Number(candidate.retailCarton || 0) : Number(candidate.usd || 0)) === selectedPrice
-    ) || candidates.at(-1);
+    const selected = globalThis.ozkBulletinLayout.pickRepresentative(candidates, {
+      pool: pool.filter((item) => isMergedShisha(item) && shishaLabel(item) === name),
+      priceOf: (item) => mode === "syp" ? item.retailCarton : item.usd,
+      unitKeyOf: (item) => `${mode === "syp" ? item.unit1 : item.unit}|${item.unitFactor}`
+    });
     result.push({ ...selected, name, group: "معسل", keys: candidates.flatMap((candidate) => candidate.keys || []) });
   }
   return result;
@@ -432,7 +434,7 @@ sypItems = sypItems.filter((item) => !isHiddenFromCustomers(item));
 
 const usdWazariItems = toWazari(usdItems);
 const sypWazariItems = toWazari(sypItems);
-usdItems = mergeNamedGroups(consolidateGeneral(usdItems, "usd"), "usd");
+usdItems = mergeNamedGroups(consolidateGeneral(usdItems, "usd", usdAvailable.filter((item) => !isHiddenFromCustomers(item))), "usd");
 sypItems = mergeNamedGroups(consolidateGeneral(sypItems, "syp"), "syp");
 
 // ── شعار ─────────────────────────────────────────────────────────────────────

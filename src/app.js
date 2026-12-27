@@ -3840,7 +3840,8 @@ function isGeneralShishaPriceItem(item) {
     ["معسل", "مزايا", "نخله", "فاخر", "صفوه", "اسطوره"].some((word) => name.includes(word));
 }
 
-function consolidateGeneralPriceItems(items, mode) {
+// `pool`: كل أصناف المجموعات المتوفرة قبل شرط الشرحة الكاملة؛ منها يُعرف السعر الغالب للسطر المدموج.
+function consolidateGeneralPriceItems(items, mode, pool = items) {
   const regular = [];
   const merged = new Map();
   items.filter((item) => !isWazariPriceItem(item)).forEach((item) => {
@@ -3851,20 +3852,23 @@ function consolidateGeneralPriceItems(items, mode) {
       return;
     }
     const label = shishaPriceLabel(item);
-    const existing = merged.get(label);
-    if (existing) {
-      existing.sourceKeys.push(item.key);
-      return;
-    }
-    merged.set(label, {
-      ...item,
-      name: label,
-      itemName: label,
-      groupName: "معسل",
-      sourceKeys: [item.key].filter(Boolean)
-    });
+    merged.set(label, [...(merged.get(label) || []), item]);
   });
-  return mergeBulletinNamedGroups([...regular, ...merged.values()], mode);
+  const inPool = (label) => pool.filter((item) =>
+    !isWazariPriceItem(item) && isGeneralShishaPriceItem(item) &&
+    !/100\s*غ/u.test(normalizeItemName(item.name || item.itemName || "")) && shishaPriceLabel(item) === label);
+  const mergedLines = [...merged].map(([label, candidates]) => ({
+    ...window.ozkBulletinLayout.pickRepresentative(candidates, {
+      pool: inPool(label),
+      priceOf: (item) => mode === "mufrak" ? itemRetailPrice(item) : Number(itemUnit2Price(item)) || 0,
+      unitKeyOf: (item) => `${mode === "mufrak" ? itemUnit1Name(item) : itemUnit2Name(item)}|${itemUnit2Factor(item)}`
+    }),
+    name: label,
+    itemName: label,
+    groupName: "معسل",
+    sourceKeys: candidates.map((item) => item.key).filter(Boolean)
+  }));
+  return mergeBulletinNamedGroups([...regular, ...mergedLines], mode);
 }
 
 function isMazayaPriceItem(item) {
@@ -4749,9 +4753,10 @@ function prepareBulletinItems(useSyria = false, exchangeRate = Number(state.syri
   // الجملة تستبعد ما دون وحدة ثانية كاملة، والسوري يستبعد ما لا سعر مفرق له.
   // بدون ترشيح السوري أولاً قد يُختار ممثّل بلا سعر مفرق فتسقط المجموعة كلها
   // لاحقاً رغم وجود صنف مسعّر فيها.
+  const available = items;
   if (useSyria) items = items.filter((item) => itemRetailPrice(item) > 0);
   else items = items.filter(hasFullSecondUnit);
-  items = consolidateGeneralPriceItems(items, bulletinMode);
+  items = consolidateGeneralPriceItems(items, bulletinMode, available);
 
   if (useSyria) {
     // نشرة المفرّق: سعر المفرق يُدخل بسعر الكرتونة بالدولار → يقسم على عدد الكروز ثم × سعر الصرف
@@ -5157,7 +5162,11 @@ function generalPricingWorklistItems() {
   const allItems = pricingWorklistItems({ ignoreSearch: true });
   const items = pricingWorklistItems()
     .filter((item) => state.priceMode === "mufrak" ? itemQty(item) > 0 : hasFullSecondUnit(item));
-  const consolidated = consolidateGeneralPriceItems(items, state.priceMode === "mufrak" ? "mufrak" : "jumla");
+  const consolidated = consolidateGeneralPriceItems(
+    items,
+    state.priceMode === "mufrak" ? "mufrak" : "jumla",
+    allItems.filter((item) => itemQty(item) > 0)
+  );
 
   // شرط الكرتونة الكاملة يحدد ظهور الصنف في نشرة الجملة فقط، ولا يجوز أن
   // يمنع تحديث سعر بقية أصناف المجموعة المدمجة ذات المخزون الموجب.
