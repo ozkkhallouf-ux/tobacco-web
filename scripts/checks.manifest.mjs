@@ -144,6 +144,7 @@ export const CHECKS = [
   'check-price-bulletin-item-coverage.mjs',
   'check-price-bulletin-layout.mjs',
   'check-price-bulletin-markup-rows.mjs',
+  'check-price-bulletin-merged-line.mjs',
   'check-price-bulletin-print-content.mjs',
   'check-price-bulletin-print-ux.mjs',
   'check-price-cost-audit-ui.mjs',
