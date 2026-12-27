@@ -449,6 +449,31 @@
       Math.round((column.height / column.capacity) * 1000) / 10));
   }
 
+  // أصناف القيمة الأكثر تكراراً. التكرار يُعدّ في pool، والاختيار من items وحدها.
+  function mostFrequent(items, pool, keyOf, breakTie) {
+    const counts = new Map(items.map((item) => [keyOf(item), 0]));
+    pool.forEach((item) => {
+      const key = keyOf(item);
+      if (counts.has(key)) counts.set(key, counts.get(key) + 1);
+    });
+    const [winner] = [...counts].sort((a, b) => b[1] - a[1] || breakTie(a[0], b[0]))[0];
+    return items.filter((item) => keyOf(item) === winner);
+  }
+
+  // ممثّل السطر المدموج («فاخر نكهات»...): السعر الأكثر تكراراً، ثم الوحدة الأكثر
+  // تكراراً ضمنه. الوحدة شرط لأن سعر الكروز = سعر الشرحة ÷ عاملها: عبوة 1 كيلو
+  // (6 بالشرحة) بنفس سعر الشرحة تضاعف سعر الكروز المعروض لكل النكهات (12 بالشرحة).
+  // pool: كل أصناف المجموعة المتوفرة، ومنها ما دون شرحة كاملة. بها يُعدّ التكرار كي
+  // لا يصير سعر العبوات الخاصة هو الغالب لأن مخزون أغلب النكهات أقل من شرحة.
+  // بلا أي سعر صالح يبقى أول صنف كما هو.
+  function pickRepresentative(items, { priceOf, unitKeyOf, pool = items }) {
+    const priced = items.filter((item) => priceOf(item) > 0);
+    if (!priced.length) return items[0];
+    const samePrice = mostFrequent(priced, pool, priceOf, (a, b) => b - a);
+    const samePricePool = pool.filter((item) => priceOf(item) === priceOf(samePrice[0]));
+    return mostFrequent(samePrice, samePricePool, unitKeyOf, (a, b) => a.localeCompare(b, "ar"))[0];
+  }
+
   root.ozkBulletinLayout = Object.freeze({
     COLUMN_COUNT,
     DEFAULTS,
@@ -458,6 +483,7 @@
     orderGroupsByRank,
     salesRanks,
     bestRank,
+    pickRepresentative,
     planLayout,
     layoutMetrics
   });

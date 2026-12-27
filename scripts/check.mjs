@@ -588,14 +588,15 @@ for (const contract of [
   "const items = generalPricingWorklistItems();",
   "pricingWorklistItems({ ignoreSearch: true })",
   "data-source-keys=",
-  "sourceKeys: [item.key].filter(Boolean)"
+  "sourceKeys: candidates.map((item) => item.key).filter(Boolean)",
+  "ozkBulletinLayout.pickRepresentative(candidates"
 ]) {
   if (!app.includes(contract)) {
     console.error(`General pricing list contract is missing: ${contract}`);
     failed = true;
   }
 }
-for (const contract of ["const merged = new Map();", "counts.set(price", "findLast((candidate)"]) {
+for (const contract of ["const merged = new Map();", "ozkBulletinLayout.pickRepresentative(candidates"]) {
   if (!priceGenerator.includes(contract)) {
     console.error(`Merged bulletin price selection contract is missing: ${contract}`);
     failed = true;
