@@ -81,3 +81,6 @@ tools/drive-invoice-archive/data/
 # project.yml عند بدء كل جلسة كلما أضاف قالبه مفتاحاً، وبنهايات CRLF على Windows، فيظهر ملف متتبَّع معدَّلاً
 # على OZK2026 وترفض بوابة النشر بـ«SKIP: uncommitted changes present». الفحص: scripts/check-serena-project.mjs
 /.serena/
+
+# سجل بصمات النشرات: يُولَّد وقت النشر
+public/downloads/bulletin-build.json

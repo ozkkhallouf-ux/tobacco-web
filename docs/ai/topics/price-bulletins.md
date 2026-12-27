@@ -90,6 +90,10 @@
 - **الصفحة المنشورة:** التوليد المجدول قد يتأخر ساعات على GitHub، فتقرأ كل نشرة عند فتحها
   `bulletin_hidden_items_feed` وتُسقط صفوف المخفي، وزر PDF عندها يطبع الصفحة المصفّاة بدل الملف القديم.
   رابط ملف PDF المباشر يبقى قديماً حتى التوليد التالي، وكذلك عودة صنف أُظهر بعد غيابه عن الصفحة.
+- **تحديث ملفات PDF بعد الإخفاء/الإظهار (الهجرة 72):** القاعدة، لا المتصفح، تطلب `pages.yml` مرة واحدة بعد هدوء
+  التعديلات 30 ثانية. `pages.yml` لا يعيد `npm run check` إن نجح سابقاً على الـcommit نفسه (وظيفة `verified`)؛ كل push
+  يُفحص كاملاً. و`generate-pdfs.mjs` يعيد ملفات النشرات غير المتغيّرة كما نُشرت عبر `bulletin-build.json` (مطابقة SHA-256)، ويوقف النشر إن كانت حالته أقدم من المنشورة. القاعدة تقرأ `readAt` من الملف نفسه لتتأكد أن التعديل وصل.
+  الفحص: `scripts/check-bulletin-rebuild.mjs`.
 - **الفحوص:** `scripts/check-bulletin-visibility-flow.mjs` (المسار الكامل: زر حقيقي ← SQL حي ← المولّد ← صفحة
   الزبون) و`scripts/check-bulletin-visibility.mjs` (منطق الفهرسة + تطابق
   حرفي للهجرة والتراجع مع `supabase/migrations/` + نسخة المولّد المحفوظة
@@ -404,7 +408,7 @@ Google Fonts الفرعية (لاتينية/عربية) تصل مستقلّةً 
 
 ## نطاق الملفات
 
-`src/app.js`, `src/price-list-template.js`, `src/bulletin-classification.js`, `src/bulletin-visibility.js`, `src/supabase-client.js`, `scripts/generate-price-lists.mjs`, `scripts/generate-pdfs.mjs`, `scripts/check.mjs`, `scripts/check-smart-inventory.mjs`, `scripts/check-bulletin-classification.mjs`, `scripts/check-bulletin-classification-ui.mjs`, `scripts/check-bulletin-visibility.mjs`, `scripts/check-bulletin-visibility-flow.mjs`, `scripts/check-bulletin-visibility-ui.mjs`, `scripts/exchange-rate.json`, `scripts/price-data.json`, `public/downloads/`, `index.html`, `public/service-worker.js`, `.github/workflows/generate-price-lists.yml`, `tools/verify-prices.ps1`, `supabase/proposed/30-item-bulletin-visibility.sql`, `supabase/proposed/30-item-bulletin-visibility-rollback.sql`, `supabase/proposed/70-bulletin-visibility-edari-items.sql`, `supabase/proposed/70-bulletin-visibility-edari-items-rollback.sql`.
+`src/app.js`, `src/price-list-template.js`, `src/bulletin-classification.js`, `src/bulletin-visibility.js`, `src/supabase-client.js`, `scripts/generate-price-lists.mjs`, `scripts/generate-pdfs.mjs`, `scripts/check.mjs`, `scripts/check-smart-inventory.mjs`, `scripts/check-bulletin-classification.mjs`, `scripts/check-bulletin-classification-ui.mjs`, `scripts/check-bulletin-visibility.mjs`, `scripts/check-bulletin-visibility-flow.mjs`, `scripts/check-bulletin-visibility-ui.mjs`, `scripts/check-bulletin-rebuild.mjs`, `scripts/exchange-rate.json`, `scripts/price-data.json`, `public/downloads/`, `index.html`, `public/service-worker.js`, `.github/workflows/generate-price-lists.yml`, `.github/workflows/pages.yml`, `tools/verify-prices.ps1`, `supabase/proposed/30-item-bulletin-visibility.sql`, `supabase/proposed/30-item-bulletin-visibility-rollback.sql`, `supabase/proposed/70-bulletin-visibility-edari-items.sql`, `supabase/proposed/70-bulletin-visibility-edari-items-rollback.sql`, `supabase/proposed/72-bulletin-rebuild-dispatch.sql`, `supabase/proposed/72-bulletin-rebuild-dispatch-rollback.sql`.
 
 ## قيود ثابتة
 

@@ -25,6 +25,10 @@ const pdfRendererSignature = createHash("sha256")
   .update(readFileSync(resolve(root, "scripts/generate-pdfs.mjs"), "utf8"))
   .digest("hex");
 
+// وقت بدء القراءة من القاعدة: كل حالة محفوظة قبله داخلة في هذه النشرة. يُنشر في
+// bulletin-build.json فتتحقق منه القاعدة (Migration 72) ويمنع نشر حالة أقدم فوق أحدث.
+let bulletinReadAt = new Date().toISOString();
+
 const args = process.argv.slice(2);
 const get  = (f) => { const i = args.indexOf(f); return i !== -1 ? args[i+1] : null; };
 
@@ -304,6 +308,7 @@ try {
   const cached = readTrustedHiddenItemsCache();
   if (cached) {
     hiddenRows = cached.rows;
+    bulletinReadAt = cached.savedAt;
     console.warn(
       `تنبيه للمالك: تعذّر قراءة إعدادات إخفاء الأصناف من Supabase (${message}). ` +
       `استُخدمت آخر نسخة محفوظة بتاريخ ${cached.savedAt} (${cached.rows.length} صنفاً مخفياً) ` +
@@ -806,3 +811,5 @@ const indexHtml = `<!DOCTYPE html>
 writeFileSync(resolve(root, "public/downloads/index.html"), indexHtml);
 console.log("✓ index.html");
 console.log(`\nاكتمل — عام جملة: ${usdItems.length} | عام مفرق: ${sypItems.length} | وزاري جملة: ${usdWazariItems.length} | وزاري مفرق: ${sypWazariItems.length}`);
+
+writeFileSync(resolve(root, "public/downloads/bulletin-build.json"), `${JSON.stringify({ readAt: bulletinReadAt })}\n`);
