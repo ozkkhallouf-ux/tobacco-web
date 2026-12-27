@@ -43,6 +43,7 @@ export const CHECKS = [
   'check-brand-logo-2026.mjs',
   'check-bulletin-classification-ui.mjs',
   'check-bulletin-classification.mjs',
+  'check-bulletin-visibility-flow.mjs',
   'check-bulletin-visibility-ui.mjs',
   'check-bulletin-visibility.mjs',
   'check-business-audit-item-identity.mjs',

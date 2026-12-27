@@ -576,3 +576,11 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 `provider=edari` في `inventory_reports` (النشر عبر `accounting_edari_publish_report` وحدها). لا تمس صفوف الأمين ولا
 جلسات الجرد ولا البيانات المحاسبية. **تُطبَّق قبل نشر الموقع الذي يصفّي على الإداري**، وإلا بقيت صفحة المستودعات فارغة. تقرير «مستودع الامانة»
 يحتاج أيضاً إصدار Windows يحمل `separateStores` في الناشر. الفحص: `scripts/check-site-reads-edari-sql.mjs`.
+
+## Migration 70 — إخفاء/إظهار مواد الإداري في النشرة (2026-12-27، طلب المالك)
+
+`70-bulletin-visibility-edari-items.sql` (النسخة `20261227120000`) والتراجع `70-bulletin-visibility-edari-items-rollback.sql`. **غير مطبّقة.**
+`set_item_bulletin_visibility` والقيد على الجدول كانا يقبلان معرّف الأمين (GUID) وحده، فيفشل زر الإخفاء على كل مادة معرّفها
+`edari-item:<Seq>` بالخطأ `invalid_item_guid`. تقبل الهجرة الصيغتين، وتطابق قاعدة مادة الإداري بالمعرّف أو بمفتاح المادة، وتُسقط
+المخفي من `available_price_sync_feed` العامة. لا صلاحية ولا سياسة جديدة (`is_owner()` كما هي)، ولا كتابة على أي سعر أو مخزون أو صنف.
+**تُطبَّق قبل نشر الموقع.** التراجع يُبقي القواعد والتدقيق. الفحص: `scripts/check-bulletin-visibility-flow.mjs`.

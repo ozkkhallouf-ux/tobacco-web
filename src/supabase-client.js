@@ -1099,10 +1099,21 @@
         p_reason: String(reason || "")
       });
       if (error) {
+        console.error("[OZK Error] set_item_bulletin_visibility", error.code || "", error.message || "", guid);
         if (error.code === "PGRST202" || error.code === "42883") {
           throw new Error("ظهور الأصناف غير مفعّل بعد على قاعدة البيانات (Migration 30).");
         }
+        if (error.code === "42501" || /not_allowed/.test(error.message || "")) {
+          throw new Error("ليس لديك صلاحية لتنفيذ هذه العملية.");
+        }
+        if (/invalid_item_guid/.test(error.message || "")) {
+          throw new Error("قاعدة البيانات لا تقبل معرّف هذا الصنف، فلم يتغيّر ظهوره. أبلغ الدعم الفني.");
+        }
         throw new Error(translateDbError(error.message));
+      }
+      // لا نجاح بلا تأكيد صريح من القاعدة بالحالة المطلوبة نفسها.
+      if (!data || data.hidden !== Boolean(hidden)) {
+        throw new Error("لم تؤكد قاعدة البيانات حفظ حالة الظهور. أعد المحاولة.");
       }
       return data;
     },

@@ -372,6 +372,9 @@ const state = {
   bulletinVisibility: [],
   bulletinVisibilityStatus: "idle",
   bulletinVisibilityError: null,
+  // معرّفات الأصناف التي يُحفظ ظهورها الآن (تعطيل الزرين)، ونتيجة آخر حفظ على بطاقتها.
+  bulletinVisibilitySaving: new Set(),
+  bulletinVisibilityFeedback: null,
   // نافذة bulletin_hidden_items_feed العامة (item_key فقط) — هذا هو المصدر
   // الذي تُفلتَر النشرة الفعلية (معاينة وتصدير) عليه، لأنه يُقرأ بلا شرط صلاحية
   // أو جلسة، بعكس الجدول أعلاه. null تعني لم يُحمَّل بثقة بعد (يمنع التوليد).
@@ -2669,11 +2672,13 @@ async function loadBulletinClassifications() {
   }
 }
 
-// ظهور الأصناف في نشرة الأسعار: فشل التحميل لا يُسقط الصفحة، ولا يُخفي شيئاً
-// صامتاً — كل الأصناف تبقى ظاهرة بصرياً هنا (الحالة الافتراضية) والسبب يظهر
-// في رسالة الخطأ. الإخفاء الفعلي عن الزبائن يحدث فقط في مولّد النشرات، الذي
-// يرتدّ بنفس المنطق (لا يُخفي شيئاً إن تعذّرت عليه القراءة).
+// ظهور الأصناف في نشرة الأسعار: فشل التحميل لا يُسقط الصفحة، والسبب يظهر في
+// رسالة الخطأ. فشل التحديث يُبقي آخر حالة مقروءة بنجاح: مسحها كان يعرض كل صنف
+// مخفي «ظاهر للزبائن» كذباً. وإن لم تنجح أي قراءة بعد فالكل ظاهر (الافتراضي).
+// الرقم المتسلسل يمنع قراءة بدأت قبل حفظٍ ووصلت بعده من إرجاع الحالة القديمة.
+let bulletinVisibilitySeq = 0;
 async function loadBulletinVisibility() {
+  const seq = ++bulletinVisibilitySeq;
   if (!dataStore.listItemBulletinVisibility || (dataStore.isConfigured() && !state.session)) {
     state.bulletinVisibility = [];
     state.bulletinVisibilityStatus = "idle";
@@ -2682,11 +2687,12 @@ async function loadBulletinVisibility() {
   }
   try {
     const result = await dataStore.listItemBulletinVisibility();
+    if (seq !== bulletinVisibilitySeq) return;
     state.bulletinVisibility = result.rows || [];
     state.bulletinVisibilityStatus = result.available === false ? "not_installed" : "ok";
     state.bulletinVisibilityError = null;
   } catch (error) {
-    state.bulletinVisibility = [];
+    if (seq !== bulletinVisibilitySeq) return;
     state.bulletinVisibilityStatus = "error";
     state.bulletinVisibilityError = safeErrorMessage(error);
   }
@@ -4612,10 +4618,45 @@ function scheduleBulletinPublish(options = {}) {
   bulletinPublishTimer = setTimeout(() => publishBulletin({ storedTokenOnly: true }), 15000);
 }
 
-async function publishBulletin(options = {}) {
-  clearTimeout(bulletinPublishTimer);
+function dispatchBulletinWorkflow(token) {
   const REPO = "ozkkhallouf-ux/tobacco-web";
   const WORKFLOW = "generate-price-lists.yml";
+  return fetch(
+    `https://api.github.com/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/vnd.github+json",
+      },
+      // لا حقل rate هنا عمداً — الـworkflow يقرأ سعر الصرف من Supabase
+      // (bulletin_exchange_rate) مباشرة، وcommitSyriaExchangeRate هو ما يحدّده.
+      body: JSON.stringify({ ref: "main" }),
+    }
+  );
+}
+
+// بعد تغيير ظهور صنف: إعادة توليد ملفات النشرة (HTML وPDF) بلا أي مساس بالأسعار أو
+// سعر الصرف، بخلاف publishBulletin الذي يحفظ سعر الصرف أولاً. بلا رمز محفوظ
+// يتكفّل التوليد الدوري، وصفحات النشرة نفسها تُسقط المخفي عند فتحها.
+let bulletinRebuildTimer = null;
+function scheduleBulletinRebuild() {
+  clearTimeout(bulletinRebuildTimer);
+  const token = localStorage.getItem("gh_publish_token");
+  if (!token) return;
+  bulletinRebuildTimer = setTimeout(async () => {
+    try {
+      const resp = await dispatchBulletinWorkflow(token);
+      if (resp.status !== 204) console.error("[OZK Error] bulletin rebuild", resp.status);
+    } catch (error) {
+      console.error("[OZK Error] bulletin rebuild", error);
+    }
+  }, 15000);
+}
+
+async function publishBulletin(options = {}) {
+  clearTimeout(bulletinPublishTimer);
   let rate;
   try {
     rate = await capturePublishedExchangeRate();
@@ -4642,20 +4683,7 @@ async function publishBulletin(options = {}) {
   render();
 
   try {
-    const resp = await fetch(
-      `https://api.github.com/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-          Accept: "application/vnd.github+json",
-        },
-        // لا حقل rate هنا عمداً — الـworkflow يقرأ سعر الصرف من Supabase
-        // (bulletin_exchange_rate) مباشرة، وهذا الحفظ أعلاه هو ما يحدّده.
-        body: JSON.stringify({ ref: "main" }),
-      }
-    );
+    const resp = await dispatchBulletinWorkflow(token);
 
     if (resp.status === 204) {
       state.bulletinStatus = {
@@ -6689,35 +6717,64 @@ function pricingVisibilityLine(item) {
   const hidden = isItemHidden(item);
   const guid = normGuid(item.itemGuid);
   const canEdit = Boolean(guid) && Boolean(dataStore.setItemBulletinVisibility);
+  const saving = state.bulletinVisibilitySaving.has(guid);
+  const feedback = state.bulletinVisibilityFeedback;
+  const feedbackLine = feedback && feedback.guid === guid
+    ? `<small role="status"${feedback.type === "error" ? ' style="color:var(--danger)"' : ""}>${escapeHtml(feedback.text)}</small>`
+    : "";
   const statusLine = `<small>النشرة: <b>${hidden ? "مخفي عن الزبائن" : "ظاهر للزبائن"}</b></small>`;
   const buttons = canEdit
     ? `<div class="bulletin-visibility-actions">
-        <button class="button mini-button" type="button" data-action="show-bulletin-item" data-item-guid="${escapeHtml(guid)}" data-item-key="${escapeHtml(item.key || "")}" data-item-name="${escapeHtml(item.name || "")}" ${hidden ? "" : "disabled"}>✓ إظهار</button>
-        <button class="button mini-button secondary" type="button" data-action="hide-bulletin-item" data-item-guid="${escapeHtml(guid)}" data-item-key="${escapeHtml(item.key || "")}" data-item-name="${escapeHtml(item.name || "")}" ${hidden ? "disabled" : ""}>✕ إخفاء</button>
+        <button class="button mini-button" type="button" data-action="show-bulletin-item" data-item-guid="${escapeHtml(guid)}" data-item-key="${escapeHtml(item.key || "")}" data-item-name="${escapeHtml(item.name || "")}" ${hidden && !saving ? "" : "disabled"}>✓ إظهار</button>
+        <button class="button mini-button secondary" type="button" data-action="hide-bulletin-item" data-item-guid="${escapeHtml(guid)}" data-item-key="${escapeHtml(item.key || "")}" data-item-name="${escapeHtml(item.name || "")}" ${hidden || saving ? "disabled" : ""}>✕ إخفاء</button>
       </div>`
     : "";
   return `<div class="bulletin-visibility-line" data-hidden="${hidden ? "true" : "false"}">
       ${statusLine}
       ${buttons}
+      ${feedbackLine}
     </div>`;
+}
+
+// يطبّق ما أكّدته القاعدة على الحالة المحلية فوراً، فلا تتوقف البطاقة على نجاح
+// إعادة القراءة. يبطل أيضاً أي قراءة جارية بدأت قبل الحفظ.
+function applySavedBulletinVisibility({ itemGuid, hidden, itemKey, itemName }) {
+  bulletinVisibilitySeq += 1;
+  const rows = (state.bulletinVisibility || []).filter((row) => {
+    const index = window.ozkBulletinVisibility.buildHiddenIndex([row]);
+    return !window.ozkBulletinVisibility.isHiddenItem({ itemGuid, itemKey }, index);
+  });
+  if (hidden) rows.push({ item_guid: itemGuid.toUpperCase(), item_key: itemKey, item_name: itemName });
+  state.bulletinVisibility = rows;
 }
 
 async function saveBulletinVisibility(button) {
   const hidden = button.dataset.action === "hide-bulletin-item";
   const itemName = button.dataset.itemName || "";
+  const itemGuid = button.dataset.itemGuid || "";
+  const itemKey = button.dataset.itemKey || "";
+  // ضغطات متتالية: طلب واحد فقط لكل صنف حتى يصل رد القاعدة.
+  if (state.bulletinVisibilitySaving.has(itemGuid)) return;
+  state.bulletinVisibilitySaving.add(itemGuid);
+  state.bulletinVisibilityFeedback = null;
+  button.disabled = true;
+  let type = "success";
+  let text;
   try {
     if (!isOwner()) throw new Error("تعديل ظهور الصنف للمالك فقط.");
-    await dataStore.setItemBulletinVisibility({
-      itemGuid: button.dataset.itemGuid || "",
-      hidden,
-      itemKey: button.dataset.itemKey || "",
-      itemName
-    });
-    await loadBulletinVisibility();
-    setNotice("success", hidden ? `أُخفي «${itemName}» عن نشرة الزبائن. يبقى في المخزون والفواتير كما هو.` : `أُظهر «${itemName}» في نشرة الزبائن.`);
+    await dataStore.setItemBulletinVisibility({ itemGuid, hidden, itemKey, itemName });
+    applySavedBulletinVisibility({ itemGuid, hidden, itemKey, itemName });
+    text = hidden ? `أُخفي «${itemName}» عن نشرة الزبائن. يبقى في المخزون والفواتير كما هو.` : `أُظهر «${itemName}» في نشرة الزبائن.`;
+    scheduleBulletinRebuild();
   } catch (error) {
-    setNotice("error", `تعذّر تعديل الظهور: ${safeErrorMessage(error)}`);
+    type = "error";
+    text = `تعذّر تعديل الظهور: ${safeErrorMessage(error)}`;
   }
+  // قد يصل الحفظ وينقطع الرد: القراءة من القاعدة هي الحكم في الحالتين.
+  await loadBulletinVisibility();
+  state.bulletinVisibilitySaving.delete(itemGuid);
+  state.bulletinVisibilityFeedback = { guid: itemGuid, type, text };
+  setNotice(type, text);
   render();
 }
 
@@ -7144,7 +7201,7 @@ function pricing() {
       </div>
       ${authHint}
       ${state.approvedPriceError ? `<p class="muted">تنبيه الأسعار: ${escapeHtml(state.approvedPriceError)}</p>` : ""}
-      ${isOwner() && state.bulletinVisibilityError ? `<p class="muted">تنبيه الظهور: ${escapeHtml(state.bulletinVisibilityError)} (تبقى كل الأصناف ظاهرة احتياطاً).</p>` : ""}
+      ${isOwner() && state.bulletinVisibilityError ? `<p class="muted">تنبيه الظهور: ${escapeHtml(state.bulletinVisibilityError)} (الحالات المعروضة هي آخر ما قُرئ بنجاح، وقد لا تكون محدّثة).</p>` : ""}
       <div class="currency-toggle" role="group">
         <button type="button" class="ctgl ${state.priceMode === "mufrak" ? "" : "active"}" data-mode="jumla">عرض أصناف نشرة الجملة</button>
         <button type="button" class="ctgl ${state.priceMode === "mufrak" ? "active" : ""}" data-mode="mufrak">عرض أصناف نشرة المفرق</button>

@@ -665,6 +665,13 @@
     return { right, left, specialRight, specialLeft, dropped };
   }
 
+  // مفاتيح لائحة الأسعار التي يمثّلها السطر (أكثر من واحد عند الدمج). يمرّرها مولّد
+  // صفحات الزبائن وحده كي تُسقط الصفحة المنشورة ما أُخفي بعد توليدها.
+  function itemKeysAttribute(item) {
+    const keys = Array.isArray(item?.keys) ? item.keys.filter(Boolean) : [];
+    return keys.length ? ` data-item-keys="${escapeHtml(JSON.stringify(keys))}"` : "";
+  }
+
   function renderGroup(group) {
     const items = Array.isArray(group?.items) ? group.items : [];
     return `
@@ -674,7 +681,7 @@
           <span class="price-list-group-count">${items.length}</span>
         </div>
         <table><tbody>${items.map((item, index) => `
-          <tr class="${index % 2 === 0 ? "odd" : "even"}">
+          <tr class="${index % 2 === 0 ? "odd" : "even"}"${itemKeysAttribute(item)}>
             <td class="name">${escapeHtml(item?.name)}</td>
             <td class="unit">${escapeHtml(item?.unit)}</td>
             <td class="price">${escapeHtml(item?.price)}</td>
