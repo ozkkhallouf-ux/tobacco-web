@@ -155,6 +155,7 @@ try {
 
 // --- 3) الهجرة 72 -----------------------------------------------------------------------
 const M72 = read("supabase/proposed/72-bulletin-rebuild-dispatch.sql");
+const M73 = read("supabase/proposed/73-bulletin-rebuild-safeupdate.sql");
 const code = M72.replace(/--.*$/gm, "");
 assert.doesNotMatch(code, /(update|insert\s+into|delete\s+from|alter\s+table)\s+public\./i, "لا كتابة على أي جدول عام");
 assert.doesNotMatch(code, /\bgrant\b|create\s+policy/i, "لا صلاحية جديدة");
@@ -208,6 +209,10 @@ create function private.notify_telegram_dispatch(text, text, text, integer, json
     const prices = () => run("select md5(string_agg(to_jsonb(p)::text, '|' order by item_key)) from public.approved_price_items p");
     const before = prices();
     run(M72);
+    run(M73);
+    // 73 تعلّم «يحتاج تحديثاً» لتلحق ما ضاع قبلها؛ هنا نبدأ من حالة نظيفة بعد إثبات ذلك.
+    assert.equal(run("select dirty_since is not null and last_change_at is not null from private.bulletin_rebuild_state"), "t");
+    run("update private.bulletin_rebuild_state set dirty_since = null, last_change_at = null where id");
     const press = (guid, key, hidden) => run(`select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-0000000000f1","email":"o@example.invalid"}', false);
       select public.set_item_bulletin_visibility('${guid}', ${hidden}, '${key}', '${key}')`);
     const tick = (seconds) => run(`select private.dispatch_bulletin_rebuild(now() + interval '${seconds} seconds')`);
@@ -217,6 +222,13 @@ create function private.notify_telegram_dispatch(text, text, text, integer, json
     const live72 = (seconds) => run(`insert into net._http_response select probe_id, 200, json_build_object('readAt', now() + interval '${seconds} seconds')::text, null from private.bulletin_rebuild_state where probe_id is not null`);
     const MARL = "edari-item:130";
 
+    await step("جلسة الموقع (safeupdate): كل UPDATE أو DELETE في محفّز الإخفاء له WHERE", () => {
+      // safeupdate غير متوفر محلياً ولا في CI: نفحص نص الدالة المطبَّقة فعلاً.
+      const body = run("select prosrc from pg_proc where proname = 'mark_bulletin_rebuild'").replace(/--.*$/gm, "");
+      const writes = body.split(";").filter((statement) => /\b(update\s+private|delete\s+from)\b/i.test(statement));
+      assert.equal(writes.length, 1);
+      for (const statement of writes) assert.match(statement.slice(statement.search(/\b(update\s+private|delete\s+from)\b/i)), /\bwhere\b/i, statement);
+    });
     await step("بلا تعديل: لا طلب", () => { assert.equal(tick(0), "idle"); assert.equal(sent(), 0); });
     await step("بلا رمز في Vault: لا طلب، والإخفاء محفوظ", () => {
       press(MARL, "مالبورو", true);
@@ -321,6 +333,7 @@ create function private.notify_telegram_dispatch(text, text, text, integer, json
         unnest(array['private.dispatch_bulletin_rebuild(timestamptz)','private.mark_bulletin_rebuild()']) f`), "f");
       assert.equal(prices(), before);
       const rules = run("select count(*) from public.item_bulletin_visibility");
+      run(read("supabase/proposed/73-bulletin-rebuild-safeupdate-rollback.sql"));
       run(read("supabase/proposed/72-bulletin-rebuild-dispatch-rollback.sql"));
       assert.equal(run("select count(*) from public.item_bulletin_visibility"), rules);
       assert.equal(run("select count(*) from cron.job"), "0");
