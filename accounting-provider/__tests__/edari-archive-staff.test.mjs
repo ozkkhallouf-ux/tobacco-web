@@ -175,6 +175,34 @@ test("edit: the old message is withdrawn before the new version arrives; an inte
   assert.deepEqual(srv.sent.map((x) => x.amount), [250, 300]);
 });
 
+test("renaming the customer's account is not an edit of the voucher: nothing withdrawn, nothing resent", async () => {
+  const srv = fakeServer();
+  const t = env(srv);
+  const snap = snapOf(unit(100, 11, 20, 700, true, 250));
+  t.voucherJob(snap, 100);
+  await t.cycle(snap);
+  const renamed = { ...snap, accounts_raw: ACCOUNTS.map((a) => (a.Seq === 700 ? { ...a, Name1: "محل تجريبي الجديد" } : a)) };
+  for (let i = 0; i < 3; i++) { await t.cycle(renamed); t.advance(120); }
+  assert.deepEqual([srv.sent.length, srv.voids.length], [1, 0]);
+});
+
+test("edit of every kind (receipt, payment, invoice, return): old withdrawn, new sent once; further cycles silent", async () => {
+  const srv = fakeServer();
+  const t = env(srv);
+  const doc = (s, kind, price) => ({ h: { Seq: s, Num: 7000 + s, Kind: kind, Book: 1, Date: "2026-12-22T00:00:00+03:00", Two: 700, curr: 0, Equa: 1, DisCnt: 0, Discnt2: 0, Total: 2 * price, UnPosted: false, remarks: "" },
+    l: [{ Seq: s * 10, BillSeq: s, Kind: kind, Book: 1, Mat: 10, Mst: 1, Quant: 2, OBonus: 0, Price: price, OUnt: 1, OCurAvrg: 290, DtCreated: "2026-12-22T12:10:00+03:00", DtModified: null, Version: 1 }] });
+  const at = (am, price) => snapOf([...unit(100, 11, 20, 700, true, am), ...unit(101, 5, 20, 700, false, am)], [doc(1, 4, price), doc(2, 5, price)]);
+  const jobs = (snap, version) => { t.voucherJob(snap, 100, { version }); t.voucherJob(snap, 101, { version }); t.invoiceJob(snap, 1, { version }); t.invoiceJob(snap, 2, { version }); };
+  const v1 = at(250, 310), v2 = at(260, 320);
+  jobs(v1, 1); await t.cycle(v1);
+  assert.equal(srv.sent.length, 4);
+  await t.cycle(v2); t.advance(61); jobs(v2, 2); await t.cycle(v2); await t.cycle(v2);
+  assert.deepEqual([srv.sent.length, srv.voids.length], [8, 4]);
+  assert.deepEqual(srv.sent.slice(4).map((x) => [x.doc_type, x.amount]).sort(), [["payment_voucher", 260], ["receipt", 260], ["sale_return", 640], ["wholesale_invoice", 640]]);
+  for (let i = 0; i < 3; i++) { t.advance(300); await t.cycle(v2); }
+  assert.deepEqual([srv.sent.length, srv.voids.length], [8, 4], "no edit ⇒ no message");
+});
+
 test("cancel (deleted or unposted): withdrawn after two observations; restored unchanged ⇒ sent again", async () => {
   for (const cancelled of [snapOf([]), snapOf(unit(100, 11, 20, 700, true, 250, { UnPosted: true }))]) {
     const srv = fakeServer();
