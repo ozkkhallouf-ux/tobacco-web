@@ -328,13 +328,14 @@ function noProfitReport(period: Period, latestDate: string | null): ToolResult {
 }
 
 // أحدث صف من جدول تقارير بمفتاح summary/items
-async function latestReport(table: string, source?: string) {
-  const filter = source ? `&source=eq.${encodeURIComponent(source)}` : "";
+async function latestReport(table: string, source?: string, provider?: string) {
+  const filter = (source ? `&source=eq.${encodeURIComponent(source)}` : "")
+    + (provider ? `&summary->>provider=eq.${encodeURIComponent(provider)}` : "");
   const rows = await readRest(
     `${table}?select=report_date,summary,items,created_at&order=created_at.desc&limit=1${filter}`
   );
   const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
-  return row && source ? withEdariSyncTime(row, source) : row;
+  return row ? withEdariSyncTime(row, source ?? table) : row;
 }
 
 // ناشر الإداري يرفع التقرير عند تغيّر محتواه فقط، فعمر الصف ليس عمر البيانات: آخر مزامنة ناجحة
@@ -345,7 +346,11 @@ const EDARI_REPORT_DOMAIN: Record<string, string> = {
   ameen_item_details: "stock",
   ameen_customer_balances: "receivables",
   ameen_customer_invoices: "invoices",
-  ameen_daily_profit: "reports_profit"
+  ameen_daily_profit: "reports_profit",
+  // جداول بلا عمود مصدر (الهجرة 74): المفتاح اسم الجدول.
+  ameen_purchase_invoice_reports: "stock",
+  ameen_warehouse_transfer_reports: "stock",
+  ameen_account_balance_reports: "receivables"
 };
 
 async function withEdariSyncTime(row: Record<string, any>, source: string) {
@@ -364,15 +369,17 @@ async function withEdariSyncTime(row: Record<string, any>, source: string) {
 
 // ── ما بعد تجميد الأمين (10/12/2026) ─────────────────────────────────────────
 // سطور المبيعات وحركة المصاريف وتقارير المشتريات والمناقلات ودليل الحسابات كانت من الأمين وتوقفت.
-// الأيام من تاريخ التجميد تُقرأ من تقارير الإداري، وما لا ينشره الإداري يُقال «غير متاح» لا رقم قديم.
+// الأيام من تاريخ التجميد تُقرأ من تقارير الإداري، وما لم يصل منه يُقال «غير متاح» لا رقم قديم.
 const touchesFrozen = (period: Period) => period.to >= AMEEN_FROZEN_SINCE;
 const ameenFrozenNow = () => damascusDate() >= AMEEN_FROZEN_SINCE;
+// بعد التجميد لا يُقرأ من هذه الجداول إلا تقرير الإداري؛ undefined = بلا قيد (فترة كلها قبل التجميد).
+const requiredProvider = (period: Period) => ((period.explicit ? touchesFrozen(period) : ameenFrozenNow()) ? "edari" : undefined);
 
 function edariUnavailable(what: string, sources: string[] = []): ToolResult {
   return {
     ok: false,
     text: `**${what}: غير متاح حالياً.**\n`
-      + `هذه البيانات كانت تصل من الأمين، وقد توقف في ${AMEEN_FROZEN_SINCE}. الإداري لا يرسلها إلى النظام بعد،`
+      + `هذه البيانات كانت تصل من الأمين، وقد توقف في ${AMEEN_FROZEN_SINCE}. لم يصل تقريرها من الإداري بعد،`
       + ` ولن أعرض أرقام الأمين القديمة كأنها حالية. راجعها في برنامج الإداري مباشرة.`,
     sources
   };
@@ -540,9 +547,10 @@ async function readItemSales(days: number, role: Role): Promise<ItemSales> {
 // بلا فترة صريحة، أو بلا لقطة تغطي الفترة، السلوك كما كان (أحدث/لا شيء).
 // `source` اختياري: جداول مثل ameen_account_balance_reports بلا عمود مصدر.
 // (رصدها Codex على PR #205.)
-async function reportForPeriod(table: string, source: string | undefined, period: Period) {
-  if (!period.explicit) return latestReport(table, source);
-  const sourceFilter = source ? `&source=eq.${encodeURIComponent(source)}` : "";
+async function reportForPeriod(table: string, source: string | undefined, period: Period, provider?: string) {
+  if (!period.explicit) return latestReport(table, source, provider);
+  const sourceFilter = (source ? `&source=eq.${encodeURIComponent(source)}` : "")
+    + (provider ? `&summary->>provider=eq.${encodeURIComponent(provider)}` : "");
   const rows = await readRest(
     `${table}?select=report_date,summary,items,created_at${sourceFilter}`
     + `&report_date=gte.${safeDate(period.from)}&report_date=lte.${safeDate(period.to)}`
@@ -1904,6 +1912,20 @@ function aggregatePurchaseSuppliers(
   return { bySupplier, lines, conflicting, truncatedSuppliers };
 }
 
+// قيمة الشراء والمرتجع لكل عملة من إجماليات الفواتير (بعد الحسم). لا تُجمع عملتان.
+function purchaseTotals(items: Array<Record<string, unknown>>, inPeriod: (invoice: Record<string, unknown>) => boolean) {
+  const out = new Map<string, { bought: number; returned: number }>();
+  for (const row of items) {
+    for (const invoice of (Array.isArray(row.invoices) ? row.invoices : []).filter(inPeriod) as Array<Record<string, unknown>>) {
+      const currency = String(invoice.currency ?? "USD");
+      const t = out.get(currency) ?? { bought: 0, returned: 0 };
+      if (invoice.isReturn) t.returned += num(invoice.total); else t.bought += num(invoice.total);
+      out.set(currency, t);
+    }
+  }
+  return out;
+}
+
 function purchasesEmptyForPeriod(
   scope: string,
   coverage: ReturnType<typeof reportCoverage>,
@@ -1936,9 +1958,10 @@ function appendPurchasesSupplierDetail(
     entityText: string;
     scope: string;
     inPeriod: (invoice: Record<string, unknown>) => boolean;
+    totals: boolean;
   }
 ): string {
-  const { items, entityText, scope, inPeriod } = opts;
+  const { items, entityText, scope, inPeriod, totals } = opts;
   if (!entityText.trim()) return text;
   // limit الافتراضي (5) لا 1: الحدّ 1 كان يرمي المرشّحين الآخرين قبل أن
   // ترى isAmbiguous() أي منافس، فيُعرض تفصيل أول مورّد صامتاً لاسم مختصر
@@ -1961,7 +1984,8 @@ function appendPurchasesSupplierDetail(
       .slice(0, 8)
       .map((invoice: Record<string, unknown>) => {
         const rows = Array.isArray(invoice.items) ? invoice.items : [];
-        return `- ${String(invoice.date ?? "")}: ${rows.length} صنف`
+        const total = totals ? `، ${money(invoice.total, String(invoice.currency ?? "USD"))}${invoice.isReturn ? " (مرتجع)" : ""}` : "";
+        return `- ${String(invoice.date ?? "")}: ${rows.length} صنف${total}`
           + (rows.length ? ` (${rows.slice(0, 3).map((line: Record<string, unknown>) => String(line.itemName ?? "")).join("، ")}${rows.length > 3 ? "…" : ""})` : "");
       })
       .join("\n");
@@ -1975,6 +1999,7 @@ function formatPurchasesBody(opts: {
   returnsTotal: number;
   conflicting: number;
   unreliable: boolean;
+  totals: Map<string, { bought: number; returned: number }> | null;
   period: Period;
   coverage: ReturnType<typeof reportCoverage>;
   items: Array<Record<string, unknown>>;
@@ -1983,7 +2008,7 @@ function formatPurchasesBody(opts: {
   asOf: string | null | undefined;
 }): ToolResult {
   const {
-    scope, bySupplier, bills, lines, returnsTotal, conflicting, unreliable,
+    scope, bySupplier, bills, lines, returnsTotal, conflicting, unreliable, totals,
     period, coverage, items, entityText, inPeriod, asOf
   } = opts;
 
@@ -2005,6 +2030,8 @@ function formatPurchasesBody(opts: {
 
   let text = `**المشتريات — ${scope}**\n`
     + `- عدد فواتير الشراء: **${bills}** من **${bySupplier.length}** مورّد، بمجموع ${lines} سطر\n`
+    + [...(totals ?? [])].map(([currency, t]) =>
+      `- قيمة الشراء: **${money(t.bought, currency)}**` + (t.returned ? `، ومرتجعه ${money(t.returned, currency)}` : "") + `\n`).join("")
     + (returnsTotal ? `- ومعها **${returnsTotal}** مرتجع شراء، غير داخلة في العدد أعلاه.\n` : "")
     + (period.explicit
       ? `- محسوبة على ${coverage.covered ? "الفترة المطلوبة وحدها" : "الجزء المغطّى منها"}،`
@@ -2028,7 +2055,7 @@ function formatPurchasesBody(opts: {
       + `> (\`tools/pull-purchase-invoices-from-ameen.ps1\`) لا في المساعد، ويحتاج إصلاحاً هناك.`;
   }
 
-  text = appendPurchasesSupplierDetail(text, { items, entityText, scope, inPeriod });
+  text = appendPurchasesSupplierDetail(text, { items, entityText, scope, inPeriod, totals: !!totals });
   text += coverage.note;
   return { ok: true, text: text + freshnessNote(asOf), sources: ["ameen_purchase_invoice_reports"], asOf };
 }
@@ -3042,8 +3069,9 @@ const TOOLS: Tool[] = [
       { re: /مشتريات|مورد|موردين|فواتير الشراء|اشترينا/, w: 7 }
     ],
     async run(ctx) {
-      if (ctx.period.explicit ? touchesFrozen(ctx.period) : ameenFrozenNow()) return edariUnavailable("فواتير المشتريات والموردون");
-      const report = await latestReport("ameen_purchase_invoice_reports");
+      const provider = requiredProvider(ctx.period);
+      const report = await latestReport("ameen_purchase_invoice_reports", undefined, provider);
+      if (provider && !report) return edariUnavailable("فواتير المشتريات والموردون", ["ameen_purchase_invoice_reports"]);
       const items = Array.isArray(report?.items) ? report.items : [];
       if (!items.length) return noData("فواتير المشتريات", ["ameen_purchase_invoice_reports"]);
       const s = (report.summary ?? {}) as Record<string, unknown>;
@@ -3061,7 +3089,11 @@ const TOOLS: Tool[] = [
         inPeriod
       );
 
-      const unreliable = lines > 0 && conflicting / lines > 0.2;
+      // تقرير الإداري: السعر والكمية بالوحدة الأولى والإجمالي من رأس الفاتورة، فيُعرض. فاتورة لا يطابق مجموع
+      // أسطرها إجماليها تُعلَن. القاعدة القديمة (تضارب الوحدات) لتقارير الأمين وحدها.
+      const fromEdari = s.provider === "edari";
+      const totals = fromEdari ? purchaseTotals(items as Array<Record<string, unknown>>, inPeriod) : null;
+      const unreliable = !fromEdari && lines > 0 && conflicting / lines > 0.2;
       const bills = bySupplier.reduce((sum, row) => sum + row.count, 0);
       const returnsTotal = bySupplier.reduce((sum, row) => sum + row.returnCount, 0);
       const scope = ctx.period.explicit
@@ -3075,7 +3107,7 @@ const TOOLS: Tool[] = [
         return purchasesEmptyForPeriod(scope, coverage, report.created_at);
       }
 
-      return formatPurchasesBody({
+      const body = formatPurchasesBody({
         scope,
         bySupplier,
         bills,
@@ -3083,6 +3115,7 @@ const TOOLS: Tool[] = [
         returnsTotal,
         conflicting,
         unreliable,
+        totals,
         period: ctx.period,
         coverage,
         items: items as Array<Record<string, unknown>>,
@@ -3090,6 +3123,9 @@ const TOOLS: Tool[] = [
         inPeriod,
         asOf: report.created_at
       });
+      return fromEdari && num(s.totalMismatches)
+        ? { ...body, text: `${body.text}\n\n> ⚠️ ${num(s.totalMismatches)} فاتورة شراء في التقرير لا يطابق مجموع أسطرها إجماليها في الإداري. راجعها هناك.` }
+        : body;
     }
   },
 
@@ -3139,14 +3175,15 @@ const TOOLS: Tool[] = [
     // كلمة «مستودعات» أيضاً، والنية فيه المناقلات لا قائمة المستودعات.
     patterns: [{ re: /مناقل|تحويلات? بين|نقل بين|نقل بضاعه|تحويلات المستودع/, w: 9 }],
     async run(ctx) {
-      if (ctx.period.explicit ? touchesFrozen(ctx.period) : ameenFrozenNow()) return edariUnavailable("مناقلات المستودعات");
+      const provider = requiredProvider(ctx.period);
       // اللقطة أحدث رفع من المنتِج (افتراضياً ~60 يوماً). الأسئلة بفترة صريحة
       // («مناقلات اليوم») كانت تتجاهل ctx.period وتعيد كل عناصر اللقطة —
       // فتختلط مناقلات قديمة بعدّ اليوم. أسماء المستودعات من المنتِج هي
       // sourceWarehouseName / destinationWarehouseName لا from/to. (Codex #205.)
-      const report = await latestReport("ameen_warehouse_transfer_reports");
+      const report = await latestReport("ameen_warehouse_transfer_reports", undefined, provider);
+      if (provider && !report) return edariUnavailable("مناقلات المستودعات", ["ameen_warehouse_transfer_reports"]);
       const items = Array.isArray(report?.items) ? report.items : [];
-      if (!report || !items.length) {
+      if (!report || (!items.length && !provider)) {
         return {
           ok: false,
           text: "لا يوجد أي تقرير مناقلات مستودعات محفوظ في النظام حتى الآن. الجدول `ameen_warehouse_transfer_reports` جاهز لكنه فارغ — لم يرفع سكربت المزامنة أي مناقلة بعد. لا أستطيع الإجابة عن المناقلات قبل وصول أول تقرير.",
@@ -3160,6 +3197,11 @@ const TOOLS: Tool[] = [
         return date >= ctx.period.from && date <= ctx.period.to;
       };
       const filtered = items.filter(inPeriod);
+      // مستند لم تتطابق أسطره المزدوجة لا يُعرض بالتخمين، بل يُذكر رقمه.
+      const skipped = (Array.isArray(s.skipped) ? s.skipped as Array<Record<string, unknown>> : []).filter((x) => !x.date || inPeriod(x));
+      const skippedNote = skipped.length
+        ? `\n\n> ⚠️ ${skipped.length} مناقلة لم تُقرأ بثقة وليست ضمن العدد: ${skipped.slice(0, 10).map((x) => String(x.number ?? "?")).join("، ")}. راجعها في الإداري.`
+        : "";
       const coverage = reportCoverage(ctx.period, s, report.report_date, false, "تقرير المناقلات");
       const scope = ctx.period.explicit
         ? `${ctx.period.label} (${ctx.period.from} → ${ctx.period.to})`
@@ -3179,6 +3221,7 @@ const TOOLS: Tool[] = [
         return {
           ok: true,
           text: `**مناقلات المستودعات — ${scope}**\nلا توجد أي مناقلة مسجّلة في هذه الفترة.`
+            + skippedNote
             + coverage.note
             + freshnessNote(report.created_at),
           sources: ["ameen_warehouse_transfer_reports"],
@@ -3196,6 +3239,7 @@ const TOOLS: Tool[] = [
               + ` (${Array.isArray(row.items) ? row.items.length : 0} صنف)`)
             .join("\n")
           + (filtered.length > 15 ? `\n… و${filtered.length - 15} مناقلة أخرى` : "")
+          + skippedNote
           + coverage.note
           + freshnessNote(report.created_at),
         sources: ["ameen_warehouse_transfer_reports"],
@@ -3212,15 +3256,18 @@ const TOOLS: Tool[] = [
     entity: "account",
     patterns: [
       { re: /دليل الحسابات|شجره الحسابات|حساب رقم|الحسابات الختاميه/, w: 7 },
-      // كلمة «حساب» تُرجّح دليل حسابات الأمين على ملف الزبون.
+      // كلمة «حساب» تُرجّح دليل الحسابات على ملف الزبون.
       { re: /رصيد (?:ال)?حساب/, w: 7 }
     ],
     async run(ctx) {
-      if (ctx.period.explicit ? touchesFrozen(ctx.period) : ameenFrozenNow()) return edariUnavailable("أرصدة دليل الحسابات");
+      const provider = requiredProvider(ctx.period);
+      // «دليل الحسابات» و«شجرة الحسابات» اسم الأداة نفسها لا اسم حساب يُبحث عنه.
+      const entityText = ctx.entityText.replace(/(^|\s)(?:دليل|شجر[ةه]|الختامي[ةه])(?=\s|$)/g, " ").trim();
       // لفترة تاريخية صريحة («رصيد حساب البنك الوطني الشهر الماضي») يجب لقطة
       // تغطي ذاك التاريخ — لا أحدث لقطة معروضة كأنها تاريخية. (رصدها Codex على
       // PR #205 بعد f5cabd6 — discussion_r4017908937.)
-      const report = await reportForPeriod("ameen_account_balance_reports", undefined, ctx.period);
+      const report = await reportForPeriod("ameen_account_balance_reports", undefined, ctx.period, provider);
+      if (provider && !report && ctx.period.to >= damascusDate()) return edariUnavailable("أرصدة دليل الحسابات", ["ameen_account_balance_reports"]);
       if (ctx.period.explicit && !report) {
         return {
           ok: false,
@@ -3232,14 +3279,14 @@ const TOOLS: Tool[] = [
       const items = Array.isArray(report?.items) ? report.items : [];
       if (!items.length) return noData("أرصدة الحسابات", ["ameen_account_balance_reports"]);
       const s = (report.summary ?? {}) as Record<string, unknown>;
-      if (!ctx.entityText.trim()) {
+      if (!entityText) {
         const top = items
           .filter((row: Record<string, unknown>) => num(row.balance) !== 0)
           .sort((a: Record<string, unknown>, b: Record<string, unknown>) => Math.abs(num(b.balance)) - Math.abs(num(a.balance)))
           .slice(0, 15);
         return {
           ok: true,
-          text: `**دليل حسابات الأمين — ${report.report_date}**\n`
+          text: `**دليل الحسابات${s.provider === "edari" ? " في الإداري" : ""} — ${report.report_date}**\n`
             + `${num(s.accountCount)} حساب، منها ${num(s.nonZeroAccountCount)} برصيد غير صفري.\n\n`
             + `**أكبر الأرصدة**\n`
             + top
@@ -3255,14 +3302,14 @@ const TOOLS: Tool[] = [
       const matches = matchByName(
         items as Array<Record<string, unknown>>,
         (row) => `${String(row.accountCode ?? "")} ${String(row.accountName ?? "")} ${String(row.parentName ?? "")}`,
-        ctx.entityText,
+        entityText,
         10
       );
       if (!matches.length) {
         return {
           ok: false,
-          text: `لم أجد حساباً يطابق «${ctx.entityText.trim()}» في دليل حسابات الأمين لتاريخ ${report.report_date} (${items.length} حساب).`
-            + `\n\nإن كان المقصود زبوناً لا حساباً دفترياً، اسأل: \`ما رصيد الزبون ${ctx.entityText.trim()}؟\` — أرصدة الزبائن مصدرها تقرير منفصل.`,
+          text: `لم أجد حساباً يطابق «${entityText}» في دليل الحسابات لتاريخ ${report.report_date} (${items.length} حساب).`
+            + `\n\nإن كان المقصود زبوناً لا حساباً دفترياً، اسأل: \`ما رصيد الزبون ${entityText}؟\` — أرصدة الزبائن مصدرها تقرير منفصل.`,
           sources: ["ameen_account_balance_reports"]
         };
       }

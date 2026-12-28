@@ -336,7 +336,7 @@
         ameenPurchaseReport ? "ameen_purchase_invoice_reports + purchase_invoices" : "purchase_invoices",
         newestIso([ameenPurchaseReport?.created_at, ameenPurchaseReport?.report_date, ...local.map((row) => row.updatedAt || row.updated_at || row.createdAt || row.created_at)]),
         ameenPurchaseReport ? "complete" : (local.length ? "partial" : "missing"),
-        ameenPurchaseReport ? "Includes read-only purchase invoices synchronized from Ameen plus local workflow invoices." : "Purchase report is unavailable (Edari does not publish it yet)."
+        ameenPurchaseReport ? "Includes read-only purchase invoices published from Edari plus local workflow invoices." : "Purchase report from Edari has not arrived."
       )
     };
   }

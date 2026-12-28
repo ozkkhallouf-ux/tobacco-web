@@ -205,6 +205,9 @@ function applyPostgrestQuery(rows, query, options = {}) {
     });
   }
 
+  const provider = query.match(/summary->>provider=eq\.(\w+)/);
+  if (provider) next = next.filter((row) => row.summary?.provider === provider[1]);
+
   // PostgREST يقبل عدة مفاتيح: order=report_date.desc,created_at.desc
   const orderMatch = query.match(/order=([^&]+)/);
   if (orderMatch) {

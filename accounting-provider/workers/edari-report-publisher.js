@@ -13,6 +13,9 @@
 //   daily-profit.json      ← reports_profit ← inventory_reports / ameen_daily_profit
 //   invoice-series.json    ← invoices       ← inventory_reports / ameen_invoice_series (الهجرة 48؛ رقم الفاتورة التالي)
 //   item-costs.json        ← stock          ← item_costs (الهجرة 51؛ upsert بمفتاح match_key، متوسط التكلفة من الإداري)
+//   purchase-invoices.json ← stock        ← ameen_purchase_invoice_reports (الهجرة 74؛ المشتريات تغذّي المخزون)
+//   warehouse-transfers.json ← stock      ← ameen_warehouse_transfer_reports (الهجرة 74)
+//   account-balances.json  ← receivables  ← ameen_account_balance_reports (الهجرة 74؛ من ميزان الإداري نفسه)
 // stock-report.json وbalance-report.json يبنيهما المشغّل (run-edari-report-publisher.ps1) من صفوف المنتِج
 // بدالتي الأمين نفسيهما Build-InventoryReport وBuild-CustomerBalanceReport، فلا تنجرف قاعدة «قارب النفاد»
 // ولا شكل البطاقة عن الأمين.
@@ -65,11 +68,21 @@ const PAYLOADS = Object.freeze([
   { kind: "item_sales", domain: "stock", summaryKey: "itemSales", file: "item-sales.json" },
   { kind: "item_details", domain: "stock", summaryKey: "itemDetails", file: "item-details.json" },
   { kind: "item_costs", domain: "stock", summaryKey: "itemCosts", file: "item-costs.json" },
+  { kind: "purchase_invoices", domain: "stock", summaryKey: "purchaseInvoices", file: "purchase-invoices.json" },
+  { kind: "warehouse_transfers", domain: "stock", summaryKey: "warehouseTransfers", file: "warehouse-transfers.json" },
+  { kind: "account_balances", domain: "receivables", summaryKey: "accountBalances", file: "account-balances.json" },
 ]);
 
 class PayloadError extends Error {}
 const need = (cond, msg) => { if (!cond) throw new PayloadError(msg); };
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// أدنى شكل لعناصر تقارير الهجرة 74 (lib/edari-ops-reports.js).
+const OPS_ITEM_CHECK = Object.freeze({
+  purchase_invoices: (x) => String(x.name || "") !== "" && Array.isArray(x.invoices),
+  warehouse_transfers: (x) => DAY.test(String(x.date || "")) && String(x.sourceWarehouseName || "") !== "" && String(x.destinationWarehouseName || "") !== "" && Array.isArray(x.items),
+  account_balances: (x) => /^edari-account:\d+$/.test(String(x.accountGuid || "")) && typeof x.balance === "number",
+});
 
 // ملف الحمولة ← وسائط accounting_edari_publish_report. الفحص هنا مرآة لفحص الخادم الأدنى، كي يظهر الخطأ محلياً.
 function buildArgs(kind, body, { date, nowIso }) {
@@ -128,6 +141,14 @@ function buildArgs(kind, body, { date, nowIso }) {
         && typeof x.avgCost === "number" && Number.isFinite(x.avgCost) && x.avgCost >= 0 && !keys.has(g), "items need unique itemGuid (upper-case Ameen GUID or edari-item:<Seq>), name and avgCost >= 0");
       keys.add(g);
     }
+    payload = { report_date: date, summary: sm, items: body.items };
+  } else if (OPS_ITEM_CHECK[kind]) {
+    const sm = body.summary;
+    need(isObj(sm) && sm.source === `edari_${kind}` && sm.payloadVersion === 1, `summary {source edari_${kind}, payloadVersion 1} required`);
+    // المشتريات والمناقلات قد تخلو في نافذة هادئة؛ دليل الحسابات لا يخلو أبداً.
+    need(Array.isArray(body.items) && (kind !== "account_balances" || body.items.length > 0), "items required");
+    if (kind !== "account_balances") need(DAY.test(String(sm.fromDate || "")) && sm.toDate === date, "summary {fromDate, toDate = date} required");
+    for (const x of body.items) need(isObj(x) && OPS_ITEM_CHECK[kind](x), `bad ${kind} item`);
     payload = { report_date: date, summary: sm, items: body.items };
   } else {
     throw new PayloadError(`unknown kind ${kind}`);

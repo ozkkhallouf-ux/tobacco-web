@@ -13,6 +13,7 @@
 //   item-sales.json        حمولة push-item-sales.ps1 (ameen_item_sales، ترتيب تنبيه النفاد حسب المبيعات)
 //   item-details.json      حمولة push-item-details.ps1 (ameen_item_details، توزيع المستودعات في شاشة البيع)
 //   item-costs.json        متوسط تكلفة كل مادة من الإداري ← جدول item_costs (كان push-item-costs.ps1 من الأمين)
+//   purchase-invoices.json، warehouse-transfers.json، account-balances.json (lib/edari-ops-reports.js، الهجرة 74)
 //   summary.json           لكل حمولة: ok أو سبب الرفض، ودور العامل لو شُغّل الآن (produce/idle)
 //
 // الوضع الافتراضي native (قرار المالك 2026-12-13): الإداري المصدر الوحيد، كل مادة وزبون بمعرّفه الأصلي إن لم يُربط
@@ -36,6 +37,7 @@ const { buildEdariDailyMovement } = require("../adapters/edari-odbc/daily-moveme
 const { buildEdariStockRows, buildEdariNativeStockRows } = require("../lib/edari-stock-rows");
 const { buildEdariItemSales, buildEdariItemDetails } = require("../lib/edari-item-reports");
 const { buildEdariItemCosts } = require("../lib/edari-item-costs");
+const { buildEdariPurchaseInvoices, buildEdariWarehouseTransfers, buildEdariAccountBalances } = require("../lib/edari-ops-reports");
 const { buildEdariBalanceRows } = require("../lib/edari-balance-rows");
 const { buildEdariMovementRows } = require("../lib/edari-movement-rows");
 const { createLineKindClassifier, resolveLineKinds } = require("../lib/edari-line-kinds");
@@ -170,6 +172,16 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
   // متوسط التكلفة من بطاقات المواد في اللقطة نفسها، بمفاتيح تقرير المخزون (native وحده).
   const itemCosts = await attempt(async () => buildEdariItemCosts({ itemsRaw: raw.items_raw, stock, now: now || Date.now() }));
 
+  // المشتريات والمناقلات بمفاتيح تقرير المخزون (native وحده)، وأرصدة دليل الحسابات من بطاقات الحسابات نفسها.
+  const purchases = await attempt(async () => buildEdariPurchaseInvoices({
+    heads: await runQuery("invoices_changed"), lines: await runQuery("invoice_lines"), accounts: await runQuery("accounts"), books: mapping.books || {},
+    storeNames: mapping.stores || {}, currencyByCurr: (mapping.print || {}).currencyByCurr || {}, stock, date, now: now || Date.now(),
+  }));
+  const transfers = await attempt(async () => buildEdariWarehouseTransfers({
+    heads: await runQuery("invoices_changed"), lines: await runQuery("invoice_lines"), storeNames: mapping.stores || {}, stock, date, now: now || Date.now(),
+  }));
+  const accountBalances = await attempt(async () => buildEdariAccountBalances({ balances: await runQuery("balances"), accountsRaw: raw.accounts_raw, now: now || Date.now() }));
+
   const brief = (r, n) => ({
     ok: !!r.ok, count: r.ok ? n : 0, problems: (r.problems || []).length, firstProblems: (r.problems || []).slice(0, 10),
     ...(r.warnings ? { warnings: r.warnings.length, warningKinds: countKinds(r.warnings) } : {}),
@@ -189,13 +201,16 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
     itemSales: brief(itemSales, (itemSales.items || []).length),
     itemDetails: brief(itemDetails, (itemDetails.items || []).length),
     itemCosts: brief(itemCosts, (itemCosts.items || []).length),
+    purchaseInvoices: brief(purchases, (purchases.items || []).length),
+    warehouseTransfers: brief(transfers, (transfers.items || []).length),
+    accountBalances: brief(accountBalances, (accountBalances.items || []).length),
     dailyMovement: brief(movement, 1),
     dailyProfit: brief(profit, 1),
     invoicesFrom: invoicesFrom || invoiceWindowFrom(date),
     sent: false,
     note: "files only: nothing was sent to Supabase; sending needs approved identities and the owner's domain switch",
   };
-  return { summary, stock, balances, invoices, movements, movement, profit, series, itemSales, itemDetails, itemCosts };
+  return { summary, stock, balances, invoices, movements, movement, profit, series, itemSales, itemDetails, itemCosts, purchases, transfers, accountBalances };
 }
 
 async function main(argv) {
@@ -224,6 +239,9 @@ async function main(argv) {
   w("item-sales.json", res.itemSales);
   w("item-details.json", res.itemDetails);
   w("item-costs.json", res.itemCosts);
+  w("purchase-invoices.json", res.purchases);
+  w("warehouse-transfers.json", res.transfers);
+  w("account-balances.json", res.accountBalances);
   w("summary.json", res.summary);
   process.stdout.write(JSON.stringify(res.summary) + "\n");
 }

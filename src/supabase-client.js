@@ -1223,12 +1223,12 @@
     },
 
     async getPurchaseInvoicesAmeenReport() {
-      // فواتير المشتريات الحقيقية من الأمين لكل مورد مع محتوياتها (يكتبها
-      // pull-purchase-invoices-from-ameen.ps1). قراءة فقط، من جدول مستقل محمي
+      // فواتير المشتريات من الإداري لكل مورد مع محتوياتها (ناشر
+      // الإداري، الهجرة 74). قراءة فقط، من جدول مستقل محمي
       // (ameen_purchase_invoice_reports) وليس inventory_reports العام — البيانات
       // حساسة (موردون/أسعار/تكاليف/دفعات) ومحصورة بـRLS للمالك فقط. لا علاقة
       // بجدول purchase_invoices اليدوي (مسودة/معتمدة/مزامنة).
-      // صفوف الأمين توقفت، والإداري لا ينشر المشتريات بعد: لا تقرير بدل تقرير قديم.
+      // صفوف الأمين المجمّدة لا تُعرض: تقرير الإداري وحده، وإلا لا تقرير.
       if (!client) {
         const local = readJson(INVENTORY_REPORTS_KEY, []).filter((report) => report.source === "ameen_purchase_invoices");
         return local[0] || null;
@@ -1245,7 +1245,7 @@
         .limit(1);
 
       if (error) throw new Error(translateDbError(error.message));
-      return (data && data[0]) || null;
+      return withReadSyncStatus((data && data[0]) || null, "stock");
     },
 
     async getInvoiceSeriesReport() {
@@ -2397,7 +2397,7 @@
         .order("created_at", { ascending: false })
         .limit(1);
       if (error) throw new Error(translateDbError(error.message));
-      return (data && data[0]) || null;
+      return withReadSyncStatus((data && data[0]) || null, "stock");
     },
 
     // المساعد الذكي يستدعي Edge Function محمية بجلسة الموظف. الصلاحية تُفرض

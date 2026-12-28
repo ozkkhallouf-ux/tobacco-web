@@ -318,7 +318,7 @@ const state = {
   poCorrectionOpenId: "",  // فاتورة "مُزامَنة" قيد إجراء تصحيحي
   poCorrectionNote: "",
   // ===== فواتير مشتريات الأمين — عرض قراءة فقط (لا علاقة بنموذج المسودة أعلاه) =====
-  poAmeenReport: null,     // آخر تقرير من جدول ameen_purchase_invoice_reports المحمي (يكتبه pull-purchase-invoices-from-ameen.ps1)
+  poAmeenReport: null,     // آخر تقرير مشتريات من الإداري في جدول ameen_purchase_invoice_reports المحمي (الهجرة 74)
   poAmeenSupplierQuery: "",
   poAmeenSupplierName: "", // المورد المختار حالياً للتصفح
   poAmeenNavIndex: 0,      // فهرس الفاتورة الحالية ضمن فواتير المورد المختار (0 = الأحدث)
@@ -13408,7 +13408,7 @@ function refreshPoTotals() {
   }
 }
 
-// ===== فواتير مشتريات الأمين — عرض قراءة فقط (بيانات pull-purchase-invoices-from-ameen.ps1) =====
+// ===== فواتير المشتريات من الإداري — عرض قراءة فقط (الاسم التاريخي poAmeen باقٍ) =====
 
 function poAmeenSuppliers() {
   const items = (state.poAmeenReport && state.poAmeenReport.items) || [];
@@ -13469,7 +13469,7 @@ function poAmeenPanelHtml() {
     return `
       <section class="panel wide" style="margin-top:16px">
         <h2 style="margin:0">فواتير المشتريات (قراءة فقط)</h2>
-        <p class="muted">غير متاح حالياً: الأمين متوقف منذ 10/12/2026 والإداري لا يرسل فواتير الشراء إلى الموقع بعد. راجعها في برنامج الإداري.</p>
+        <p class="muted">غير متاح حالياً: لم يصل تقرير فواتير الشراء من الإداري بعد. راجعها في برنامج الإداري.</p>
       </section>
     `;
   }
@@ -13532,7 +13532,7 @@ function poAmeenPanelHtml() {
         </div>
         <p class="muted" style="margin:6px 4px;font-size:0.85em">
           آخر تكلفة/متوسط تكلفة للوحدة الأساسية للمادة (وليس سعر الوحدة المختارة بعمود
-          «الوحدة» أعلاه)، محسوبان من فواتير الأمين الفعلية المسحوبة${report.summary && report.summary.periodDays ? ` لآخر ${escapeHtml(String(report.summary.periodDays))} يوماً` : ""}
+          «الوحدة» أعلاه)، محسوبان من فواتير الشراء في الإداري${report.summary && report.summary.periodDays ? ` لآخر ${escapeHtml(String(report.summary.periodDays))} يوماً` : ""}
           مع استبعاد مرتجعات المشتريات من المتوسط (تقريب، وليس رقماً محاسبياً مضموناً 100%).
         </p>
       ` : state.poAmeenSupplierName
@@ -13580,15 +13580,14 @@ function warehouses() {
     <td class="inv-num"><strong>${escapeHtml(item.qty.toFixed(3).replace(/\.000$/, ""))}</strong></td>
   </tr>`).join("") || `<tr><td colspan="4" class="muted">لا توجد أصناف مطابقة للبحث.</td></tr>`;
 
+  // مستودعات الإداري تُطابق بالاسم: مفتاح المستودع في الموقع معرّف قديم من الأمين لا يعرفه الإداري (الهجرة 69).
   const transfers = state.warehouseTransferReport && Array.isArray(state.warehouseTransferReport.items)
     ? state.warehouseTransferReport.items
     : [];
+  const skippedTransfers = Array.isArray(state.warehouseTransferReport?.summary?.skipped) ? state.warehouseTransferReport.summary.skipped : [];
   const relatedTransfers = selected
-    ? transfers.filter((transfer) => {
-      const selectedKey = String(selected.warehouseKey).toLowerCase();
-      return String(transfer.sourceWarehouseGuid || "").toLowerCase() === selectedKey
-        || String(transfer.destinationWarehouseGuid || "").toLowerCase() === selectedKey;
-    })
+    ? transfers.filter((transfer) => transfer.sourceWarehouseName === selected.warehouseName
+      || transfer.destinationWarehouseName === selected.warehouseName)
     : transfers;
   const transferCards = relatedTransfers.slice(0, 100).map((transfer) => {
     const itemRows = (transfer.items || []).map((item) => `<tr>
@@ -13605,14 +13604,14 @@ function warehouses() {
         <tbody>${itemRows}</tbody>
       </table></div></div>
     </details>`;
-  }).join("") || `<p class="muted">${state.warehouseTransferReport ? "لا مناقلات لهذا المستودع ضمن التقرير." : "غير متاح حالياً: الإداري لا يرسل المناقلات إلى الموقع بعد. راجعها في برنامج الإداري."}</p>`;
+  }).join("") || `<p class="muted">${state.warehouseTransferReport ? "لا مناقلات لهذا المستودع ضمن التقرير." : "غير متاح حالياً: لم يصل تقرير المناقلات من الإداري بعد. راجعها في برنامج الإداري."}</p>`;
 
   const purchaseGroups = state.poAmeenReport && Array.isArray(state.poAmeenReport.items) ? state.poAmeenReport.items : [];
   const allPurchases = purchaseGroups.flatMap((supplier) =>
     (supplier.invoices || []).map((invoice) => ({ ...invoice, supplierName: supplier.name || "" })))
   const unassignedPurchases = allPurchases.filter((invoice) => !invoice.warehouseGuid || Number(invoice.warehouseCount || 0) !== 1);
   const warehousePurchases = selected ? allPurchases
-    .filter((invoice) => String(invoice.warehouseGuid || "").toLowerCase() === String(selected.warehouseKey).toLowerCase())
+    .filter((invoice) => invoice.warehouseName === selected.warehouseName)
     .sort((a, b) => String(b.date || "").localeCompare(String(a.date || ""))) : [];
   const purchaseCards = warehousePurchases.slice(0, 100).map((invoice) => `<details class="acc-group">
     <summary class="acc-summary">
@@ -13625,7 +13624,7 @@ function warehouses() {
       <tbody>${(invoice.items || []).map((item) => `<tr><td>${escapeHtml(item.itemNumber || "—")}</td><td>${escapeHtml(item.itemName || "")}</td><td>${escapeHtml(item.unit || "—")}</td><td class="inv-num">${escapeHtml(String(item.qty ?? 0))}</td></tr>`).join("")}</tbody>
       </table></div>
     </div>
-  </details>`).join("") || `<p class="muted">${state.poAmeenReport ? "لا توجد فواتير شراء لهذا المستودع ضمن الفترة المتزامنة." : "غير متاح حالياً: الإداري لا يرسل فواتير الشراء إلى الموقع بعد. راجعها في برنامج الإداري."}</p>`;
+  </details>`).join("") || `<p class="muted">${state.poAmeenReport ? "لا توجد فواتير شراء لهذا المستودع ضمن الفترة المتزامنة." : "غير متاح حالياً: لم يصل تقرير فواتير الشراء من الإداري بعد. راجعها في برنامج الإداري."}</p>`;
 
   return shell(`
     <section class="panel wide">
@@ -13659,6 +13658,7 @@ function warehouses() {
       <div class="panel-title-row"><h2 style="margin:0">المناقلات المرتبطة بـ${escapeHtml(selected?.warehouseName || "المستودعات")}</h2>
         <small class="muted">${relatedTransfers.length} مناقلة · آخر تقرير ${escapeHtml(formatDateTime(state.warehouseTransferReport?.created_at))}</small>
       </div>
+      ${skippedTransfers.length ? `<div class="notice-panel warning" style="margin-top:12px">⚠ ${skippedTransfers.length} مناقلة لم تُقرأ بثقة وليست في القائمة: ${escapeHtml(skippedTransfers.slice(0, 10).map((x) => x.number || "؟").join("، "))}. راجعها في برنامج الإداري.</div>` : ""}
       <div style="margin-top:12px">${transferCards}</div>
     </section>
   `);

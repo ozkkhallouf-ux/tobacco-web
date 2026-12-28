@@ -601,3 +601,12 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 ### Migration 73 — إصلاح محفّز 72 لجلسات الموقع (2026-12-27)
 
 `73-bulletin-rebuild-safeupdate.sql` (النسخة `20261227150000`) والتراجع `73-bulletin-rebuild-safeupdate-rollback.sql`. المطبَّق فعلاً يُعرف من `schema_migrations`. أول ضغطة حيّة بعد 72 حُفظت ولم تطلب تحديثاً: Supabase يحمّل `safeupdate` لدور `authenticator`، فيرفض `UPDATE` بلا `WHERE`. **القاعدة: أي `UPDATE`/`DELETE` داخل دالة أو محفّز يُستدعى من الموقع يحتاج `WHERE` صريحاً، حتى على جدول بصف واحد.** لا تُطبَّق إلا بعد 72.
+
+## Migration 74 — المشتريات والمناقلات وأرصدة الحسابات من الإداري (2026-12-28، طلب المالك)
+
+`74-edari-ops-reports.sql` (النسخة `20261228150000`) والتراجع `74-edari-ops-reports-rollback.sql`. **مقترحة، غير مطبَّقة.** ثلاثة أنواع جديدة في
+`accounting_edari_publish_report`: `purchase_invoices` و`warehouse_transfers` (مجال `stock`) و`account_balances` (مجال `receivables`)، إلى الجداول القائمة
+`ameen_purchase_invoice_reports` و`ameen_warehouse_transfer_reports` و`ameen_account_balance_reports` بوسم `provider=edari`. وتعيد آخر سعر شراء ومورده إلى
+`list_ameen_item_snapshot()` للمالك وحده. الدالتان تُعدَّلان ببصمة md5 قبل التعديل وبعده. صفوف الأمين لا تُمس. تعتمد على 69.
+**الترتيب: 74 ← نشر الموقع والمساعد ← إصدار Windows.** ناشر جديد قبل 74 يُرفض بـ`unknown_kind` فيُسجَّل المجالان خطأً. قبل وصول أول تقرير يعرض الموقع
+والمساعد «غير متاح». شكل البيانات وأدلته في رأس `accounting-provider/lib/edari-ops-reports.js`. الفحص: `scripts/check-edari-ops-reports-sql.mjs`.
