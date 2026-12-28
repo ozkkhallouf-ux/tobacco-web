@@ -95,7 +95,31 @@ await test("المبالغ والعملات: دولار بكسور، ليرة، 
   const cap = (o, x) => bare(buildCaption(validateDoc({ ...DOC, ...o }).value, x));
   assert.match(cap({ amount: "1234.5", whole: "0" }), /المبلغ: \$ 1,234\.50/);
   assert.match(cap({ amount: "1500000", currency: "SYP", whole: "0", doc_type: "payment_voucher", doc_no: "P.V 6" }), /سند دفع رقم P\.V 6[\s\S]*المبلغ: 1,500,000\.00 ل\.س/);
-  assert.match(cap({ doc_type: "wholesale_invoice", doc_no: "7001" }, { revision: true }), /نسخة معدّلة تحل محل الفاتورة السابقة/);
+  const rev = { revision: true };
+  assert.match(cap({ doc_type: "wholesale_invoice", doc_no: "7001" }, rev), /^✏️ فاتورة معدّلة رقم 7001\n[\s\S]*تحل محل الفاتورة السابقة بالرقم نفسه/);
+  assert.match(cap({ doc_type: "sale_return", doc_no: "14" }, rev), /^✏️ مرتجع مبيعات معدّل رقم 14\n[\s\S]*تحل محل المرتجع السابق/);
+  assert.match(cap({}, rev), /^✏️ سند قبض معدّل رقم R\.V 11\n[\s\S]*تحل محل السند السابق/);
+  assert.match(cap({ doc_type: "payment_voucher", doc_no: "P.V 6" }, rev), /^✏️ سند دفع معدّل رقم P\.V 6\n/);
+});
+await test("حادثة 7337: كل نسخة معدّلة باسم ملف مختلف (كاش الهاتف)، والصيغة المعتمدة والبايتات كما هي", async () => {
+  const inv = { ...DOC, doc_type: "wholesale_invoice", doc_no: "7337", doc_date: "2026-12-28" };
+  const base = "فاتورة 7337 - محل تجريبي - 28-12-2026";
+  const at = (t, o = {}) => fileName({ ...inv, ...o }, { revision: true, at: Date.parse(t) });
+  assert.equal(fileName(inv), `${base}.pdf`);
+  assert.equal(at("2026-12-28T09:04:22Z"), `${base} - معدّلة 12.04.pdf`);
+  assert.equal(at("2026-12-28T10:40:22Z"), `${base} - معدّلة 13.40.pdf`);
+  assert.equal(at("2026-12-29T10:40:22Z"), `${base} - معدّلة 29-12 13.40.pdf`);
+  assert.equal(at("2026-12-28T21:30:00Z"), `${base} - معدّلة 29-12 00.30.pdf`, "يوم دمشق لا UTC");
+  assert.match(at("2026-12-28T10:40:22Z", { doc_type: "receipt", doc_no: "R.V 255" }), /^سند قبض RV 255 - .* - معدّل 13\.40\.pdf$/);
+  assert.match(at("2026-12-28T10:40:22Z", { doc_type: "sale_return", doc_no: "14" }), /^مرتجع مبيعات 14 - .* - معدّل 13\.40\.pdf$/);
+  const e = edge();
+  e.s.claim.revision = true;
+  const pdf = "%PDF-1.7 " + "y".repeat(3000) + "\n%%EOF\n";
+  await e.send({ doc_type: "wholesale_invoice", doc_no: "7337", doc_date: "2026-12-28" }, pdf);
+  const { document, caption } = e.s.tg[0].body;
+  assert.match(document.name, /^فاتورة 7337 - محل تجريبي - 28-12-2026 - معدّلة (\d\d-\d\d )?\d\d\.\d\d\.pdf$/);
+  assert.equal(await document.text(), pdf);
+  assert.match(bare(caption), /فاتورة معدّلة رقم 7337/);
 });
 await test("حقل زائد أو ناقص أو chat_id أو نوع غير مسموح أو ملف غير PDF ⇒ رفض بلا حجز ولا إرسال", async () => {
   for (const [o, pdf] of [[{ chat_id: "-1" }], [{ box: "x" }], [{ doc_type: "purchase_invoice" }], [{ doc_type: "daily_summary" }], [{ currency: "EUR" }], [{ amount: "0" }], [{}, "hello"]]) {
@@ -137,18 +161,30 @@ await test("النتائج: رفض صريح ⇒ failed، انقطاع أو رد�
   assert.equal(d.s.tg.length, 0);
 });
 await test("السحب: حذف؛ وإلا وسم «لا تحوّل»؛ وإلا تنبيه المجموعة؛ والانقطاع يُعاد", async () => {
-  const run = async (tg, notice = false, begin = {}) => {
+  const run = async (tg, notice = false, begin = {}, reason = "cancelled") => {
     const e = edge({}, tg); e.s.voidFinish.notice = notice; Object.assign(e.s.voidBegin, begin);
-    const r = await e.post("void", JSON.stringify({ source_guid: DOC.source_guid, reason: "cancelled" }));
+    const r = await e.post("void", JSON.stringify({ source_guid: DOC.source_guid, reason }));
+    run.finish = (e.s.rpc.find((x) => x[0] === "staff_bot_void_finish") || [])[1];
     return [r.body.status, r.body.state, e.s.tg.map((x) => x.method), e.s.tg.at(-1) && e.s.tg.at(-1).body];
   };
   const no = { ok: false, error_code: 400, description: "Bad Request: message can't be deleted" };
   assert.deepEqual((await run({})).slice(0, 3), ["voided", "deleted", ["deleteMessage"]]);
-  const marked = await run({ deleteMessage: no });
-  assert.deepEqual(marked.slice(0, 3), ["voided", "marked", ["deleteMessage", "editMessageCaption"]]);
+  const swapped = await run({ deleteMessage: no });
+  assert.deepEqual(swapped.slice(0, 3), ["voided", "marked", ["deleteMessage", "editMessageMedia"]]);
+  const media = JSON.parse(swapped[3].media);
+  assert.deepEqual([media.type, media.media, swapped[3].message_id, swapped[3].notice.name], ["document", "attach://notice", "55", "لا تحوّل - سند قبض RV 11.txt"]);
+  assert.match(media.caption, /ملغى — لا تحوّل هذا الملف/);
+  assert.match(await swapped[3].notice.text(), /لا تحوّل/);
+  assert.equal(run.finish.p_error, null);
+  const old = await run({ deleteMessage: no }, false, {}, "edited");
+  assert.match(JSON.parse(old[3].media).caption, /نسخة قديمة قبل التعديل[\s\S]*لا تحوّل/);
+  const marked = await run({ deleteMessage: no, editMessageMedia: no });
+  assert.deepEqual(marked.slice(0, 3), ["voided", "marked", ["deleteMessage", "editMessageMedia", "editMessageCaption"]]);
   assert.match(marked[3].caption, /ملغى — لا تحوّل هذا الملف/);
-  const un = await run({ deleteMessage: no, editMessageCaption: { ...no, description: "Bad Request" } }, true);
-  assert.deepEqual(un.slice(0, 3), ["voided", "unverifiable", ["deleteMessage", "editMessageCaption", "sendMessage"]]);
+  assert.equal(run.finish.p_error, "file_kept");
+  assert.equal((await run({ deleteMessage: no, editMessageMedia: "network" }))[0], "failed");
+  const un = await run({ deleteMessage: no, editMessageMedia: no, editMessageCaption: { ...no, description: "Bad Request" } }, true);
+  assert.deepEqual(un.slice(0, 3), ["voided", "unverifiable", ["deleteMessage", "editMessageMedia", "editMessageCaption", "sendMessage"]]);
   assert.match(un[3].text, /أُلغي[\s\S]*لا تحوّلها/);
   assert.deepEqual((await run({}, true, { message_id: null })).slice(0, 3), ["voided", "unverifiable", ["sendMessage"]]);
   assert.equal((await run({ deleteMessage: "network" }))[0], "failed");

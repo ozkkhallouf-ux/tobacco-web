@@ -57,6 +57,9 @@ function staffConfig(user = {}) {
 function customerView(v) {
   return [v.kind, voucherNumber(v, v.kind === "receipt").docNo, v.date, v.party.seq, v.party.name, v.amount, v.currencyIso, v.partyAmount, v.partyCurrencyIso, v.amountUsd];
 }
+// المطابقة مع اللقطة الحالية بلا اسم الحساب: إعادة تسمية زبون في دليل الحسابات ليست تعديلاً لسنداته، ولا يصنع لها الأرشيف
+// نسخة، فكان السحب يترك المحاسب بلا سند.
+const comparable = (v) => JSON.stringify(customerView({ ...v, party: { ...v.party, name: "" } }));
 const customerVoucher = (v, balance) => v.party && v.party.kind === "customer" && !(balance && balance.hidden === true);
 
 // عميل دالة staff-voucher-notify. يرمي { code } لأعطال النقل؛ رفض تيليغرام الصريح يعود في الرد (status: failed).
@@ -141,7 +144,7 @@ function createChecker({ snap, archiveCfg, mapping, noBalance }) {
       if (!rows.has(num)) return "gone";
       const r = vouchers.classify(snap, num, { cutoverAt: OPEN_BOUND, mapping, noBalance, ignoreCreated: true, unit: true });
       if (!r.printable || !r.posted || !customerVoucher(r.voucher, r.balance)) return "gone";
-      return JSON.stringify(customerView(r.voucher)) === JSON.stringify(customerView(job.voucherDoc.voucher)) ? "match" : "differs";
+      return comparable(r.voucher) === comparable(job.voucherDoc.voucher) ? "match" : "differs";
     }
     if (!headYears.has(year(job.date))) return "frozen";
     const b = invoices();

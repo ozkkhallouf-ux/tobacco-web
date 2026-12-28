@@ -455,6 +455,33 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return hist ? "pending_historical_edit" : "pending";
   }
 
+  // تعديل لا يراه فرق المزامنة (حادثة 7310، 2026-12-26): بصمة edari-sync-state مجاميع (عدد الأسطر، مجموع القيمة والكمية)
+  // بلا «المدفوع» ولا هوية الصنف وسعره، وVersion الأسطر المعاد إنشاؤها يرجع 1. فتبديل صنف بآخر بالسعر نفسه أو تغيير المدفوع
+  // لا يصنع نسخة، بينما يسحب بوت الموظفين رسالته بالبصمة الكاملة ولا يصله بديل. هنا تُقارَن بصمة المحتوى الكاملة لآخر نسخة
+  // مؤرشفة من فواتير الجملة ومرتجعاتها بالحالية. ما كان مختلفاً لحظة أول دورة بعد التحديث يُحفظ مرجعاً ولا يُرسل (لا دفعة
+  // تاريخية). بصمة المزامنة نفسها لا تُغيَّر: تغييرها يجعل كل الفواتير القديمة «معدّلة» عند كل مستهلك لها.
+  function undetectedEdits(byDoc) {
+    const ed = edState();
+    const first = !ed.contentDrift;
+    if (first) ed.contentDrift = { at: new Date(now()).toISOString(), ref: {} };
+    const { ref } = ed.contentDrift;
+    const out = [];
+    const archived = new Set(store.jobs().filter((j) => j.provider === "edari" && [DOC_TYPE, SALE_RETURN_DOC_TYPE].includes(j.docType)).map((j) => String(j.edariDocId).toLowerCase()));
+    for (const id of archived) {
+      const item = byDoc.get(id);
+      const p = ed.pending[id];
+      if (!item || !archivable(item.canonical) || ed.skipped[id] || (p && !["refused", "not_printable"].includes(p.reason))) continue;
+      const latest = latestInvoice(id);
+      const cur = fingerprint(item.canonical);
+      if (!latest || latest.versionHash === cur || ref[id] === cur) continue;
+      if (first) { ref[id] = cur; continue; }
+      delete ref[id];
+      out.push(id);
+    }
+    if (first) emit("edari_content_drift_initialized", { historical: Object.keys(ref).length });
+    return out;
+  }
+
   // الرسم ثم الفحص: الخط الرسمي مضمَّن، صفحات > 0، والأرقام المتوقعة كلها في نص الصفحة التي طُبع منها الـPDF.
   const renderChecked = (html, expected, outPath) => renderAndCheck({ renderer, paper, requireOfficialFont: cfg.requireOfficialFont }, html, expected, outPath);
 
@@ -878,6 +905,11 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
         const o = consider(id, kind, byDoc.get(id), refusedByDoc.get(id), cutoverAt, itemName);
         outcomes[o] = (outcomes[o] || 0) + 1;
       }
+    }
+    for (const id of undetectedEdits(byDoc)) {
+      const o = consider(id, "changed", byDoc.get(id), null, cutoverAt, itemName);
+      emit("edari_undetected_edit", { docId: id, number: byDoc.get(id).canonical.number, outcome: o });
+      outcomes.undetected_edit = (outcomes.undetected_edit || 0) + 1;
     }
     // فاتورة حُذفت من الإداري قبل أرشفتها: تخرج من الانتظار فلا تُرسم ولا تُرفع ولا يُرسل عنها شيء.
     for (const raw of adv.deleted) {

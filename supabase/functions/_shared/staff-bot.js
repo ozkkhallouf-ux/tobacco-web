@@ -9,7 +9,7 @@
 //   العامل (الرأس x-ozk-staff-secret):
 //     /sync  JSON نبضة + المعلّقات ⇒ الإعداد الفعّال وطلبات الإعادة.
 //     /send  multipart مستند واحد + PDF. حجز ذرّي (الهجرة 63) ثم sendDocument مرة واحدة ثم تسجيل النتيجة.
-//     /void  JSON {source_guid, reason}: سحب رسالة مستند تعدّل أو أُلغي (حذف، وإلا وسم الوصف، وإلا تنبيه).
+//     /void  JSON {source_guid, reason}: سحب رسالة مستند تعدّل أو أُلغي (حذف، وإلا استبدال ملفها، وإلا وسم الوصف، وإلا تنبيه).
 //   المالك (JWT بدور owner):
 //     /test-connection  حالة التوكن والمجموعة بلا إرسال. ومع غياب معرّف الوجهة: المحادثات التي رآها البوت.
 //     /test-send        رسالة نصية تجريبية واحدة إلى الوجهة المعتمدة.
@@ -70,17 +70,18 @@ export function buildCaption(v, { revision = false } = {}) {
   const label = DOC_LABELS[v.doc_type];
   const fem = FEMININE.has(v.doc_type);
   const lines = [
-    `📄 ${label} رقم \u2066${v.doc_no}\u2069`,
+    `${revision ? "✏️" : "📄"} ${label}${revision ? (fem ? " معدّلة" : " معدّل") : ""} رقم \u2066${v.doc_no}\u2069`,
     `الزبون: ${f.name(v.customer_name)}`,
     `التاريخ: \u2066${v.doc_date}\u2069`,
     `المبلغ: ${amountText(v)}`,
   ];
-  if (revision) lines.push(fem ? "✏️ نسخة معدّلة تحل محل الفاتورة السابقة بالرقم نفسه." : "✏️ نسخة معدّلة تحل محل السند السابق بالرقم نفسه.");
+  if (revision) lines.push(`تحل محل ${fem ? "الفاتورة السابقة" : v.doc_type === "sale_return" ? "المرتجع السابق" : "السند السابق"} بالرقم نفسه.`);
   lines.push("OZK TOBACCO");
   return lines.map((l) => R + l).join("\n");
 }
 
-export function buildVoidCaption(r) {
+export function buildVoidCaption(r, reason = "cancelled") {
+  if (reason === "edited") return `\u200F⛔ نسخة قديمة قبل التعديل: ${DOC_LABELS[r.doc_type]} رقم \u2066${r.doc_no}\u2069 — لا تحوّل هذه الرسالة. النسخة المعدّلة تصل برسالة مستقلة.`;
   return `\u200F⛔ ${DOC_LABELS[r.doc_type]} رقم \u2066${r.doc_no}\u2069 ${FEMININE.has(r.doc_type) ? "ملغاة" : "ملغى"} — لا تحوّل هذا الملف.`;
 }
 
@@ -95,14 +96,23 @@ export function buildVoidNotice(r, reason, outcome) {
 
 // «سند قبض RV 255 - اسم الزبون - 26-12-2026.pdf»: مسافات عادية، بلا محارف اتجاه غير مرئية ولا رموز يرفضها نظام ملفات.
 // الاسم يصل إلى تيليغرام كما هو؛ تغيّره عند المشاركة من Android يقع داخل التطبيق (docs/ai/topics/staff-bot.md).
-export function fileName(v) {
+// النسخة المعدّلة تحمل لاحقة بوقت إرسالها (دمشق): الأسماء المتطابقة في محادثة واحدة تجعل تيليغرام Android يفتح أو يشارك الملف
+// القديم المحفوظ على الهاتف بدل الجديد (حادثة 7337، 2026-12-28). اليوم يُذكر حين يختلف عن تاريخ المستند.
+const damascus = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Damascus", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+function revisionTag(v, at) {
+  const p = Object.fromEntries(damascus.formatToParts(at).map((x) => [x.type, x.value]));
+  const day = `${p.year}-${p.month}-${p.day}` === v.doc_date ? "" : `${p.day}-${p.month} `;
+  return ` - ${FEMININE.has(v.doc_type) ? "معدّلة" : "معدّل"} ${day}${p.hour}.${p.minute}`;
+}
+
+export function fileName(v, { revision = false, at = Date.now() } = {}) {
   const clean = (t) => t.replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "").replace(/[\\/:*?"<>|\s\u0000-\u001f\u007f]+/g, " ").trim();
   const customer = [...clean(v.customer_name)].slice(0, 60).join("").trim();
   const date = v.doc_date.split("-").reverse().join("-");
-  return `${DOC_LABELS[v.doc_type]} ${v.doc_no.replace(".V ", "V ")} - ${customer} - ${date}.pdf`;
+  return `${DOC_LABELS[v.doc_type]} ${v.doc_no.replace(".V ", "V ")} - ${customer} - ${date}${revision ? revisionTag(v, at) : ""}.pdf`;
 }
 
-export function createStaffBot({ env, fetchImpl, log = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createStaffBot({ env, fetchImpl, log = () => {}, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const supa = env("SUPABASE_URL") || "";
   const service = env("SUPABASE_SERVICE_ROLE_KEY") || "";
 
@@ -188,8 +198,9 @@ export function createStaffBot({ env, fetchImpl, log = () => {}, sleep = (ms) =>
 
     const out = new FormData();
     out.append("chat_id", chat);
-    out.append("caption", buildCaption(v, { revision: claim.revision === true }));
-    out.append("document", new Blob([bytes], { type: "application/pdf" }), fileName(v));
+    const revision = claim.revision === true;
+    out.append("caption", buildCaption(v, { revision }));
+    out.append("document", new Blob([bytes], { type: "application/pdf" }), fileName(v, { revision, at: now() }));
     const sent = await telegram(token, "sendDocument", out);
     const finish = (outcome, messageId, error) => record("staff_bot_finish", { p_id: claim.id, p_token: claim.token, p_outcome: outcome, p_message_id: messageId, p_error: error });
     if (sent.outcome === "rejected") {
@@ -203,6 +214,20 @@ export function createStaffBot({ env, fetchImpl, log = () => {}, sleep = (ms) =>
     }
     await finish("sent", messageId, null);
     return { status: "sent", message_id: messageId };
+  }
+
+  // رسالة لا تقبل الحذف (أقدم من 48 ساعة): يُستبدل ملفها نفسه بملف نصي قصير فلا يبقى PDF خاطئ يُحوَّل، وإلا وصفها وحده.
+  async function neutralize(token, chat, r, reason) {
+    const caption = buildVoidCaption(r, reason);
+    const form = new FormData();
+    form.append("chat_id", chat);
+    form.append("message_id", String(r.message_id));
+    form.append("media", JSON.stringify({ type: "document", media: "attach://notice", caption }));
+    form.append("notice", new Blob([`\ufeff${caption}\n`], { type: "text/plain" }), `لا تحوّل - ${DOC_LABELS[r.doc_type]} ${r.doc_no.replace(".V ", "V ")}.txt`);
+    const swap = await telegram(token, "editMessageMedia", form);
+    if (swap.outcome !== "rejected" || ["message_gone", "rate_limited"].includes(swap.error)) return swap;
+    const mark = await telegram(token, "editMessageCaption", { chat_id: chat, message_id: r.message_id, caption });
+    return mark.outcome === "ok" || mark.error === "not_modified" ? { outcome: "ok", fileKept: true } : mark;
   }
 
   async function handleVoid(req) {
@@ -219,9 +244,8 @@ export function createStaffBot({ env, fetchImpl, log = () => {}, sleep = (ms) =>
       if (del.outcome === "ok" || del.error === "message_gone") state = "deleted";
       else if (del.outcome === "unknown" || ["rate_limited", "bad_token", "bot_not_in_group", "chat_not_found", "chat_migrated"].includes(del.error)) transient = del;
       else {
-        // أقدم من 48 ساعة (والبوت ليس مشرف مجموعة): يُستبدل الوصف كي لا تُحوَّل الرسالة.
-        const mark = await telegram(token, "editMessageCaption", { chat_id: chat, message_id: r.message_id, caption: buildVoidCaption(r) });
-        if (mark.outcome === "ok" || mark.error === "not_modified") state = "marked";
+        const mark = await neutralize(token, chat, r, b.reason);
+        if (mark.outcome === "ok") { state = "marked"; error = mark.fileKept ? "file_kept" : null; }
         else if (mark.error === "message_gone") state = "deleted";
         else if (mark.outcome === "unknown" || mark.error === "rate_limited") transient = mark;
         else error = mark.error;

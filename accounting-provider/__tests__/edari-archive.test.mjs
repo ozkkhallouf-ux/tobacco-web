@@ -13,6 +13,7 @@ const EA = require("../workers/edari-archive.js");
 const modesLib = require("../lib/domain-modes.js");
 const mappingFile = require("../config/edari-odbc.mapping.json");
 const DA = path.join(path.dirname(require.resolve("../workers/edari-archive.js")), "..", "..", "tools", "drive-invoice-archive");
+const { fingerprints } = require("../adapters/edari-odbc/normalize.js");
 const fakes = require(path.join(DA, "__tests__", "fakes.cjs"));
 const { createStore } = require(path.join(DA, "lib", "store.js"));
 const { createDrive } = require(path.join(DA, "lib", "drive.js"));
@@ -1316,4 +1317,29 @@ test("an incomplete snapshot never proves a deletion: held for the owner", async
   const job = t.store.jobs().find((j) => j.edariDocId === "8");
   if (job) assert.match(job.lastError || "", /doc_key_conflict$/);
   assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+test("7310: an edit the sync fingerprint cannot see (item swapped at the same price) ⇒ V2 once; differences older than the update are never sent", async () => {
+  const REF2 = { items_raw: [...REF.items_raw, { Seq: 11, Num: "0006", Name1: "صنف بديل", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 }] };
+  const snapOf = (...docs) => ({ ...full([HIST, ...docs]), ...REF2 });
+  const swapped = { h: W.h, l: [line(2, { Seq: 990, Mat: 11 })] };
+  const other = { h: head(6), l: [line(6)] };
+  const otherSwapped = { h: other.h, l: [line(6, { Mat: 11 })] };
+  assert.deepEqual([...fingerprints(snapOf(W))], [...fingerprints(snapOf(swapped))], "the sync fingerprint really misses it");
+  const t = await setup();
+  t.baseline(snapOf());
+  await t.cycle(snapOf(W, other)); t.advance(300); await t.cycle(snapOf(W, other));
+  assert.equal(t.edgeFake.state.sent.length, 2);
+  // حالة عامل قبل هذا التحديث، وفيها فاتورة عُدّلت سابقاً بلا رصد: مرجع صامت.
+  delete t.store.state.edari.contentDrift; t.store.saveState(); t.restart();
+  for (let i = 0; i < 3; i++) { await t.cycle(snapOf(W, otherSwapped)); t.advance(300); }
+  assert.equal(t.edgeFake.state.sent.length, 2, "no historical burst");
+  assert.equal(Object.keys(t.store.state.edari.contentDrift.ref).length, 1);
+  for (let i = 0; i < 4; i++) { await t.cycle(snapOf(swapped, otherSwapped)); t.advance(300); }
+  const v = t.store.jobs().filter((j) => j.edariDocId === "2");
+  assert.deepEqual(v.map((j) => [j.version, j.changeKind, j.status]).sort(), [[1, "new", "notified"], [2, "edited", "notified"]]);
+  assert.equal(t.edgeFake.state.sent.length, 3, "one message for the edit, none repeated");
+  // رجوع الفاتورة القديمة إلى نسختها المؤرشفة ثم تعديلها مجدداً تعديل حقيقي.
+  for (let i = 0; i < 3; i++) { await t.cycle(snapOf(swapped, { h: other.h, l: [line(6, { Mst: 2 })] })); t.advance(300); }
+  assert.equal(t.edgeFake.state.sent.length, 4);
 });
