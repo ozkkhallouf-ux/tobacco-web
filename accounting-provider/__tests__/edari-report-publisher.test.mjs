@@ -27,7 +27,7 @@ function producerDir({ finishedAt = "2026-12-05T09:55:00Z", ok = {}, drop = [] }
   const brief = (k) => ({ ok: ok[k] !== false, count: 1, problems: ok[k] === false ? 2 : 0, firstProblems: [] });
   const files = {
     "summary.json": { schema: "ozk.edari-report-producer.v1", date: DATE, snapshot: { startedAt: finishedAt, finishedAt, profile: "full" },
-      stock: brief("stock"), balances: brief("balances"), customerInvoices: brief("customerInvoices"), customerMovements: brief("customerMovements"), dailyMovement: brief("dailyMovement"), dailyProfit: brief("dailyProfit"), invoiceSeries: brief("invoiceSeries"), itemSales: brief("itemSales"), itemDetails: brief("itemDetails"), itemCosts: brief("itemCosts"), sent: false },
+      stock: brief("stock"), balances: brief("balances"), customerInvoices: brief("customerInvoices"), customerMovements: brief("customerMovements"), dailyMovement: brief("dailyMovement"), dailyProfit: brief("dailyProfit"), invoiceSeries: brief("invoiceSeries"), itemSales: brief("itemSales"), itemDetails: brief("itemDetails"), itemCosts: brief("itemCosts"), purchaseInvoices: brief("purchaseInvoices"), warehouseTransfers: brief("warehouseTransfers"), accountBalances: brief("accountBalances"), sent: false },
     "stock-report.json": { summary: { reportDate: DATE, source: "ameen_sql_agent", totalStockItems: 1 }, items: [{ key: "ماستر", name: "ماستر", stockQty: 120 }] },
     "balance-report.json": { summary: { reportDate: DATE, source: "ameen_customer_balances" }, items: [{ key: "زبون", name: "زبون", balance: 500 }] },
     "customer-invoices.json": { ok: true, items: [{ customer: "زبون", invoices: [] }], summary: { payloadVersion: 2, provider: "edari", fromDate: DATE, customers: 1, bills: 0 }, problems: [] },
@@ -42,6 +42,9 @@ function producerDir({ finishedAt = "2026-12-05T09:55:00Z", ok = {}, drop = [] }
       items: [{ key: "ماستر", itemGuid: "edari-item:5", num: "0005", name: "ماستر", unit2Factor: 50, stores: [{ name: "مركز", qty: 120 }] }] },
     "item-costs.json": { ok: true, problems: [], summary: { source: "edari_item_costs", provider: "edari", payloadVersion: 1, currency: "$", basis: "CurAvrg_per_unit1", item_count: 1, with_cost: 1 },
       items: [{ itemGuid: "edari-item:5", name: "ماستر", avgCost: 7.289 }] },
+    "purchase-invoices.json": { ok: true, problems: [], summary: { source: "edari_purchase_invoices", provider: "edari", payloadVersion: 1, fromDate: "2026-10-07", toDate: DATE }, items: [{ name: "مورد", invoices: [] }] },
+    "warehouse-transfers.json": { ok: true, problems: [], summary: { source: "edari_warehouse_transfers", provider: "edari", payloadVersion: 1, fromDate: "2026-10-07", toDate: DATE }, items: [{ date: DATE, sourceWarehouseName: "دوما", destinationWarehouseName: "مركز", items: [] }] },
+    "account-balances.json": { ok: true, problems: [], summary: { source: "edari_account_balances", provider: "edari", payloadVersion: 1 }, items: [{ accountGuid: "edari-account:701", accountName: "صندوق", balance: 5 }] },
   };
   for (const [name, body] of Object.entries(files)) if (!drop.includes(name)) fs.writeFileSync(path.join(dir, name), JSON.stringify(body));
   return dir;
@@ -65,6 +68,7 @@ test("mapping: every payload kind maps to the domain documented in migration 37 
   assert.deepEqual(Object.fromEntries(PAYLOADS.map((p) => [p.kind, p.domain])), {
     stock: "stock", balances: "receivables", customer_invoices: "invoices", customer_movements: "receivables", daily_movement: "supabase_sync", daily_profit: "reports_profit", invoice_series: "invoices",
     item_sales: "stock", item_details: "stock", item_costs: "stock",
+    purchase_invoices: "stock", warehouse_transfers: "stock", account_balances: "receivables",
   });
   for (const p of PAYLOADS) assert.equal(modesLib.BUSINESS_DOMAINS[p.domain].kind, "read", `${p.domain} is a read domain`);
   const sql = fs.readFileSync(new URL("../../supabase/proposed/37-edari-report-publish.sql", import.meta.url), "utf8");
@@ -72,6 +76,7 @@ test("mapping: every payload kind maps to the domain documented in migration 37 
   const sql48 = fs.readFileSync(new URL("../../supabase/proposed/48-edari-invoice-series.sql", import.meta.url), "utf8");
   const sql49 = fs.readFileSync(new URL("../../supabase/proposed/49-edari-item-reports.sql", import.meta.url), "utf8");
   const sql51 = fs.readFileSync(new URL("../../supabase/proposed/51-edari-item-costs.sql", import.meta.url), "utf8");
+  const sql74 = fs.readFileSync(new URL("../../supabase/proposed/74-edari-ops-reports.sql", import.meta.url), "utf8");
   for (const p of PAYLOADS) {
     if (p.kind === "customer_invoices") {
       assert.match(sql, /when 'customer_invoices' then 'receivables'/, "37 as applied");
@@ -81,6 +86,10 @@ test("mapping: every payload kind maps to the domain documented in migration 37 
     if (p.kind === "invoice_series") {
       assert.match(sql48, /when ''invoice_series'' then ''invoices''/, "48 adds invoice_series on invoices");
       assert.match(sql48, /when ''invoice_series'' then ''ameen_invoice_series''/, "48 targets the Ameen series source");
+      continue;
+    }
+    if (["purchase_invoices", "warehouse_transfers", "account_balances"].includes(p.kind)) {
+      assert.ok(sql74.includes(`when ''${p.kind}'' then ''${p.domain}''`), `74 adds ${p.kind} on ${p.domain}`);
       continue;
     }
     if (p.kind === "item_costs") {
@@ -127,7 +136,7 @@ test("stock on edari, dry run: planned, nothing sent, other domains idle", async
   const f = fakeRpc();
   const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(["stock"]), apply: false, getRpc: f.getRpc, now: NOW });
   assert.equal(r.status, "dry_run");
-  assert.deepEqual(r.results.map((x) => `${x.kind}:${x.action}`), ["stock:planned", "balances:idle", "customer_invoices:idle", "customer_movements:idle", "daily_movement:idle", "daily_profit:idle", "invoice_series:idle", "item_sales:planned", "item_details:planned", "item_costs:planned"]);
+  assert.deepEqual(r.results.map((x) => `${x.kind}:${x.action}`), ["stock:planned", "balances:idle", "customer_invoices:idle", "customer_movements:idle", "daily_movement:idle", "daily_profit:idle", "invoice_series:idle", "item_sales:planned", "item_details:planned", "item_costs:planned", "purchase_invoices:planned", "warehouse_transfers:planned", "account_balances:idle"]);
   assert.equal(f.created(), 0, "dry run never signs in");
   assert.ok(r.results[0].bytes > 0);
   assert.equal(r.results[0].args, undefined, "payload not copied into the report");
@@ -138,8 +147,8 @@ test("all domains on edari, apply: one rpc per payload, then one status per doma
   const r = await runCycle({ inDir: producerDir(), modesLoaded: modesFor(ALL), apply: true, getRpc: f.getRpc, now: NOW });
   assert.equal(r.status, "published", JSON.stringify(r.results));
   const pubs = f.calls.filter((c) => c.name === "accounting_edari_publish_report");
-  assert.deepEqual(pubs.map((c) => `${c.args.p_kind}>${c.args.p_domain}`), ["stock>stock", "balances>receivables", "customer_invoices>invoices", "customer_movements>receivables", "daily_movement>supabase_sync", "daily_profit>reports_profit", "invoice_series>invoices", "item_sales>stock", "item_details>stock", "item_costs>stock"]);
-  assert.deepEqual(pubs.map((c) => c.args.p_payload.report_date), Array(10).fill(DATE));
+  assert.deepEqual(pubs.map((c) => `${c.args.p_kind}>${c.args.p_domain}`), ["stock>stock", "balances>receivables", "customer_invoices>invoices", "customer_movements>receivables", "daily_movement>supabase_sync", "daily_profit>reports_profit", "invoice_series>invoices", "item_sales>stock", "item_details>stock", "item_costs>stock", "purchase_invoices>stock", "warehouse_transfers>stock", "account_balances>receivables"]);
+  assert.deepEqual(pubs.map((c) => c.args.p_payload.report_date), Array(PAYLOADS.length).fill(DATE));
   const profit = pubs[5].args.p_payload.summary;
   assert.equal(profit.complete, true);
   assert.equal(profit.sync_mode, "today");

@@ -2704,6 +2704,42 @@ ok(`${ROUTES.length} سؤالاً وصل كلٌّ منها لأداته ومصد
   }
   ok("المشتريات والمناقلات ودليل الحسابات: غير متاح بدل أرقام الأمين القديمة");
 
+  // بعد الهجرة 74: صف الإداري وحده يُقرأ، ولو كان صف الأمين أحدث إدراجاً.
+  const ops = frozenFixtures();
+  const later = new Date(Date.now() + 60_000).toISOString();
+  const row = (summary, items) => ({ report_date: today, created_at: stamp, summary: { provider: "edari", fromDate: day(-59), ...summary }, items });
+  ops.ameen_purchase_invoice_reports = [
+    { ...ops.ameen_purchase_invoice_reports[0], created_at: later },
+    row({ bills: 2, totalMismatches: 1 }, [{ name: "مورد تجريبي", invoices: [
+      { date: today, currency: "USD", total: 1000, isReturn: false, items: [{ itemName: "صنف تجريبي أ", qty: 200, price: 5, lineTotal: 1000, avgPrice: 5 }] },
+      { date: day(-3), currency: "USD", total: 600, isReturn: false, items: [{ itemName: "صنف تجريبي ب", qty: 100, price: 6, lineTotal: 600, avgPrice: 6 }] },
+      { date: today, currency: "USD", total: 100, isReturn: true, items: [] }
+    ] }])
+  ];
+  ops.ameen_warehouse_transfer_reports = [row({ skipped: [{ number: "53", date: today, reason: "unpaired" }] }, [
+    { date: today, number: "61", sourceWarehouseName: "دوما الأساسي", destinationWarehouseName: "مركز", items: [{ itemName: "صنف تجريبي", qty: 1 }] }
+  ])];
+  ops.ameen_account_balance_reports = [
+    { ...ops.ameen_account_balance_reports[0], created_at: later },
+    row({ accountCount: 2, nonZeroAccountCount: 1, accountingBasis: "ميزان الإداري" }, [
+      { accountCode: "132", accountName: "صندوق تجريبي", parentName: "الصناديق", balance: 1234.5, debit: 2000, credit: 765.5 }
+    ])
+  ];
+  const b = await open(ops);
+  r = await reply(b, "مشتريات اليوم");
+  assert.match(r.reply, /قيمة الشراء: \*\*1,000 USD\*\*، ومرتجعه 100 USD/, r.reply);
+  assert.match(r.reply, /1 فاتورة شراء في التقرير لا يطابق/, r.reply);
+  r = await reply(b, "ما المشتريات؟");
+  assert.match(r.reply, /1,600 USD/, r.reply);
+  assert.doesNotMatch(r.reply, /ايمن الذهبي|لم أعرض إجمالي/, r.reply);
+  r = await reply(b, "ما المناقلات بين المستودعات؟");
+  assert.match(r.reply, /دوما الأساسي → مركز/, r.reply);
+  assert.match(r.reply, /: 53\./, r.reply);
+  r = await reply(b, "دليل الحسابات");
+  assert.match(r.reply, /دليل الحسابات في الإداري[\s\S]*صندوق تجريبي: \*\*1,234\.5 USD\*\*/, r.reply);
+  assert.doesNotMatch(r.reply, /شام كاش|حسابات الأمين/, r.reply);
+  ok("المشتريات والمناقلات ودليل الحسابات من تقرير الإداري حين يصل");
+
   r = await reply(a, "ما المستودعات لدينا؟");
   assert.match(r.reply, /دوما الأساسي.*1 صنف/, r.reply);
   assert.match(r.reply, /مركز.*سالب/, r.reply);
