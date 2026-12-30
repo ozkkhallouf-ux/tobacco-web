@@ -64,6 +64,8 @@ param(
     [string]$ModesPath = '',
     [string]$NodeExe = 'node.exe',
     [string]$LinksFile = 'C:\ProgramData\OZK-TOBACCO\EdariYearCards\fiscal-links.json',
+    # Last weeks of the closed year, built once at the switch (--tail-out). Read only when the active year is after 2026.
+    [string]$PreviousTailFile = 'C:\ProgramData\OZK-TOBACCO\EdariYearCards\previous-year-tail.json',
     [int]$LowThreshold = 50,
     [int]$MaxAgeMinutes = 30,
     [int]$KeepRuns = 3,
@@ -213,7 +215,7 @@ if (-not $snapDir -or -not (Test-Path -LiteralPath (Join-Path $snapDir 'manifest
 $date = (Get-Date).ToString('yyyy-MM-dd')
 $invoicesFrom = (Get-Date).Date.AddDays(-$InvoicePeriodDays).ToString('yyyy-MM-dd')
 $producerArgs = @($producer, '--snapshot', $snapDir, '--ameen-stock', $refStock, '--ameen-balances', $refBalances,
-    '--identity', $refIdentity, '--links', $LinksFile, '--date', $date, '--invoices-from', $invoicesFrom, '--out', $runDir)
+    '--identity', $refIdentity, '--links', $LinksFile, '--previous-tail', $PreviousTailFile, '--date', $date, '--invoices-from', $invoicesFrom, '--out', $runDir)
 # Owner-approved ledger line overrides (production data, never in git). The repo pins its SHA-256
 # (mapping.lineKinds.overridesSha256); the producer verifies it and runs without line kinds when absent or different.
 $refLineKinds = Join-Path $ReferenceDir 'line-kinds-overrides.json'

@@ -98,4 +98,11 @@ function noBalanceList(raw, year = loadFiscalYears().active) {
   return list;
 }
 
-module.exports = { registeredYear, activeMappingFile, noBalanceList, SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };
+// أول يوم يحق لشركة السنة أن تحكم عليه في الأنظمة المتراكمة (تحليلات المبيعات، الرقابة): شركة 2027 لا تعرف أيام 2026، فلولا
+// هذا الحد لعُدّت فواتير 2026 كلها محذوفة.
+function floorDay(year, day) {
+  const first = `${year}-01-01`;
+  return year === null || Number(year) === BARE_ID_YEAR || day >= first ? day : first;
+}
+
+module.exports = { floorDay, registeredYear, activeMappingFile, noBalanceList, SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };

@@ -26,7 +26,7 @@
 // إعادة التشغيل آمنة: اليوم الذي لم تتغيّر بصمته لا يُرسل، والمرسل يستبدل قيمته بالمفتاح نفسه.
 
 const { yearIdentityRows } = require("../lib/year-identity");
-const { registeredYear, activeMappingFile } = require("../lib/fiscal-year");
+const { floorDay, registeredYear, activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { buildSalesAnalytics } = require("./sales-analytics-canonical");
@@ -198,7 +198,7 @@ async function main(argv, { rpcFactory, now } = {}) {
   const identity = readJson(a.identity);
   const identityRows = Array.isArray(identity) ? identity : identity.rows || [];
   const keyByItemId = await itemKeysFromSnapshot({ runQuery, mapping, identityRows, links: a.links ? readJson(a.links) : null, year: registeredYear(manifest.alias), raw });
-  const fromDay = a["from-day"] || DEFAULT_FROM_DAY;
+  const fromDay = floorDay(registeredYear(manifest.alias), a["from-day"] || DEFAULT_FROM_DAY);
   const result = buildSalesAnalytics({ raw, manifest, mapping, keyByItemId, fromDay, nowIso, snapshotAt: manifest.finishedAt });
 
   fs.mkdirSync(a.out, { recursive: true });

@@ -7,7 +7,7 @@
 //   * غير ذلك ⇒ مفتاح جديد يحمل السنة (edari-party:2027000093)، لا يساوي أي مفتاح سابق. لا مطابقة بالاسم أو الرمز أو الرقم.
 // غياب ملف الربط ⇒ خطأ، لا نشر بخريطة سنة أخرى.
 
-const { BARE_ID_YEAR } = require("./fiscal-year");
+const { BARE_ID_YEAR, scopedId } = require("./fiscal-year");
 const { validateMap, reverse } = require("./identity-map");
 
 const SCHEMA = "ozk.fiscal-links.v1";
@@ -50,6 +50,16 @@ function createYearIdentity({ year, identityRows, links }) {
       throw err;
     }
   }
+  // معرّف داخلي بلا تكرار بين السنوات للأنظمة التي تخزّن Seq نفسه (الرقابة، التعهدات): بطاقة 2026 المرتبطة، وإلا السنة:Seq.
+  function idOf(entity, seq, y = year) {
+    const from = prev.get(`${entity}|${y}|${s(seq)}`);
+    return from ? idOf(entity, from.seq, from.year) : scopedId(y, s(seq));
+  }
+  // مفتاح الإداري الأصلي بلا معرّف الأمين (موردو المشتريات): بطاقة 2026 المرتبطة، وإلا مفتاح السنة.
+  function nativeKeyOf(entity, seq, y = year) {
+    const from = prev.get(`${entity}|${y}|${s(seq)}`);
+    return from ? nativeKeyOf(entity, from.seq, from.year) : ownKey(entity, y, seq);
+  }
   // صف لكل بطاقة في اللقطة، فكل مستهلك لـreverse(mapResult, …) يأخذ المفتاح الصحيح ولا يبني مفتاحاً من Seq وحده.
   function rows({ items = [], parties = [] }) {
     const at = "1970-01-01T00:00:00Z";
@@ -67,7 +77,7 @@ function createYearIdentity({ year, identityRows, links }) {
     const n = k.startsWith(NS[entity]) ? Number(k.slice(NS[entity].length)) - year * SEQ_SPAN : NaN;
     return byKey.get(`${entity}|${k}`) || (n > 0 && n < SEQ_SPAN && !prev.has(`${entity}|${year}|${n}`) ? { seq: String(n), code: null } : null);
   }
-  return { year, keyOf, rows, cardOf };
+  return { year, keyOf, idOf, nativeKeyOf, rows, cardOf };
 }
 
 // صفوف الهوية للقطة شركة: 2026 أو alias غير مسجَّل (مختبر) كما هي، وكل سنة بعدها بمفاتيحها.
