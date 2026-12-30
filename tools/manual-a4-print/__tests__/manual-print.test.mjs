@@ -608,7 +608,7 @@ test("هاتف الزبون من دفتر الإداري تحت الاسم؛ د�
       return { p, html: box.html };
     };
     const good = await run(JSON.stringify({ schema: "ozk.customer-phone-book.v1", phones: { [CUST]: "0944123456" } }));
-    assert.match(good.html, /<div class="ph" dir="ltr">0944123456<\/div>/);
+    assert.match(good.html, /<div class="ph">الهاتف: <bdi dir="ltr">0944123456<\/bdi><\/div>/);
     assert.equal(good.p.invoice.customerPhone, true);
     assert.doesNotMatch(JSON.stringify(good.p), /0944123456/, "الرقم في PDF وحده لا في الرد");
     for (const content of [null, "{bad json", JSON.stringify({ schema: "other", phones: { [CUST]: "0944123456" } }), JSON.stringify({ schema: "ozk.customer-phone-book.v1", phones: {} })]) {
