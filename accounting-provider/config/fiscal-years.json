@@ -1,0 +1,9 @@
+{
+  "schema": "ozk.fiscal-years.v1",
+  "_comment": "One entry per Edari company year. Exactly one year is active (sync, automatic printing, archive, price writes). Closed years stay readable for reprint. A new year is added here with its own mapping; no code change. Owner approval is required to change 'active'.",
+  "active": 2026,
+  "years": {
+    "2026": { "alias": "edari2026", "status": "active", "mapping": "edari-odbc.mapping.json" },
+    "2027": { "alias": "edari2027", "status": "founding", "mapping": null }
+  }
+}

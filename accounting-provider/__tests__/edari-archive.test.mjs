@@ -936,7 +936,7 @@ test("B1 2026-12-13: CLI baseline without the flag works with config ledgerMode=
   fs.mkdirSync(snapDir);
   const raw = full([HIST]);
   for (const [k, v] of Object.entries(raw)) fs.writeFileSync(path.join(snapDir, `${k}.json`), JSON.stringify(v));
-  fs.writeFileSync(path.join(snapDir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", finishedAt: new Date().toISOString(), queries: Object.fromEntries(Object.keys(raw).map((k) => [k, {}])) }));
+  fs.writeFileSync(path.join(snapDir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", alias: "edari2026", finishedAt: new Date().toISOString(), queries: Object.fromEntries(Object.keys(raw).map((k) => [k, {}])) }));
   const env = { ...process.env, ProgramData: pd, PROGRAMDATA: pd, OZK_EDARI_ARCHIVE_CONFIG: "" };
   delete env.ACCOUNTING_WORKER_PASSWORD;
   const out = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--baseline", "--snap", snapDir], { env, encoding: "utf8" });

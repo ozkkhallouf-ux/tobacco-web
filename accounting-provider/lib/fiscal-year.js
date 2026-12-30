@@ -1,0 +1,69 @@
+"use strict";
+// السنة المالية: مصدر واحد لاسم قاعدة كل سنة وحالتها (config/fiscal-years.json)، وهوية المستند بين السنوات.
+//
+// الإداري يفتح قاعدة لكل سنة ويعيد ترقيم المعرّف الداخلي (Seq) من أوله، فالمستند 5 في 2027 ليس المستند 5 في 2026.
+// معرّفات 2026 محفوظة في الدفتر والأرشيف بلا سنة ولا تتغيّر أبداً؛ كل سنة بعدها يسبق معرّفَها رقمُ السنة.
+// السنة تُؤخذ من القاعدة المفتوحة فعلاً، لا من تاريخ المستند (فاتورة 2027 قد تُؤرَّخ خطأً بـ2026).
+
+const fs = require("fs");
+const path = require("path");
+
+const SCHEMA = "ozk.fiscal-years.v1";
+const DEFAULT_PATH = path.join(__dirname, "../config/fiscal-years.json");
+const BARE_ID_YEAR = 2026;
+const STATUSES = Object.freeze(["founding", "active", "closed"]);
+
+function fyError(code, msg) {
+  const e = new Error(`fiscal year: ${msg}`);
+  e.code = code;
+  return e;
+}
+
+function validateFiscalYears(cfg) {
+  if (!cfg || cfg.schema !== SCHEMA || !cfg.years || typeof cfg.years !== "object") throw fyError("FISCAL_CONFIG_INVALID", `${SCHEMA} required`);
+  const aliases = new Set();
+  for (const [key, y] of Object.entries(cfg.years)) {
+    if (!/^20\d\d$/.test(key)) throw fyError("FISCAL_CONFIG_INVALID", `bad year ${key}`);
+    if (!y || !/^[A-Za-z0-9_]+$/.test(String(y.alias || ""))) throw fyError("FISCAL_CONFIG_INVALID", `${key}: alias required`);
+    if (aliases.has(y.alias.toLowerCase())) throw fyError("FISCAL_CONFIG_INVALID", `alias ${y.alias} used twice`);
+    aliases.add(y.alias.toLowerCase());
+    if (!STATUSES.includes(y.status)) throw fyError("FISCAL_CONFIG_INVALID", `${key}: status must be ${STATUSES.join("|")}`);
+    if (y.status !== "founding" && !y.mapping) throw fyError("FISCAL_CONFIG_INVALID", `${key}: mapping required once the year is ${y.status}`);
+  }
+  const active = Object.keys(cfg.years).filter((k) => cfg.years[k].status === "active");
+  if (active.length !== 1 || Number(active[0]) !== Number(cfg.active)) throw fyError("FISCAL_CONFIG_INVALID", "exactly one active year, equal to 'active'");
+  return cfg;
+}
+
+function loadFiscalYears(file = DEFAULT_PATH) {
+  return validateFiscalYears(JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")));
+}
+
+// سنة القاعدة المفتوحة. اسم غير معروف ⇒ خطأ صريح، لا افتراض.
+function yearForAlias(alias, cfg = loadFiscalYears()) {
+  const a = String(alias || "").trim().toLowerCase();
+  const hit = Object.entries(cfg.years).find(([, y]) => y.alias.toLowerCase() === a);
+  if (!hit) throw fyError("FISCAL_ALIAS_UNKNOWN", `unknown company alias '${alias}'`);
+  return Number(hit[0]);
+}
+
+// حارس العمّال التلقائيين والكتابة: السنة النشطة وحدها.
+function requireActiveAlias(alias, cfg = loadFiscalYears()) {
+  const year = yearForAlias(alias, cfg);
+  if (year !== Number(cfg.active)) throw fyError("FISCAL_YEAR_NOT_ACTIVE", `${alias} is not the active year (${cfg.active})`);
+  return year;
+}
+
+function scopedId(year, id) {
+  const y = Number(year);
+  if (!Number.isInteger(y) || y < BARE_ID_YEAR || y > 2099) throw fyError("FISCAL_YEAR_INVALID", `bad year ${year}`);
+  if (id === undefined || id === null || String(id).trim() === "") throw fyError("FISCAL_ID_INVALID", "document id required");
+  return y === BARE_ID_YEAR ? String(id) : `${y}:${String(id).trim()}`;
+}
+
+// ملفات حالة العامل (بصمات، سجل طباعة) مفاتيحها Seq: لكل سنة بعد 2026 مجلد فرعي، وملفات 2026 مكانها.
+function yearStateDir(dir, year) {
+  return Number(year) === BARE_ID_YEAR ? dir : path.join(dir, `fy${Number(year)}`);
+}
+
+module.exports = { SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, scopedId, yearStateDir };

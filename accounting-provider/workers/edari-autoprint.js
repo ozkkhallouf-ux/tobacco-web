@@ -35,6 +35,7 @@ const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/cano
 const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-modes");
 const { createWorkerGate, loadEdariAccess } = require("../lib/worker-gate");
 const { loadState, saveState, advance } = require("./edari-sync-state");
+const { BARE_ID_YEAR, requireActiveAlias, yearStateDir } = require("../lib/fiscal-year");
 const { renderDocuments, readNoBalanceParties } = require("./edari-print-preview");
 const { unverifiedAlert } = require("../lib/invoice-balance");
 
@@ -228,7 +229,7 @@ async function runCycle(deps) {
   const {
     startup = null, rpcLog = [], mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", ledgerMergedClaim = false, rpc = null,
     dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
-    now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null,
+    now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null, fiscalYear = BARE_ID_YEAR,
   } = deps;
   const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], stale: [], numberReuse: [], balanceUnverified: [], retried: 0, skipped: {} };
 
@@ -242,7 +243,7 @@ async function runCycle(deps) {
   const cutoverAt = modesLoaded.modes.domains.invoices.cutoverAt || modesLoaded.modes.domains.print_auto.cutoverAt || null;
   if (!cutoverAt) return { ...report, status: "idle_no_cutover" };
 
-  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, ledgerMergedClaim, rpc, log, edariAccess, load: () => modesLoaded });
+  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, ledgerMergedClaim, rpc, log, fiscalYear, edariAccess, load: () => modesLoaded });
   const flagPresent = fs.existsSync(path.join(stateDir, FLAG_NAME));
   if (!printRequested) report.dryRunReasons.push("no_print_switch");
   if (!flagPresent) report.dryRunReasons.push("flag_absent");
@@ -251,8 +252,11 @@ async function runCycle(deps) {
   const printEnabled = report.dryRunReasons.length === 0;
   if (printEnabled) report.printMode = "print";
 
-  const logFile = path.join(stateDir, "print-log.json");
-  const syncFile = path.join(stateDir, "sync-state.json");
+  // سجل الطباعة وبصماتها مفاتيحهما Seq: لكل سنة ملفاها. القفل وملف التفعيل مشتركان في stateDir.
+  const yearDir = yearStateDir(stateDir, fiscalYear);
+  fs.mkdirSync(yearDir, { recursive: true });
+  const logFile = path.join(yearDir, "print-log.json");
+  const syncFile = path.join(yearDir, "sync-state.json");
   const outDir = path.join(stateDir, "out", now().toISOString().slice(0, 10));
   const printLog = loadPrintLog(logFile);
   const persistLog = () => saveState(logFile, printLog);
@@ -790,15 +794,15 @@ function acquireLock(file) {
 }
 
 // --plan: خطة القراءة للدورة التالية من ملفات الحالة وحدها (لا قفل، لا كتابة، لا اتصال بالإداري).
-function planOnly({ cfg, stateDir, noBalance, modesFile, print, windowStart = null }) {
+function planOnly({ cfg, stateDir, fiscalYear = BARE_ID_YEAR, noBalance, modesFile, print, windowStart = null }) {
   const modesLoaded = loadModes(modesFile, loadEdariAccess());
   const domains = roleFor("print_auto", "edari", modesLoaded).role === "produce" ? modesLoaded.modes.domains : null;
   const cutoverAt = domains ? (domains.invoices.cutoverAt || domains.print_auto.cutoverAt || null) : null;
   if (!cutoverAt) return { status: "plan", plan: { read: false } };
   // نفس شروط runCycle (ومنها windowStart) حتى تطابق خطة القراءة المسبقة خطة الدورة.
   const printEnabled = print && fs.existsSync(path.join(stateDir, FLAG_NAME)) && (cfg.ledgerMode || "off") === "enforce" && Number.isFinite(Date.parse(windowStart || ""));
-  const sync = loadState(path.join(stateDir, "sync-state.json"));
-  const printLog = loadPrintLog(path.join(stateDir, "print-log.json"));
+  const sync = loadState(path.join(yearStateDir(stateDir, fiscalYear), "sync-state.json"));
+  const printLog = loadPrintLog(path.join(yearStateDir(stateDir, fiscalYear), "print-log.json"));
   const p = snapshotPlan({ sync, printLog, printEnabled, now: new Date(), fullPassMinutes: cfg.fullPassMinutes || 10 });
   return { status: "plan", plan: { read: !p.baseline && Boolean(p.cursor), baseline: p.baseline, cursor: p.cursor, fullPass: p.fullPass, skipLedgerAccounts: [...(noBalance || [])] } };
 }
@@ -886,6 +890,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = arg("config") ? JSON.parse(fs.readFileSync(arg("config"), "utf8").replace(/^\uFEFF/, "")) : {};
   const stateDir = arg("state-dir", cfg.stateDir || DEFAULT_STATE_DIR);
+  const fiscalYear = requireActiveAlias(cfg.alias || "edari2026"); // سنة غير نشطة ⇒ لا لقطة ولا طباعة
   const mapping = JSON.parse(fs.readFileSync(arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json")), "utf8"));
   // قرار المالك (2026-12-07): سعر ليرة المفرق من الفاتورة نفسها حصراً (عملة الليرة وسعرها في رأسها، أو البيان)،
   // بلا أي احتياطي من خارجها. إعداد يضبط retailSypRateFallback يُرفض قبل أي اتصال بدل أن يُطبع سعر غير فعلي.
@@ -897,7 +902,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesFile || null);
   // --plan: خطة القراءة فقط (لا قفل، لا كتابة، لا اتصال)، كي يقرأ مراقب -Watch اللقطة باتصاله المفتوح قبل الدورة.
   // read=false ⇒ الدورة خاملة أو خط أساس، فلا قراءة مسبقة (الخمول لا يتصل بالإداري).
-  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print"), windowStart: arg("window-start") });
+  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, fiscalYear, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print"), windowStart: arg("window-start") });
   fs.mkdirSync(stateDir, { recursive: true });
   const release = acquireLock(path.join(stateDir, "autoprint.lock"));
   let dispatch = {};
@@ -917,7 +922,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
     }
     const report = await runCycle({
       startup: { processStartedAtMs: requestAtMs || PROCESS_STARTED_MS, mainAtMs, signInMs, resident: Boolean(requestAtMs) }, rpcLog,
-      mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, ledgerMergedClaim: cfg.ledgerMergedClaim === true, rpc, dispatch,
+      mapping, modesLoaded, edariAccess, stateDir, fiscalYear, printRequested, ledgerMode, ledgerMergedClaim: cfg.ledgerMergedClaim === true, rpc, dispatch,
       takeSnapshot: createSnapshotTaker({
         alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
         preTakenDir: arg("snapshot-dir"), log: (m) => console.error(m),
