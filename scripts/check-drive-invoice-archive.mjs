@@ -18,7 +18,7 @@ const dir = path.join(root, toolRel);
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 // ── ١) حراسات ثابتة ──────────────────────────────────────────────────────────
-const drive = read(`${toolRel}/lib/drive.js`);
+const drive = read("tools/document-archive/lib/drive.js");
 assert.doesNotMatch(drive.replace(/^\s*\/\/.*$/gm, ""), /permissions/i, "Drive: لا استدعاء لمسار permissions (لا مشاركة)");
 assert.doesNotMatch(drive, /method:\s*"(DELETE|PATCH|PUT)"|api\("(DELETE|PATCH|PUT)"/, "Drive: لا حذف ولا تعديل ملف موجود");
 assert.doesNotMatch(drive, /\/trash|"trashed":\s*true|emptyTrash/, "Drive: لا نقل إلى السلة");
@@ -26,7 +26,7 @@ assert.match(drive, /const SCOPE = "https:\/\/www\.googleapis\.com\/auth\/drive\
 assert.match(drive, /if \(email !== expected\)/, "Drive: التحقق من هوية الحساب قبل الكتابة");
 assert.match(drive, /NOT_PRIVATE/, "Drive: إيقاف عند مجلد مشترك");
 
-const config = read(`${toolRel}/lib/config.js`);
+const config = read("tools/document-archive/lib/config.js");
 assert.match(config, /const APPROVED_ACCOUNT = "ozkkhallouf@gmail\.com";/, "الحساب المعتمد الوحيد");
 assert.match(config, /mode: "dry-run",/, "الافتراضي dry-run");
 assert.doesNotMatch(read(`${toolRel}/config.example.json`), /"mode":\s*"(drive|live)"/, "مثال الإعداد لا يفعّل الرفع");
@@ -67,7 +67,7 @@ for (const rel of codeFiles) {
     assert.match(m[1], /^"\.\/lib\/renderer"$/, `${rel}: المحوّل من lib/renderer.js لا من أداة الطباعة`);
   }
 }
-assert.match(read(`${toolRel}/lib/renderer.js`), /require\("puppeteer-core"\)/, "المحوّل يحمّل puppeteer-core من مجلد العامل");
+assert.match(read("tools/document-archive/lib/renderer.js"), /require\.resolve\("puppeteer-core", \{ paths: PUPPETEER_FROM \}\)/, "المحوّل يحمّل puppeteer-core من مجلد المكتبة أو مجلد العامل");
 assert.match(read(`${toolRel}/package.json`), /"puppeteer-core":/, "puppeteer-core تبعية للعامل");
 
 // غير مفعَّل: لا مهمة مجدولة ولا workflow يشغّل العامل.
@@ -75,7 +75,7 @@ const runners = [];
 const scan = (rel) => {
   for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
     const r = `${rel}/${e.name}`;
-    if (e.isDirectory()) { if (!["node_modules", ".git", "drive-invoice-archive"].includes(e.name)) scan(r); continue; }
+    if (e.isDirectory()) { if (!["node_modules", ".git", "drive-invoice-archive", "document-archive"].includes(e.name)) scan(r); continue; }
     if (!/\.(ps1|psm1|cmd|bat|vbs|json|yml|yaml|js|mjs)$/.test(e.name) || /^scripts\/check[^/]*\.mjs$/.test(r)) continue;
     // استدعاء اختبار من __tests__ (وظيفة PowerShell 5.1 في CI) لا يشغّل العامل.
     if (/drive-invoice-archive(?![\\/]__tests__[\\/])/.test(read(r))) runners.push(r);

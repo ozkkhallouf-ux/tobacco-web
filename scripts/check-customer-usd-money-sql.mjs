@@ -30,7 +30,7 @@ const CREDIT_SRC = readFileSync("scripts/fixtures/tg-notify-credit-risk-prosrc-a
 const MORNING_PIN = "f82cfebba3ef6627b87c1770943ee224";
 const EVENING_PIN = "55e0ea2829ae695fe1f5f545235f90ca";
 const CREDIT_PIN = "a49cedfbe21473267c78370b2ec6fb87";
-const money = require("../tools/ameen-autoprint/customer-usd-money.js").load();
+const money = require("../tools/invoice-print/customer-usd-money.js").load();
 
 // المتجهات الذهبية المشتركة مع محرك JS (scripts/check-customer-usd-money.mjs).
 const VECTORS = [

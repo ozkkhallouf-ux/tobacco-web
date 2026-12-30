@@ -326,7 +326,7 @@ async function main(argv) {
   if (!arg("snap")) throw new Error("--snap required");
   const archiveCfg = edariConfig(readUserConfig());
   const watchdog = armWatchdog(cfg.cycleTimeoutSeconds, () => { console.error("edari-archive-staff: cycle timeout"); process.exit(124); });
-  const DA = path.join(TOOLS, "drive-invoice-archive", "lib");
+  const DA = path.join(TOOLS, "document-archive", "lib");
   const { createRenderer } = require(path.join(DA, "renderer"));
   const { paperFor } = require(path.join(TOOLS, "manual-a4-print", "lib", "paper"));
   const { readSecret } = require(path.join(DA, "secrets"));

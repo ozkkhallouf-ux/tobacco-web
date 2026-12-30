@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { buildDailySummary } = require("../lib/edari-daily-summary");
 const { sendWithRetry, EXIT } = require("../workers/edari-daily-summary-send");
-const { EdgeError } = require("../../tools/drive-invoice-archive/lib/edge");
+const { EdgeError } = require("../../tools/document-archive/lib/edge");
 
 const MAPPING = {
   books: { "4:0": { kind: "sale" }, "4:1": { kind: "sale" }, "5:0": { kind: "sale_return" } },

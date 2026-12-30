@@ -59,7 +59,7 @@ function naiveDate(iso) {
 
 function createAmeen(connString, typeGuids, receiptTypeGuid = RECEIPT_TYPE_GUID) {
   const sql = require("mssql");
-  const { parseSqlConnStr } = require(path.join(MANUAL_DIR, "server.js"));
+  const { parseSqlConnStr } = require(path.join(MANUAL_DIR, "lib", "ameen-source.js"));
   const cfg = parseSqlConnStr(connString);
   if (/^sa$/i.test(cfg.user)) throw new Error("مرفوض: حساب sa لا يُستعمل للأرشفة. استعمل حساب القراءة.");
   cfg.options.appName = "OZK-DriveArchive";

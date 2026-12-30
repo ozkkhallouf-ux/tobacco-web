@@ -93,7 +93,7 @@ for (const r of prodRoots) {
       if (!/\.(m?js|ts|ps1|psm1)$/.test(f)) continue;
       if (p === fileURLToPath(import.meta.url)) continue;
       // حارس اللوحة يقارن قواعد حداثتها بالمكتبة؛ فحص لا مستهلك إنتاجي.
-      if (path.relative(root, p) === path.join("scripts", "check-accounting-provider-panel.mjs")) continue;
+      if (["check-accounting-provider-panel.mjs", "check-edari-without-ameen-files.mjs"].includes(path.relative(path.join(root, "scripts"), p))) continue; // فحصان لا مستهلكان إنتاجيان
       if (/accounting-provider[\\/]/.test(fs.readFileSync(p, "utf8"))) offenders.push(path.relative(root, p));
     }
   })(path.join(root, r));

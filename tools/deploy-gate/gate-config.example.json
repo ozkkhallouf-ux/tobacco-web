@@ -60,6 +60,7 @@
     "TOBACCO Edari Price Worker",
     "TOBACCO Edari AutoPrint",
     "TOBACCO Edari Report Publisher",
+    "TOBACCO Edari Bulletin Stock",
     "TOBACCO Edari Shadow",
     "TOBACCO Edari Archive",
     "TOBACCO Edari Control Scan"
@@ -142,6 +143,9 @@
         "tools/ameen-autoprint/config.js",
         "tools/ameen-autoprint/invoice-html.js",
         "tools/ameen-autoprint/customer-usd-money.js",
+        "tools/invoice-print/invoice-html.js",
+        "tools/invoice-print/customer-usd-money.js",
+        "tools/invoice-print/package.json",
         "src/customer-usd-money.js",
         "tools/ameen-autoprint/ameen-sales-query.sql",
         "tools/ameen-autoprint/ameen-customer-balance-query.sql",

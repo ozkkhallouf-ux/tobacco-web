@@ -1,6 +1,6 @@
 "use strict";
 // تحويل صفوف الأمين إلى كائن الفاتورة الذي يفهمه القالب الرسمي
-// tools/ameen-autoprint/invoice-html.js (buildInvoiceHtml) — نفس الحقول تماماً.
+// tools/invoice-print/invoice-html.js (buildInvoiceHtml) — نفس الحقول تماماً.
 
 // GUID مبيعات المركز (الكاشير 80mm) — مرفوض دائماً مهما كان الإعداد.
 const CASHIER_RETAIL_TYPE_GUID = "cc1097b1-662d-4d80-8e4e-3b493249591c";

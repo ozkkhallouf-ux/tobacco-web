@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { toCanonical } = require("../lib/canonical-invoice.js");
 const { toPrintModel } = require("../lib/print-model.js");
-const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html.js");
+const { buildInvoiceHtml } = require("../../tools/invoice-print/invoice-html.js");
 
 const NAMES = { "item-a": "مالبورو أحمر", "item-b": "<b>ونستون</b> & سلفر" };
 const itemName = (id) => NAMES[id];

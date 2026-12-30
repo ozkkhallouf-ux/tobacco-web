@@ -233,7 +233,6 @@ const sypBulletin = readFileSync("public/downloads/price-list-syp-14050.html", "
 const wazariUsdBulletin = readFileSync("public/downloads/price-list-wazari-usd.html", "utf8");
 const wazariSypBulletin = readFileSync("public/downloads/price-list-wazari-syp-14050.html", "utf8");
 const bulletinsIndex = readFileSync("public/downloads/index.html", "utf8");
-const ameenSyncAgent = readFileSync("tools/ameen-sync-agent.ps1", "utf8");
 const ameenPriceApply = readFileSync("tools/apply-approved-prices-to-ameen.ps1", "utf8");
 const ameenPriceVerify = readFileSync("tools/verify-prices.ps1", "utf8");
 const customerInvoicesPush = readFileSync("tools/push-customer-invoices.ps1", "utf8");
@@ -445,7 +444,7 @@ for (const contract of [
 for (const contract of ["كابتن بلاك كوين ازرق", "كابتن بلاك كور ازرق جديد", "كابتن بلاك كوين اسود", "كابتن بلاك كور اسود جديد"]) {
   for (const [label, source] of [
     ["site normalization", app],
-    ["inventory synchronization", ameenSyncAgent],
+    ["inventory synchronization", readFileSync("tools/lib/bulletin-stock.ps1", "utf8")],
     ["price application", ameenPriceApply],
     ["price verification", ameenPriceVerify],
     ["bulletin generation", priceGenerator]

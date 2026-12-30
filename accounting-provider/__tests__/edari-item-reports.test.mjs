@@ -99,8 +99,8 @@ test("normalizeItemName mirrors push-item-details.ps1", () => {
 });
 
 test("migration 49 and its rollback touch only the two kinds, Ameen scripts stand down when stock is on Edari", () => {
-  const apply = fs.readFileSync(new URL("../../supabase/proposed/49-edari-item-reports.sql", import.meta.url), "utf8");
-  const back = fs.readFileSync(new URL("../../supabase/proposed/49-edari-item-reports-rollback.sql", import.meta.url), "utf8");
+  const apply = fs.readFileSync(new URL("../../supabase/proposed/49-edari-item-reports.sql", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const back = fs.readFileSync(new URL("../../supabase/proposed/49-edari-item-reports-rollback.sql", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   for (const t of [apply, back]) {
     assert.match(t, /'20261213150000'/);
     assert.match(t, /grant execute on function public\.accounting_edari_publish_report\(text, text, jsonb\) to authenticated;/);

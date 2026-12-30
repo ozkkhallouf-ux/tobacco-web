@@ -20,7 +20,7 @@ import crypto from "node:crypto";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AUTOPRINT_DIR = path.join(__dirname, "..");
 const watcherSrc = fs.readFileSync(path.join(AUTOPRINT_DIR, "watcher.js"), "utf8");
-const invoiceHtmlSrc = fs.readFileSync(path.join(AUTOPRINT_DIR, "invoice-html.js"), "utf8");
+const invoiceHtmlSrc = fs.readFileSync(path.join(AUTOPRINT_DIR, "..", "invoice-print", "invoice-html.js"), "utf8");
 const configSrc = fs.readFileSync(path.join(AUTOPRINT_DIR, "config.js"), "utf8");
 
 let passed = 0;

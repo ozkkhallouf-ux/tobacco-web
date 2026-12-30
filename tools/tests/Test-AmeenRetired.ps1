@@ -42,6 +42,7 @@ try {
   $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) | ForEach-Object { $_.Extent.Text }
   $LogPath = Join-Path $temp 'agent.log'
   . (Join-Path $temp 'tools\lib\accounting-domain-gate.ps1')
+  . (Join-Path $temp 'tools\lib\bulletin-stock.ps1')
   . ([scriptblock]::Create(($defs -join "`n")))
   # 30/12: دخول واحد للدورة (الأوضاع تُقرأ برمز الجلسة نفسها) يُغلق في آخرها.
   $script:logins = 0; $script:modeTokens = @(); $script:closed = @()
@@ -59,6 +60,8 @@ try {
     }
     return @([pscustomobject]@{ item_key = 'item a'; item_name = 'item a'; stock_qty = 0; unit2_factor = 50; stock_status = 'out' })
   }
+  # على جهاز الإنتاج إعداد حقيقي في متغيرات User؛ الاختبار يقرأ قيمه الوهمية وحدها.
+  function Require-Env($Name) { return [Environment]::GetEnvironmentVariable($Name, 'Process') }
   $SkipCustomerBalances = $false
   Sync-Once
   Assert 'مخزون النشرة يُحدَّث من الإداري بلا اتصال أمين' ($script:patched.Count -eq 1 -and $script:patched[0] -match '"stock_qty":\s*100') ($script:patched -join ';')

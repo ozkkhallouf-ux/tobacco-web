@@ -553,7 +553,7 @@ test("حسم الإداري السالب (جبر إلى الأعلى، الفا�
   assert.equal(Math.round((m.total - m.discount + m.extra) * 100) / 100, 352);
   const pos = { total: 100, discount: 5, extra: 0 };
   assert.equal(f(pos), pos, "الحسم الموجب بلا مساس");
-  const { buildInvoiceHtml } = require(path.join(dir, "..", "ameen-autoprint", "invoice-html.js"));
+  const { buildInvoiceHtml } = require(path.join(dir, "..", "invoice-print", "invoice-html.js"));
   const html = buildInvoiceHtml({ number: 1, date: "d", customer: "c", currencyIso: "USD", firstPay: 0, customerBalanceFound: false,
     items: [{ name: "x", qty: 1, unit: "u", unitPrice: 351.97, lineTotal: 351.97 }], ...m }, { usdDetail: true, flowPages: true });
   const t = html.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");

@@ -384,6 +384,11 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-AmeenRetired.ps1
 
+      # مخزون النشرة من الإداري بمهمة مستقلة (2026-12-30): دورة كاملة من نسخة لا تحوي أي ملف للأمين.
+      - name: Edari bulletin stock - standalone cycle without any Ameen file
+        shell: powershell
+        run: .\tools\tests\Test-EdariBulletinStock.ps1
+
       - name: Ameen retired - task disabling script (fake task table)
         shell: powershell
         run: .\tools\tests\Test-RetireAmeenTasks.ps1

@@ -48,6 +48,9 @@ const EXECUTED_UNDER_PS51 = [
   "tools/register-purchase-item-snapshot-task.ps1",
   "tools/auto-sync-price-lists.ps1",
   "tools/ameen-sync-agent.ps1",
+  // مخزون النشرة من الإداري وحده (2026-12-30): المكتبة المشتركة واختبارها
+  "tools/lib/bulletin-stock.ps1",
+  "tools/tests/Test-EdariBulletinStock.ps1",
   "tools/push-item-sales.ps1",
   "tools/push-item-costs.ps1",
   "tools/register-item-sales-task.ps1",

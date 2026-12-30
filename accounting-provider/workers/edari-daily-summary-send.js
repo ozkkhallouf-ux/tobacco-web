@@ -16,7 +16,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const DA = path.join(__dirname, "..", "..", "tools", "drive-invoice-archive", "lib");
+const DA = path.join(__dirname, "..", "..", "tools", "document-archive", "lib");
 const { createEdge, EdgeError } = require(path.join(DA, "edge"));
 const { redact } = require(path.join(DA, "redact"));
 

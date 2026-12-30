@@ -92,6 +92,7 @@ export const CHECKS = [
   'check-edari-price-sync-queue-sql.mjs',
   'check-edari-read-sync-freshness-sql.mjs',
   'check-edari-sync-alerts-sql.mjs',
+  'check-edari-without-ameen-files.mjs',
   'check-error-monitoring.mjs',
   'check-evening-supplier-purchases.mjs',
   'check-expense-entries-pipeline.mjs',

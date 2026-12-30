@@ -379,7 +379,7 @@ function writeMapping(dir) {
 }
 
 test("USD purchase stays outside the customer whole-dollar rule (#566): totals and balances keep cents", () => {
-  const T = require(path.join(DA, "..", "ameen-autoprint", "invoice-html.js"));
+  const T = require(path.join(DA, "..", "invoice-print", "invoice-html.js"));
   const inv = {
     number: "88", date: "2026-12-19", customer: "مورد تجريبي", currencyIso: "USD", total: 1234.56, discount: 0, extra: 0,
     firstPay: 0.75, customerBalanceFound: true, customerPreviousBalance: 10.4, customerBalance: -1223.41,

@@ -96,6 +96,7 @@ const byName = Object.fromEntries(comps.map((c) => [c.name, new Set(c.files)]));
 const need = (name, rel) => assert.ok(byName[name].has(rel), `${name} يعتمد على ${rel} وهو خارج خريطة التبعيات`);
 for (const m of read("tools/ameen-read-worker.ps1").matchAll(/\$PSScriptRoot\\([A-Za-z0-9_.-]+\.(ps1|sql))/g)) need("TOBACCO Ameen Read Worker", `tools/${m[1]}`);
 for (const m of read("tools/ameen-read-gateway.ps1").matchAll(/\.\\tools\\([A-Za-z0-9_.-]+\.(ps1|sql))/g)) need("TOBACCO Ameen Read Worker", `tools/${m[1]}`);
+for (const f of ["invoice-html.js", "customer-usd-money.js", "package.json"]) need("OZK-AmeenAutoPrint", `tools/invoice-print/${f}`);
 for (const f of ["watcher.js", "config.js", "invoice-html.js"]) {
   const src = read(`tools/ameen-autoprint/${f}`);
   need("OZK-AmeenAutoPrint", `tools/ameen-autoprint/${f}`);
@@ -122,7 +123,7 @@ assert.ok(Object.keys(invoiceAgent).every((k) => ["name", "runner", "files", "un
 for (const m of read("scripts/serve.mjs").matchAll(/from\s+["'](\.{1,2}\/[^"']+)["']/g)) need("OZK-Tobacco-Server (scripts/serve.mjs)", path.posix.join("scripts", m[1]));
 assert.deepEqual(affectedLongRunning(["docs/a.md", "tools/reader.ps1"], comps), []);
 assert.deepEqual(affectedLongRunning(["tools/ameen-read-gateway.ps1"], comps), ["TOBACCO Ameen Read Worker"]);
-assert.deepEqual(affectedLongRunning(["tools/ameen-autoprint/invoice-html.js", "scripts/serve.mjs", "tools/ameen-read-worker.ps1"], comps).length, 3);
+assert.deepEqual(affectedLongRunning(["tools/invoice-print/invoice-html.js", "scripts/serve.mjs", "tools/ameen-read-worker.ps1"], comps).length, 3);
 for (const forbidden of ["Stop-ScheduledTask", "Start-ScheduledTask", "Enable-ScheduledTask", "Disable-ScheduledTask", "Set-ScheduledTask", "Register-ScheduledTask", "Stop-Process", "Restart-Service", "Stop-Service", "taskkill", "schtasks"]) {
   assert.ok(!gateSrc.includes(forbidden), `البوابة لا تستعمل ${forbidden}`);
 }

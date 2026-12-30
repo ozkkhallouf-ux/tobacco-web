@@ -32,7 +32,7 @@ $Retire = @(
 # Must keep running. 'TOBACCO Ameen Sync' has an old name but a live Edari job: it copies the Edari stock report into
 # approved_price_items.stock_qty, which the price bulletin, the site and the shortage alerts read.
 $Keep = @(
-    'TOBACCO Ameen Sync', 'TOBACCO Edari Report Publisher', 'TOBACCO Edari Price Worker', 'TOBACCO Edari Archive', 'TOBACCO Edari AutoPrint',
+    'TOBACCO Ameen Sync', 'TOBACCO Edari Bulletin Stock', 'TOBACCO Edari Report Publisher', 'TOBACCO Edari Price Worker', 'TOBACCO Edari Archive', 'TOBACCO Edari AutoPrint',
     'TOBACCO Edari Control Scan', 'TOBACCO Edari Settings Guard', 'OZK Daily Summary', 'OZK Edari Remote A4', 'TOBACCO Local Web Server',
     'TOBACCO Documents Archive', 'OZK Edari Silent Shadow', 'OZK Maintenance Broker'
 )

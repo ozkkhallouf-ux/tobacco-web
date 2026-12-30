@@ -23,7 +23,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const money = require("../ameen-autoprint/customer-usd-money.js").load();
+const money = require("../invoice-print/customer-usd-money.js").load();
 
 export const NEAR_NEXT_DOLLAR = 0.99;
 const r6 = (n) => Math.round(Number(n) * 1e6) / 1e6;

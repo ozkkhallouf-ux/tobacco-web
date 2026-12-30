@@ -7,13 +7,13 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
 const comparePath = path.join(root, "tools", "edari-lab", "compare-results.mjs");
-const cmp = await import(comparePath);
+const cmp = await import(pathToFileURL(comparePath).href);
 const { businessView } = require("../workers/edari-lab-business.js");
 
 const T = "2026-12-02T15:00:00+03:00";

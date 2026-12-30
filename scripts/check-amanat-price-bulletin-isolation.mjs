@@ -8,7 +8,8 @@
 //
 // مسار مخزون النشرة الوحيد الذي يُفحص هنا من أوله لآخره:
 //   tools/ameen-stock-query.sql (يستبعد الامانة منذ PR #292)
-//     → ameen-sync-agent.ps1: Build-InventoryReport → Sync-PriceListStockOnFullUnitChange
+//     → ameen-sync-agent.ps1: Build-InventoryReport → Sync-PriceListStockOnFullUnitChange (tools/lib/bulletin-stock.ps1)
+//       ومن الإداري: tools/edari-read/sync-edari-bulletin-stock.ps1 بالدالة نفسها
 //     → approved_price_items.stock_qty
 //     → available_price_sync_feed (stock_qty > 0)
 //     → scripts/generate-price-lists.mjs (شرط الجملة والمفرق)
@@ -58,18 +59,22 @@ check(/\$query = Get-Content -Raw -LiteralPath \$StockQueryPath\n\s*\$rows = Inv
   "ameen-sync-agent.ps1: التقرير يُبنى من نتيجة ذلك الاستعلام مباشرة");
 check(/Sync-PriceListStockOnFullUnitChange [^\n]*-Report \$report\b/.test(agent),
   "ameen-sync-agent.ps1: مزامنة مخزون النشرة تأخذ ذلك التقرير نفسه");
-const syncFn = agent.match(/function Sync-PriceListStockOnFullUnitChange\([\s\S]*?\n\}\n/)?.[0] || "";
+const bulletinLib = read("tools/lib/bulletin-stock.ps1");
+const syncFn = bulletinLib.match(/function Sync-PriceListStockOnFullUnitChange\([\s\S]*?\n\}\n/)?.[0] || "";
 check(/foreach \(\$item in \$Report\.Items\)/.test(syncFn) && /\$newQty = To-Number \$entry\.Qty/.test(syncFn)
   && /Qty = \(To-Number \$item\.stockQty\)/.test(syncFn),
   "Sync-PriceListStockOnFullUnitChange: stock_qty = مجموع stockQty أصناف التقرير الرئيسي فقط");
 check(/if \(\$qty -le 0\) \{\n\s*\$status = "out"/.test(agent),
   "Build-InventoryReport: الكمية الرئيسية 0 ⇒ الحالة out (غير متوفر)");
-check(!WAREHOUSE_REF.test(agent), "ameen-sync-agent.ps1: لا يذكر تقارير المستودعات ولا الامانة إطلاقاً");
+for (const [name, text] of [["ameen-sync-agent.ps1", agent], ["lib/bulletin-stock.ps1", bulletinLib], ["edari-read/sync-edari-bulletin-stock.ps1", read("tools/edari-read/sync-edari-bulletin-stock.ps1")]]) {
+  check(!WAREHOUSE_REF.test(text), `${name}: لا يذكر تقارير المستودعات ولا الامانة إطلاقاً`);
+}
 
 // كاتب stock_qty الوحيد بين سكربتات Windows، ولا SQL يكتب على approved_price_items
-const psWriters = readdirSync("tools").filter((f) => f.endsWith(".ps1") && /stock_qty\s*=/.test(read(`tools/${f}`)));
-check(psWriters.length === 1 && psWriters[0] === "ameen-sync-agent.ps1",
-  `كاتب approved_price_items.stock_qty الوحيد في tools/ هو ameen-sync-agent.ps1 (${psWriters.join(", ")})`);
+const psWriters = readdirSync("tools", { recursive: true }).map((f) => f.replaceAll("\\", "/"))
+  .filter((f) => f.endsWith(".ps1") && !f.startsWith("tests/") && !f.includes("node_modules/") && /stock_qty\s*=/.test(read(`tools/${f}`)));
+check(psWriters.length === 1 && psWriters[0] === "lib/bulletin-stock.ps1",
+  `كاتب approved_price_items.stock_qty الوحيد في tools/ هو lib/bulletin-stock.ps1 (${psWriters.join(", ")})`);
 const sqlFiles = [
   ...readdirSync("supabase").filter((f) => f.endsWith(".sql")).map((f) => `supabase/${f}`),
   ...readdirSync("supabase/migrations").filter((f) => f.endsWith(".sql")).map((f) => `supabase/migrations/${f}`)
