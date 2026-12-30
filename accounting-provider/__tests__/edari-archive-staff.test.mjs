@@ -377,3 +377,17 @@ test("expense alerts: the row order of the snapshot is not an edit; old hashes u
   for (let i = 1; i < 5; i++) up = run(up, i % 2 ? [...edited].reverse() : edited, T0 + i * 60_000);
   assert.deepEqual(up.notices.map((x) => x.key.split("-").slice(0, 5).join("-")), ["edari-expense-edited-2026-51"]);
 });
+
+test("expense alerts: after the upgrade a reordered snapshot still reports an added line, a removed line and a changed amount, each once", () => {
+  const x = expenses();
+  const base = [];
+  for (const n of [301, 302, 303, 304, 305]) base.push(...EXP(n, 40), ...EXP(n, 5, { Remarks: "بيان ثانٍ" }));
+  const settle = (l) => { x.run(l); x.advance(60); const r = x.run([...l].reverse()); x.advance(60); return r.notices.map((k) => k.key.split("-").slice(2, 5).join("-")); };
+  x.run(base); // خط أساس بترتيب
+  assert.deepEqual(settle([...base].reverse()), [], "five reordered entries: silent");
+  const added = [...base, ...EXP(301, 9, { Remarks: "سطر ثالث" })];
+  assert.deepEqual(settle(added), ["edited-2026-301"]);
+  const removed = added.filter((r, i, a) => !(r.Num === 302 && a.findIndex((y) => y.Num === 302) <= i && i < a.findIndex((y) => y.Num === 302) + 2));
+  assert.deepEqual(settle(removed), ["edited-2026-301", "edited-2026-302"]);
+  assert.deepEqual(settle(removed.map((r) => (r.Num === 303 && r.Am === 40 ? { ...r, Am: 41 } : r))), ["edited-2026-301", "edited-2026-302", "edited-2026-303"]);
+});
