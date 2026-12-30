@@ -39,7 +39,7 @@ function yearCards(raw, year, chart, { openingLocked = false } = {}) {
     const factor = Number(r.UFactor2);
     add("item", r.Seq, r.Num, r.Name1, { grp: itemGroups.get(text(r.Group1)) || null, unit: text(r.Unt1) || null, unit2: text(r.Unt2) || null, factor: factor > 0 ? factor : null });
   }
-  for (const a of accounts(raw, chart.currency)) {
+  for (const a of accounts({ ...raw, chart: { currency: chart.currency } })) {
     const entity = a.ancestors.some((m) => groups.cash.has(m)) ? "cashbox" : a.ancestors.some((m) => groups.parties.has(m)) ? "party" : null;
     if (!entity) continue;
     // بعملة البطاقة نفسها. حساب بالليرة بلا رصيد بالليرة = غير معروف، لا معادل الدولار.

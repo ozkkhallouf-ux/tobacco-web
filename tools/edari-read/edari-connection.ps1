@@ -129,6 +129,16 @@ function Assert-EdariNotTraining {
   }
 }
 
+# Price writes: only the active company year of accounting-provider/config/fiscal-years.json: the same item id and
+# code can be another item in another year, so a plan built for one year must never reach another one.
+function Assert-EdariActiveYear {
+  param([Parameter(Mandatory)][string]$Alias)
+  $file = Join-Path $PSScriptRoot '..\..\accounting-provider\config\fiscal-years.json'
+  $cfg = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) | ConvertFrom-Json
+  $active = [string]$cfg.years.([string]$cfg.active).alias
+  if (-not $active -or $Alias -ne $active) { throw "edari write: '$Alias' is not the active company year ('$active')" }
+}
+
 # Live server alias (loopback only) or a sandbox. -DataPath = embedded mode, allowed ONLY for
 # sandbox copies (callers enforce the C:\OZK-MIG\...\sandbox rule before calling).
 function New-EdariConnString {

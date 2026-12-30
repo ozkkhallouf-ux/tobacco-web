@@ -11,6 +11,7 @@ $script:Inv = [Globalization.CultureInfo]::InvariantCulture
 
 function FS-ConnString([string]$Alias, [string]$Server = '127.0.0.1', [int]$Port = 16000) {
   if ($Alias -notmatch '^[0-9A-Za-z_-]{1,40}$') { throw "bad alias '$Alias'" }
+  Assert-EdariActiveYear -Alias $Alias
   New-EdariConnString -ServerHost $Server -Port $Port -Alias $Alias
 }
 

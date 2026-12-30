@@ -24,6 +24,7 @@ const { execFile } = require("child_process");
 
 const { loadModes, roleFor, DEFAULT_PATH: DEFAULT_MODES_PATH } = require("../../../accounting-provider/lib/local-modes");
 const { loadEdariAccess } = require("../../../accounting-provider/lib/worker-gate");
+const { attachChart } = require("../../../accounting-provider/lib/fiscal-year");
 const { buildCanonicalInvoices, assertPrintMapping } = require("../../../accounting-provider/adapters/edari-odbc/print-source");
 const { invoices } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
 const { emissionDecision, consistencyIssues } = require("../../../accounting-provider/lib/canonical-invoice");
@@ -73,7 +74,7 @@ function readSnapshotDir(dir) {
     if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`edari lookup: bad query name ${name}`);
     raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8").replace(/^﻿/, ""));
   }
-  return raw;
+  return attachChart(raw, manifest.alias);
 }
 
 // لقطة by_number ⇒ الأسماء التي يقرؤها normalize/print-source.
@@ -86,6 +87,7 @@ function fromByNumberSnapshot(snap) {
   if (Array.isArray(snap.ledger_raw)) raw.ledger_raw = snap.ledger_raw;
   // أسعار الصرف التي يضبطها المستخدم في الإداري (File17n): سعر الليرة لفاتورة A4 بالليرة. غيابها ⇒ رفض لا تخمين.
   if (Array.isArray(snap.currency_rates)) raw.currency_rates = snap.currency_rates;
+  if (snap.chart) raw.chart = snap.chart;
   return raw;
 }
 

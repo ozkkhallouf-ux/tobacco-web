@@ -136,6 +136,8 @@ const MANUAL_EDARI = "tools/manual-a4-print/lib/edari-source.js";
 const MANUAL_EDARI_IMPORTS = [
   "../../../accounting-provider/lib/local-modes",
   "../../../accounting-provider/lib/worker-gate",
+  // شجرة حسابات شركة السنة ورموز عملاتها (2026-12-30): إعداد يُقرأ فقط، بلا كتابة ولا شبكة.
+  "../../../accounting-provider/lib/fiscal-year",
   "../../../accounting-provider/adapters/edari-odbc/print-source",
   "../../../accounting-provider/adapters/edari-odbc/normalize",
   "../../../accounting-provider/lib/canonical-invoice",
@@ -169,7 +171,10 @@ const MANUAL_VOUCHER_IMPORTS = [
   const srv = read("tools/manual-a4-print/server.js");
   assert.match(srv, /try \{[\s\S]{0,400}require\("\.\/lib\/voucher-source"\)/, "server.js: وحدة السندات تُحمَّل داخل try");
 }
-const manualPaths = [MANUAL_EDARI, MANUAL_VOUCHERS].map((p) => p.split("/").join(path.sep));
+// طبقة الاتصال تقرأ ملف السنوات وحده، لمنع كتابة الأسعار على سنة غير نشطة (Assert-EdariActiveYear، 2026-12-30).
+const YEAR_GUARD = "tools/edari-read/edari-connection.ps1";
+assert.deepEqual([...read(YEAR_GUARD).matchAll(/accounting-provider[\\/][\w.\\/-]+/g)].map((m) => m[0].replaceAll("\\", "/")).filter((x, i, l) => l.indexOf(x) === i), ["accounting-provider/config/fiscal-years.json"], `${YEAR_GUARD}: ملف السنوات وحده`);
+const manualPaths = [MANUAL_EDARI, MANUAL_VOUCHERS, YEAR_GUARD].map((p) => p.split("/").join(path.sep));
 assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f) && !manualPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
 for (const rel of ALLOWED_CONSUMERS) {
   const text = read(rel.split(path.sep).join("/"));

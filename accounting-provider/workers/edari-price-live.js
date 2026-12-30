@@ -25,6 +25,7 @@ const { spawnSync } = require("child_process");
 const { validateMap } = require("../lib/identity-map");
 const { runPriceWrite } = require("../lib/price-write-runner");
 const { loadModes, DEFAULT_PATH } = require("../lib/local-modes");
+const { requireActiveAlias } = require("../lib/fiscal-year");
 const { loadEdariAccess } = require("../lib/worker-gate");
 const { workerRole } = require("../lib/domain-modes");
 const { createSupabaseWriteLease } = require("../lib/supabase-write-lease");
@@ -46,6 +47,7 @@ const PS_WRITE_TIMEOUT_MS = 240 * 1000;
 
 function createLivePsIo(alias, { apply, maxBatch, levels, run = spawnSync, readTimeoutMs = PS_READ_TIMEOUT_MS, writeTimeoutMs = PS_WRITE_TIMEOUT_MS }) {
   if (!/^[A-Za-z0-9_]{1,60}$/.test(String(alias || ""))) throw new Error("bad --alias");
+  requireActiveAlias(alias); // رقم المادة نفسه مادة أخرى في سنة أخرى: لا قراءة ولا كتابة أسعار إلا على السنة النشطة
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "edari-price-live-"));
   const ps = (args, timeout) => {
     const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, ...args, "-ExitProcess"],

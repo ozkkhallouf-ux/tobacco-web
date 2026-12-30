@@ -19,6 +19,7 @@ const fs = require("fs");
 const path = require("path");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const { emissionDecision, printDecision, consistencyIssues } = require("../lib/canonical-invoice");
+const { attachChart } = require("../lib/fiscal-year");
 const { toPrintModel } = require("../lib/print-model");
 const { toReceiptModel } = require("../lib/receipt-model");
 const { invoiceBalanceAt, previewBalanceNow, balanceForPrint, withUnverifiedNotice } = require("../lib/invoice-balance");
@@ -32,7 +33,7 @@ function readSnapshot(dir) {
     if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`bad query name ${name}`);
     raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
   }
-  return raw;
+  return attachChart(raw, manifest.alias);
 }
 
 // noBalance: مجموعة أرقام Seq لحسابات الكاش العامة (زبون سوري 219، زبون نقدي 222، زبون دولار 147، بسطة 86): حسابها

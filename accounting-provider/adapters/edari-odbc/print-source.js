@@ -13,7 +13,7 @@ const { invoices } = require("./normalize");
 const { parseAmeenMigrationTag, mentionsAmeenUntagged } = require("../../lib/ameen-migration-tag");
 const fs = require("fs");
 const { ledgerByAccount, invoiceBalanceProof, invoiceBalanceProofNative } = require("./ledger-running");
-const { ACCOUNT_CURRENCY } = require("./normalize");
+const { chartOf } = require("./normalize");
 const { fileSypPerUsd } = require("../../lib/edari-syp-rate");
 
 // retailSypRate: { pattern, min, max } أو false صراحةً — لا قيمة ضمنية لعملة إيصال المفرق.
@@ -251,7 +251,7 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
       // التقريب مرة واحدة عند العرض (print-model / receipt-model).
       const balance = num(party.Tot1) - num(party.Tot2);
       // عملة الحساب (File11n.Acur) ورصيده الرسمي بها: الليرة من CTot1 − CTot2 لا من الدولار × سعر اليوم (طلب عمر 2026-12-15).
-      const accountCurrency = str(party.Acur) === "" ? null : ACCOUNT_CURRENCY[Number(party.Acur)] || null;
+      const accountCurrency = str(party.Acur) === "" ? null : chartOf(ref).currency[Number(party.Acur)] || null;
       const nativeCols = party.CTot1 !== undefined || party.CTot2 !== undefined;
       const balanceNative = accountCurrency === "USD" ? balance : accountCurrency === "SYP" && nativeCols ? num(party.CTot1) - num(party.CTot2) : NaN;
       let atInvoice = null, atInvoiceNative = null;

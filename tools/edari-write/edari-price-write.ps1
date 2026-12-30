@@ -84,6 +84,7 @@ if ($livePlan) {
   foreach ($lv in $liveLevelInts) { if ($lv -ne 1 -and $lv -ne 2) { throw "edari live plan: level $lv not allowed (1 wholesale, 2 half-wholesale = site retail; 3-5 never written)" } }
   if ($MaxBatch -gt 200) { throw "edari live plan: -MaxBatch above 200 refused" }
   $PlanFile = $LivePlanFile
+  Assert-EdariActiveYear -Alias $LiveAlias
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live plan)"
   $connString = New-EdariConnString -Port 16000 -Alias $LiveAlias
 }
@@ -109,6 +110,7 @@ if ($livePlan) {
     if ([math]::Abs($LiveNewPrice - $LiveExpectedOld) -gt 0.05) { throw "edari live change: |new - old| must be <= 0.05" }
   } elseif ($LiveNewPrice -ne -1 -or $LiveExpectedOld -ne -1) { throw "edari live probe: -LiveNewPrice/-LiveExpectedOld are only for -LiveTestMode change" }
   if ($ReadNums -or $ReadNumsFile) { if (@($ReadNums).Count -ne 1 -or [string]$ReadNums[0] -ne $LiveTestNum -or $ReadNumsFile) { throw "edari live probe: read is limited to -ReadNums $LiveTestNum" } }
+  Assert-EdariActiveYear -Alias $LiveAlias
   $full = "tcp://127.0.0.1:16000/$LiveAlias (live probe $LiveTestMode, item $LiveTestNum)"
   $connString = New-EdariConnString -Port 16000 -Alias $LiveAlias
 } elseif ($SandboxServerPort) {

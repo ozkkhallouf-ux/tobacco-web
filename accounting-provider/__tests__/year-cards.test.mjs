@@ -87,3 +87,37 @@ test("only the cards snapshot may open the company being built, and nothing that
   assert.match(shot, /cards {7}= @\('items_raw', 'item_groups_raw', 'accounts_raw', 'masters_raw'\)/);
   for (const dir of ["tools/edari-write", "tools/edari-read"]) for (const f of fs.readdirSync(path.join(root, dir)).filter((x) => x.endsWith(".ps1") && !["edari-connection.ps1", "edari-read-lib.ps1", "edari-snapshot.ps1"].includes(x))) assert.doesNotMatch(read(`${dir}/${f}`), /CardsRead/, f);
 });
+
+test("reading a snapshot uses the chart of its own company, so 2027 USD boxes never become customers", () => {
+  const { loadSnapshot } = require("../workers/edari-shadow-sync");
+  const { readSnapshot: preview } = require("../workers/edari-print-preview");
+  const { readSnapshotDir, fromByNumberSnapshot } = require("../../tools/manual-a4-print/lib/edari-source");
+  const normalize = require("../adapters/edari-odbc/normalize");
+  const write = (alias, raw) => { const d = snap(alias, raw), f = path.join(d, "manifest.json"); fs.writeFileSync(f, JSON.stringify({ schema: "ozk.edari-snapshot.v1", ...JSON.parse(fs.readFileSync(f)) })); return d; };
+  const kinds = (raw) => normalize.parties(raw).map((p) => `${p.account_id}:${p.kind}:${p.currency}`).sort();
+  const d26 = write("edari2026", R26), d27 = write("edari2027", R27);
+  for (const read of [(d) => loadSnapshot(d).raw, preview, readSnapshotDir]) {
+    const a = read(d26), b = read(d27);
+    assert.ok(kinds(a).includes("100:customer:USD") && !kinds(a).some((k) => k.startsWith("90:")));
+    assert.ok(kinds(b).includes("100:customer:USD") && !kinds(b).some((k) => /^(20|87):/.test(k)), kinds(b).join());
+    assert.equal(normalize.accounts(b).find((x) => x.account_id === "87").currency, "SYP");
+    assert.equal(normalize.balances(b).find((x) => x.account_id === "87").balance_native, 1500);
+    // 2026 بلا أي فرق عن السلوك القائم.
+    const { chart, ...bare } = a;
+    assert.ok(chart);
+    assert.deepEqual(normalize.parties(a), normalize.parties(bare));
+    assert.deepEqual(normalize.balances(a), normalize.balances(bare));
+  }
+  const by = fromByNumberSnapshot({ ...loadSnapshot(d27).raw, invoice_heads_by_number: [], invoice_lines_by_number: [] });
+  assert.equal(by.chart.currency[1], "SYP");
+  assert.throws(() => loadSnapshot(write("edari2027", R26)), { code: "FISCAL_CHART_CHANGED" });
+});
+
+test("prices are read and written on the active year only", () => {
+  const { createLivePsIo } = require("../workers/edari-price-live");
+  assert.throws(() => createLivePsIo("edari2027", { apply: true, maxBatch: 1, levels: [1], run: () => assert.fail("reached Edari") }), { code: "FISCAL_YEAR_NOT_ACTIVE" });
+  const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
+  const w = read("tools/edari-write/edari-price-write.ps1");
+  for (const mode of ["live plan", "live probe"]) assert.match(w, new RegExp(`Assert-EdariActiveYear -Alias \\$LiveAlias\\r?\\n  \\$full = "[^"]*\\(${mode}`));
+  assert.match(read("tools/edari-write/edari-full-sync-lib.ps1"), /Assert-EdariActiveYear -Alias \$Alias\r?\n  New-EdariConnString/);
+});

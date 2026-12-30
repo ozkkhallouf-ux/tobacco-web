@@ -23,7 +23,6 @@ const STATE_DIR = path.join(process.env.ProgramData || process.env.PROGRAMDATA |
 const CONFIRM_MS = 45_000;
 const NOTICE_WINDOW_MS = 3 * 86_400_000; // كنافذة إشعارات الأرشيف؛ مفتاح الخادم يمنع التكرار خلالها
 const MASS_DELETE_LIMIT = 5;
-const CURR = Object.freeze({ 0: "USD", 2: "SYP" });
 const migrated = (r) => [r.Remarks, r.Exp1].some((x) => /^\s*AMN-/i.test(String(x || "")) || parseAmeenMigrationTag(x));
 const money = (n, iso) => `${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${iso === "USD" ? "$" : iso === "SYP" ? "ل.س" : iso}`;
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -31,6 +30,7 @@ const r2 = (x) => Math.round(x * 100) / 100;
 // كل قيد فيه مصروف ⇒ { num, date, posted, lines: [{account, iso, amount (مدين − دائن), usd}], from, remarks }.
 function expenseEntries(snap, mapping) {
   const accounts = new Map(normalize.accounts(snap).map((a) => [a.account_id, a]));
+  const curr = normalize.chartOf(snap).currency;
   const masters = ((mapping.accountMasters || {}).expenses || ["44"]).map(String);
   const isExpense = (l) => (accounts.get(l.account_id) || { ancestors: [] }).ancestors.some((m) => masters.includes(m));
   const nameOf = (l) => (accounts.get(l.account_id) || {}).name || `حساب ${l.account_id}`;
@@ -48,7 +48,7 @@ function expenseEntries(snap, mapping) {
     if (!exp.length) continue;
     const byAcc = new Map();
     for (const l of exp) {
-      const iso = CURR[Number(l.currency || 0)] || `عملة ${l.currency}`;
+      const iso = curr[Number(l.currency || 0)] || `عملة ${l.currency}`;
       const key = `${l.account_id}|${iso}`;
       const x = byAcc.get(key) || { account: nameOf(l), iso, amount: 0, usd: 0 };
       const sign = l.debit ? 1 : -1;

@@ -21,6 +21,7 @@ const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
 const { runQueryFromRaw } = require("../adapters/edari-odbc/normalize");
 const { validateModes, workerRole } = require("../lib/domain-modes");
 const { resolve } = require("../lib/identity-map");
+const { attachChart } = require("../lib/fiscal-year");
 const { MONEY_TOLERANCE, QTY_TOLERANCE, FIELDS, compareKeyed, summarize } = require("../lib/comparator");
 
 const SAMPLE_LIMIT = 50;
@@ -37,6 +38,7 @@ function loadSnapshot(dir, { now = Date.now() } = {}) {
     if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`snapshot: bad query name ${name}`);
     raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
   }
+  attachChart(raw, manifest.alias);
   return { manifest, raw, runQuery: runQueryFromRaw(raw) };
 }
 

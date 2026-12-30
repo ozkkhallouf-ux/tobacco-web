@@ -54,6 +54,20 @@ function requireActiveAlias(alias, cfg = loadFiscalYears()) {
   return year;
 }
 
+// يرفق شجرة حسابات الشركة ورموز عملاتها باللقطة، بحسب الـalias المكتوب في manifest. alias غير مسجَّل (مختبر، اختبار) ⇒
+// بلا تغيير. حساب المجموعة موجود برمز آخر ⇒ خطأ: الإداري أعاد استعمال المعرّف، والقراءة به تخلط الزبائن بالصناديق.
+function attachChart(raw, alias, cfg = loadFiscalYears()) {
+  const y = Object.values(cfg.years).find((x) => x.alias.toLowerCase() === String(alias || "").trim().toLowerCase());
+  if (!y || !y.chart) return raw;
+  const parties = y.chart.parties.filter((p) => ["customer", "supplier"].includes(p.kind));
+  // دليل كامل (فيه حسابات أب) ⇒ كل المجموعات مطلوبة. autoprint يقرأ حسابات الزبائن وحدها بلا آبائها ⇒ يُفحص ما حضر فقط.
+  const full = (raw.accounts_raw || []).some((r) => Number(r.SubCount) > 0);
+  const code = new Map((raw.accounts_raw || []).map((r) => [String(r.Seq).trim(), String(r.Num).trim()]));
+  for (const g of [...y.chart.cash, ...parties]) if ((full || code.has(g.seq)) && code.get(g.seq) !== g.code) throw fyError("FISCAL_CHART_CHANGED", `${y.alias}: account ${g.seq} is not ${g.code}`);
+  raw.chart = { currency: y.chart.currency, partyMaster: Object.fromEntries(parties.map((p) => [p.seq, p.kind])) };
+  return raw;
+}
+
 function scopedId(year, id) {
   const y = Number(year);
   if (!Number.isInteger(y) || y < BARE_ID_YEAR || y > 2099) throw fyError("FISCAL_YEAR_INVALID", `bad year ${year}`);
@@ -66,4 +80,4 @@ function yearStateDir(dir, year) {
   return Number(year) === BARE_ID_YEAR ? dir : path.join(dir, `fy${Number(year)}`);
 }
 
-module.exports = { SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, scopedId, yearStateDir };
+module.exports = { SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };
