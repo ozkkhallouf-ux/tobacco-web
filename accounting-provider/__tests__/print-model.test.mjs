@@ -32,7 +32,7 @@ const canonical = toCanonical("edari", {
 test("print model: canonical (any provider) renders byte-identical HTML to today's Ameen auto-print", () => {
   const model = toPrintModel(canonical, { itemName, balance: { found: true, value: 12500.5 } });
   assert.equal(buildInvoiceHtml(plain(model)), buildInvoiceHtml(ameenObject));
-  assert.match(buildInvoiceHtml(model), /إجمالي الكمية بالكرتونة: 2\.006 كرتونة/);
+  assert.match(buildInvoiceHtml(model), /إجمالي الكمية بالكرتونة: 2 كرتونة/);
   assert.equal(model.firstPay, 1000);
   assert.equal(model.items[1].qty, 0.3);
 });

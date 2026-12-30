@@ -80,10 +80,10 @@ test("rendered A4 (priced and unpriced), archive text check and the lira copy sh
 test("quantity total: per second unit, leftover كروز on the standard 50, never mixing units", () => {
   const tot = (rows) => unitTotals(model(rows).m.items);
   const cartons = [[50, 50, 6], [50, 75, 6], [50, 125, 6], [50, 150, 6], [12, 18, 10], [12, 7, 10], [70, 105, 2], [120, 30, 1.5]];
-  assert.deepEqual(tot([...cartons, [0, 39, 5]]), { label: "إجمالي الكمية بالكرتونة", text: "12.6133 كرتونة" }); // مثال عمر
+  assert.deepEqual(tot([...cartons, [0, 39, 5]]), { label: "إجمالي الكمية بالكرتونة", text: "12.6 كرتونة" }); // مثال عمر
   assert.deepEqual(tot([[20, 30, 3], ...cartons, [0, 39, 5], [6, 9, 2], [25, 30, 4], [9, 5, 1], [24, 12, 1]]),
-    { label: "إجمالي الكمية", text: "14.1133 كرتونة + 2 طرد + 1.2 شرحة + 5 علبة" });
-  assert.deepEqual(tot([[20, 40, 3], [20, 7, 3]]), { label: "إجمالي الكمية", text: "2.35 طرد" });
+    { label: "إجمالي الكمية", text: "14.1 كرتونة + 2 طرد + 1.2 شرحة + 5 علبة" });
+  assert.deepEqual(tot([[20, 40, 3], [20, 7, 3]]), { label: "إجمالي الكمية", text: "2.4 طرد" });
   assert.equal(tot([[12, 4, 1], [12, 4, 1], [12, 4, 1]]).text, "1 كرتونة");
   const { m } = model([[50, 75, 6], [20, 30, 3]]);
   for (const o of [{ usdDetail: true, flowPages: true }, {}]) assert.match(textOf(buildInvoiceHtml(m, o)).replace(/\s+/g, " "), /إجمالي الكمية: 1\.5 كرتونة \+ 1\.5 طرد/);
