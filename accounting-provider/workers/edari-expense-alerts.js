@@ -29,7 +29,9 @@ const money = (n, iso) => `${Math.abs(n).toLocaleString("en-US", { minimumFracti
 const r2 = (x) => Math.round(x * 100) / 100;
 
 // كل قيد فيه مصروف ⇒ { num, date, posted, lines: [{account, iso, amount (مدين − دائن), usd}], from, remarks }.
-function expenseEntries(snap, mapping) {
+// الأسطر بترتيب رقمها في الدفتر: الاستعلام بلا ORDER BY، وترتيب الصفوف يختلف من موصل لآخر، والبصمة تشمل الترتيب
+// (تبديل الموصل 2026-12-30 أرسل خمسة «مصروف معدّل» لقيود لم تتغيّر). rowOrder: ترتيب اللقطة، لترقية البصمات القديمة وحدها.
+function expenseEntries(snap, mapping, { rowOrder = false } = {}) {
   const accounts = new Map(normalize.accounts(snap).map((a) => [a.account_id, a]));
   const masters = ((mapping.accountMasters || {}).expenses || ["44"]).map(String);
   const isExpense = (l) => (accounts.get(l.account_id) || { ancestors: [] }).ancestors.some((m) => masters.includes(m));
@@ -44,6 +46,7 @@ function expenseEntries(snap, mapping) {
   }
   const out = new Map();
   for (const [num, own] of byNum) {
+    if (!rowOrder) own.sort((a, b) => Number(a.entry_id) - Number(b.entry_id));
     const exp = own.filter(isExpense);
     if (!exp.length) continue;
     const byAcc = new Map();
@@ -80,15 +83,19 @@ function noticeText(kind, e) {
   return lines.map((l) => R + l).join("\n");
 }
 
-// state: { baselinedAt, known: {num: {h, e, told}}, seen: {num: {h, since}}, notices: [{key, text, at}] }
-function advance(state, current, { now, years }) {
+// state: { baselinedAt, order: 2 (بصمات بترتيب الدفتر), known: {num: {h, e, told}}, seen: {num: {h, since}}, notices: [{key, text, at}] }
+function advance(state, current, { now, years, rowOrder = null }) {
   // الترحيل وحده ليس تعديلاً: ترحيل مصاريف الأسبوع دفعة واحدة لا يولّد سيل رسائل.
   const hash = ({ posted, ...e }) => crypto.createHash("sha256").update(JSON.stringify(e)).digest("hex").slice(0, 24);
   const cur = new Map([...current].map(([n, e]) => [n, { h: hash(e), e }]));
   if (!state.baselinedAt) {
-    return { baselinedAt: new Date(now).toISOString(), known: Object.fromEntries([...cur].map(([n, c]) => [n, { h: c.h }])), seen: {}, notices: [] };
+    return { baselinedAt: new Date(now).toISOString(), order: 2, known: Object.fromEntries([...cur].map(([n, c]) => [n, { h: c.h }])), seen: {}, notices: [] };
   }
   const known = { ...state.known };
+  // ترقية صامتة مرة واحدة: بصمة قديمة تطابق القيد نفسه بترتيب اللقطة = لم يتغيّر، فتُستبدل بلا رسالة. غير المطابق تعديل حقيقي.
+  if (state.order !== 2 && rowOrder) {
+    for (const [num, e] of rowOrder) if (known[num] && cur.has(num) && known[num].h === hash(e)) known[num] = { ...known[num], h: cur.get(num).h };
+  }
   const seen = {};
   const notices = state.notices.filter((n) => now - Date.parse(n.at) <= NOTICE_WINDOW_MS);
   const add = (kind, num, h, e) => notices.push({ key: `edari-expense-${kind}-${e.date.slice(0, 4)}-${num}-${h}`, text: noticeText(kind, e), at: new Date(now).toISOString() });
@@ -108,14 +115,14 @@ function advance(state, current, { now, years }) {
   // حذف جماعي مفاجئ: لقطة ناقصة على الأرجح، فلا سيل رسائل. يبقى قيد الانتظار ويُبلَّغ حين يعود العدد طبيعياً.
   if (gone.length > MASS_DELETE_LIMIT) for (const num of gone) seen[num] = { h: "gone", since: now };
   else for (const num of gone) { add("deleted", num, known[num].h, known[num].e); delete known[num]; }
-  return { ...state, known, seen, notices };
+  return { ...state, order: 2, known, seen, notices };
 }
 
 function run({ snap, mapping, stateFile, now = Date.now() }) {
   let state = {};
   // ملف تالف يرمي: خط أساس صامت جديد كان سيُضيع مصاريف بلا تبليغ.
   if (fs.existsSync(stateFile)) state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-  const next = advance(state, expenseEntries(snap, mapping), { now, years: new Set(snap.ledger_raw.map((r) => String(r.Date || "").slice(0, 4))) });
+  const next = advance(state, expenseEntries(snap, mapping), { rowOrder: state.order === 2 ? null : expenseEntries(snap, mapping, { rowOrder: true }), now, years: new Set(snap.ledger_raw.map((r) => String(r.Date || "").slice(0, 4))) });
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
   fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(next));
   fs.renameSync(`${stateFile}.tmp`, stateFile);
