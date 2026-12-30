@@ -101,6 +101,7 @@ function Invoke-Wrapper([string]$StateDir, [string[]]$Extra) {
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 0
     $a = @('-StateDir', $StateDir, '-NodeExe', $fakeNode, '-SnapshotScript', $fakeSnap, '-EnvFile', $envFile, '-SalesIdentity', $identityFile) + @($Extra)
+    if ($a -notcontains '-LinksFile') { $a += @('-LinksFile', (Join-Path $base 'no-links.json')) }  # never the machine's real file
     $out = & $psExe -NoProfile -ExecutionPolicy Bypass -File $wrapper @a 2>&1 | ForEach-Object { [string]$_ }
     return @{ Code = $LASTEXITCODE; Out = ($out -join "`n") }
 }
@@ -199,9 +200,19 @@ try {
     Assert-True ($sc.Count -eq 1 -and [string]$sc[0].argv[[array]::IndexOf($sc[0].argv, '--identity') + 1] -eq $identityFile) 'approved identity map passed'
     Assert-True ($sc.Count -eq 1 -and [string]$sc[0].argv[[array]::IndexOf($sc[0].argv, '--state-dir') + 1] -eq $s4) 'state dir passed (worker checks its flag again)'
     Assert-True ($sc.Count -eq 1 -and $sc[0].identity -and $sc[0].salesEnv -eq '1' -and $null -eq $sc[0].controlEnv) 'OZK_SALES_ANALYTICS_APPLY=1 only (no OZK_CONTROL_APPLY)'
+    # Links between fiscal years: absent -> not passed; present -> both workers get it (a year after 2026 stops without it).
+    Assert-True (-not ($c[0].argv -contains '--links') -and -not ($sc[0].argv -contains '--links')) 'no links file -> no --links'
     $st = Read-Status $s4
     Assert-True ([int]$st.salesAnalytics.daysChanged -eq 2 -and [int]$st.salesAnalytics.consecutiveFailures -eq 0 -and [string]$st.salesAnalytics.lastSuccessAt -ne '') 'status.json salesAnalytics block records the pass'
     Assert-True ((Read-Log $s4) -match 'sales ok days_changed=2') 'sales cycle logged'
+    $links = Join-Path $base 'fiscal-links.json'
+    [IO.File]::WriteAllText($links, '{"years":{}}', $utf8)
+    Set-Mode 'ok'; Set-SalesMode 'ok'
+    $r = Invoke-Wrapper $s4 @('-Apply', '-LinksFile', $links)
+    $c = @(Read-Calls); $sc = @(Read-SalesCalls)
+    Assert-True ($r.Code -eq 0 -and $c.Count -eq 1 -and ($c[0].argv -contains '--links') -and [string]$c[0].argv[[array]::IndexOf($c[0].argv, '--links') + 1] -eq $links) 'links file reaches the control scan'
+    Assert-True ($sc.Count -eq 1 -and ($sc[0].argv -contains '--links') -and [string]$sc[0].argv[[array]::IndexOf($sc[0].argv, '--links') + 1] -eq $links) 'links file reaches the sales analytics worker'
+    $st = Read-Status $s4
     $okControl = [string]$st.lastSuccessAt; $okSales = [string]$st.salesAnalytics.lastSuccessAt
     Start-Sleep -Seconds 1
     Set-Mode 'ok'; Set-SalesMode 'fail'
