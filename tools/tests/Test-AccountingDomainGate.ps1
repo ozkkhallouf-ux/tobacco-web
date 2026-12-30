@@ -154,7 +154,7 @@ try {
   Assert 'stock(edari): الأحدث وحده (الأول) لا يُتخطّى إلى أقدم' ($null -eq (Select-EdariStockReport -Rows @((Row '' '2026-12-06T15:59:00+00:00' @($item)), (Row 'edari' '2026-12-06T15:58:00+00:00' @($item))) -NowUtc $now).Report)
 
   $agentText = [IO.File]::ReadAllText($agentPath, [Text.Encoding]::UTF8)
-  Assert 'agent: مخزون النشرة من الإداري موصول ببوابة صارمة' (($agentText -match 'elseif \(Test-OzkEdariDomainActive -Domain "stock"\)') -and ($agentText -match 'Get-LatestEdariStockReport -SupabaseUrl'))
+  Assert 'agent: مخزون النشرة من الإداري موصول ببوابة صارمة' (($agentText -match 'elseif \(Test-OzkEdariDomainActive -Domain "stock" -ModesReader \{ Read-OzkAccountingModesLive -AccessToken \$session\.access_token \}\)') -and ($agentText -match 'Get-LatestEdariStockReport -SupabaseUrl'))
 } finally {
   Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
