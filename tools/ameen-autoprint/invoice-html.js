@@ -169,6 +169,15 @@ function quantityTotalHtml(items) {
   return quantityTotals(items).map((t) => `${qtyText(t)} ${esc(t.unit)}`.trim()).join(" + ");
 }
 
+// منزلة عشرية واحدة كحد أقصى؛ كمية موجبة كانت ستُطبع صفراً تأخذ أول منزلة تُظهرها، وحدها (0.04 لا «0»).
+function totalText(qty) {
+  const q = Math.round(qty * 1e9) / 1e9;
+  for (let d = 1; ; d++) {
+    const v = Math.round((q + Number.EPSILON) * 10 ** d) / 10 ** d;
+    if (v !== 0 || q === 0 || d === 6) return v.toLocaleString("en-US", { maximumFractionDigits: d });
+  }
+}
+
 // إجمالي كمية فاتورة الجملة A4 (طلب عمر 2026-12-30): كل سطر يحمل total {unit, qty} بكامل الدقة من نموذج الطباعة، ولكل وحدة
 // مجموعها بترتيب أول ظهور والكرتونة أولاً، بمنزلة عشرية واحدة كحد أقصى تُقرَّب عند العرض وحده. كرتونة وحدها ⇒ «إجمالي الكمية
 // بالكرتونة»، ومعها أو بدلها وحدات أخرى ⇒ «إجمالي الكمية». سطر بلا total (الأمين، المشتريات، المفرق) ⇒ null، فالسطر القديم.
@@ -179,7 +188,7 @@ function unitTotals(items) {
   const list = [...m].sort((x, y) => (y[0] === "كرتونة") - (x[0] === "كرتونة"));
   return {
     label: list.length === 1 && list[0][0] === "كرتونة" ? "إجمالي الكمية بالكرتونة" : "إجمالي الكمية",
-    text: list.map(([unit, qty]) => `${(Math.round(Math.round(qty * 1e9) / 1e8) / 10).toLocaleString("en-US", { maximumFractionDigits: 1 })} ${unit}`.trim()).join(" + "),
+    text: list.map(([unit, qty]) => `${totalText(qty)} ${unit}`.trim()).join(" + "),
   };
 }
 

@@ -85,6 +85,9 @@ test("quantity total: per second unit, leftover كروز on the standard 50, nev
     { label: "إجمالي الكمية", text: "14.1 كرتونة + 2 طرد + 1.2 شرحة + 5 علبة" });
   assert.deepEqual(tot([[20, 40, 3], [20, 7, 3]]), { label: "إجمالي الكمية", text: "2.4 طرد" });
   assert.equal(tot([[12, 4, 1], [12, 4, 1], [12, 4, 1]]).text, "1 كرتونة");
+  // موجبة صغيرة لا تظهر صفراً، والبقية بمنزلة واحدة.
+  assert.equal(tot([[0, 2, 5], [20, 41, 3]]).text, "0.04 كرتونة + 2.1 طرد");
+  assert.equal(tot([[120, 0.5, 5]]).text, "0.004 كرتونة");
   const { m } = model([[50, 75, 6], [20, 30, 3]]);
   for (const o of [{ usdDetail: true, flowPages: true }, {}]) assert.match(textOf(buildInvoiceHtml(m, o)).replace(/\s+/g, " "), /إجمالي الكمية: 1\.5 كرتونة \+ 1\.5 طرد/);
   assert.equal(unitTotals(sypFromPricedItems({ number: 1, total: m.total, discount: 0, extra: 0 }, m.items, 150, null).items).text, "1.5 كرتونة + 1.5 طرد");
