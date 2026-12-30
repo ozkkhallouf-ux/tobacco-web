@@ -29,7 +29,7 @@ const build = (rows, { book = 1, print = PRINT } = {}) => {
 const itemName = (id) => `مادة ${Number(id) - 1000}`;
 const model = (rows, o) => { const p = build(rows, o); return { p, m: toPrintModel(p.canonical, { itemName, partyPhone: p.partyAccount.phone }) }; };
 const shown = (m) => m.items.map((it) => `${qtyText(it)} ${it.unit} @${it.unitPrice}`);
-const textOf = (html) => html.replace(/<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ");
+const textOf = (html) => html.slice(html.indexOf("<body")).split(/<[^>]*>/).join(" ").replaceAll("&nbsp;", " ");
 
 test("factor 50: 50/75/125/150 → 1, 1.5, 2.5, 3 cartons at the carton price", () => {
   const { m, p } = model([[50, 50, 6], [50, 75, 6], [50, 125, 6], [50, 150, 6]]);
