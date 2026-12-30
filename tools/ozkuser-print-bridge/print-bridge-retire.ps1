@@ -44,7 +44,7 @@ function BridgeProcs {
     $_.CommandLine -match 'ozk-print-bridge(-watchdog|-hidden)?(\.generated)?\.(ps1|vbs)' -and $_.CommandLine -notmatch 'CashierReprint|ManualA4Print|PrintInvoice' })
 }
 $hosts = @('192.168.1.200', '100.111.113.223')
-foreach ($h in 'OZK2026', 'OZK-TOBACCO') { try { $hosts += @([Net.Dns]::GetHostAddresses($h) | ForEach-Object { $_.IPAddressToString }) } catch { } }
+foreach ($h in 'OZK2026', 'OZK-TOBACCO') { try { $hosts += @([Net.Dns]::GetHostAddresses($h) | ForEach-Object { $_.IPAddressToString }) } catch { Write-Verbose "${h}: not resolved" } }
 $hosts = @($hosts | Select-Object -Unique)
 # Every process that talks to the server or to a SQL port, sampled every 2 seconds.
 function Watch([int]$Seconds) {
@@ -165,6 +165,8 @@ if ($Mode -eq 'Audit') {
 
 if ($Mode -eq 'Disable') {
   $t = @(BridgeTasks); if (-not $t.Count) { throw 'the old print bridge task was not found - nothing changed' }
+  # A second Disable must not replace the backup of the first one.
+  if (-not @($t | Where-Object { [string]$_.State -ne 'Disabled' }).Count) { throw 'already disabled - nothing changed' }
   if ($t.Count -gt 3) { throw "unexpected: $($t.Count) tasks matched - nothing changed" }
   ShowWatch 6
   $dir = Join-Path $base $stamp; New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -190,7 +192,7 @@ if ($Mode -eq 'Verify') {
 }
 
 if ($Mode -eq 'Rollback') {
-  $dir = Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'before.json') } | Sort-Object Name | Select-Object -Last 1
+  $dir = Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | Where-Object { $j = Join-Path $_.FullName 'before.json'; (Test-Path -LiteralPath $j) -and @(Get-Content -LiteralPath $j -Raw | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.state -ne 'Disabled' }).Count } | Sort-Object Name | Select-Object -Last 1
   if (-not $dir) { throw 'no backup found - nothing changed' }
   $rows = @(Get-Content -LiteralPath (Join-Path $dir.FullName 'before.json') -Raw | ConvertFrom-Json | ForEach-Object { $_ })
   foreach ($r in $rows) {
@@ -203,5 +205,5 @@ if ($Mode -eq 'Rollback') {
 New-Item -ItemType Directory -Force -Path $base | Out-Null
 $rep = Join-Path $base "$Mode-$stamp.txt"
 [IO.File]::WriteAllLines($rep, [string[]]$script:out, (New-Object Text.UTF8Encoding $true))
-try { Set-Clipboard -Value ($script:out -join "`r`n") } catch { }
+try { Set-Clipboard -Value ($script:out -join "`r`n") } catch { Write-Verbose 'no clipboard' }
 Write-Host "DONE - report: $rep (also copied to the clipboard)"
