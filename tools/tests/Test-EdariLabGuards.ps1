@@ -49,6 +49,13 @@ try {
   Assert 'live port: unknown alias refused' (Throws { New-EdariConnString -Port 16000 -Alias 'edari2027' } 'not a live company alias')
   Assert 'live port: live alias case-insensitive' ((New-EdariConnString -Port 16000 -Alias 'EDARI2026') -match 'Database=EDARI2026')
 
+  # Provider native DLL folder: first on this process PATH, once, nothing else lost.
+  $pathBefore = $env:PATH
+  Add-EdariProviderSearchPath -AssemblyPath (Join-Path $tmp 'NexusDB.ADOProvider.dll')
+  Add-EdariProviderSearchPath -AssemblyPath (Join-Path $tmp 'NexusDB.ADOProvider.dll')
+  Assert 'adonet: provider folder is first on the process PATH, once' ($env:PATH -ceq ([IO.Path]::GetFullPath($tmp) + ';' + $pathBefore))
+  $env:PATH = $pathBefore
+
   # 2) Lab mode with an odbc lab config.
   $odbcCfg = Join-Path $tmp 'odbc.edari-connection.json'
   Write-Text $odbcCfg '{ "schema": "ozk.edari-connection.v1", "provider": "odbc" }'
