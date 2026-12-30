@@ -114,6 +114,22 @@ test("بطاقة زبون أمين: فواتيره بمعرّفه، ولا تُ�
   assert.equal(s.invoiceByGuid("edari:13902").entry.customerGuid, "edari-party:701", "فاتورة غير المربوط تبقى في مجموعتها");
 });
 
+test("هاتف الزبون على فاتورة الموقع: من الفاتورة نفسها (بطاقة الإداري)، بلا بحث بالاسم، ونص العنوان لا يُطبع", () => {
+  const cut = (name) => { const i = appJs.indexOf(`function ${name}(`); return appJs.slice(i, appJs.indexOf("\n}\n", i) + 3); };
+  const ctx = vm.createContext({});
+  vm.runInContext(cut("invoiceCustomerPhone"), ctx);
+  assert.equal(ctx.invoiceCustomerPhone({ customerPhone: " 0900  000 001 " }), "0900 000 001", "الصفر الأول باقٍ");
+  assert.equal(ctx.invoiceCustomerPhone({ customerPhone: "+963 900 000 002" }), "+963 900 000 002");
+  for (const v of [undefined, null, "", "دمشق شارع 12", "<b>0900000001</b>", "12"]) assert.equal(ctx.invoiceCustomerPhone({ customerPhone: v }), "", String(v));
+  assert.equal(ctx.invoiceCustomerPhone(null), "");
+  // كل مستند فاتورة أو مرتجع يأخذ الرقم من الفاتورة، لا من ملف الزبون المحفوظ بالاسم.
+  const docs = [...appJs.matchAll(/const opts = \{ \.\.\.base,[^\n]*type: "(?:invoice|return)"/g)].map((m) => m[0]);
+  assert.equal(docs.length, 2);
+  for (const d of docs) assert.match(d, /phone: invoiceCustomerPhone\(\w+\)/);
+  assert.match(appJs, /name: custName,\n\s*phone: invoiceCustomerPhone\(inv\),/);
+  assert.match(cut("saleInvoiceDocument"), /الهاتف: <bdi dir="ltr">\$\{escapeHtml\(v\.phone\)\}<\/bdi>/);
+});
+
 test("تقرير الأمين القديم: الاحتياط بالاسم باقٍ كما كان (لا تغيير في السلوك قبل التفعيل)", () => {
   const report = { ...edariReport(), summary: { payloadVersion: 2 }, items: [{ name: "أبو سامر", invoices: [{ number: "1", guid: G(77) }] }] };
   const s = site(report, []);

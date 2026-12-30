@@ -29,6 +29,7 @@
     "tools/edari-read/edari-snapshot.ps1",
     "tools/edari-read/edari-read-lib.ps1",
     "tools/edari-read/edari-connection.ps1",
+    "tools/edari-read/edari-fiscal-year.ps1",
     "tools/edari-read/edari-autoprint-snapshot.ps1",
     "tools/edari-read/queries/",
     "accounting-provider/package.json",

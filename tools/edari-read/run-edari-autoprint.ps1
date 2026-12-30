@@ -344,9 +344,10 @@ if ($Watch) {
         . (Join-Path $PSScriptRoot 'edari-read-lib.ps1')
         . (Join-Path $PSScriptRoot 'edari-autoprint-snapshot.ps1')
         $snapRoot = Join-Path $StateDir 'snapshots'
-        $alias = 'edari2026'
+        $alias = ''
         $cfgObj = ConvertFrom-Json ([IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8))
         if (($cfgObj.PSObject.Properties.Name -contains 'alias') -and [string]$cfgObj.alias) { $alias = [string]$cfgObj.alias }
+        $alias = Resolve-EdariActiveAlias $alias
         $probeSql = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'queries\autoprint_probe.sql'), [Text.Encoding]::UTF8).Trim()
         Assert-EdariReadOnlySelect -Sql $probeSql
         $conn = $null; $last = $null; $backoff = 0

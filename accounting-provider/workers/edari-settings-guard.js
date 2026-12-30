@@ -7,6 +7,7 @@
 //   node edari-settings-guard.js --read-failure "<reason>" --out <result.json>
 const fs = require("fs");
 const { evaluateEdariSettings, readFailureAlert } = require("../lib/edari-settings-guard.js");
+const { activeMappingFile } = require("../lib/fiscal-year");
 
 function arg(name) {
   const i = process.argv.indexOf(name);
@@ -24,7 +25,9 @@ function main() {
     const input = JSON.parse(fs.readFileSync(arg("--input"), "utf8").replace(/^﻿/, ""));
     const cfgPath = arg("--config");
     const cfg = cfgPath && fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, "utf8").replace(/^﻿/, "")) : undefined;
-    result = evaluateEdariSettings(input, cfg);
+    // رمز الليرة وسعرها الأساسي وحدوده تخص شركة السنة (2027 بالليرة الجديدة)؛ ملف الجهاز يعلوها.
+    const year = JSON.parse(fs.readFileSync(activeMappingFile(), "utf8")).settingsGuard;
+    result = evaluateEdariSettings(input, { ...year, ...cfg });
   }
   fs.writeFileSync(out, JSON.stringify(result, null, 1), "utf8");
   console.log(`settings-guard ok=${result.ok} alerts=${result.alerts.length}`);

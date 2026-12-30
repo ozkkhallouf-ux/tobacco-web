@@ -184,6 +184,8 @@ function buildEdariCustomerInvoices({ snap, ref, mapping, mapResult, fromDate, m
         currencyVal: null, guid: inv.key,
         total: r3(inv.total), discount: r3(inv.discount), payment: r3(inv.paid), isReturn: inv.kind === "sale_return", lines,
         provider: "edari",
+        // هاتف بطاقة الحساب المكتوب على الفاتورة نفسها، من شركتها (print-source.cardPhone)؛ بلا رقم صالح لا حقل.
+        ...(partyAccount.phone ? { customerPhone: partyAccount.phone } : {}),
         ...(inv.migratedFromAmeen ? { migratedFromAmeen: true, ameenRef: inv.ameenRef || null } : {}),
         ...balance,
       },

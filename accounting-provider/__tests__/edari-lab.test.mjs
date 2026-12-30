@@ -240,7 +240,7 @@ test("isolation guards (text): connection layer, lab scripts, config example, CI
   assert.match(conn, /function Test-EdariLabMode \{ return \(\[string\]\$env:OZK_EDARI_LAB -eq '1'\) \}/);
   assert.match(conn, /if \(-not \(Test-EdariLabMode\)\) \{ return \}/, "guard is a no-op outside lab mode");
   assert.match(conn, /if \(\$Port -eq 16000\) \{ throw 'edari lab: port 16000/);
-  assert.match(conn, /\^edari2026\$/);
+  assert.match(conn, /\^edari20\\d\\d\$/);
   assert.match(conn, /'\^ozk_sandbox_\[a-z0-9_\]\{1,40\}\$'/);
   assert.match(conn, /OZK_EDARI_LAB_CONNECTION_CONFIG/);
   assert.match(conn, /function Use-EdariConnectionConfig/);

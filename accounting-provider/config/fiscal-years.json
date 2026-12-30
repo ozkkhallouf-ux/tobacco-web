@@ -1,6 +1,6 @@
 {
   "schema": "ozk.fiscal-years.v1",
-  "_comment": "One entry per Edari company year. Exactly one year is active (sync, automatic printing, archive, price writes). Closed years stay readable for reprint. A new year is added here with its own mapping; no code change. Owner approval is required to change 'active'. chart = how that company's own chart of accounts is laid out: group = internal account id (Seq) plus its code (Num), both must match the company or the year is refused, because Edari reuses the same internal id for another account every year (id 83 = SYP customers in 2026, USD cash boxes in 2027). currency = account currency code (File11n.Acur).",
+  "_comment": "One entry per Edari company year. Exactly one year is active (sync, automatic printing, archive, price writes). Closed years stay readable for reprint. A new year is added here with its own mapping; no code change. Owner approval is required to change 'active'. A year with a non-empty 'pending' list cannot be made active: a line is removed only when that condition is really met (docs/ai/topics/fiscal-year-activation.md). chart = how that company's own chart of accounts is laid out: group = internal account id (Seq) plus its code (Num), both must match the company or the year is refused, because Edari reuses the same internal id for another account every year (id 83 = SYP customers in 2026, USD cash boxes in 2027). currency = account currency code (File11n.Acur). balanceRoots = chart roots whose accounts keep a balance into the next year (assets, liabilities and capital); every other root is a result account that closes with the year.",
   "active": 2026,
   "years": {
     "2026": {
@@ -8,6 +8,7 @@
       "chart": {
         "evidence": "Edari accounts read on OZK2026 2026-12-30",
         "currency": { "0": "USD", "2": "SYP" },
+        "balanceRoots": [{ "seq": "1", "code": "1" }, { "seq": "2", "code": "2" }],
         "cash": [{ "seq": "7", "code": "13" }],
         "parties": [
           { "seq": "82", "code": "1211", "kind": "customer" }, { "seq": "83", "code": "1212", "kind": "customer" },
@@ -16,10 +17,20 @@
       }
     },
     "2027": {
-      "alias": "edari2027", "status": "founding", "mapping": null,
+      "alias": "edari2027", "status": "founding", "mapping": "edari-odbc.mapping-2027.json",
+      "pending": [
+        "owner: cards and links finished and approved",
+        "owner: physical count entered as opening stock",
+        "owner: opening balances and settlements approved",
+        "owner: new-lira exchange rate set on the site (about 150 per dollar, not 14,050)",
+        "owner: go for selling in 2027",
+        "device: no-balance list for 2027 (years.2027 in no-balance-parties.json)",
+        "device: 2026 closing snapshot for the previous-year tail"
+      ],
       "chart": {
         "evidence": "Edari accounts read on OZK2026 2026-12-30, while the owner is still building the company",
         "currency": { "0": "USD", "1": "SYP" },
+        "balanceRoots": [{ "seq": "1", "code": "1" }, { "seq": "2", "code": "2" }],
         "cash": [{ "seq": "7", "code": "13" }],
         "parties": [
           { "seq": "94", "code": "12104", "kind": "customer" }, { "seq": "93", "code": "12103", "kind": "customer" },

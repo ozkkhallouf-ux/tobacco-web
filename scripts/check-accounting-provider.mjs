@@ -53,7 +53,7 @@ for (const op of ["read", "write"]) {
   // متحقق: وسيلة الخادم الحي وحدها، بدليل وموافقة مالك مؤرّخة (لا قيم نائبة).
   assert.equal(a.verified, true, `access.${op}.verified`);
   // القراءة: الموصل الرسمي (ADO.NET، Native=True) أو Devart ODBC، كلاهما على الخادم الحي 16000 وحده. الكتابة: Devart المثبتة.
-  const methodRe = op === "read" ? /^(nexusdb-ado-native|devart-odbc-nexusdb):server=127\.0\.0\.1:16000;alias=edari2026(;|$)/ : /^devart-odbc-nexusdb:server=127\.0\.0\.1:16000;alias=edari2026(;|$)/;
+  const methodRe = op === "read" ? /^(nexusdb-ado-native|devart-odbc-nexusdb):server=127\.0\.0\.1:16000;alias=edari20\d\d(;|$)/ : /^devart-odbc-nexusdb:server=127\.0\.0\.1:16000;alias=edari20\d\d(;|$)/;
   assert.ok(methodRe.test(a.method || ""), `access.${op}.method: الخادم الحي فقط، لا embedded`);
   assert.ok(a.evidence && a.evidence.summary && a.evidence.files, `access.${op}: دليل ناقص`);
   if (op === "write") assert.deepEqual(a.domains, ["prices_write"], "access.write.domains: الكتابة المتحققة محصورة بمجال الأسعار وحده");
@@ -115,6 +115,8 @@ const ALLOWED_LAUNCHERS = {
   // مراقب إعدادات الإداري (2026-12-15): قراءة فقط، تنبيه تيليغرام عند تغيّر السعر الأساسي أو سعر يومي غير منطقي أو «آخر سعر».
   "tools/edari-read/run-edari-settings-guard.ps1": ["accounting-provider/workers/edari-settings-guard.js"],
   "tools/edari-read/run-edari-year-cards.ps1": ["accounting-provider/workers/edari-year-cards.js"],
+  // فحص جاهزية السنة قبل التفعيل وبعده (2026-12-30): قراءة وملفات محلية فقط، بلا شبكة ولا تفعيل.
+  "tools/edari-read/test-fiscal-year.ps1": ["accounting-provider/workers/edari-fiscal-year-check.js"],
   // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.
   // جهاز المحاسب (edari.remoteUrl): العامل البعيد يقرأ لقطة by_number من مستمع OZK2026، بلا خادم إداري محلي.
   "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js", "accounting-provider/workers/edari-reprint-remote.js"],
@@ -170,8 +172,8 @@ const MANUAL_VOUCHER_IMPORTS = [
   const srv = read("tools/manual-a4-print/server.js");
   assert.match(srv, /try \{[\s\S]{0,400}require\("\.\/lib\/voucher-source"\)/, "server.js: وحدة السندات تُحمَّل داخل try");
 }
-// طبقة الاتصال تقرأ ملف السنوات وحده، لمنع كتابة الأسعار على سنة غير نشطة (Assert-EdariActiveYear، 2026-12-30).
-const YEAR_GUARD = "tools/edari-read/edari-connection.ps1";
+// قارئ السنة النشطة لكل أدوات PowerShell (2026-12-30): ملف السنوات وحده.
+const YEAR_GUARD = "tools/edari-read/edari-fiscal-year.ps1";
 assert.deepEqual([...read(YEAR_GUARD).matchAll(/accounting-provider[\\/][\w.\\/-]+/g)].map((m) => m[0].replaceAll("\\", "/")).filter((x, i, l) => l.indexOf(x) === i), ["accounting-provider/config/fiscal-years.json"], `${YEAR_GUARD}: ملف السنوات وحده`);
 const manualPaths = [MANUAL_EDARI, MANUAL_VOUCHERS, YEAR_GUARD].map((p) => p.split("/").join(path.sep));
 assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f) && !manualPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");

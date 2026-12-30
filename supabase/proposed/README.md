@@ -604,9 +604,19 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 74 — المشتريات والمناقلات وأرصدة الحسابات من الإداري (2026-12-28، طلب المالك)
 
-`74-edari-ops-reports.sql` (النسخة `20261228150000`) والتراجع `74-edari-ops-reports-rollback.sql`. **مقترحة، غير مطبَّقة.** ثلاثة أنواع جديدة في
+`74-edari-ops-reports.sql` (النسخة `20261228150000`) والتراجع `74-edari-ops-reports-rollback.sql`. **مطبَّقة على الإنتاج 2026-12-28، لا تُعاد.** ثلاثة أنواع جديدة في
 `accounting_edari_publish_report`: `purchase_invoices` و`warehouse_transfers` (مجال `stock`) و`account_balances` (مجال `receivables`)، إلى الجداول القائمة
 `ameen_purchase_invoice_reports` و`ameen_warehouse_transfer_reports` و`ameen_account_balance_reports` بوسم `provider=edari`. وتعيد آخر سعر شراء ومورده إلى
 `list_ameen_item_snapshot()` للمالك وحده. الدالتان تُعدَّلان ببصمة md5 قبل التعديل وبعده. صفوف الأمين لا تُمس. تعتمد على 69.
 **الترتيب: 74 ← نشر الموقع والمساعد ← إصدار Windows.** ناشر جديد قبل 74 يُرفض بـ`unknown_kind` فيُسجَّل المجالان خطأً. قبل وصول أول تقرير يعرض الموقع
 والمساعد «غير متاح». شكل البيانات وأدلته في رأس `accounting-provider/lib/edari-ops-reports.js`. الفحص: `scripts/check-edari-ops-reports-sql.mjs`.
+
+## Migration 75 — ربط بطاقات سنتين ماليتين (2026-12-30، طلب المالك)
+
+`75-fiscal-year-links.sql` (النسخة `20261230164500`) والتراجع `75-fiscal-year-links-rollback.sql`. **مطبَّقة على الإنتاج 2026-12-30، لا تُعاد.** جداول جديدة
+للبطاقات والربط المعتمد وسجله، ودوال المالك. لا تمسّ جدولاً قائماً. التفاصيل: `docs/ai/topics/fiscal-year-links.md`.
+
+## Migration 76 — تسوية الأرصدة الافتتاحية ولقطات المخزون (2026-12-30، طلب المالك)
+
+`76-fiscal-settlements.sql` والتراجع `76-fiscal-settlements-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 75. قرارات ومعاينة فقط، لا تكتب في الإداري ولا
+تنفّذ قيداً. **تُطبَّق قبل إصدار Windows الذي يحمل الناشر الجديد**؛ والموقع يخفي تبويباتها حتى تُطبَّق. الفحص: `supabase/tests/fiscal-settlements.sql`.

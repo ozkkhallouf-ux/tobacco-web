@@ -32,7 +32,7 @@ param(
   #               (balance proof). -FullPass adds all heads + fingerprints (deletion check). -Query is ignored.
   # cards       : item, account and warehouse cards of one company year for the year-linking page. The only
   #               profile that may open the company still being built; -Query cannot widen it.
-  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze', 'autoprint', 'cards')][string]$Profile = 'full',
+  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze', 'autoprint', 'cards', 'closing')][string]$Profile = 'full',
   [string[]]$Query,
   # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
   # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
@@ -77,7 +77,9 @@ $profiles = @{
   # -Since = the freeze date (local midnight); stock_by_store_asof binds it as "Date" < ?.
   freeze      = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'stock_by_store_asof', 'ledger_raw')
   ledger      = @('accounts_raw', 'ledger_raw')
-  cards       = @('items_raw', 'item_groups_raw', 'accounts_raw', 'masters_raw')
+  cards       = @('items_raw', 'item_groups_raw', 'accounts_raw', 'masters_raw', 'stock_by_store')
+  # The older of the two linked years: its cards plus the ledger, for the last payment, invoice and movement.
+  closing     = @('items_raw', 'item_groups_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'ledger_raw', 'invoice_heads_raw')
   by_number   = @('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw', 'currency_rates')
   voucher_by_number = @('voucher_lines_by_number', 'ledger_raw', 'accounts_raw')
 }

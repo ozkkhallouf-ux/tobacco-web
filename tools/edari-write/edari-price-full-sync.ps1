@@ -4,7 +4,7 @@ param(
   [Parameter(Mandatory)][string]$PlanDir,       # holds final-plan.json + batch-NN.json (built from the site prices)
   [Parameter(Mandatory)][string]$DataPath,      # Edari data folder of the alias (copied by -Phase Backup)
   [Parameter(Mandatory)][string]$BackupRoot,    # new backups go to <BackupRoot>\pre-full-price-<utc>
-  [string]$Alias = 'edari2026',
+  [string]$Alias = '',
   [string[]]$Excluded = @('240023', '19008', '1006'),   # items never written, whatever the plan says
   [string]$RunDir,                               # default <PlanDir>\run
   [string]$Writer = (Join-Path $PSScriptRoot 'edari-price-write.ps1'),
@@ -28,6 +28,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $script:FsCs = $null; $script:FsStatsUrl = $StatsUrl
 . (Join-Path $PSScriptRoot 'edari-full-sync-lib.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
 $script:FsCs = FS-ConnString $Alias
 
 $AllowedLevels = @(1, 2)   # SellPr1 / SellPr2 only - never SellPr3..5 or any other column

@@ -27,7 +27,8 @@ function Read-CashierEdariConfig([string]$Root) {
         nodePath = "node"
         workerScript = $script:CashierEdariWorkerDefault
         snapshotScript = $script:CashierEdariSnapshotDefault
-        alias = "edari2026"
+        # فارغ أو اسم سنة ⇒ السنة النشطة من fiscal-years.json (أو سنة التاريخ المطلوب)؛ اسم آخر (مختبر) كما هو.
+        alias = ""
         port = 16000
         lookbackDays = 3
         mappingPath = ""
@@ -66,7 +67,7 @@ function Read-CashierEdariConfig([string]$Root) {
         if (@("persistent", "process") -notcontains $cfg.rendererHost) { throw "edari.rendererHost يجب أن يكون persistent أو process." }
         $cfg.expectedRendererSha256 = $cfg.expectedRendererSha256.ToLowerInvariant()
         if (@("off", "observe", "enforce") -notcontains $cfg.ledgerMode) { throw "edari.ledgerMode يجب أن يكون off أو observe أو enforce." }
-        if ($cfg.alias -notmatch '^[A-Za-z0-9_]{1,64}$') { throw "edari.alias غير صالح." }
+        if ($cfg.alias -and $cfg.alias -notmatch '^[A-Za-z0-9_]{1,64}$') { throw "edari.alias غير صالح." }
         if ($cfg.remoteUrl) {
             # جهاز المحاسب: الإداري عبر مستمع OZK2026 وحده (https بعنوان ومنفذ فقط)، وملفا الرمز والشهادة مطلوبان.
             if ($cfg.remoteUrl -notmatch '^https://[A-Za-z0-9.\-]+:\d{1,5}/?$') { throw "edari.remoteUrl يجب أن يكون https://<عنوان>:<منفذ> فقط." }
@@ -142,7 +143,7 @@ function Get-CashierRouteRefusal($Route) {
 }
 
 # لقطة موجّهة: الفواتير التي تغيّرت أسطرها خلال lookbackDays + المواد والحسابات. قراءة فقط، استعلامات قائمة وحدها.
-function New-CashierEdariSnapshot($EdariConfig, [string]$Root) {
+function New-CashierEdariSnapshot($EdariConfig, [string]$Root, [string]$Date = "") {
     # عن بُعد: العامل يجلب لقطة by_number من OZK2026 بنفسه، فلا لقطة محلية (لا خادم إداري على هذا الجهاز).
     if ($EdariConfig.remoteUrl) { return "" }
     if (-not (Test-Path -LiteralPath $EdariConfig.snapshotScript -PathType Leaf)) { throw "أداة لقطة الإداري غير موجودة: $($EdariConfig.snapshotScript)" }
@@ -153,7 +154,9 @@ function New-CashierEdariSnapshot($EdariConfig, [string]$Root) {
             ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     }
     $since = (Get-Date).AddDays(-$EdariConfig.lookbackDays)
-    $out = @(& $EdariConfig.snapshotScript -Alias $EdariConfig.alias -Profile incremental -Query $script:CashierEdariQueries -Since $since -OutRoot $outRoot -Port $EdariConfig.port)
+    . (Join-Path (Split-Path -Parent $EdariConfig.snapshotScript) "edari-fiscal-year.ps1")
+    $alias = Resolve-EdariDocumentAlias -Alias $EdariConfig.alias -Date $Date
+    $out = @(& $EdariConfig.snapshotScript -Alias $alias -Profile incremental -Query $script:CashierEdariQueries -Since $since -OutRoot $outRoot -Port $EdariConfig.port)
     $dir = [string]$out[$out.Count - 1]
     if (-not (Test-Path -LiteralPath (Join-Path $dir "manifest.json") -PathType Leaf)) { throw "لقطة الإداري لم تكتمل." }
     return $dir
@@ -175,13 +178,13 @@ function Get-CashierEdariNodeArgs($EdariConfig, [string]$Verb, [string]$Snapshot
 function Get-CashierEdariResolveResult {
     param(
         $Config, $Route, [string]$Root, [int]$Number, [string]$Date = "",
-        [scriptblock]$Snapshot = { param($e, $r) New-CashierEdariSnapshot $e $r },
+        [scriptblock]$Snapshot = { param($e, $r, $d) New-CashierEdariSnapshot $e $r $d },
         [scriptblock]$Node = { param($e, $a) Invoke-CashierEdariNode $e $a }
     )
     $refusal = Get-CashierRouteRefusal $Route
     if ($null -ne $refusal) { return $refusal }
     if ($Number -le 0) { return [pscustomobject]@{ Status = "invalid_input"; Message = "أدخل رقم فاتورة صحيحاً."; Provider = "edari" } }
-    try { $snap = [string](& $Snapshot $Route.Edari $Root) }
+    try { $snap = [string](& $Snapshot $Route.Edari $Root $Date) }
     catch { return [pscustomobject]@{ Status = "connection_failed"; Message = "تعذّرت قراءة الإداري من $($env:COMPUTERNAME). لم يُطبع شيء. تحقق من خادم الإداري ثم أعد المحاولة."; Provider = "edari" } }
     try { $r = & $Node $Route.Edari (Get-CashierEdariNodeArgs $Route.Edari "resolve" $snap $Number $Date) }
     catch { return [pscustomobject]@{ Status = "error"; Message = [string]$_.Exception.Message; Provider = "edari" } }
@@ -484,7 +487,7 @@ function Invoke-CashierEdariReprint {
     param(
         $Config, $Route, [string]$Root, [int]$Number, [string]$Date = "", [string]$RequestId,
         [string]$RequestedFrom = $env:COMPUTERNAME,
-        [scriptblock]$Snapshot = { param($e, $r) New-CashierEdariSnapshot $e $r },
+        [scriptblock]$Snapshot = { param($e, $r, $d) New-CashierEdariSnapshot $e $r $d },
         [scriptblock]$Node = { param($e, $a) Invoke-CashierEdariNode $e $a },
         [scriptblock]$RendererCheck = { param($e) Assert-CashierEdariRendererPinned $e },
         [scriptblock]$Runner = { param($c, $e, $p) Invoke-CashierEdariPrintProcess $c $e $p },
@@ -507,7 +510,7 @@ function Invoke-CashierEdariReprint {
     try { $rendererHash = & $RendererCheck $Route.Edari }
     catch { return (Complete "blocked" ([string]$_.Exception.Message) @{ reason = "renderer_not_pinned" }) }
 
-    try { $snap = [string](& $Snapshot $Route.Edari $Root) }
+    try { $snap = [string](& $Snapshot $Route.Edari $Root $Date) }
     catch { return (Complete "connection_failed" "تعذّرت قراءة الإداري. لم تُطبع أي فاتورة. تحقق من خادم الإداري ثم أعد المحاولة." @{ errorType = $_.Exception.GetType().FullName }) }
 
     $receiptDir = Join-Path $Root "edari\receipts"
@@ -526,7 +529,7 @@ function Invoke-CashierEdariReprint {
     }
     if ([string]$prepared.Status -ne "ready") { return (Complete ([string]$prepared.Status) ([string]$prepared.Message) $extra) }
 
-    $lock = Enter-CashierInvoiceLock $Root ("edari-" + [string]$prepared.Invoice.DocId)
+    $lock = Enter-CashierInvoiceLock $Root ("edari-" + ([string]$prepared.Invoice.DocId).Replace(":", "-"))
     if ($null -eq $lock) { return (Complete "busy" "هذه الفاتورة قيد الطباعة الآن من طلب آخر. انتظر انتهاءه." $extra) }
     try {
         $verdict = Invoke-CashierEdariPrintRun -Config $Config -EdariConfig $Route.Edari -ReceiptPath ([string]$prepared.ReceiptPath) -RendererHash $rendererHash -Extra $extra -Runner $Runner -JobWatcher $JobWatcher -Number $Number -InvoiceDate $base.invoiceDate

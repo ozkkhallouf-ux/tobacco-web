@@ -46,15 +46,15 @@ function Assert-EdariLabTarget {
   if ($DataPath) {
     $full = [IO.Path]::GetFullPath($DataPath).TrimEnd('\')
     if ($full -notmatch '^(?i)C:\\OZK-MIG\\' -or $full -notmatch '(?i)\\sandbox') { throw "edari lab: data path must be a sandbox copy under C:\OZK-MIG (got $full)" }
-    if ($full -match '(?i)\\Edari429(\\|$)|\\idari|edari2026') { throw 'edari lab: live Edari folders (and any path naming edari2026) are refused' }
+    if ($full -match '(?i)\\Edari429(\\|$)|\\idari|edari20\d\d') { throw 'edari lab: live Edari folders (and any path naming a live company year) are refused' }
   }
   if ($Port -eq 16000) { throw 'edari lab: port 16000 (live Edari server) is refused' }
   if ($Alias) {
-    if ($Alias -match '(?i)^edari2026$') { throw 'edari lab: live alias edari2026 is refused' }
+    if ($Alias -match '(?i)^edari20\d\d$') { throw "edari lab: live alias $Alias is refused" }
     if ($Alias -cnotmatch '^ozk_sandbox_[a-z0-9_]{1,40}$') { throw "edari lab: alias must match ozk_sandbox_* (got '$Alias')" }
   }
   if ($ConnectionString) {
-    if ($ConnectionString -match '(?i)edari2026') { throw 'edari lab: connection string names the live alias' }
+    if ($ConnectionString -match '(?i)edari20\d\d') { throw 'edari lab: connection string names the live alias' }
     if ($ConnectionString -match '(?<![0-9])16000(?![0-9])') { throw 'edari lab: connection string names port 16000' }
   }
 }
@@ -107,16 +107,20 @@ function Get-EdariConnectionConfig {
   return $cfg
 }
 
+# Company years and their status are read in one place.
+. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
+
 # Live company aliases on the live server port 16000. A training company (owner 2026-12-07: staff train on a
 # separate copy, e.g. alias edari_train) must never be read or written by these tools, so nothing typed during
 # training reaches the site, Telegram, Supabase, printing or the archive. Any alias or data path naming "train"
-# is refused everywhere, and on port 16000 only the aliases listed here are accepted. Adding a company (such as
-# edari2027) is a deliberate code change with its own review.
-$script:EdariLiveAliases = @('edari2026')
+# is refused everywhere, and on port 16000 only the active year and closed years (reprint) are accepted. Adding a
+# company or activating one is a reviewed change of that file.
+$script:EdariYears = @(Get-EdariFiscalYears)
+$script:EdariLiveAliases = @($script:EdariYears | Where-Object { $_.status -in @('active', 'closed') } | ForEach-Object { $_.alias })
 # Company still being built: readable ONLY by a caller that asks for its cards (-CardsRead: the 'cards' snapshot
 # profile = items, item groups, accounts, warehouses; for the owner's year-linking page). Every other tool, and
 # every write, still refuses it.
-$script:EdariFoundingAliases = @('edari2027')
+$script:EdariFoundingAliases = @($script:EdariYears | Where-Object { $_.status -eq 'founding' } | ForEach-Object { $_.alias })
 
 function Assert-EdariNotTraining {
   param([int]$Port = 0, [string]$Alias, [string]$DataPath, [switch]$CardsRead)
@@ -129,13 +133,11 @@ function Assert-EdariNotTraining {
   }
 }
 
-# Price writes: only the active company year of accounting-provider/config/fiscal-years.json: the same item id and
+# Price writes: only the active company year (edari-fiscal-year.ps1): the same item id and
 # code can be another item in another year, so a plan built for one year must never reach another one.
 function Assert-EdariActiveYear {
   param([Parameter(Mandatory)][string]$Alias)
-  $file = Join-Path $PSScriptRoot '..\..\accounting-provider\config\fiscal-years.json'
-  $cfg = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) | ConvertFrom-Json
-  $active = [string]$cfg.years.([string]$cfg.active).alias
+  $active = Get-EdariActiveAlias
   if (-not $active -or $Alias -ne $active) { throw "edari write: '$Alias' is not the active company year ('$active')" }
 }
 

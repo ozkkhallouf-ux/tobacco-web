@@ -8511,6 +8511,13 @@ function returnLedgerView(v) {
   return view;
 }
 
+// هاتف الزبون على الفاتورة: من بطاقة الحساب المكتوب عليها كما أرسلها ناشر الإداري مع الفاتورة نفسها، لا ببحث بالاسم.
+// نص كما هو (الصفر الأول والرمز الدولي)؛ نص ليس رقماً ⇒ لا سطر. القاعدة نفسها في الطباعة (customerPhoneText).
+function invoiceCustomerPhone(inv) {
+  const text = String(inv?.customerPhone ?? "").replace(/\s+/g, " ").trim();
+  return /^[0-9+()\/ -]+$/.test(text) && (text.match(/[0-9]/g) || []).length >= 6 ? text : "";
+}
+
 // محوّل مستندات البيع (فاتورة المبيعات ومرتجعها) إلى عقد قالب الفاتورة الرئيسي. لا يحسب
 // شيئاً: يستدعي `invoiceLineQty` و`invoiceLinePrice` و`invoiceLineValueText` القائمة كما هي.
 function saleInvoiceDocument(v) {
@@ -8525,7 +8532,7 @@ function saleInvoiceDocument(v) {
     date: String(v.date || todayIsoDate()).slice(0, 10),
     cur: v.cur || "ل.س",
     party: v.name || "",
-    partyMeta: v.phone ? "هاتف: " + escapeHtml(v.phone) : "",
+    partyMeta: v.phone ? `الهاتف: <bdi dir="ltr">${escapeHtml(v.phone)}</bdi>` : "",
     amountText: voucherMoney(v, v.cur || "ل.س", kind === "invoice" ? formatInvoiceMoney : formatMoney)(v.amount || 0),
     lines: lines.map((line) => ({
       material: line.material || "",
@@ -15026,7 +15033,7 @@ function bindMovementDocButtons(app) {
           return;
         }
         const total = match.total || debit;
-        const opts = { ...base, cur: "$", type: "invoice", amount: total, no: match.number ? String(match.number) : docNumber("INV"), lines: match.lines || [] };
+        const opts = { ...base, phone: invoiceCustomerPhone(match), cur: "$", type: "invoice", amount: total, no: match.number ? String(match.number) : docNumber("INV"), lines: match.lines || [] };
         if (storedDocNew !== null && Number.isFinite(storedDocNew)) {
           opts.newBalance = roundPrice(storedDocNew);
           const prev = (storedDocPrev !== null && Number.isFinite(storedDocPrev)) ? storedDocPrev : (storedDocNew - debit);
@@ -15065,7 +15072,7 @@ function bindMovementDocButtons(app) {
           showNoticeNow("error", EDARI_LEDGER_SPLIT_REFUSAL);
         } else if (kind.kind === "return") {
           const retMatch = kind.invoice;
-          const opts = { ...base, cur: "$", type: "return", amount: retMatch.total || credit, no: retMatch.number ? String(retMatch.number) : docNumber("RET"), lines: retMatch.lines || [] };
+          const opts = { ...base, phone: invoiceCustomerPhone(retMatch), cur: "$", type: "return", amount: retMatch.total || credit, no: retMatch.number ? String(retMatch.number) : docNumber("RET"), lines: retMatch.lines || [] };
           // أرصدة القيد المخزَّنة وحدها — لا الرصيد الحالي أبداً.
           applyReturnLedger(opts, retMatch, el.dataset.docPrev, el.dataset.docNew);
           exportVoucherPdf(opts);
@@ -15919,6 +15926,7 @@ function render() {
         const opts = {
           type: inv.isReturn ? "return" : "invoice",
           name: custName,
+          phone: invoiceCustomerPhone(inv),
           amount: invoiceTotal,
           cur: "$",
           date: inv.date || todayIsoDate(),

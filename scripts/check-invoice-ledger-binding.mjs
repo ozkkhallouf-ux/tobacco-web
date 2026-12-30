@@ -69,6 +69,7 @@ const PATTERNS = {
   isEdariInvoice: /function isEdariInvoice\(inv\) \{[\s\S]*?\n\}\n/,
   customerInvoicesFromEdari: /function customerInvoicesFromEdari\(report = state\.customerInvoicesReport\) \{[\s\S]*?\n\}\n/,
   EDARI_LEDGER_SPLIT_REFUSAL: /const EDARI_LEDGER_SPLIT_REFUSAL = [^\n]*\n/,
+  invoiceCustomerPhone: /function invoiceCustomerPhone\(inv\) \{[\s\S]*?\n\}\n/,
   edariInvoiceDocFields: /function edariInvoiceDocFields\(inv\) \{[\s\S]*?\n\}\n/,
   applyReturnLedger: /function applyReturnLedger\(opts, inv, docPrev, docNew\) \{[\s\S]*?\n\}\n/,
   balanceText: /function balanceText\(bal, cur, money = formatMoney\) \{[\s\S]*?\n\}\n/,
