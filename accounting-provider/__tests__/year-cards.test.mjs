@@ -33,7 +33,7 @@ test("each year uses its own chart: account 83 is SYP customers in 2026 and USD 
   assert.deepEqual(pick(a, "cashbox"), [["20", "USD", 500], ["90", "SYP", 150000]]);
   assert.deepEqual(pick(b, "cashbox"), [["20", "USD", 500], ["87", "SYP", 1500]]);
   assert.ok(pick(b, "party").some(([s]) => s === "100") && !pick(b, "party").some(([s]) => s === "20"));
-  assert.ok(!a.some((c) => c.name === "مصروف"));
+  assert.deepEqual(a.filter((c) => c.entity === "account"), [{ entity: "account", seq: "300", code: "41", name: "مصروف", grp: null, currency: "USD" }]);
   assert.deepEqual(a[0], { entity: "item", seq: "1", code: "0001", name: "مادة", grp: "مجموعة", unit: "كروز", unit2: "كرتونة", factor: 50 });
   assert.equal(a[1].factor, null);
   assert.deepEqual(pick(a, "store").map((x) => x[0]), ["1"]); // رقم المستودع في الأسطر، لا معرّف السجل 471

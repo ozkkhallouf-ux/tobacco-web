@@ -137,6 +137,37 @@ await test("بطاقة تغيّر عاملها بعد الاعتماد تظهر 
   await o.close();
 });
 
+await test("الزبائن والحسابات: عملة مختلفة بضغطتين، وزبون يخالف عملة مجموعته تنبيه، والبحث بالمعرّف، والتعديل يفك ثم يفتح الاختيار", async () => {
+  const c = (year, entity, seq, name, currency, grp = "زبائن") => ({ year, entity, seq, code: `R${seq}`, name, currency, grp });
+  const d = { ...DATA(), cards: [
+    c(2026, "party", "1", "سامي", "SYP"), c(2027, "party", "61", "سامي", "USD", "زبائن سوري"), c(2026, "party", "2", "ليلى", "SYP"), c(2027, "party", "62", "ليلى", "SYP", "زبائن سوري"),
+    c(2027, "party", "63", "جديد أ", "SYP", "زبائن سوري"), c(2027, "party", "64", "جديد ب", "SYP", "زبائن سوري"), c(2026, "account", "300", "مصروف نقل", "USD", "مصاريف"), c(2027, "account", "301", "مصروف نقل", "USD", "مصاريف"),
+  ], links: [] };
+  d.links = [{ id: "P2", entity: "party", relation: "one_to_one", from_cards: [d.cards[2]], to_cards: [d.cards[3]], approved_at: "2026-12-30T10:00:00Z" }];
+  const o = await openPanel({ role: "owner", data: d });
+  await o.page.click("[data-tab=party]");
+  assert.match(await o.page.locator(".fl-cards").innerText(), /اكتمال الربط\s*33%/);
+  assert.match(await row(o.page, "سامي").innerText(), /ليرة ← دولار[\s\S]*العملة مختلفة[\s\S]*تخالف مجموعتها «زبائن سوري»/);
+  assert.equal(await row(o.page, "سامي").locator("[data-act=approve]").count(), 0);
+  await o.page.fill("[data-filter]", "63");
+  assert.equal(await o.page.locator(".fl tbody tr:visible").count(), 1);
+  await o.page.fill("[data-filter]", "");
+  const f = row(o.page, "سامي").locator("[data-act=factor]");
+  await f.click();
+  assert.deepEqual(await o.writes(), []);
+  await f.click(); await o.page.waitForTimeout(80);
+  assert.equal((await o.writes())[0][1].p_factor_ok, true);
+  const e = row(o.page, "ليلى").locator("[data-act=edit]");
+  await e.click();
+  assert.equal((await o.writes()).length, 1);
+  await e.click(); await o.page.waitForTimeout(80);
+  assert.deepEqual((await o.writes())[1], ["fiscal_link_remove", { p_id: "P2" }]);
+  await o.page.click("[data-tab=account]");
+  await row(o.page, "مصروف نقل").locator("[data-act=approve]").click(); await o.page.waitForTimeout(80);
+  assert.equal((await o.writes())[2][1].p_entity, "account");
+  await o.close();
+});
+
 await browser.close(); server.close();
 console.log(results.join("\n"));
 if (failed) { console.error(`❌ ${failed} فحص فشل`); process.exit(1); }

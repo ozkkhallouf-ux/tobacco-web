@@ -41,7 +41,11 @@ function yearCards(raw, year, chart, { openingLocked = false } = {}) {
   }
   for (const a of accounts({ ...raw, chart: { currency: chart.currency } })) {
     const entity = a.ancestors.some((m) => groups.cash.has(m)) ? "cashbox" : a.ancestors.some((m) => groups.parties.has(m)) ? "party" : null;
-    if (!entity) continue;
+    // بقية دليل الحسابات (مصاريف، إيرادات، رأس مال...): بلا رصيد لأن الربط لا يحتاجه؛ والمجموعة المسجَّلة الفارغة ليست حساباً.
+    if (!entity) {
+      if (!groups.cash.has(a.account_id) && !groups.parties.has(a.account_id)) add("account", a.account_id, a.code, a.name, { grp: accountNames.get(a.master) || null, currency: a.currency });
+      continue;
+    }
     // بعملة البطاقة نفسها. حساب بالليرة بلا رصيد بالليرة = غير معروف، لا معادل الدولار.
     const balance = a.currency === "USD" ? a.book_balance : a.currency === "SYP" ? a.book_balance_native : null;
     add(entity, a.account_id, a.code, a.name, { grp: accountNames.get(a.master) || null, currency: a.currency, ...(openingLocked ? {} : { balance: balance === null ? null : round(balance, 4) }) });

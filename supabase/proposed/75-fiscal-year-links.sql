@@ -27,7 +27,7 @@ insert into public.fiscal_years values (2026, 1), (2027, 100);
 
 create table public.fiscal_year_cards (
   year int not null references public.fiscal_years (year),
-  entity text not null check (entity in ('item', 'party', 'cashbox', 'store')),
+  entity text not null check (entity in ('item', 'party', 'account', 'cashbox', 'store')),
   seq text not null check (seq ~ '^[0-9]+$'),
   code text, name text not null, grp text,
   unit text, unit2 text, factor numeric check (factor > 0),
@@ -42,7 +42,7 @@ create table public.fiscal_year_cards (
 
 create table public.fiscal_year_links (
   id uuid primary key default gen_random_uuid(),
-  entity text not null check (entity in ('item', 'party', 'cashbox', 'store')),
+  entity text not null check (entity in ('item', 'party', 'account', 'cashbox', 'store')),
   relation text not null check (relation in ('one_to_one', 'merge', 'split', 'new', 'retired')),
   from_year int not null references public.fiscal_years (year),
   to_year int not null references public.fiscal_years (year),
@@ -114,6 +114,10 @@ begin
   if p_entity = 'item' and rel = 'one_to_one' then
     if coalesce(btrim(fc->0->>'unit'), '') = '' or btrim(fc->0->>'unit') is distinct from btrim(tc->0->>'unit') then raise exception 'base_unit_differs'; end if;
     if (fc->0->>'factor')::numeric is distinct from (tc->0->>'factor')::numeric and not coalesce(p_factor_ok, false) then raise exception 'factor_needs_review'; end if;
+  end if;
+
+  if p_entity in ('party', 'account') and rel = 'one_to_one' and fc->0->>'currency' is distinct from tc->0->>'currency' and not coalesce(p_factor_ok, false) then
+    raise exception 'currency_needs_review';
   end if;
 
   if p_entity = 'cashbox' then

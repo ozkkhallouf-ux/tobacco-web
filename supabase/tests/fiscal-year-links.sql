@@ -51,6 +51,11 @@ do $$ declare j jsonb := public.fiscal_links_read(2026,2027); i uuid; begin
   if jsonb_array_length(public.fiscal_links_read(2026,2027)->'log') <> 8 then raise exception 'log'; end if;
 end $$;
 reset role;
+insert into fiscal_year_cards (year,entity,seq,name,currency) values (2026,'party','50','ز','SYP'),(2027,'party','51','ز','USD');
+set role authenticated;
+select pg_temp.fails($q$select public.fiscal_link_approve('party',2026,2027,'{50}','{51}')$q$, 'currency_needs_review');
+select public.fiscal_link_remove(public.fiscal_link_approve('party',2026,2027,'{50}','{51}',true)) as review_ok;
+reset role;
 select pg_temp.fails('do $d$ begin if exists (select 1 from public.fiscal_year_links) then raise exception ''rollback 75 guard''; end if; end $d$', 'rollback 75 guard');
 select set_config('t.cards', (select jsonb_agg(to_jsonb(c) - 'year' - 'updated_at' - 'missing') from fiscal_year_cards c where year = 2027)::text, false) is not null as saved;
 set role authenticated;
