@@ -35,7 +35,7 @@ const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/cano
 const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-modes");
 const { createWorkerGate, loadEdariAccess } = require("../lib/worker-gate");
 const { loadState, saveState, advance } = require("./edari-sync-state");
-const { activeMappingFile, BARE_ID_YEAR, requireActiveAlias, yearStateDir } = require("../lib/fiscal-year");
+const { activeAlias, activeMappingFile, BARE_ID_YEAR, requireActiveAlias, yearStateDir } = require("../lib/fiscal-year");
 const { renderDocuments, readNoBalanceParties } = require("./edari-print-preview");
 const { unverifiedAlert } = require("../lib/invoice-balance");
 
@@ -885,7 +885,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = arg("config") ? JSON.parse(fs.readFileSync(arg("config"), "utf8").replace(/^\uFEFF/, "")) : {};
   const stateDir = arg("state-dir", cfg.stateDir || DEFAULT_STATE_DIR);
-  const fiscalYear = requireActiveAlias(cfg.alias || "edari2026"); // سنة غير نشطة ⇒ لا لقطة ولا طباعة
+  const fiscalYear = requireActiveAlias(cfg.alias || activeAlias()); // سنة غير نشطة ⇒ لا لقطة ولا طباعة
   const mapping = JSON.parse(fs.readFileSync(arg("mapping", activeMappingFile()), "utf8"));
   // قرار المالك (2026-12-07): سعر ليرة المفرق من الفاتورة نفسها حصراً (عملة الليرة وسعرها في رأسها، أو البيان)،
   // بلا أي احتياطي من خارجها. إعداد يضبط retailSypRateFallback يُرفض قبل أي اتصال بدل أن يُطبع سعر غير فعلي.
@@ -919,7 +919,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
       startup: { processStartedAtMs: requestAtMs || PROCESS_STARTED_MS, mainAtMs, signInMs, resident: Boolean(requestAtMs) }, rpcLog,
       mapping, modesLoaded, edariAccess, stateDir, fiscalYear, printRequested, ledgerMode, ledgerMergedClaim: cfg.ledgerMergedClaim === true, rpc, dispatch,
       takeSnapshot: createSnapshotTaker({
-        alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
+        alias: cfg.alias || activeAlias(), outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
         preTakenDir: arg("snapshot-dir"), log: (m) => console.error(m),
       }),
       noBalance, detectedAt: arg("detected-at"), windowStart: arg("window-start"),

@@ -20,7 +20,7 @@
 # ============================================================
 [CmdletBinding()]
 param(
-    [string]$Alias = 'edari2026',
+    [string]$Alias = '',
     [string]$StateDir = 'C:\ProgramData\OZK-TOBACCO\EdariSettingsGuard',
     [string]$NodeExe = 'node.exe',
     [switch]$Notify
@@ -35,6 +35,9 @@ $notifyScript = Join-Path $repoRoot 'tools\send-telegram-notification.ps1'
 foreach ($f in @($worker, $notifyScript)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari settings guard: missing ' + (Split-Path -Leaf $f)) }
 }
+# Company year: the active one of fiscal-years.json; an alias of another year is refused.
+. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
 if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari settings guard: invalid alias' }
 if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
 

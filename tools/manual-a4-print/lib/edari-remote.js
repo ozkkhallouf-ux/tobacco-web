@@ -18,6 +18,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 
 const edariLib = require("./edari-source");
+const { BARE_ID_YEAR, requestedYear } = edariLib;
 
 const SCHEMA = "ozk.edari-remote.v1";
 const MAX_BODY = 1024;
@@ -105,28 +106,32 @@ function createRemoteServeHandler({ lookup, voucherLookup = null, resolveSource,
     return ++count > maxPerMinute ? [429, { error: "too_many_requests" }] : null;
   }
 
-  async function readNumber(req) {
-    try { return JSON.parse(await readBody(req)).number; } catch (e) { throw Object.assign(new Error("bad"), { reply: [e && e.status === 413 ? 413 : 400, { error: "bad_request" }] }); }
+  async function readRequest(req) {
+    try { return JSON.parse(await readBody(req)) || {}; } catch (e) { throw Object.assign(new Error("bad"), { reply: [e && e.status === 413 ? 413 : 400, { error: "bad_request" }] }); }
   }
 
   async function byNumber(req, ip, read = lookup, what = "invoice") {
-    const number = await readNumber(req);
+    const body = await readRequest(req), { number } = body;
     if (!Number.isInteger(number) || number < 1 || number > 999999999) return [400, { error: "bad_number" }];
+    // طلب بلا سنة من نسخة قديمة على جهاز المحاسب: لا تعرف إلا 2026، فلا تُعطى مستند سنة أخرى أبداً. 0 = السنة النشطة.
+    let year;
+    try { year = body.year === undefined ? BARE_ID_YEAR : requestedYear(body.year); } catch { return [400, { error: "bad_year" }]; }
     const src = sourceNow();
     if (src.source !== "edari") return [409, { error: "print_manual_off", ...src }];
     // قارئ واحد في كل مرة: اللقطة PowerShell + NexusDB، ولا داعي لتوازٍ على خادم الإنتاج.
-    const run = busy.then(() => read(number));
+    const run = busy.then(() => read(number, year));
     busy = run.catch(() => {});
     const snapshot = await run;
-    const nb = noBalance();
-    log({ event: "remote_lookup", ip, number, what });
-    return [200, { schema: SCHEMA, ...src, noBalance: nb ? [...nb] : null, snapshot }];
+    if (snapshot && snapshot.fiscal_year && Number(snapshot.fiscal_year) !== year) throw new Error("snapshot of another year");
+    const nb = noBalance(year);
+    log({ event: "remote_lookup", ip, number, what, year });
+    return [200, { schema: SCHEMA, ...src, year, noBalance: nb ? [...nb] : null, snapshot }];
   }
 
   async function route(req, ip, key) {
     const refused = gate(req, ip);
     if (refused) return refused;
-    if (key === "GET /edari/ping") return [200, { schema: SCHEMA, ...sourceNow() }];
+    if (key === "GET /edari/ping") return [200, { schema: SCHEMA, ...sourceNow(), ...edariLib.yearsInfo() }];
     if (key === "POST /edari/by-number") return byNumber(req, ip);
     if (key === "POST /edari/voucher-by-number" && voucherLookup) return byNumber(req, ip, voucherLookup, "voucher");
     return [404, { error: "not_found" }];
@@ -208,6 +213,11 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
   const local = flowFor(null);
   let lastNoBalance = null;
   let lastCutoverAt = null;
+  // السنوات كما يعلنها OZK2026 (هو مرجع السنة النشطة). مستمع قديم لا يعلنها ⇒ 2026 وحدها.
+  let years = { years: [BARE_ID_YEAR], activeYear: BARE_ID_YEAR };
+  function noteYears(j) {
+    if (Array.isArray(j.years) && j.years.length && j.years.every((y) => Number.isInteger(y)) && j.years.includes(j.activeYear)) years = { years: j.years, activeYear: j.activeYear };
+  }
 
   function refusalFor(r) {
     if (r.status === 409) return new RemoteRefusal("REMOTE_OFF", "الطباعة اليدوية متوقفة في ملف أوضاع المزوّد على OZK2026.");
@@ -218,24 +228,28 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
   async function ping() {
     const r = await call("GET", "/edari/ping");
     if (r.status !== 200 || !r.json || r.json.schema !== SCHEMA) throw refusalFor(r);
+    noteYears(r.json);
     return { source: r.json.source, cutoverAt: r.json.cutoverAt || null };
   }
 
   // لقطة خام من OZK2026 + حالته (وقت التحويل وقائمة الحسابات النقدية) مع كل قراءة.
-  async function fetchSnapshot(route, number) {
-    const r = await call("POST", route, { number });
+  async function fetchSnapshot(route, number, year) {
+    const r = await call("POST", route, { number, year: Number(year) || 0 });
     if (r.status !== 200 || !r.json || r.json.schema !== SCHEMA || !r.json.snapshot) throw refusalFor(r);
     if (r.json.source !== "edari") throw new RemoteRefusal("REMOTE_OFF", "الطباعة اليدوية متوقفة في ملف أوضاع المزوّد على OZK2026.");
     lastNoBalance = Array.isArray(r.json.noBalance) ? new Set(r.json.noBalance.map((x) => String(x))) : null;
+    // مستمع قديم لا يذكر السنة ⇒ لقطته من 2026. سنة غير المطلوبة ⇒ رفض، لا مستند من سنة أخرى.
+    const got = r.json.year === undefined ? BARE_ID_YEAR : r.json.year;
+    if (year && Number(year) !== got) throw new RemoteRefusal("REMOTE_UNAVAILABLE", `أداة OZK2026 لا تقرأ سنة ${Number(year)} — حدّثها أولاً. لم يُطبع شيء.`);
     lastCutoverAt = r.json.cutoverAt || null;
-    return r;
+    return { ...r, year: got };
   }
 
-  async function search(number) {
-    const r = await fetchSnapshot("/edari/by-number", number);
+  async function search(number, { year = null } = {}) {
+    const r = await fetchSnapshot("/edari/by-number", number, year);
     // التصنيف والرفض محلياً بالكود نفسه وبوقت التحويل المعلن على OZK2026 (ملف أوضاعه هو المرجع).
     const snapshot = r.json.snapshot;
-    return flowFor(async () => snapshot).search(number, { cutoverAt: r.json.cutoverAt || null });
+    return edariLib.buildEdariHeaders(edariLib.fromByNumberSnapshot(snapshot), local.mappingFor(r.year), { number, cutoverAt: r.json.cutoverAt || null, year: r.year });
   }
 
   return {
@@ -245,7 +259,9 @@ function createRemoteEdariFlow({ url, token, certPem, timeoutMs = 130_000, mappi
     mappingReady: local.mappingReady,
     search,
     // سندات القبض والدفع: اللقطة الخام وحدها، والتصنيف محلياً (voucher-source.js) بوقت تحويل OZK2026.
-    voucherLookup: async (number) => (await fetchSnapshot("/edari/voucher-by-number", number)).json.snapshot,
+    voucherLookup: async (number, year) => { const r = await fetchSnapshot("/edari/voucher-by-number", number, year); return { ...r.json.snapshot, fiscal_year: r.year }; },
+    years: () => years,
+    mappingFor: local.mappingFor,
     cutoverAt: () => lastCutoverAt,
     noBalance: () => lastNoBalance,
     roadInvoice: local.roadInvoice,

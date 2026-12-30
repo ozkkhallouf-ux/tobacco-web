@@ -78,6 +78,7 @@
         <input id="num" type="text" inputmode="numeric" pattern="\d*" maxlength="9" autofocus>
         <button class="primary" id="searchBtn" type="submit">بحث</button>
       </div>
+      <div id="yearRow" style="display:none"><label for="year">سنة المستند</label><select id="year"></select></div>
     </form>
     <div id="searchMsg"></div>
     <div id="matches"></div>
@@ -166,6 +167,14 @@
       if (!(health.printModes && health.printModes.original)) document.querySelector('[data-doc="usd"]').disabled = true;
       if (!health.vouchers) document.querySelectorAll('[data-doc="receipt"],[data-doc="payment"]').forEach((b) => { b.disabled = true; });
       if (health.cashierReprint && !health.cashierReprint.available) msg("cashReprintMsg", "warn", esc(health.cashierReprint.reason));
+      // أكثر من سنة (بعد الانتقال): المستخدم يختار سنة المستند، والافتراضي السنة النشطة. رقم واحد قد يكون في السنتين.
+      const yr = (health.edari && health.edari.years) || [];
+      if (yr.length > 1) {
+        const keep = $("year").value;
+        $("year").innerHTML = yr.map((y) => `<option value="${esc(y)}">${esc(y)}${y === health.edari.activeYear ? " (الحالية)" : ""}</option>`).join("");
+        $("year").value = keep || String(health.edari.activeYear);
+        $("yearRow").style.display = "";
+      }
       const pr = health.printer || {};
       const pills = [];
       if (health.printSource === "edari") {
@@ -211,10 +220,11 @@
     const doc = DOCS[docType];
     if (!/^\d{1,9}$/.test(n)) return msg("searchMsg", "err", `أدخل رقم ${doc.noun} صحيحاً (أرقام فقط).`);
     $("searchBtn").disabled = true;
+    const yearQ = $("year").value ? "&year=" + encodeURIComponent($("year").value) : "";
     try {
       const r = doc.voucher
-        ? await api(`/api/voucher/search?type=${encodeURIComponent(docType)}&number=${encodeURIComponent(n)}`)
-        : await api("/api/search?number=" + encodeURIComponent(n));
+        ? await api(`/api/voucher/search?type=${encodeURIComponent(docType)}&number=${encodeURIComponent(n)}${yearQ}`)
+        : await api("/api/search?number=" + encodeURIComponent(n) + yearQ);
       if (!r.matches.length) return msg("searchMsg", "warn", doc.voucher ? `لا يوجد ${esc(doc.noun)} ولا قيد بالرقم ${esc(n)} في الإداري.` : `لا توجد فاتورة بالرقم ${esc(n)}.`);
       const printable = r.matches.filter((m) => m.printable);
       msg("searchMsg", r.matches.length > 1 || (doc.voucher && !printable.length) ? "warn" : "ok", searchSummary(doc, n, r.matches, printable));

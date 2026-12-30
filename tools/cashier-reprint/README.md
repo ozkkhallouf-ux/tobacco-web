@@ -239,6 +239,9 @@ powershell -File app\cashier-reprint.ps1 -Mode Health          # فحص بلا �
 
 حجز معرّف الطلب، قفل الفاتورة (`edari-<DocId>`)، تصنيف النتيجة، مراقبة الطابور، والسجل (`provider: "edari"`) كلها من الأداة نفسها.
 
+السنة: تاريخ يكتبه المحاسب يحدّد شركة سنته، وبلا تاريخ تُقرأ السنة النشطة في `fiscal-years.json`. لا تكتب `alias` في `config.json`.
+الأداة تحتاج `tools\edari-read\edari-fiscal-year.ps1` بجانب `edari-snapshot.ps1`.
+
 قسم اختياري في `config.json`:
 
 ```json

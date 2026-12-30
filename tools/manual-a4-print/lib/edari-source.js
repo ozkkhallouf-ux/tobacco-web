@@ -24,7 +24,7 @@ const { execFile } = require("child_process");
 
 const { loadModes, roleFor, DEFAULT_PATH: DEFAULT_MODES_PATH } = require("../../../accounting-provider/lib/local-modes");
 const { loadEdariAccess } = require("../../../accounting-provider/lib/worker-gate");
-const { attachChart, activeMappingFile, noBalanceList } = require("../../../accounting-provider/lib/fiscal-year");
+const { activeAlias, aliasForYear, attachChart, activeMappingFile, BARE_ID_YEAR, loadFiscalYears, mappingFile, noBalanceList, readableYears, registeredYear, requestedYear, scopedId } = require("../../../accounting-provider/lib/fiscal-year");
 const { buildCanonicalInvoices, assertPrintMapping } = require("../../../accounting-provider/adapters/edari-odbc/print-source");
 const { invoices } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
 const { emissionDecision, consistencyIssues } = require("../../../accounting-provider/lib/canonical-invoice");
@@ -36,7 +36,13 @@ const COMMITTED_MAPPING = require(activeMappingFile());
 const { sypFactor, sypFromPricedItems, sypError } = require("./syp-view");
 const { TOLERANCE } = require("./line-prices");
 
-const DOC_ID_RE = /^edari:[0-9]{1,12}$/;
+// معرّف المستند في الأداة والسجل المحلي: رقم الإداري الداخلي، ومعه السنة بعد 2026 (edari:2027:5)؛ الإداري يعيد الترقيم كل
+// سنة، فالمعرّف نفسه بلا سنة يجعل فاتورة 2027 «مطبوعة سابقاً» لأن فاتورة 2026 حملت رقمها.
+const DOC_ID_RE = /^edari:(?:(20[0-9]{2}):)?[0-9]{1,12}$/;
+const docId = (year, seq) => `edari:${scopedId(year, seq)}`;
+const yearOfDocId = (id) => Number((/^edari(?:-voucher:[a-z]+)?:(20[0-9]{2}):[0-9]+$/.exec(String(id || "")) || [])[1] || BARE_ID_YEAR);
+// كائن السنوات للواجهة والمستمع: السنوات القابلة للقراءة والنشطة.
+const yearsInfo = () => ({ years: readableYears(), activeYear: Number(loadFiscalYears().active) });
 const str = (v) => (v == null ? "" : String(v).trim());
 
 // ─── أي مصدر للطباعة اليدوية الآن؟ ──────────────────────────────────────────
@@ -74,7 +80,9 @@ function readSnapshotDir(dir) {
     if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`edari lookup: bad query name ${name}`);
     raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8").replace(/^﻿/, ""));
   }
-  return attachChart(raw, manifest.alias);
+  attachChart(raw, manifest.alias);
+  raw.fiscal_year = registeredYear(manifest.alias);
+  return raw;
 }
 
 // لقطة by_number ⇒ الأسماء التي يقرؤها normalize/print-source.
@@ -88,6 +96,7 @@ function fromByNumberSnapshot(snap) {
   // أسعار الصرف التي يضبطها المستخدم في الإداري (File17n): سعر الليرة لفاتورة A4 بالليرة. غيابها ⇒ رفض لا تخمين.
   if (Array.isArray(snap.currency_rates)) raw.currency_rates = snap.currency_rates;
   if (snap.chart) raw.chart = snap.chart;
+  if (snap.fiscal_year) raw.fiscal_year = snap.fiscal_year;
   return raw;
 }
 
@@ -103,11 +112,13 @@ function createSnapshotLookup({ script, alias, port = 16000, outRoot, timeoutMs 
   if (!LOOKUP_PROFILES.includes(profile)) throw new Error("edari lookup: unknown profile");
   const attempts = retry ? Math.max(1, Math.min(10, Math.trunc(Number(retry.attempts)) || 1)) : 1;
   const delayMs = retry ? Math.max(0, Math.min(60_000, Number(retry.delayMs) || 0)) : 0;
-  return async function lookup(number) {
+  // alias مسجَّل كسنة أو غائب ⇒ قاعدة السنة المطلوبة (الافتراضي النشطة)؛ alias غير مسجَّل (مختبر) كما هو.
+  const aliasFor = (year) => (alias && registeredYear(alias) === null ? alias : year ? aliasForYear(year) : activeAlias());
+  return async function lookup(number, year = null) {
     if (!Number.isInteger(number) || number < 1 || number > 999999999) throw new Error("edari lookup: bad number");
     fs.mkdirSync(outRoot, { recursive: true });
     const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-      "-Alias", String(alias), "-Profile", profile, "-Number", String(number), "-OutRoot", outRoot, "-Port", String(port)];
+      "-Alias", String(aliasFor(year)), "-Profile", profile, "-Number", String(number), "-OutRoot", outRoot, "-Port", String(port)];
     const once = () => new Promise((resolve, reject) => {
       run("powershell.exe", args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, encoding: "utf8" }, (err, out) => (err ? reject(err) : resolve(String(out || ""))));
     });
@@ -171,7 +182,7 @@ const EMISSION_MSG = Object.freeze({
 });
 
 // raw: لقطة بأسماء normalize. يرجع رؤوساً داخلية (للخادم)؛ publicHeader في server.js يقصّها للواجهة.
-function buildEdariHeaders(raw, mapping, { number, cutoverAt = null } = {}) {
+function buildEdariHeaders(raw, mapping, { number, cutoverAt = null, year = BARE_ID_YEAR } = {}) {
   const { heads, lines } = invoices(raw);
   const wanted = heads.filter((h) => str(h.number) === String(number));
   let built = null;
@@ -214,7 +225,7 @@ function buildEdariHeaders(raw, mapping, { number, cutoverAt = null } = {}) {
     }
     const n = Number(h.number);
     return {
-      guid: `edari:${h.doc_id}`,
+      guid: docId(year, h.doc_id),
       number: Number.isFinite(n) ? n : h.number,
       date: String(h.date || "").slice(0, 10),
       typeName: typeLabel(book),
@@ -224,7 +235,7 @@ function buildEdariHeaders(raw, mapping, { number, cutoverAt = null } = {}) {
       printable: block === "",
       blockReason: block,
       refusedReason: reason,
-      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName, sypPerUsd: edariSypPerUsd(raw.currency_rates, item.canonical.date) } : null,
+      edari: block === "" ? { canonical: item.canonical, partyAccount: item.partyAccount, itemName, sypPerUsd: edariSypPerUsd(raw.currency_rates, item.canonical.date, mapping) } : null,
     };
   });
 }
@@ -236,17 +247,23 @@ function buildEdariHeaders(raw, mapping, { number, cutoverAt = null } = {}) {
 // السعر المعتمد للفاتورة = صف الليرة الأحدث تاريخاً الذي لا يتجاوز تاريخ الفاتورة (الأساسي أقدم من أي مؤرَّخ).
 // لا صف منطبق، أو صفّان بنفس أحدث تاريخ، أو خارج 5,000–50,000 ⇒ null، فترفض الفاتورة بالليرة صراحةً بدل أي سعر
 // احتياطي. ليرة واحدة تُقرَّب لثلاث خانات ضد كسور 1/Equal العائمة.
-const SYP_CURR = "2";
-const EDARI_SYP_MIN = 5000;
-const EDARI_SYP_MAX = 50000;
+// رمز الليرة وحدود سعرها من ربط شركة السنة: 2026 العملة 2 (5,000–50,000)، و2027 العملة 1 بالليرة الجديدة (50–1,000).
+function sypRules(mapping) {
+  const p = (mapping && mapping.print) || {};
+  const codes = Object.entries(p.currencyByCurr || {}).filter(([, c]) => str(c).toUpperCase() === "SYP").map(([k]) => k);
+  const r = p.retailSypRate || {};
+  const min = r.min || 5000, max = r.max || 50000;
+  return codes.length === 1 && min > 0 && max > min ? { curr: codes[0], min, max } : null;
+}
 const RATE_DAY = /^\d{4}-\d{2}-\d{2}/;
-function edariSypPerUsd(rows, onDate) {
-  if (!Array.isArray(rows)) return null;
+function edariSypPerUsd(rows, onDate, mapping = COMMITTED_MAPPING) {
+  const rules = sypRules(mapping);
+  if (!Array.isArray(rows) || !rules) return null;
   const day = str(onDate).slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
   const dated = [];
   for (const r of rows) {
-    if (str(r && r.Curr) !== SYP_CURR) continue;
+    if (str(r && r.Curr) !== rules.curr) continue;
     const raw = str(r.Date);
     if (raw && !RATE_DAY.test(raw)) return null; // تاريخ غير مفهوم ⇒ لا تخمين
     const from = raw ? raw.slice(0, 10) : ""; // "" = الأساسي بلا تاريخ، أقدم من أي تاريخ
@@ -259,7 +276,7 @@ function edariSypPerUsd(rows, onDate) {
   const equal = Number(syp[0].row.Equal);
   if (!(equal > 0)) return null;
   const rate = Math.round((1 / equal) * 1000) / 1000;
-  return rate >= EDARI_SYP_MIN && rate <= EDARI_SYP_MAX ? rate : null;
+  return rate >= rules.min && rate <= rules.max ? rate : null;
 }
 
 // ─── الفاتورة بالليرة من فاتورة الإداري الموحّدة ─────────────────────────
@@ -312,10 +329,10 @@ function provenBalance(canonical, partyAccount, noBalance) {
 }
 
 const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";
-function readNoBalanceParties(file) {
+function readNoBalanceParties(file, year = null) {
   const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   if (!raw || raw.schema !== NO_BALANCE_SCHEMA || !Array.isArray(raw.parties)) throw new Error(`no-balance parties: ${NO_BALANCE_SCHEMA} with parties[] required`);
-  const seqs = noBalanceList(raw).map((x) => str(x));
+  const seqs = noBalanceList(raw, year).map((x) => str(x));
   if (seqs.some((x) => !/^\d+$/.test(x))) throw new Error("no-balance parties: Edari Seq numbers only");
   return new Set(seqs);
 }
@@ -373,19 +390,28 @@ function mappingReady(mapping) {
 
 // lookup(number) ⇒ لقطة by_number خام. mapping: ربط الإداري الملتزم في المستودع (لا ملف محلي بديل).
 // voucherLookup(number) ⇒ لقطة voucher_by_number خام (سندات القبض والدفع، lib/voucher-source.js).
-function createEdariFlow({ lookup, voucherLookup = null, mapping = COMMITTED_MAPPING }) {
+function createEdariFlow({ lookup, voucherLookup = null, mapping = null }) {
+  const forYear = (year) => mapping || require(mappingFile(year));
   return {
     voucherLookup,
+    years: yearsInfo,
+    mappingFor: forYear,
     isDocId: (id) => DOC_ID_RE.test(String(id || "")),
-    mappingReady: () => mappingReady(mapping),
-    search: async (number, { cutoverAt = null } = {}) => buildEdariHeaders(fromByNumberSnapshot(await lookup(number)), mapping, { number, cutoverAt }),
+    mappingReady: () => mappingReady(forYear(yearsInfo().activeYear)),
+    search: async (number, { cutoverAt = null, year = null } = {}) => {
+      const y = requestedYear(year);
+      const snap = await lookup(number, y);
+      // اللقطة تحمل سنة قاعدتها: لقطة سنة أخرى تُرفض، فلا يُعرض مستند 2026 على أنه من 2027 أو العكس.
+      if (snap.fiscal_year && Number(snap.fiscal_year) !== y) throw new Error(`edari lookup: snapshot year ${snap.fiscal_year}, asked ${y}`);
+      return buildEdariHeaders(fromByNumberSnapshot(snap), forYear(y), { number, cutoverAt, year: y });
+    },
     roadInvoice: edariRoadInvoice,
     originalInvoice: edariOriginalInvoice,
   };
 }
 
 module.exports = {
-  DEFAULT_MODES_PATH, DOC_ID_RE, MSG,
+  DEFAULT_MODES_PATH, DOC_ID_RE, MSG, BARE_ID_YEAR, requestedYear, docId, yearOfDocId, yearsInfo,
   resolvePrintSource, resolveReprintRole, readSnapshotDir, fromByNumberSnapshot, createSnapshotLookup,
   buildEdariHeaders, edariRoadInvoice, edariOriginalInvoice, edariSypPerUsd, damascusDate, createEdariFlow, readNoBalanceParties,
   negativeDiscountAsExtra, linkPreviousBalance,

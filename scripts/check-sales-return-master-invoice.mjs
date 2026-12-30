@@ -176,7 +176,9 @@ const unbrand = (html) => {
   for (const text of [BRAND_INV_LOGO[0], BRAND_WM_STYLE, BRAND_WM_TAG]) once(html, text);
   return html.replace(BRAND_INV_LOGO[0], BRAND_INV_LOGO[1]).replace(BRAND_WM_STYLE, "").replace(BRAND_WM_TAG, "");
 };
-const untotal = (html) => untail(unbrand(html))
+// سطر الهاتف (طلب المالك 2026-12-30): «الهاتف:» والرقم معزول اتجاهياً. إرجاع الصيغة القديمة نصياً يعيد البصمة حرفياً.
+const unphone = (html) => html.replace(/الهاتف: <bdi dir="ltr">([^<]*)<\/bdi>/, "هاتف: $1");
+const untotal = (html) => unphone(untail(unbrand(html)))
   .replace(TOTAL_ROW_STYLE, "")
   .replace(".ozk-inv .items-table td{padding:2px 8px}", ".ozk-inv .items-table td{padding:3px 8px}")
   .replace(/<tr class="items-total">[\s\S]*?<\/tr><\/tbody>/, "</tbody>");
