@@ -78,12 +78,17 @@ $done = @{}
 if (Test-Path $StateFile) { Get-Content $StateFile | ForEach-Object { if ($_.Trim()) { $done[$_.Trim()] = $true } } }
 
 # --- جلب المستندات ---
+. (Join-Path $PSScriptRoot "lib\supabase-session.ps1")
 $login = (@{ email = $EMAIL; password = $PW } | ConvertTo-Json -Compress)
 $sess = Invoke-RestMethod -Method Post -Uri "$SB/auth/v1/token?grant_type=password" `
     -Headers @{ apikey = $KEY } -ContentType "application/json; charset=utf-8" `
     -Body ([Text.Encoding]::UTF8.GetBytes($login))
 $hdr = @{ apikey = $KEY; Authorization = "Bearer $($sess.access_token)"; "Accept-Profile" = "public" }
-$docs = Invoke-RestMethod -Method Get -Uri "$SB/rest/v1/shared_documents?select=id,public_token,doc,created_at&order=created_at.asc" -Headers $hdr
+try {
+    $docs = Invoke-RestMethod -Method Get -Uri "$SB/rest/v1/shared_documents?select=id,public_token,doc,created_at&order=created_at.asc" -Headers $hdr
+} finally {
+    Close-OzkSupabaseSession -Url $SB -ApiKey $KEY -AccessToken $sess.access_token
+}
 Write-Log "wasal $($docs.Count) mustanad."
 
 function Clean-Name($s) {

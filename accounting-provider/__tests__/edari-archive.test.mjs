@@ -77,7 +77,11 @@ function fakeLedger({ m43 = false } = {}) {
   return { rows, calls, rpc };
 }
 
-async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loaded = modes(), dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-archive-")), ledger = fakeLedger(), cfgExtra = {}, renderer = fakes.createFakeRenderer(),
+// كل سيناريوهات هذا الملف تعمل كعامل الإنتاج: لا استدعاء للدفتر قبل أن تتأكد الجلسة في الدورة نفسها (وإلا عومل فشل
+// الدخول كدفتر غير متاح). الاختبار الأخير يثبت أن أي سيناريو لم يخالف.
+const rpcBeforeConnect = [];
+
+async function setup({ connectFails = () => false, mode = "live", ledgerMode = "enforce", flag = true, loaded = modes(), dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "edari-archive-")), ledger = fakeLedger(), cfgExtra = {}, renderer = fakes.createFakeRenderer(),
   wrapDriveFetch = (f) => f, driveTimeoutMs = undefined, wrapEdgeFetch = (f) => f, edgeTimeoutMs = undefined } = {}) {
   const drive = fakes.createFakeDrive();
   const edgeFake = await fakes.createFakeEdge();
@@ -86,17 +90,21 @@ async function setup({ mode = "live", ledgerMode = "enforce", flag = true, loade
   const logs = [];
   const cfg = EA.edariConfig({ mode, ledgerMode, dataDir, edgeUrl: edgeFake.url, ...cfgExtra });
   const state = { loaded, flag };
+  const link = { connects: 0, open: false };
+  const connectLedger = async () => { if (connectFails()) throw new Error("worker sign-in failed: HTTP 503"); link.connects += link.open ? 0 : 1; link.open = true; };
+  const ledgerRpc = (name, a) => { if (!link.open) rpcBeforeConnect.push(name); return ledger.rpc(name, a); };
   const build = () => {
+    link.open = false; // عملية جديدة = جلسة جديدة
     const store = createStore(dataDir, now);
     const driveClient = createDrive({ credentials: { client_id: "cid.apps.googleusercontent.com", client_secret: "GOCSPX-test-secret-value", refresh_token: "1//refresh-token-for-tests-only" }, expectedEmail: cfg.expectedAccountEmail, fetchImpl: wrapDriveFetch(drive.fetchImpl), now, ...(driveTimeoutMs ? { timeoutMs: driveTimeoutMs } : {}) });
     const edge = createEdge({ url: edgeFake.url, secret: edgeFake.state.secret, fetchImpl: wrapEdgeFetch(edgeFake.fetchImpl), host: "TEST", ...(edgeTimeoutMs ? { timeoutMs: edgeTimeoutMs } : {}) });
-    const ea = EA.createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), getDrive: () => driveClient, edge, rpc: ledger.rpc, log: (e) => logs.push(e), now,
+    const ea = EA.createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), getDrive: () => driveClient, edge, rpc: ledgerRpc, connectLedger, log: (e) => logs.push(e), now,
       loadModesFile: () => state.loaded, flagPresent: () => state.flag, mapping: MAPPING });
     return { store, ea };
   };
   let env = build();
   return {
-    cfg, drive, edgeFake, ledger, logs, renderer, state, dataDir,
+    cfg, drive, edgeFake, ledger, logs, renderer, state, dataDir, link,
     get store() { return env.store; },
     restart() { env = build(); },
     advance(sec) { clock += sec * 1000; },
@@ -1353,4 +1361,34 @@ test("7310: an edit the sync fingerprint cannot see (item swapped at the same pr
   // رجوع الفاتورة القديمة إلى نسختها المؤرشفة ثم تعديلها مجدداً تعديل حقيقي.
   for (let i = 0; i < 3; i++) { await t.cycle(snapOf(swapped, { h: other.h, l: [line(6, { Mst: 2 })] })); t.advance(300); }
   assert.equal(t.edgeFake.state.sent.length, 4);
+});
+
+test("30/12: an idle cycle never signs in; a failed sign-in stops the cycle before any upload, and the next cycle completes once", async () => {
+  let down = false;
+  const t = await setup({ connectFails: () => down });
+  t.baseline(full([HIST]));
+  const snap = full([HIST, W]);
+  await t.cycle(snap); // المستند ينتظر الاستقرار: لا عمل للدفتر
+  assert.equal(t.link.connects, 0);
+  t.advance(300);
+  down = true;
+  await assert.rejects(t.cycle(snap), /sign-in failed/);
+  assert.equal(t.drive.pdfFiles().length, 0);
+  assert.equal(t.edgeFake.state.sent.length, 0);
+  assert.deepEqual(t.store.jobs().map((j) => [j.status, j.failed]), [["rendered", false]]);
+  down = false;
+  t.restart();
+  await t.cycle(snap);
+  assert.equal(t.link.connects, 1);
+  assert.equal(t.drive.pdfFiles().length, 1);
+  assert.equal(t.edgeFake.state.sent.length, 1);
+  t.restart();
+  t.advance(300);
+  await t.cycle(snap);
+  assert.equal(t.link.connects, 1, "everything confirmed: no sign-in");
+  assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+test("30/12: no scenario in this file reached the ledger before its sign-in was confirmed", () => {
+  assert.deepEqual(rpcBeforeConnect, []);
 });

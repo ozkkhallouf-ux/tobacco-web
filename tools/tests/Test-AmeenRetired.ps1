@@ -43,8 +43,11 @@ try {
   $LogPath = Join-Path $temp 'agent.log'
   . (Join-Path $temp 'tools\lib\accounting-domain-gate.ps1')
   . ([scriptblock]::Create(($defs -join "`n")))
-  function Read-OzkAccountingModesLive { return @{ stock = 'edari'; receivables = 'edari' } }
-  function Get-SupabaseSession { return [pscustomobject]@{ access_token = 't' } }
+  # 30/12: دخول واحد للدورة (الأوضاع تُقرأ برمز الجلسة نفسها) يُغلق في آخرها.
+  $script:logins = 0; $script:modeTokens = @(); $script:closed = @()
+  function Read-OzkAccountingModesLive([int]$TimeoutSec = 15, [string]$AccessToken = '') { $script:modeTokens += $AccessToken; return @{ stock = 'edari'; receivables = 'edari' } }
+  function Get-SupabaseSession { $script:logins++; return [pscustomobject]@{ access_token = 't' } }
+  function Close-OzkSupabaseSession([string]$Url, [string]$ApiKey, [string]$AccessToken, [int]$TimeoutSec = 5) { $script:closed += "$Url|$ApiKey|$AccessToken" }
   function Invoke-SqlRows { throw 'Ameen SQL was read' }
   $script:patched = @()
   function Invoke-RestMethodWithRetry {
@@ -59,6 +62,11 @@ try {
   $SkipCustomerBalances = $false
   Sync-Once
   Assert 'مخزون النشرة يُحدَّث من الإداري بلا اتصال أمين' ($script:patched.Count -eq 1 -and $script:patched[0] -match '"stock_qty":\s*100') ($script:patched -join ';')
+  Assert 'دخول واحد للدورة، والأوضاع برمزه، ويُغلق مرة واحدة' ($script:logins -eq 1 -and ($script:modeTokens -join ',') -eq 't' -and ($script:closed -join ',') -eq 'https://db.test|k|t') ("$($script:logins) / $($script:modeTokens -join ',') / $($script:closed -join ',')")
+  function Sync-PriceListStockOnFullUnitChange { throw 'patch failed' }
+  $script:closed = @(); $threw = $false
+  try { Sync-Once } catch { $threw = $true }
+  Assert 'دورة فشلت: الخطأ يصل والجلسة تُغلق' ($threw -and $script:closed.Count -eq 1)
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }

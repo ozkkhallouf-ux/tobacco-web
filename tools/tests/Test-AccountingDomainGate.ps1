@@ -112,6 +112,24 @@ try {
   Assert 'edari-active: تعذّر مع ذاكرة edari' ((Test-OzkEdariDomainActive -Domain stock -CachePath $cache -FreshSeconds 0 -ModesReader $unreadable) -eq $true)
   Assert 'edari-active: مجال مجهول' ((Test-OzkEdariDomainActive -Domain nonsense -CachePath $cache -FreshSeconds 0 -ModesReader { With 'stock' 'edari' }) -eq $false)
 
+  # ٩-ب) جلسات Supabase (30/12): القراءة الحيّة تغلق الجلسة التي فتحتها هي، ولا تغلق جلسة المتصل ولا تفتح أخرى.
+  & {
+    $script:http = @()
+    function Get-OzkDomainGateSetting([string]$Name) { return @{ TOBACCO_SUPABASE_URL = 'https://db.test/'; TOBACCO_SUPABASE_PUBLIC_KEY = 'k'; TOBACCO_SYNC_EMAIL = 'e'; TOBACCO_SYNC_PASSWORD = 'p' }[$Name] }
+    function Invoke-RestMethod {
+      param($Method, $Uri, $Headers, $ContentType, $Body, $TimeoutSec)
+      $script:http += ('{0} {1} {2}' -f $Method, ($Uri -replace '^https://db\.test', ''), $Headers.Authorization).Trim()
+      if ($Uri -match '/token') { return [pscustomobject]@{ access_token = 'own' } }
+      if ($Uri -match '/logout') { throw 'logout down' }
+      return @([pscustomobject]@{ domain = 'stock'; primary_provider = 'edari' })
+    }
+    $m = Read-OzkAccountingModesLive
+    Assert 'جلسات: دخول ثم قراءة ثم خروج محلي، وفشل الخروج لا يؤثر' ($m['stock'] -eq 'edari' -and ($script:http -join '; ') -eq 'Post /auth/v1/token?grant_type=password; Get /rest/v1/accounting_provider_modes?select=domain,primary_provider Bearer own; Post /auth/v1/logout?scope=local Bearer own')
+    $script:http = @()
+    $m = Read-OzkAccountingModesLive -AccessToken 'caller'
+    Assert 'جلسات: رمز المتصل يُستعمل ولا يُغلق' ($m['stock'] -eq 'edari' -and ($script:http -join '; ') -eq 'Get /rest/v1/accounting_provider_modes?select=domain,primary_provider Bearer caller')
+  }
+
   # ١٠) مخزون النشرة بعد تحويل المخزون إلى الإداري (ameen-sync-agent.ps1): اختيار التقرير بلا شبكة.
   # الدالة تُحمَّل من السكربت بالمحلّل (السكربت نفسه حلقة مزامنة لا يُستورد).
   $agentPath = Join-Path $repoRoot 'tools\ameen-sync-agent.ps1'
@@ -136,7 +154,7 @@ try {
   Assert 'stock(edari): الأحدث وحده (الأول) لا يُتخطّى إلى أقدم' ($null -eq (Select-EdariStockReport -Rows @((Row '' '2026-12-06T15:59:00+00:00' @($item)), (Row 'edari' '2026-12-06T15:58:00+00:00' @($item))) -NowUtc $now).Report)
 
   $agentText = [IO.File]::ReadAllText($agentPath, [Text.Encoding]::UTF8)
-  Assert 'agent: مخزون النشرة من الإداري موصول ببوابة صارمة' (($agentText -match 'elseif \(Test-OzkEdariDomainActive -Domain "stock"\)') -and ($agentText -match 'Get-LatestEdariStockReport -SupabaseUrl'))
+  Assert 'agent: مخزون النشرة من الإداري موصول ببوابة صارمة' (($agentText -match 'elseif \(Test-OzkEdariDomainActive -Domain "stock" -ModesReader \{ Read-OzkAccountingModesLive -AccessToken \$session\.access_token \}\)') -and ($agentText -match 'Get-LatestEdariStockReport -SupabaseUrl'))
 } finally {
   Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
 }

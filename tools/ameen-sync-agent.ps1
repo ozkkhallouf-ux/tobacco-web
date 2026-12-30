@@ -646,37 +646,42 @@ function Sync-Once {
     $report = Build-InventoryReport -Rows $rows -LowThreshold $LowThreshold
   }
   $session = Get-SupabaseSession -Url $supabaseUrl -ApiKey $supabaseKey -Email $syncEmail -Password $syncPassword
-  $priceListStockChanges = 0
-  if ($stockActive) {
-    Send-InventoryReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
-    $priceListStockChanges = Sync-PriceListStockOnFullUnitChange -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
-  } elseif (Test-OzkEdariDomainActive -Domain "stock") {
-    # المخزون على الإداري: مخزون النشرة من آخر تقرير إداري منشور (لا من الأمين).
-    $edari = Get-LatestEdariStockReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session
-    if ($edari.Report) {
-      $priceListStockChanges = Sync-PriceListStockOnFullUnitChange -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $edari.Report
+  # جلسة واحدة للدورة كلها (قراءة الأوضاع ضمنها) تُنهى في آخرها ولو فشلت؛ بلا ذلك تبقى في auth.sessions إلى الأبد.
+  try {
+    $priceListStockChanges = 0
+    if ($stockActive) {
+      Send-InventoryReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
+      $priceListStockChanges = Sync-PriceListStockOnFullUnitChange -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $report
+    } elseif (Test-OzkEdariDomainActive -Domain "stock" -ModesReader { Read-OzkAccountingModesLive -AccessToken $session.access_token }) {
+      # المخزون على الإداري: مخزون النشرة من آخر تقرير إداري منشور (لا من الأمين).
+      $edari = Get-LatestEdariStockReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session
+      if ($edari.Report) {
+        $priceListStockChanges = Sync-PriceListStockOnFullUnitChange -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $edari.Report
+      } else {
+        Write-AgentLog ("Price-list stock (Edari): skipped - " + $edari.Reason)
+      }
+    }
+
+    $customerCount = 0
+    if (-not $SkipCustomerBalances -and $receivablesActive) {
+      if (-not (Test-Path -LiteralPath $CustomerBalancesQueryPath)) {
+        throw "Customer balances query file not found: $CustomerBalancesQueryPath"
+      }
+
+      $customerQuery = Get-Content -Raw -LiteralPath $CustomerBalancesQueryPath
+      $customerRows = Invoke-SqlRows -ConnectionString $connectionString -Query $customerQuery
+      $customerReport = Build-CustomerBalanceReport -Rows $customerRows
+      Send-CustomerBalanceReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $customerReport
+      $customerCount = $customerReport.Items.Count
+    }
+
+    if ($stockActive) {
+      Write-AgentLog ("Synced {0} items. PriceListFullUnitChanges={1}, Low={2}, Out={3}, Customers={4}" -f $report.Items.Count, $priceListStockChanges, $report.Summary.lowStockItems, $report.Summary.outOfStockItems, $customerCount)
     } else {
-      Write-AgentLog ("Price-list stock (Edari): skipped - " + $edari.Reason)
+      Write-AgentLog ("Stock not pushed (accounting gate). Customers={0}" -f $customerCount)
     }
-  }
-
-  $customerCount = 0
-  if (-not $SkipCustomerBalances -and $receivablesActive) {
-    if (-not (Test-Path -LiteralPath $CustomerBalancesQueryPath)) {
-      throw "Customer balances query file not found: $CustomerBalancesQueryPath"
-    }
-
-    $customerQuery = Get-Content -Raw -LiteralPath $CustomerBalancesQueryPath
-    $customerRows = Invoke-SqlRows -ConnectionString $connectionString -Query $customerQuery
-    $customerReport = Build-CustomerBalanceReport -Rows $customerRows
-    Send-CustomerBalanceReport -SupabaseUrl $supabaseUrl -ApiKey $supabaseKey -Session $session -Report $customerReport
-    $customerCount = $customerReport.Items.Count
-  }
-
-  if ($stockActive) {
-    Write-AgentLog ("Synced {0} items. PriceListFullUnitChanges={1}, Low={2}, Out={3}, Customers={4}" -f $report.Items.Count, $priceListStockChanges, $report.Summary.lowStockItems, $report.Summary.outOfStockItems, $customerCount)
-  } else {
-    Write-AgentLog ("Stock not pushed (accounting gate). Customers={0}" -f $customerCount)
+  } finally {
+    Close-OzkSupabaseSession -Url $supabaseUrl -ApiKey $supabaseKey -AccessToken $session.access_token
   }
 
   # الأمين متقاعد: ما بعد هذا السطر رفع من الأمين وحده (الربح والفواتير والحركة وأرصدة الحسابات والموردين).

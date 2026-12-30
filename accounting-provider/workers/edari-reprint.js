@@ -267,7 +267,7 @@ async function main(argv) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then(
+  require("./worker-rpc").thenEndSessions(main(process.argv.slice(2))).then(
     (r) => { process.stdout.write(`${asciiJson(r)}\n`); process.exit(0); },
     (e) => { process.stdout.write(`${asciiJson({ Status: "error", Provider: "edari", Message: `خطأ في عامل إعادة طباعة الإداري: ${s(e && e.message).slice(0, 160)}` })}\n`); process.exit(2); },
   );
