@@ -385,11 +385,11 @@ await test("هاتف الزبون: تحت الاسم بنصّه كما هو (ا�
   const base = sumInv({ total: 177.86 });
   const plain = buildInvoiceHtml(base);
   const withPhone = buildInvoiceHtml({ ...base, customerPhone: " 0988  123 456 " });
-  assert.match(withPhone, /<div class="nm">[^<]*<\/div>\n {8}<div class="ph" dir="ltr">0988 123 456<\/div>/);
+  assert.match(withPhone, /<div class="nm">[^<]*<\/div>\n {8}<div class="ph">الهاتف: <bdi dir="ltr">0988 123 456<\/bdi><\/div>/);
   for (const v of [undefined, null, "", "   ", "غير معروف", "12-3", 988123456, {}]) {
     assert.equal(buildInvoiceHtml({ ...base, customerPhone: v }), plain, `customerPhone=${JSON.stringify(v)}`);
   }
-  assert.equal(withPhone.replace(/\n {8}<div class="ph" dir="ltr">0988 123 456<\/div>/, ""), plain, "الرقم لا يغيّر أي شيء آخر");
+  assert.equal(withPhone.replace(/\n {8}<div class="ph">الهاتف: <bdi dir="ltr">0988 123 456<\/bdi><\/div>/, ""), plain, "الرقم لا يغيّر أي شيء آخر");
 });
 
 await test("تدوير ٣: تدوير مع مدفوع (9.99 + 0.01 − 5 ⇒ 5) وتدوير كبير بخانتين (111.51 + 20.49 − 50 ⇒ 82)", () => {

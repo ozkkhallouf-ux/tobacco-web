@@ -55,7 +55,7 @@ test("print model: refuses instead of guessing (no item name, no number, unsuppo
 
 test("print model: customer phone from the party card under the name, leading zero kept; none ⇒ same HTML", () => {
   const withPhone = buildInvoiceHtml(toPrintModel(canonical, { itemName, partyPhone: " 0944123456 " }));
-  assert.match(withPhone, /<div class="ph" dir="ltr">0944123456<\/div>/);
+  assert.match(withPhone, /<div class="ph">الهاتف: <bdi dir="ltr">0944123456<\/bdi><\/div>/);
   assert.ok(withPhone.indexOf('class="ph"') > withPhone.indexOf("زبون تجريبي"));
   for (const partyPhone of [null, "", "   "]) {
     const model = toPrintModel(canonical, { itemName, partyPhone });

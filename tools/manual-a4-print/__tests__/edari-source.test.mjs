@@ -237,7 +237,7 @@ test("الإداري: فاتورة بالليرة بسعر الصرف المحد
   assert.match(text, /3,720,000 ل\.س 7,440,000 ل\.س/, "كرتونتان × 310 $ × 12,000 (سعر الإداري في اللقطة)");
   assert.match(text, /74,400 ل\.س 744,000 ل\.س/, "10 كروز × 6.2 $ × 12,000");
   assert.match(text, /8,184,000 ل\.س/, "الإجمالي = مجموع أسطر الليرة");
-  assert.match(box.html, /<div class="ph" dir="ltr">0944 123 456<\/div>/);
+  assert.match(box.html, /<div class="ph">الهاتف: <bdi dir="ltr">0944 123 456<\/bdi><\/div>/);
   // للفحص فقط (ليس تعقيماً): نزع وسوم style حتى الاستقرار كي لا يبقى «<style» من تداخلٍ ما.
   let visible = box.html;
   for (let prev = ""; prev !== visible; ) { prev = visible; visible = visible.replace(/<style[\s\S]*?<\/style>/g, ""); }

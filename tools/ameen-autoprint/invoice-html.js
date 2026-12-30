@@ -476,7 +476,7 @@ ${priced ? PRICE_CSS : ""}</head>
     <div class="cust">
       <div>
         <div class="nm">${esc(inv.customer || "—")}</div>${phone ? `
-        <div class="ph" dir="ltr">${esc(phone)}</div>` : ""}
+        <div class="ph">الهاتف: <bdi dir="ltr">${esc(phone)}</bdi></div>` : ""}
       </div>
       <div class="amount-box">
         <div class="lbl">إجمالي الفاتورة</div>
