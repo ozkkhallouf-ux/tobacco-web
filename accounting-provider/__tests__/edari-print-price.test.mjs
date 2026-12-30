@@ -265,7 +265,7 @@ test("price target: a rounded unit price (12.083 × 12 = 144.996 vs carton 145) 
 test("print model: line unit price and line total are carried for the archive layout with price columns", () => {
   const { canonical } = buildCanonicalInvoices(SNAP, REF, PMAP).printable[0];
   const m = toPrintModel(canonical, { itemName });
-  assert.deepEqual(m.items, [{ name: "ماستر سليم أزرق", unit: "كرتونة", qty: 2, unitPrice: 310, lineTotal: 620 }]);
+  assert.deepEqual(m.items, [{ name: "ماستر سليم أزرق", unit: "كرتونة", qty: 2, unitPrice: 310, total: { unit: "كرتونة", qty: 2 }, lineTotal: 620 }]);
   assert.ok(buildInvoiceHtml(m, { linePrices: true }).includes("620"));
 });
 

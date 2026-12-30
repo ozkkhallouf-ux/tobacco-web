@@ -226,7 +226,12 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         if (p.displayCarton === true && which === "unit1" && cartonF > 1 && str(item.Unt2) && qtyEntry > 0 && Math.abs(cartons - Math.round(cartons)) < 1e-9) {
           return withBonus({ itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost });
         }
-        return withBonus({ itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost });
+        // الوحدة الثانية ولو كسرية في فاتورة الجملة A4 وحدها (طلب عمر 2026-12-30: 75 كروز ⇒ 1.5 كرتونة، 30 علبة ⇒ 1.5 طرد):
+        // السطر المحاسبي يبقى بوحدته وكميته وسعره، وتُرفق وحدة العرض ومعاملها من بطاقة المادة نفسها، أياً كان اسمها، خارج
+        // البصمة (canonical-invoice.js)، فيحوّلها print-model عند الرسم. بطاقة بلا وحدة ثانية أو بلا معامل ⇒ وحدتها الأصلية.
+        const display = p.displayCarton === true && book.channel === "wholesale" && which === "unit1" && cartonF > 1 && qtyEntry > 0 && str(item.Unt2)
+          ? { displayUnit: { unit: str(item.Unt2), factor: cartonF } } : {};
+        return withBonus({ itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost, ...display });
       });
       const canonical = toCanonical("edari", {
         docId: h.doc_id, number: h.number, kind: book.kind, channel: book.channel,
