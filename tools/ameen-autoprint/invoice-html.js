@@ -137,9 +137,19 @@ function pricedItems(items) {
   return items.length > 0 && items.every((it) => Number.isFinite(it.unitPrice) && Number.isFinite(it.lineTotal));
 }
 
+// كمية السطر كما تُطبع: ثلاث منازل كحد أقصى كما كانت، وأكثر (حتى ست) لكرتونة كسرية تحمل qtyDigits من نموذج الطباعة
+// (print-model.js، طلب عمر 2026-12-30). بلا أصفار زائدة. يستعملها فحص الأرشيف أيضاً.
+function qtyDigits(it) {
+  const d = Number(it && it.qtyDigits);
+  return Number.isInteger(d) && d > 3 && d <= 6 ? d : 3;
+}
+function qtyText(it) {
+  return Number(it.qty || 0).toLocaleString("en-US", { maximumFractionDigits: qtyDigits(it) });
+}
+
 // إجمالي الكميات لسطر «إجمالي الفاتورة»: مجموع الكميات المطبوعة في عمود الكمية، لا عدد
-// الأسطر. الجمع بأجزاء الألف صحيحةً كي لا يظهر 0.30000000000000004، والكمية تصل أصلاً
-// مقرّبة لثلاث منازل (round3 في lib/invoice-model.js) وتُطبع بها، فالمجموع = مجموع المطبوع.
+// الأسطر. الجمع بأجزاء المليار صحيحةً كي لا يظهر 0.30000000000000004، ثم التقريب مرة واحدة
+// لأدق منازل طُبعت في أسطر الوحدة نفسها (3 كروز من 12 أربع مرات = 1 كرتونة، لا 0.999).
 // لا تُجمع وحدتان مختلفتان: لكل وحدة مجموعها بترتيب أول ظهور. وكمية غير رقمية في أي سطر
 // ⇐ لا مجموع إطلاقاً بدل مجموع ناقص. لا يمسّ أي مبلغ.
 function quantityTotals(items) {
@@ -148,14 +158,15 @@ function quantityTotals(items) {
     const qty = Number(it.qty);
     if (it.qty === null || it.qty === undefined || it.qty === "" || !Number.isFinite(qty)) return [];
     const unit = String(it.unit == null ? "" : it.unit).trim();
-    totals.set(unit, (totals.get(unit) || 0) + Math.round(qty * 1000));
+    const t = totals.get(unit) || { nano: 0, digits: 3 };
+    totals.set(unit, { nano: t.nano + Math.round(qty * 1e9), digits: Math.max(t.digits, qtyDigits(it)) });
   }
-  return [...totals].map(([unit, milli]) => ({ qty: milli / 1000, unit }));
+  return [...totals].map(([unit, t]) => ({ qty: Number((t.nano / 1e9).toFixed(t.digits)), unit, ...(t.digits > 3 ? { qtyDigits: t.digits } : {}) }));
 }
 
 // الوحدات على سطر واحد بـ« + »: سطر ثانٍ يطيل خانة الإجمالي فيدفع الملخص إلى ورقة ثانية (فاتورة 12 سطراً).
 function quantityTotalHtml(items) {
-  return quantityTotals(items).map((t) => `${money(t.qty)} ${esc(t.unit)}`.trim()).join(" + ");
+  return quantityTotals(items).map((t) => `${qtyText(t)} ${esc(t.unit)}`.trim()).join(" + ");
 }
 
 // فاصل tbody الذيل: ما بعده (آخر سطر من الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
@@ -260,7 +271,7 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   const rowHtml = items.length
     ? items.map((it, i) =>
         `<tr${(i + 1) % 2 === 0 ? ` class="z"` : ""}><td>${i + 1}</td><td>${esc(it.name)}</td>`
-        + `<td>${money(it.qty)} ${esc(it.unit)}</td>`
+        + `<td>${qtyText(it)} ${esc(it.unit)}</td>`
         + (priced ? `<td class="num">${U(it.unitPrice)}</td><td class="num">${A(it.lineTotal)}</td>` : "")
         + `</tr>`
       )
@@ -511,4 +522,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };
+module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };

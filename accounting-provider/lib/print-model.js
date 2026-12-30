@@ -23,6 +23,21 @@ const round3 = (x) => Math.round(x * 1000) / 1000;
 // تبقى كما هي (أرشيف الأمين يطبع 12.083 و144.996).
 const round2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 
+// الكمية المعروضة لسطر A4 (طلب عمر 2026-12-30): بالكرتونة ولو كسرية حين تحمل البطاقة كرتونة (displayCarton)، ومعها
+// سعر الكرتونة. إجمالي السطر لا يُحسب من هذه القيم إطلاقاً بل من السطر المحاسبي، فلا يتغيّر أي مبلغ.
+// qtyDigits: أقل عدد منازل (3 إلى 6) يعيد فيه «الكمية المطبوعة × سعر الكرتونة» إجمالي السطر نفسه، فلا يقرأ الزبون
+// ضرباً لا يطابق (7 من 12 = 0.58333 لا 0.583). الأصفار الزائدة لا تُطبع أصلاً. الكمية نفسها بلا تقريب مؤثر كي يصحّ المجموع.
+function displayLine(l, currency) {
+  const c = l.displayCarton;
+  if (!c || l.bonus) return { unit: l.unit, qty: round3(l.qty), unitPrice: l.price };
+  const qty = Math.round((l.qty / c.factor) * 1e9) / 1e9;
+  const unitPrice = Math.round(l.price * c.factor * 1e6) / 1e6;
+  const tol = String(currency || "").trim().toUpperCase() === "USD" ? 0.005 : 0.5;
+  let qtyDigits = 3;
+  while (qtyDigits < 6 && Math.abs(Number(qty.toFixed(qtyDigits)) - qty) * unitPrice >= tol) qtyDigits++;
+  return { unit: c.unit, qty, unitPrice, qtyDigits };
+}
+
 // canonical: ناتج toCanonical. opts: { itemName(itemId) → string, partyName?, partyPhone?, balance? {found, value} }
 // partyPhone: هاتف بطاقة الزبون كنص كما هو (الصفر البادئ محفوظ)؛ القالب يرسمه تحت الاسم أو لا يرسم شيئاً.
 function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null, balance = null } = {}) {
@@ -37,7 +52,7 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
     // سعر الوحدة وإجمالي السطر لنسخة الأرشيف ذات أعمدة الأسعار (buildInvoiceHtml بـlinePrices)؛
     // القالب العادي لا يطبعهما، فالورقة الحالية لا تتغيّر.
     // سطر الهدية (مشتريات): اسم المادة مع «(هدية)»، سعره وإجماليه صفر.
-    return { name: l.bonus ? `${name} (هدية)` : name, unit: l.unit, qty: round3(l.qty), unitPrice: l.price, lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
+    return { name: l.bonus ? `${name} (هدية)` : name, ...displayLine(l, canonical.currency), lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
   });
   const model = {
     guid: canonical.key,
@@ -62,4 +77,4 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
   return model;
 }
 
-module.exports = { toPrintModel };
+module.exports = { toPrintModel, displayLine };

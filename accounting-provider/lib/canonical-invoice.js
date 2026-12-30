@@ -50,6 +50,9 @@ function toCanonical(provider, raw) {
       unitCost: l.unitCost == null ? null : n(l.unitCost, `line ${i} unitCost`),
       // سطر هدية (فاتورة مشتريات من الإداري، 2026-12-19): كمية مسلّمة بلا قيمة. الحقل غائب لكل سطر عادي.
       ...(l.bonus === true ? { bonus: true } : {}),
+      // وحدة عرض A4 الجملة (print-source.js، 2026-12-30): للرسم وحده وخارج البصمة، فلا تُحسب الفاتورة المؤرشفة «معدّلة».
+      ...(l.displayCarton && s(l.displayCarton.unit) && Number(l.displayCarton.factor) > 1
+        ? { displayCarton: { unit: s(l.displayCarton.unit), factor: Number(l.displayCarton.factor) } } : {}),
     };
   });
   return {
