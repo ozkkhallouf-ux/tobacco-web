@@ -23,7 +23,7 @@ const { activeMappingFile, noBalanceList, attachChart } = require("../lib/fiscal
 const { toPrintModel } = require("../lib/print-model");
 const { toReceiptModel } = require("../lib/receipt-model");
 const { invoiceBalanceAt, previewBalanceNow, balanceForPrint, withUnverifiedNotice } = require("../lib/invoice-balance");
-const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html");
+const { buildInvoiceHtml } = require("../../tools/invoice-print/invoice-html");
 
 function readSnapshot(dir) {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));

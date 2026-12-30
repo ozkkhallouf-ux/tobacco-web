@@ -56,12 +56,12 @@ const { invoiceExpectations, voucherExpectations, renderAndCheck } = require("./
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { damascusDate } = require("./edari-reprint");
 
-const DA = path.join(__dirname, "..", "..", "tools", "drive-invoice-archive", "lib");
+const DA = path.join(__dirname, "..", "..", "tools", "document-archive", "lib");
 const { createStore, STATUS } = require(path.join(DA, "store"));
 const { createArchiver } = require(path.join(DA, "archiver"));
 const { MODES, DEFAULTS, APPROVED_ACCOUNT, BASE_DIR: DRIVE_BASE_DIR } = require(path.join(DA, "config"));
 const { jobIdFor, sha256 } = require(path.join(DA, "fingerprint"));
-const template = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html.js"));
+const template = require(path.join(__dirname, "..", "..", "tools", "invoice-print", "invoice-html.js"));
 const { edariOriginalInvoice } = require(path.join(__dirname, "..", "..", "tools", "manual-a4-print", "lib", "edari-source.js"));
 // خيارات قالب فاتورة الدولار الرسمي (server.js في أداة A4: edariInvoiceFor، الوضع «original»).
 const INVOICE_HTML_OPTIONS = Object.freeze({ usdDetail: true, flowPages: true });

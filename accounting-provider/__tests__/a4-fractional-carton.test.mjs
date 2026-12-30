@@ -8,7 +8,7 @@ const { fingerprint } = require("../lib/canonical-invoice.js");
 const { toPrintModel } = require("../lib/print-model.js");
 const { toReceiptModel } = require("../lib/receipt-model.js");
 const { invoiceExpectations, checkRenderedText } = require("../workers/edari-archive-check.js");
-const { buildInvoiceHtml, quantityTotals, qtyText, unitTotals } = require("../../tools/ameen-autoprint/invoice-html.js");
+const { buildInvoiceHtml, quantityTotals, qtyText, unitTotals } = require("../../tools/invoice-print/invoice-html.js");
 const { sypFromPricedItems } = require("../../tools/manual-a4-print/lib/syp-view.js");
 const mapping = require("../config/edari-odbc.mapping.json");
 

@@ -1,4 +1,3 @@
 "use strict";
-// القاعدة نفسها تخدم الآن خيار «بالليرة السورية» في أداة الطباعة اليدوية، فنُقلت إلى هناك
-// (الأرشيف يعتمد أصلاً على ../manual-a4-print/lib). لا تغيير في السلوك.
-module.exports = require("../../manual-a4-print/lib/line-prices");
+// انتقل إلى tools/document-archive/lib (اسم محايد). هذا المسار القديم يبقى لعامل الأمين حتى حذفه.
+module.exports = require("../../document-archive/lib/line-prices.js");

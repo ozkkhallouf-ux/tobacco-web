@@ -13,7 +13,7 @@
 
 - `src/customer-usd-money.js` هو المصدر الوحيد (`truncate` و`fraction` و`format` و`isUsd` و`printedDrift`).
   - Deno: `supabase/functions/_shared/customer-usd-money.js` نسخة مطابقة بايتاً ببايت (فحص إلزامي).
-  - Node (الطباعة): `tools/ameen-autoprint/customer-usd-money.js` يشغّل المصدر في vm.
+  - Node (الطباعة): `tools/invoice-print/customer-usd-money.js` يشغّل المصدر في vm.
   - SQL: `public.ozk_fmt_customer_usd` في `supabase/proposed/59-customer-usd-whole-telegram.sql`.
 - نظافة الفاصلة العائمة: تقريب إلى 6 منازل قبل الحذف (99.99999999997 ⇒ 100).
 
@@ -22,7 +22,7 @@
 - الموقع (`src/app.js`): `formatCustomerUsd` و`customerUsdWholeApplies` و`customerAmountText`، وتقرير الذمم
   (`receivablesMoney` بخيار `whole`)، وكشف الحساب، ولوحة الزبون، والمستندات (`voucherMoney`، وسطر «فرق الكسور»
   `pushCustomerUsdFractionDrift`).
-- A4 (`tools/ameen-autoprint/invoice-html.js`): الإجمالي والحسم والتدوير والصافي والمدفوع والمتبقي والأرصدة.
+- A4 (`tools/invoice-print/invoice-html.js`): الإجمالي والحسم والتدوير والصافي والمدفوع والمتبقي والأرصدة.
   أسعار الأسطر وإجمالياتها لا تتغيّر. فاتورة الطريق مستثناة.
 - سند A4 (`tools/manual-a4-print/lib/voucher-html.js`): سند زبون دولار فقط (`party.kind` من `voucher-source.js`).
 - فحص محتوى الأرشيف (`accounting-provider/workers/edari-archive-check.js`) يتوقع المطبوع نفسه.

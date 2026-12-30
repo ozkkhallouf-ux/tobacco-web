@@ -1,5 +1,5 @@
 // ============================================================================
-// تقسيم صفحات فاتورة الجملة A4 (tools/ameen-autoprint/invoice-html.js) — القالب
+// تقسيم صفحات فاتورة الجملة A4 (tools/invoice-print/invoice-html.js) — القالب
 // المشترك بين أداة الطباعة اليدوية A4 ومراقب الطباعة التلقائية وعامل أرشفة Drive.
 //
 // العطل (فاتورة 1100، 2026-10-25): فاتورة 11 سطراً خرجت صفحتين، الثانية لا تحمل
@@ -25,7 +25,7 @@ import { chromium } from "playwright";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
-const { buildInvoiceHtml } = require(path.join(root, "tools/ameen-autoprint/invoice-html.js"));
+const { buildInvoiceHtml } = require(path.join(root, "tools/invoice-print/invoice-html.js"));
 const { PAPERS, pdfOptions, applyPaperCss } = require(path.join(root, "tools/manual-a4-print/lib/paper.js"));
 
 // ألوان العلامات: قيم صافية يكتبها Chromium في تيار الصفحة «r g b rg» حرفياً.

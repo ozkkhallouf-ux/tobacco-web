@@ -152,7 +152,7 @@ async function main(argv) {
   const conn = readSecret("sql", secretDir);
   if (!conn) throw new Error("سرّ SQL غير محفوظ (set-secret.ps1 -Name sql)");
   const sql = fromApp("node_modules", "mssql");
-  const { parseSqlConnStr } = fromApp("..", "manual-a4-print", "server.js");
+  const { parseSqlConnStr } = fromApp("..", "manual-a4-print", "lib", "ameen-source.js");
   const cfg = parseSqlConnStr(conn);
   if (/^sa$/i.test(cfg.user)) throw new Error("مرفوض: حساب sa لا يُستعمل. استعمل حساب القراءة.");
   cfg.options.appName = "OZK-DriveArchive-Discover";

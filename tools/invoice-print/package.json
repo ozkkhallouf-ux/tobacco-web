@@ -1,0 +1,8 @@
+{
+  "name": "ozk-invoice-print",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "OZK - قالب الفاتورة A4 المشترك وقاعدة دولار الزبون (بلا اعتماديات)",
+  "main": "invoice-html.js"
+}

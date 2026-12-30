@@ -28,7 +28,23 @@ function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), "ozk-manual-")); }
 
 // ─── حارس القراءة فقط ───────────────────────────────────────────────────────
 test("كل استعلامات الأداة SELECT صافية وتجتاز الحارس", () => {
-  assert.ok(server.SEARCH_SQL && server.LINES_SQL && server.BALANCE_SQL);
+  const legacy = require("../lib/ameen-source.js");
+  assert.ok(legacy.SEARCH_SQL && legacy.LINES_SQL && legacy.PRICED_LINES_SQL && legacy.BALANCE_SQL);
+});
+
+test("طباعة الإداري لا تحمّل مصدر الأمين ولا استعلاماته ولا mssql عند الإقلاع", async () => {
+  const src = fs.readFileSync(path.join(path.dirname(require.resolve("../server.js")), "server.js"), "utf8");
+  assert.doesNotMatch(src, /require\("mssql"\)|ameen-autoprint|-query\.sql/);
+  let loads = 0;
+  const idle = server.lazyAmeen("Server=x", () => { loads++; throw new Error("missing"); });
+  await idle.close();
+  assert.equal(loads, 0);
+  await assert.rejects(idle.search(1), (e) => e.status === 503);
+  assert.equal(idle.describe().server, "");
+  const used = server.lazyAmeen("Server=x", () => { loads++; return { createAmeenSource: () => ({ search: async (n) => [n], close: async () => {} }) }; });
+  loads = 0;
+  assert.deepEqual(await used.search(7), [7]); await used.search(8);
+  assert.equal(loads, 1);
 });
 
 test("الحارس يرفض أي كتابة أو عبارة ثانية أو تنفيذ إجراء", () => {
@@ -451,7 +467,7 @@ test("HTTP: مضيف غير محلي مرفوض، وPOST بلا ترويسة X-O
 });
 
 test("تحليل سلسلة الاتصال: مثيل ومنفذ واسم مستخدم، وقراءة فقط", () => {
-  const c = server.parseSqlConnStr("Server=OZK-TOBACCO\\SQL2019,1433;Database=AmnDb002;User Id=ozk_print_reader;Password=x;");
+  const c = require("../lib/ameen-source.js").parseSqlConnStr("Server=OZK-TOBACCO\\SQL2019,1433;Database=AmnDb002;User Id=ozk_print_reader;Password=x;");
   assert.equal(c.server, "OZK-TOBACCO");
   assert.equal(c.port, 1433);
   assert.equal(c.options.instanceName, "SQL2019");

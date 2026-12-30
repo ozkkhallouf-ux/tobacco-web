@@ -9,7 +9,7 @@
 الأمين AmnDb002 (قراءة فقط)
    │ كل 30ث: فواتير جملة مرحَّلة تغيّرت (CreateDate/LastUpdateDate) + مطابقة شاملة كل 30د
    ▼
-worker.js  ── PDF بالقالب الرسمي A4 (tools/ameen-autoprint/invoice-html.js + خط Cairo) عبر Edge
+worker.js  ── PDF بالقالب الرسمي A4 (tools/invoice-print/invoice-html.js + خط Cairo) عبر Edge
    │ طابور دائم على القرص: rendered → uploaded → notified
    ▼
 Google Drive (ozkkhallouf@gmail.com وحده، نطاق drive.file)

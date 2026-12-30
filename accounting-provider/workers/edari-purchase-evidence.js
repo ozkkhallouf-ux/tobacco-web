@@ -31,7 +31,7 @@ const { PURCHASE_HTML_OPTIONS, SALE_RETURN_HTML_OPTIONS } = require("./edari-arc
 const { readNoBalanceParties } = require("./edari-print-preview");
 const ROOT = path.join(__dirname, "..", "..");
 const { readSnapshotDir, edariOriginalInvoice } = require(path.join(ROOT, "tools", "manual-a4-print", "lib", "edari-source.js"));
-const template = require(path.join(ROOT, "tools", "ameen-autoprint", "invoice-html.js"));
+const template = require(path.join(ROOT, "tools", "invoice-print", "invoice-html.js"));
 
 const s = (v) => String(v == null ? "" : v).trim();
 const r2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
@@ -153,7 +153,7 @@ async function main(argv) {
   const itemName = (id) => names.get(String(id).toLowerCase());
   let renderer = null;
   if (argv.includes("--render")) {
-    const { createRenderer } = require(path.join(ROOT, "tools", "drive-invoice-archive", "lib", "renderer.js"));
+    const { createRenderer } = require(path.join(ROOT, "tools", "document-archive", "lib", "renderer.js"));
     renderer = createRenderer({});
   }
   const { paperFor } = require(path.join(ROOT, "tools", "manual-a4-print", "lib", "paper.js"));

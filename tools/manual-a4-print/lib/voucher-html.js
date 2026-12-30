@@ -7,7 +7,7 @@
 // على الحساب حين تختلف العملتان. الرصيد السابق والجديد بالدولار من دفتر الإداري عند السند، أو «غير متاح»، ولا سطر رصيد
 // للحسابات النقدية.
 
-const { officialFont, brandImages, money2, customerUsdMoney } = require("../../ameen-autoprint/invoice-html");
+const { officialFont, brandImages, money2, customerUsdMoney } = require("../../invoice-print/invoice-html");
 const { amountInWords } = require("./arabic-words");
 
 function esc(s) {

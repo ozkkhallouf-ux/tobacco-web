@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { invoiceExpectations, voucherExpectations, checkRenderedText, flat } = require("../workers/edari-archive-check.js");
-const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html.js");
+const { buildInvoiceHtml } = require("../../tools/invoice-print/invoice-html.js");
 const { buildVoucherHtml } = require("../../tools/manual-a4-print/lib/voucher-html.js");
 
 // نص الصفحة كما يقرؤه المتصفح (تقريب innerText: بلا وسوم ولا أنماط).

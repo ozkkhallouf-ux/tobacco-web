@@ -14,10 +14,10 @@
 
 ## المصدر الموثوق
 
-- **الحساب الوحيد:** `ozkkhallouf@gmail.com` مالك الأرشيف، ثابت في `tools/drive-invoice-archive/lib/config.js` (`APPROVED_ACCOUNT`).
+- **الحساب الوحيد:** `ozkkhallouf@gmail.com` مالك الأرشيف، ثابت في `tools/document-archive/lib/config.js` (`APPROVED_ACCOUNT`).
   `ozkkh27@gmail.com` غير مخوّل؛ لا مشاركة معه ولا مع غيره. الملفات خاصة، ولا رابط عام.
 - **الفاتورة:** الأمين `bu000` قراءة فقط، المرحَّلة، بأنواع الجملة المعتمدة (الكاشير `cc1097b1…` مستبعد)، هوية الزبون `cu000.GUID`.
-- **PDF:** قالب A4 الرسمي `tools/ameen-autoprint/invoice-html.js` بخط Cairo المضمَّن عبر puppeteer-core وEdge على الجهاز —
+- **PDF:** قالب A4 الرسمي `tools/invoice-print/invoice-html.js` بخط Cairo المضمَّن عبر puppeteer-core وEdge على الجهاز —
   ليس قالب الموقع `src/documents/invoice/ozk-invoice.js`.
 - **المستلم:** `bot_config.owner_chat_id` تقرؤه دالة Edge بنفسها؛ أي حقل مستلم في الطلب يُرفض. لا إرسال للزبائن إطلاقاً.
 - **الحالة في الموقع:** مرآة يرسلها العامل إلى `document_archive_heartbeat` و`document_archive_items` (قراءة للمالك وحده بـRLS).

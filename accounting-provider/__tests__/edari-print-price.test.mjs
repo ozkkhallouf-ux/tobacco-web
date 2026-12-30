@@ -10,7 +10,7 @@ const { toPrintModel } = require("../lib/print-model.js");
 const { toReceiptModel } = require("../lib/receipt-model.js");
 const { emissionDecision, printDecision } = require("../lib/canonical-invoice.js");
 const { runPriceWrite } = require("../lib/price-write-runner.js");
-const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html.js");
+const { buildInvoiceHtml } = require("../../tools/invoice-print/invoice-html.js");
 const mappingFile = require("../config/edari-odbc.mapping.json");
 
 // ---- price target ----------------------------------------------------------------------------

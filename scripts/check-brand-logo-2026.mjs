@@ -35,7 +35,7 @@ const ICONS = {
 
 // ===== 1) نصّي =====
 const invJs = read("src/documents/invoice/ozk-invoice.js");
-const winJs = read("tools/ameen-autoprint/invoice-html.js");
+const winJs = read("tools/invoice-print/invoice-html.js");
 const appJs = read("src/app.js");
 const indexHtml = read("index.html");
 const manifest = JSON.parse(read("public/manifest.webmanifest"));
@@ -85,7 +85,7 @@ await check("نشرات الأسعار وreceipt.html على الشعار الج
   for (const rel of ["src/app.js", "src/documents/invoice/ozk-invoice.js", "src/price-list-template.js", "index.html", "receipt.html",
     "public/downloads/index.html", "public/downloads/price-list-usd.html", "public/downloads/price-list-syp-14050.html",
     "public/downloads/price-list-wazari-usd.html", "public/downloads/price-list-wazari-syp-14050.html",
-    "scripts/generate-price-lists.mjs", "tools/ameen-autoprint/invoice-html.js"]) {
+    "scripts/generate-price-lists.mjs", "tools/invoice-print/invoice-html.js"]) {
     const text = read(rel);
     assert.ok(!text.includes("icons/ozk-logo.png"), `${rel}: مسار الشعار القديم`);
     assert.ok(!text.includes(oldB64), `${rel}: الشعار القديم مضمَّناً base64`);
@@ -144,7 +144,7 @@ try {
     }
   });
 
-  const { buildInvoiceHtml } = require(path.join(root, "tools/ameen-autoprint/invoice-html.js"));
+  const { buildInvoiceHtml } = require(path.join(root, "tools/invoice-print/invoice-html.js"));
   const { PAPERS, pdfOptions, applyPaperCss } = require(path.join(root, "tools/manual-a4-print/lib/paper.js"));
   const NAMES = ["اوسكار طويل", "جيتان قصير", "كابتن بلاك كوين ذهبي جديد بعلبة كرتون مقوّى", "غلواز كوين أحمر"];
   const UNITS = ["كرتونة", "شرحة", "علبة"];

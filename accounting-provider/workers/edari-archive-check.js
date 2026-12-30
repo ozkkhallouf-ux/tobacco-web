@@ -10,7 +10,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { money2, unitPrice2, qtyText, unitTotals, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
+const { money2, unitPrice2, qtyText, unitTotals, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "invoice-print", "invoice-html"));
 
 const TOL = 0.01;
 const close = (a, b, tol = TOL) => Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) <= tol;

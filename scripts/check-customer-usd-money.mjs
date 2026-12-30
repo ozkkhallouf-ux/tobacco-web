@@ -86,7 +86,7 @@ test("نسخة Deno (_shared) مطابقة للمصدر بايتاً ببايت"
   assert.equal(readFileSync("supabase/functions/_shared/customer-usd-money.js", "utf8"), engineSource);
 });
 test("محمّل Node للطباعة يعطي النتائج نفسها", () => {
-  const loaded = require("../tools/ameen-autoprint/customer-usd-money.js").load();
+  const loaded = require("../tools/invoice-print/customer-usd-money.js").load();
   for (const [v, want] of VECTORS) assert.equal(loaded.format(v), want, String(v));
 });
 test("الموقع يحمّل المحرك قبل app.js وبمعامل نسخة، والكاش يضمّه، وحزمة A4 اليدوية تحمله", () => {
@@ -195,7 +195,7 @@ test("app.js: المواضع المعدّلة تمرّ بالدالة المرك
 });
 
 // ── قالب فاتورة A4 (الطباعة التلقائية واليدوية والأرشيف) ──────────────────────────────────────
-const { buildInvoiceHtml } = require("../tools/ameen-autoprint/invoice-html.js");
+const { buildInvoiceHtml } = require("../tools/invoice-print/invoice-html.js");
 const invoice = (over = {}) => ({
   number: 9101, date: "2026-12-19", customer: "زبون اختبار", currencyIso: "USD",
   total: 1550.75, discount: 0.75, extra: 0, firstPay: 300.5, customerBalanceFound: true, customerBalance: 7300.998, customerPreviousBalance: 6050.748,

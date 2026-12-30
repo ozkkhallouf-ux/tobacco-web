@@ -7,7 +7,7 @@
 //   <out>/src/ozk-font.js
 //   <out>/public/fonts/cairo/*
 //   <out>/public/icons/ozk-logo-2026-lockup.png + ozk-watermark-2026.png
-//   <out>/tools/ameen-autoprint/invoice-html.js + ameen-customer-balance-query.sql
+//   <out>/tools/invoice-print/invoice-html.js + ameen-customer-balance-query.sql
 //   <out>/tools/manual-a4-print/...         (+ node_modules بعد npm ci)
 //   <out>/tools/edari-read/...              (لقطة الإداري الموجّهة برقم الفاتورة، قراءة فقط)
 //   <out>/accounting-provider (lib وadapters وconfig: وحدة المزوّد لمصدر الإداري)
@@ -69,7 +69,7 @@ if (!args.includes("--skip-npm")) {
 // تحقق: القالب في الحزمة يضمّن Cairo فعلاً (لا سقوط صامت إلى Tahoma).
 const { createRequire } = await import("node:module");
 const req = createRequire(import.meta.url);
-const html = req(path.join(out, "tools/ameen-autoprint/invoice-html.js"))
+const html = req(path.join(out, "tools/invoice-print/invoice-html.js"))
   .buildInvoiceHtml({ number: 0, date: "", customer: "", total: 0, discount: 0, firstPay: 0, items: [] });
 if (!/@font-face\{font-family:"Cairo"/.test(html)) { console.error("الحزمة لا تضمّن خط Cairo"); process.exit(1); }
 console.log(`BUNDLE_OK: ${out} (version ${sha})`);

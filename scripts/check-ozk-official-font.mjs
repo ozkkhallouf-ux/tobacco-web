@@ -66,7 +66,7 @@ const LITERAL = /font-family\s*:(?!\s*(?:var\(--ozk-font|inherit|monospace))[^;"
 const salesReceipt = (read("src/app.js").match(/function salesReceiptDocument\(data\) \{[\s\S]*?\n\}\n/) || [""])[0];
 const SCANNED = ["src/app.js", "src/styles.css", "src/documents/invoice/ozk-invoice.js", "src/smart-inventory.js",
   "src/price-list-template.js", "receipt.html", "privacy-policy.html", "terms-of-use.html", "tech-support/styles.css",
-  "scripts/generate-price-lists.mjs", "tools/ameen-autoprint/invoice-html.js"];
+  "scripts/generate-price-lists.mjs", "tools/invoice-print/invoice-html.js"];
 for (const rel of SCANNED) {
   // فاتورة الكاشير 80mm مستثناة حرفياً بقرار المالك: لا تُلمس.
   const source = rel === "src/app.js" ? read(rel).replace(salesReceipt, "") : read(rel);

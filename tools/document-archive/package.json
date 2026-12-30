@@ -1,0 +1,10 @@
+{
+  "name": "ozk-document-archive",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "OZK - مكتبة أرشفة المستندات (Google Drive وإشعار تيليغرام وPDF) المشتركة بين عمّال الإداري",
+  "dependencies": {
+    "puppeteer-core": "22.15.0"
+  }
+}
