@@ -42,6 +42,7 @@ try {
   $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) | ForEach-Object { $_.Extent.Text }
   $LogPath = Join-Path $temp 'agent.log'
   . (Join-Path $temp 'tools\lib\accounting-domain-gate.ps1')
+  . (Join-Path $temp 'tools\lib\bulletin-stock.ps1')
   . ([scriptblock]::Create(($defs -join "`n")))
   # 30/12: دخول واحد للدورة (الأوضاع تُقرأ برمز الجلسة نفسها) يُغلق في آخرها.
   $script:logins = 0; $script:modeTokens = @(); $script:closed = @()

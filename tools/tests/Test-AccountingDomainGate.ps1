@@ -130,14 +130,9 @@ try {
     Assert 'جلسات: رمز المتصل يُستعمل ولا يُغلق' ($m['stock'] -eq 'edari' -and ($script:http -join '; ') -eq 'Get /rest/v1/accounting_provider_modes?select=domain,primary_provider Bearer caller')
   }
 
-  # ١٠) مخزون النشرة بعد تحويل المخزون إلى الإداري (ameen-sync-agent.ps1): اختيار التقرير بلا شبكة.
-  # الدالة تُحمَّل من السكربت بالمحلّل (السكربت نفسه حلقة مزامنة لا يُستورد).
+  # ١٠) مخزون النشرة بعد تحويل المخزون إلى الإداري (lib\bulletin-stock.ps1): اختيار التقرير بلا شبكة.
   $agentPath = Join-Path $repoRoot 'tools\ameen-sync-agent.ps1'
-  $tokens = $null; $errs = $null
-  $ast = [System.Management.Automation.Language.Parser]::ParseFile($agentPath, [ref]$tokens, [ref]$errs)
-  $fn = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Select-EdariStockReport' }, $true) | Select-Object -First 1
-  Assert 'agent: Select-EdariStockReport موجودة' ($null -ne $fn)
-  . ([scriptblock]::Create($fn.Extent.Text))
+  . (Join-Path $repoRoot 'tools\lib\bulletin-stock.ps1')
   $now = [datetime]::Parse('2026-12-06T16:00:00Z', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal)
   function Row([string]$Provider, [string]$Created, $Items) {
     $summary = [pscustomobject]@{ source = 'ameen_sql_agent' }
