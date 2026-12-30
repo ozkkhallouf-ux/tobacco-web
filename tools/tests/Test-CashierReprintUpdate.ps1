@@ -49,3 +49,5 @@ try {
 } finally { if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force } }
 "Test-CashierReprintUpdate: $pass PASS, $fail FAIL"
 if ($fail) { exit 1 }
+# The worker is run above without Edari and exits non-zero on purpose; do not leak that code to the runner.
+exit 0
