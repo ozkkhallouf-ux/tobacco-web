@@ -11,6 +11,7 @@
 // أول تشغيل = خط أساس: لا رسالة عن أي مصروف سابق. بعده: جديد، ومعدّل، ومحذوف (لما سبق إبلاغه وحده).
 // كل تغيير ينتظر أن يثبت في لقطتين متتاليتين كي لا يُبلَّغ قيد نصف محفوظ.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -127,7 +128,7 @@ if (require.main === module) {
     const i = process.argv.indexOf("--snap");
     if (i < 0) throw new Error("--snap required");
     const { loadSnapshot } = require("./edari-shadow-sync");
-    const mapping = require("../config/edari-odbc.mapping.json");
+    const mapping = require(activeMappingFile());
     console.log(JSON.stringify(run({ snap: loadSnapshot(process.argv[i + 1]).raw, mapping, stateFile: path.join(process.env.OZK_EDARI_EXPENSE_STATE || path.join(STATE_DIR, "expenses"), "state.json") })));
   } catch (e) {
     console.error(e && e.message);

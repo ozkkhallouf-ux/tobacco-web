@@ -48,7 +48,7 @@ const { createEmitterLedger, MODES: LEDGER_MODES } = require("../lib/emitter-led
 const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/canonical-invoice");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const syncState = require("./edari-sync-state");
-const { BARE_ID_YEAR, scopedId, yearStateDir, requireActiveAlias } = require("../lib/fiscal-year");
+const { activeMappingFile, BARE_ID_YEAR, scopedId, yearStateDir, requireActiveAlias } = require("../lib/fiscal-year");
 const { readNoBalanceParties } = require("./edari-print-preview");
 const { invoiceBalanceAt } = require("../lib/invoice-balance");
 const vouchers = require("./edari-archive-vouchers");
@@ -1164,7 +1164,7 @@ async function main(argv) {
   }
   const snapDir = arg("snap");
   if (!snapDir) throw new Error("--snap required");
-  const mapping = JSON.parse(fs.readFileSync(cfg.mappingPath || path.join(__dirname, "../config/edari-odbc.mapping.json"), "utf8"));
+  const mapping = JSON.parse(fs.readFileSync(cfg.mappingPath || activeMappingFile(), "utf8"));
   // قائمة الحسابات النقدية إلزامية: بلاها قد يُطبع رصيد لحساب نقدي (حادثة 7225 في الطباعة الآلية).
   if (!cfg.noBalancePartiesPath) throw new Error("noBalancePartiesPath required (no-balance-parties.json)");
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesPath);

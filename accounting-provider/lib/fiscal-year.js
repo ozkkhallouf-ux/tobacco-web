@@ -80,4 +80,17 @@ function yearStateDir(dir, year) {
   return Number(year) === BARE_ID_YEAR ? dir : path.join(dir, `fy${Number(year)}`);
 }
 
-module.exports = { SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };
+// ملف mapping السنة النشطة (دفاترها وصناديقها ومستودعاتها وحدود سعر ليرتها). السنة النشطة بلا mapping مرفوضة في validate.
+function activeMappingFile(cfg = loadFiscalYears()) {
+  return path.join(__dirname, "../config", cfg.years[cfg.active].mapping);
+}
+
+// حسابات «بلا سطر رصيد» (no-balance-parties.json على الجهاز) أرقام Seq، والرقم نفسه زبون آخر في سنة أخرى: القائمة
+// القديمة parties لسنة 2026 وحدها، وكل سنة بعدها قائمتها في years["2027"]. غيابها ⇒ خطأ، لا إخفاء رصيد زبون بالخطأ.
+function noBalanceList(raw, year = loadFiscalYears().active) {
+  const list = Number(year) === BARE_ID_YEAR ? raw.parties : raw.years && raw.years[year];
+  if (!Array.isArray(list)) throw fyError("FISCAL_NO_BALANCE_LIST_MISSING", `no-balance parties: list for ${year} required`);
+  return list;
+}
+
+module.exports = { activeMappingFile, noBalanceList, SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };

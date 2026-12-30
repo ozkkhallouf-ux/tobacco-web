@@ -25,6 +25,7 @@
 //                                         كاملة، فلا ازدواج ولا خليط مرورين) ويوثّق التغطية. مرور فشل قبل الإنهاء لا يغيّر شيئاً.
 // إعادة التشغيل آمنة: اليوم الذي لم تتغيّر بصمته لا يُرسل، والمرسل يستبدل قيمته بالمفتاح نفسه.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { buildSalesAnalytics } = require("./sales-analytics-canonical");
@@ -192,7 +193,7 @@ async function main(argv, { rpcFactory, now } = {}) {
   const { loadSnapshot } = require("./edari-shadow-sync");
   const nowIso = a.now || (now ? new Date(now).toISOString() : new Date().toISOString());
   const { manifest, raw, runQuery } = loadSnapshot(a.snapshot, { now: Date.parse(nowIso) });
-  const mapping = readJson(a.mapping || path.join(__dirname, "..", "config", "edari-odbc.mapping.json"));
+  const mapping = readJson(a.mapping || activeMappingFile());
   const identity = readJson(a.identity);
   const identityRows = Array.isArray(identity) ? identity : identity.rows || [];
   const keyByItemId = await itemKeysFromSnapshot({ runQuery, mapping, identityRows });

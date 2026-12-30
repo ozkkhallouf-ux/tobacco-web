@@ -121,3 +121,18 @@ test("prices are read and written on the active year only", () => {
   for (const mode of ["live plan", "live probe"]) assert.match(w, new RegExp(`Assert-EdariActiveYear -Alias \\$LiveAlias\\r?\\n  \\$full = "[^"]*\\(${mode}`));
   assert.match(read("tools/edari-write/edari-full-sync-lib.ps1"), /Assert-EdariActiveYear -Alias \$Alias\r?\n  New-EdariConnString/);
 });
+
+test("mapping and the no-balance list follow the active year; the 2026 list never reaches another year", () => {
+  const { activeMappingFile, noBalanceList, validateFiscalYears } = require("../lib/fiscal-year");
+  assert.equal(path.basename(activeMappingFile()), "edari-odbc.mapping.json");
+  const next = structuredClone(CFG);
+  next.active = 2027; next.years[2026].status = "closed"; next.years[2027].status = "active";
+  assert.throws(() => validateFiscalYears(next), { code: "FISCAL_CONFIG_INVALID" }); // لا تفعيل بلا mapping
+  next.years[2027].mapping = "edari-odbc.mapping-2027.json";
+  assert.equal(path.basename(activeMappingFile(validateFiscalYears(next))), "edari-odbc.mapping-2027.json");
+  assert.deepEqual(noBalanceList({ parties: ["1"] }), ["1"]);
+  assert.throws(() => noBalanceList({ parties: ["1"] }, 2027), { code: "FISCAL_NO_BALANCE_LIST_MISSING" });
+  assert.deepEqual(noBalanceList({ parties: ["1"], years: { 2027: ["9"] } }, 2027), ["9"]);
+  // لا عامل يثبّت ملف 2026 باسمه.
+  for (const f of fs.readdirSync(path.join(root, "accounting-provider/workers"))) assert.doesNotMatch(fs.readFileSync(path.join(root, "accounting-provider/workers", f), "utf8").replace(/^\s*\/\/.*$/gm, ""), /edari-odbc\.mapping\.json/, f);
+});

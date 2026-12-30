@@ -27,6 +27,7 @@
 //     --identity <صفوف identity map المعتمدة JSON> --date YYYY-MM-DD --out <مجلد> [--invoices-from YYYY-MM-DD] \
 //     [--line-kinds-overrides <ملف أسطر المالك المحلي؛ بصمته في mapping.lineKinds.overridesSha256>]
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { loadSnapshot } = require("./edari-shadow-sync");
@@ -44,7 +45,7 @@ const { createLineKindClassifier, resolveLineKinds } = require("../lib/edari-lin
 const { buildEdariInvoiceSeries } = require("../lib/edari-invoice-series");
 const { validateMap } = require("../lib/identity-map");
 
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 const s = (v) => String(v == null ? "" : v).trim();
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 

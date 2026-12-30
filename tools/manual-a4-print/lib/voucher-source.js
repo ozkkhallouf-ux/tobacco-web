@@ -28,7 +28,8 @@
 const { ledger: normalizeLedger, chartOf } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
 const { ledgerByAccount, effectOf, EFFECT_TOLERANCE_USD } = require("../../../accounting-provider/adapters/edari-odbc/ledger-running");
 const { parseAmeenMigrationTag } = require("../../../accounting-provider/lib/ameen-migration-tag");
-const COMMITTED_MAPPING = require("../../../accounting-provider/config/edari-odbc.mapping.json");
+const { activeMappingFile } = require("../../../accounting-provider/lib/fiscal-year");
+const COMMITTED_MAPPING = require(activeMappingFile());
 
 const VOUCHER_TYPES = Object.freeze({ receipt: "سند قبض", payment: "سند دفع" });
 const VOUCHER_ID_RE = /^edari-voucher:(receipt|payment):([0-9]{1,9})$/;

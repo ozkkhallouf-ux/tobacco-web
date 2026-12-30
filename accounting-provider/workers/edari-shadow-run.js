@@ -28,6 +28,7 @@
 //
 // الفواتير (invoices) خارج هذا العامل: runEdariShadow لا يقارن الفواتير بعد، فلا ظل رسمي لها هنا.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -36,7 +37,7 @@ const { validateMap } = require("../lib/identity-map");
 const { loadModes, DEFAULT_PATH } = require("../lib/local-modes");
 const { loadEdariAccess } = require("../lib/worker-gate");
 const { defaultModes, validateModes, workerRole } = require("../lib/domain-modes");
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 
 const READ_DOMAINS = Object.freeze(["items_prices_read", "stock", "receivables"]);
 const AMEEN_SCHEMA = "ozk.ameen-shadow-read.v1";

@@ -145,7 +145,6 @@ const MANUAL_EDARI_IMPORTS = [
   // رصيد الفاتورة الموحّد بعملة الحساب (2026-12-15): حساب ونموذج فقط، بلا كتابة ولا شبكة.
   "../../../accounting-provider/lib/invoice-balance",
   "../../../accounting-provider/lib/ameen-migration-tag",
-  "../../../accounting-provider/config/edari-odbc.mapping.json",
 ];
 {
   const text = read(MANUAL_EDARI);
@@ -161,7 +160,7 @@ const MANUAL_VOUCHER_IMPORTS = [
   "../../../accounting-provider/adapters/edari-odbc/normalize",
   "../../../accounting-provider/adapters/edari-odbc/ledger-running",
   "../../../accounting-provider/lib/ameen-migration-tag",
-  "../../../accounting-provider/config/edari-odbc.mapping.json",
+  "../../../accounting-provider/lib/fiscal-year",
 ];
 {
   const text = read(MANUAL_VOUCHERS);

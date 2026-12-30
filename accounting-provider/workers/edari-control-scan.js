@@ -17,6 +17,7 @@
 // ضوابط: لا كتابة على الإداري ولا الأمين (اللقطة ملفات JSON مقروءة مسبقاً). لا تيليغرام من هنا: التنبيهات تُبنى
 // في Supabase في طابور مطفأ (control_alert_outbox).
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 
@@ -303,7 +304,7 @@ async function main(argv, { rpcFactory, now } = {}) {
   const { loadSnapshot } = require("./edari-shadow-sync");
   const nowIso = a.now || (now ? new Date(now).toISOString() : new Date().toISOString());
   const { manifest, raw } = loadSnapshot(a.snapshot, { now: Date.parse(nowIso) });
-  const mapping = readJson(a.mapping || path.join(__dirname, "..", "config", "edari-odbc.mapping.json"), {});
+  const mapping = readJson(a.mapping || activeMappingFile(), {});
   const fromDay = a["from-day"] || fromDayOf(nowIso, Number(a["window-days"] || 60));
   // --apply: الشروط والدفعة المعلّقة قبل أي قراءة للحالة، كي يُبنى المرور على الحالة التي قبلتها القاعدة فعلاً.
   let rpc = null, replayed = null;

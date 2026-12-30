@@ -25,7 +25,7 @@ const { spawnSync } = require("child_process");
 const { validateMap } = require("../lib/identity-map");
 const { runPriceWrite } = require("../lib/price-write-runner");
 const { loadModes, DEFAULT_PATH } = require("../lib/local-modes");
-const { requireActiveAlias } = require("../lib/fiscal-year");
+const { activeMappingFile, requireActiveAlias } = require("../lib/fiscal-year");
 const { loadEdariAccess } = require("../lib/worker-gate");
 const { workerRole } = require("../lib/domain-modes");
 const { createSupabaseWriteLease } = require("../lib/supabase-write-lease");
@@ -33,7 +33,7 @@ const { createEdariPriceTarget, screenEntry } = require("../adapters/edari-odbc/
 const { planPriceBatch, diffAgainstCurrent } = require("../lib/price-write-plan");
 
 const SCRIPT = path.join(__dirname, "..", "..", "tools", "edari-write", "edari-price-write.ps1");
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 const IDENTITY_EVIDENCE = Object.freeze([
   { kind: "code", ref: "site approved_price_items.item_code = Edari File13n.Num (342/343, phase L/S)" },
   { kind: "owner_decision", ref: "owner approved the full price update by this rule, 2026-12-02 13:17Z/13:40Z" },
