@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const cli = require("../workers/edari-shadow-run.js");
@@ -198,7 +199,7 @@ test("shadow CLI main: picks the newest snapshot, writes the report file, prints
 
 // مرآة Assert-AmeenReadOnlySql (tools/ameen-invoice-events-lib.ps1) وأنماط writeScan في بوابة النشر.
 test("Ameen shadow SQL files: one read-only SELECT each, nothing the deploy gate would flag as a write", () => {
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..");
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const gate = JSON.parse(fs.readFileSync(path.join(root, "tools/deploy-gate/gate-config.example.json"), "utf8"));
   const files = ["items", "stock_by_store", "party_balances"].map((n) => `tools/edari-read/ameen-queries/${n}.sql`);
   for (const rel of [...files, "tools/edari-read/run-edari-shadow.ps1", "tools/register-edari-shadow-task.ps1"]) {
