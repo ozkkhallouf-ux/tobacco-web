@@ -27,7 +27,8 @@
 //     --identity <صفوف identity map المعتمدة JSON> --date YYYY-MM-DD --out <مجلد> [--invoices-from YYYY-MM-DD] \
 //     [--line-kinds-overrides <ملف أسطر المالك المحلي؛ بصمته في mapping.lineKinds.overridesSha256>]
 
-const { activeMappingFile } = require("../lib/fiscal-year");
+const { yearIdentityRows } = require("../lib/year-identity");
+const { registeredYear, BARE_ID_YEAR, activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { loadSnapshot } = require("./edari-shadow-sync");
@@ -111,12 +112,15 @@ function invoiceWindowFrom(date, days = INVOICE_WINDOW_DAYS) {
 //   "parity" السلوك السابق: كل مادة وزبون يجب أن يُربط بالأمين وإلا رُفضت الحمولة كلها.
 const MODES = new Set(["native", "parity"]);
 
-async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = [], identityRows, date, invoicesFrom = null, mapping = MAPPING, now, mode = "native", lineOverridesText = null } = {}) {
+async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = [], identityRows, date, invoicesFrom = null, mapping = MAPPING, now, mode = "native", lineOverridesText = null, links = null } = {}) {
   if (!MODES.has(mode)) throw new Error(`bad mode ${mode}`);
   const native = mode === "native";
   const { manifest, raw, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
   const adapter = createEdariOdbcAdapter({ runQuery, mapping });
-  const mapResult = validateMap(identityRows || []);
+  // بعد 2026: المفاتيح من الربط المعتمد، والأسماء والرموز والوحدات من بطاقات السنة نفسها لا من مرجع الأمين.
+  const year = registeredYear(manifest.alias);
+  if (year !== null && year !== BARE_ID_YEAR) ameenStock = [];
+  const mapResult = validateMap(yearIdentityRows({ identityRows, links, year, raw }));
   const excludedPartyIds = native ? [...nonCustomerParties(mapping)] : [];
 
   const stock = await attempt(async () => (native
@@ -225,6 +229,7 @@ async function main(argv) {
     mode: a.mode,
     identityRows: Array.isArray(identity) ? identity : identity.rows || [],
     date: a.date,
+    links: a.links && fs.existsSync(a.links) ? JSON.parse(fs.readFileSync(a.links, "utf8")) : null,
     invoicesFrom: a["invoices-from"] || null,
     lineOverridesText: a["line-kinds-overrides"] && fs.existsSync(a["line-kinds-overrides"]) ? fs.readFileSync(a["line-kinds-overrides"], "utf8") : null,
   });

@@ -25,7 +25,8 @@
 //                                         كاملة، فلا ازدواج ولا خليط مرورين) ويوثّق التغطية. مرور فشل قبل الإنهاء لا يغيّر شيئاً.
 // إعادة التشغيل آمنة: اليوم الذي لم تتغيّر بصمته لا يُرسل، والمرسل يستبدل قيمته بالمفتاح نفسه.
 
-const { activeMappingFile } = require("../lib/fiscal-year");
+const { yearIdentityRows } = require("../lib/year-identity");
+const { registeredYear, activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { buildSalesAnalytics } = require("./sales-analytics-canonical");
@@ -59,12 +60,12 @@ function writeAtomic(file, value) {
 }
 
 // مفاتيح المواد بخريطة الهوية المعتمدة نفسها التي يبني بها الناشر تقرير المخزون (buildEdariNativeStockRows).
-async function itemKeysFromSnapshot({ runQuery, mapping, identityRows }) {
+async function itemKeysFromSnapshot({ runQuery, mapping, identityRows, links = null, year = null, raw = {} }) {
   const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
   const { buildEdariNativeStockRows } = require("../lib/edari-stock-rows");
   const { validateMap } = require("../lib/identity-map");
   const adapter = createEdariOdbcAdapter({ runQuery, mapping });
-  const mapResult = validateMap(identityRows || []);
+  const mapResult = validateMap(yearIdentityRows({ identityRows, links, year, raw }));
   const stock = buildEdariNativeStockRows({
     edariItems: await adapter.getItems(), edariStock: await adapter.getStock(), ameenItems: [], mapResult, excludedStores: mapping.stockExcludedStores
   });
@@ -196,7 +197,7 @@ async function main(argv, { rpcFactory, now } = {}) {
   const mapping = readJson(a.mapping || activeMappingFile());
   const identity = readJson(a.identity);
   const identityRows = Array.isArray(identity) ? identity : identity.rows || [];
-  const keyByItemId = await itemKeysFromSnapshot({ runQuery, mapping, identityRows });
+  const keyByItemId = await itemKeysFromSnapshot({ runQuery, mapping, identityRows, links: a.links ? readJson(a.links) : null, year: registeredYear(manifest.alias), raw });
   const fromDay = a["from-day"] || DEFAULT_FROM_DAY;
   const result = buildSalesAnalytics({ raw, manifest, mapping, keyByItemId, fromDay, nowIso, snapshotAt: manifest.finishedAt });
 

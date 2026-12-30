@@ -47,6 +47,11 @@ function yearForAlias(alias, cfg = loadFiscalYears()) {
   return Number(hit[0]);
 }
 
+// كالسابقة، وalias غير مسجَّل (مختبر، اختبار) ⇒ null.
+function registeredYear(alias, cfg = loadFiscalYears()) {
+  try { return yearForAlias(alias, cfg); } catch (e) { if (e.code === "FISCAL_ALIAS_UNKNOWN") return null; throw e; }
+}
+
 // حارس العمّال التلقائيين والكتابة: السنة النشطة وحدها.
 function requireActiveAlias(alias, cfg = loadFiscalYears()) {
   const year = yearForAlias(alias, cfg);
@@ -93,4 +98,4 @@ function noBalanceList(raw, year = loadFiscalYears().active) {
   return list;
 }
 
-module.exports = { activeMappingFile, noBalanceList, SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };
+module.exports = { registeredYear, activeMappingFile, noBalanceList, SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };

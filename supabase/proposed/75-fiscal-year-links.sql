@@ -189,13 +189,26 @@ end $$;
 revoke all on function public.accounting_fiscal_cards_publish(int, jsonb) from public, anon;
 grant execute on function public.accounting_fiscal_cards_publish(int, jsonb) to authenticated;
 
--- حارس طلبات العامل: الجسم الحي نفسه بإضافة مسار النشر هذا وحده (طريقة الهجرة 52).
+-- الربط المعتمد واحد لواحد للمواد والأطراف، لعامل المحاسبة: معرّفات ورموز فقط، بلا أسماء ولا أرصدة.
+create function public.accounting_fiscal_links_approved() returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+begin
+  perform public.accounting_provider_assert_worker();
+  return (select coalesce(jsonb_agg(jsonb_build_object('entity', l.entity, 'relation', l.relation, 'from_year', l.from_year, 'to_year', l.to_year,
+      'from', jsonb_build_array(l.from_cards->0->>'seq'), 'to', jsonb_build_array(l.to_cards->0->>'seq'), 'to_code', c.code) order by l.entity, l.to_cards->0->>'seq'), '[]')
+    from fiscal_year_links l join fiscal_year_cards c on c.year = l.to_year and c.entity = l.entity and c.seq = l.to_cards->0->>'seq'
+    where l.relation = 'one_to_one' and l.entity in ('item', 'party'));
+end $$;
+revoke all on function public.accounting_fiscal_links_approved() from public, anon;
+grant execute on function public.accounting_fiscal_links_approved() to authenticated;
+
+-- حارس طلبات العامل: الجسم الحي نفسه بإضافة مساري السنوات وحدهما (طريقة الهجرة 52).
 do $$
 declare v_src text;
 begin
   select p.prosrc into v_src from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure;
   if position('/rpc/accounting_edari_publish_report' in v_src) = 0 then raise exception 'migration 75 guard: unexpected worker guard'; end if;
-  v_src := replace(v_src, '''/rpc/accounting_edari_publish_report''', '''/rpc/accounting_edari_publish_report'',' || chr(10) || '      ''/rpc/accounting_fiscal_cards_publish''');
+  v_src := replace(v_src, '''/rpc/accounting_edari_publish_report''', '''/rpc/accounting_edari_publish_report'',' || chr(10) || '      ''/rpc/accounting_fiscal_cards_publish'', ''/rpc/accounting_fiscal_links_approved''');
   execute format('create or replace function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '''' as %L', v_src);
 end $$;
 

@@ -9,6 +9,7 @@
 const fs = require("fs");
 const path = require("path");
 const { loadFiscalYears, yearForAlias } = require("../lib/fiscal-year");
+const { SCHEMA: LINKS_SCHEMA } = require("../lib/year-identity");
 const { yearCards } = require("../adapters/edari-odbc/year-cards");
 const { supabaseRpcFromEnv } = require("./edari-report-publisher");
 
@@ -27,7 +28,7 @@ function readSnapshot(dir, { now = Date.now(), maxAgeMinutes = 30 } = {}) {
   return { alias: manifest.alias, raw };
 }
 
-async function run({ dirs, apply = false, getRpc, now, config = loadFiscalYears() }) {
+async function run({ dirs, apply = false, linksOut = null, getRpc, now, config = loadFiscalYears() }) {
   if (dirs.length !== 2) throw new Error("year cards: two snapshots required");
   const built = dirs.map((d) => {
     const { alias, raw } = readSnapshot(d, { now });
@@ -44,12 +45,19 @@ async function run({ dirs, apply = false, getRpc, now, config = loadFiscalYears(
     for (const c of cards) counts[c.entity] = (counts[c.entity] || 0) + 1;
     out.years[year] = { ...counts, ...(rpc ? { server: await rpc("accounting_fiscal_cards_publish", { p_year: year, p_cards: cards }) } : {}) };
   }
+  // الربط المعتمد لعمّال السنة الجديدة (الأسعار، التقارير، الهواتف): معرّفات ورموز فقط، ملف محلي يُستبدل ذرّياً.
+  if (rpc && linksOut) {
+    const links = { schema: LINKS_SCHEMA, generatedAt: new Date(now || Date.now()).toISOString(), links: await rpc("accounting_fiscal_links_approved", {}) };
+    fs.writeFileSync(`${linksOut}.tmp`, JSON.stringify(links));
+    fs.renameSync(`${linksOut}.tmp`, linksOut);
+    out.approvedLinks = links.links.length;
+  }
   return out;
 }
 
 async function main(argv, env = process.env) {
   const dirs = argv.flatMap((a, i) => (a === "--snapshot" ? [argv[i + 1]] : []));
-  return run({ dirs, apply: argv.includes("--apply"), getRpc: () => supabaseRpcFromEnv(env) });
+  return run({ dirs, apply: argv.includes("--apply"), linksOut: argv.includes("--links-out") ? argv[argv.indexOf("--links-out") + 1] : null, getRpc: () => supabaseRpcFromEnv(env) });
 }
 
 if (require.main === module) {

@@ -56,6 +56,7 @@ select set_config('t.cards', (select jsonb_agg(to_jsonb(c) - 'year' - 'updated_a
 set role authenticated;
 select pg_temp.fails($q$select public.accounting_fiscal_cards_publish(2027, current_setting('t.cards')::jsonb)$q$, 'worker only');
 set t.worker = '1';
+do $$ begin if public.accounting_fiscal_links_approved() @> '[{"entity":"item","from_year":2026,"to_year":2027,"from":["1"],"to":["1"]}]' is not true or public.accounting_fiscal_links_approved()::text like '%cashbox%' then raise exception 'links approved %', public.accounting_fiscal_links_approved(); end if; end $$;
 select pg_temp.fails($q$select public.accounting_fiscal_cards_publish(2099, current_setting('t.cards')::jsonb)$q$, 'unknown_year');
 select pg_temp.fails($q$select public.accounting_fiscal_cards_publish(2027, '[]')$q$, 'bad_cards');
 select pg_temp.fails($q$select public.accounting_fiscal_cards_publish(2027, '[{"entity":"item","seq":"1","name":"x"}]')$q$, 'entity_vanished: cashbox');

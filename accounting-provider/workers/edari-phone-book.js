@@ -15,6 +15,8 @@
 const fs = require("fs");
 const path = require("path");
 const { validateMap } = require("../lib/identity-map");
+const { registeredYear } = require("../lib/fiscal-year");
+const { yearIdentityRows } = require("../lib/year-identity");
 const { cardPhone } = require("../adapters/edari-odbc/print-source");
 const { readSnapshot } = require("./edari-print-preview");
 
@@ -51,7 +53,10 @@ function main(argv) {
   const arg = (k) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : null; };
   for (const need of ["snapshot", "identity", "out"]) if (!arg(need)) throw new Error(`--${need} required`);
   const identity = JSON.parse(fs.readFileSync(arg("identity"), "utf8").replace(/^﻿/, ""));
-  const book = buildPhoneBook(readSnapshot(arg("snapshot")), Array.isArray(identity) ? identity : identity.rows || []);
+  const raw = readSnapshot(arg("snapshot"));
+  const manifest = JSON.parse(fs.readFileSync(path.join(arg("snapshot"), "manifest.json"), "utf8").replace(/^\uFEFF/, ""));
+  const links = arg("links") ? JSON.parse(fs.readFileSync(arg("links"), "utf8")) : null;
+  const book = buildPhoneBook(raw, yearIdentityRows({ identityRows: Array.isArray(identity) ? identity : identity.rows || [], links, year: registeredYear(manifest.alias), raw }));
   const out = arg("out");
   const tmp = `${out}.tmp-${process.pid}`;
   fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });

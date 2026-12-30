@@ -35,7 +35,7 @@ try {
         $nodeArgs += @('--snapshot', [string]($out | Select-Object -Last 1))
     }
     if ($Apply) {
-        $nodeArgs += '--apply'
+        $nodeArgs += @('--apply', '--links-out', (Join-Path $StateDir 'fiscal-links.json'))
         foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
             $i = $raw.IndexOf('=')
             if ($i -lt 1) { continue }

@@ -119,7 +119,7 @@ test("prices are read and written on the active year only", () => {
   const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
   const w = read("tools/edari-write/edari-price-write.ps1");
   for (const mode of ["live plan", "live probe"]) assert.match(w, new RegExp(`Assert-EdariActiveYear -Alias \\$LiveAlias\\r?\\n  \\$full = "[^"]*\\(${mode}`));
-  assert.match(read("tools/edari-write/edari-full-sync-lib.ps1"), /Assert-EdariActiveYear -Alias \$Alias\r?\n  New-EdariConnString/);
+  assert.match(read("tools/edari-write/edari-full-sync-lib.ps1"), /Assert-EdariActiveYear -Alias \$Alias\r?\n(  #[^\n]*\n)?  if \(\$Alias -ne 'edari2026'\) \{ throw [^\n]+\n  New-EdariConnString/);
 });
 
 test("mapping and the no-balance list follow the active year; the 2026 list never reaches another year", () => {

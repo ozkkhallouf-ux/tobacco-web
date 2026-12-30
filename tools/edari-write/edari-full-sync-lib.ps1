@@ -12,6 +12,8 @@ $script:Inv = [Globalization.CultureInfo]::InvariantCulture
 function FS-ConnString([string]$Alias, [string]$Server = '127.0.0.1', [int]$Port = 16000) {
   if ($Alias -notmatch '^[0-9A-Za-z_-]{1,40}$') { throw "bad alias '$Alias'" }
   Assert-EdariActiveYear -Alias $Alias
+  # This manual tool matches by item code only. Codes are reused in later company years: use the price worker there.
+  if ($Alias -ne 'edari2026') { throw 'edari full sync: supported for edari2026 only' }
   New-EdariConnString -ServerHost $Server -Port $Port -Alias $Alias
 }
 
