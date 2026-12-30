@@ -8,7 +8,7 @@ const { fingerprint } = require("../lib/canonical-invoice.js");
 const { toPrintModel } = require("../lib/print-model.js");
 const { toReceiptModel } = require("../lib/receipt-model.js");
 const { invoiceExpectations, checkRenderedText } = require("../workers/edari-archive-check.js");
-const { buildInvoiceHtml, quantityTotals, qtyText } = require("../../tools/ameen-autoprint/invoice-html.js");
+const { buildInvoiceHtml, quantityTotals, qtyText, cartonTotalText } = require("../../tools/ameen-autoprint/invoice-html.js");
 const { sypFromPricedItems } = require("../../tools/manual-a4-print/lib/syp-view.js");
 const mapping = require("../config/edari-odbc.mapping.json");
 
@@ -77,9 +77,26 @@ test("rendered A4 (priced and unpriced), archive text check and the lira copy sh
   assert.deepEqual(syp.items.map((i) => [qtyText(i), i.unit, i.unitPrice, i.lineTotal]), [["1.5", "كرتونة", 45000, 67500], ["0.5833", "كرتونة", 18000, 10500], ["30", "كروز", 600, 18000]]);
 });
 
+test("one carton total: leftover كروز on the standard 50, item factors stay in the lines, full precision then 4 digits", () => {
+  // نموذج عمر: 11.8333… + 39 ÷ 50 = 12.6133
+  const { m } = model([[50, 50, 6], [50, 75, 6], [50, 125, 6], [50, 150, 6], [12, 18, 10], [12, 7, 10], [70, 105, 2], [120, 30, 1.5], [25, 30, 4], [0, 9, 5]]);
+  assert.equal(cartonTotalText(m.items), "12.6133 كرتونة");
+  for (const o of [{ usdDetail: true, flowPages: true }, {}]) {
+    const t = textOf(buildInvoiceHtml(m, o)).replace(/\s+/g, " ");
+    assert.match(t, /إجمالي الكمية بالكرتونة: 12\.6133 كرتونة/);
+    assert.doesNotMatch(t, /39 كروز/);
+  }
+  assert.equal(cartonTotalText(model([[25, 50, 4]]).m.items), "1 كرتونة", "شرحتان من 25 كروز = 50 كروز");
+  assert.equal(cartonTotalText(model([[12, 4, 1], [12, 4, 1], [12, 4, 1]]).m.items), "1 كرتونة");
+  assert.equal(cartonTotalText(model([[50, 75, 6], [20, 7, 3]]).m.items), "1.5 كرتونة + 7 علبة", "علبة بلا معامل معتمد لا تُسقط");
+  assert.equal(cartonTotalText(model([[20, 7, 3]]).m.items), null);
+  const syp = sypFromPricedItems({ number: 1, total: m.total, discount: 0, extra: 0 }, m.items, 150, null);
+  assert.equal(cartonTotalText(syp.items), "12.6133 كرتونة");
+});
+
 test("the accounting fingerprint does not change, so archived invoices are not re-issued as modified", () => {
   const { canonical } = build([[50, 75, 6]]);
-  const before = { ...canonical, lines: canonical.lines.map(({ displayCarton, ...l }) => l) };
+  const before = { ...canonical, lines: canonical.lines.map(({ displayCarton, baseUnit, ...l }) => l) };
   assert.ok(canonical.lines[0].displayCarton);
   assert.equal(fingerprint(canonical), fingerprint(before));
 });
@@ -87,6 +104,8 @@ test("the accounting fingerprint does not change, so archived invoices are not r
 test("retail and the 80mm receipt are untouched", () => {
   const retail = build([[50, 75, 6]], { book: 0 });
   assert.equal(retail.canonical.lines[0].displayCarton, undefined);
+  assert.equal(retail.canonical.lines[0].baseUnit, undefined);
+  assert.equal(cartonTotalText(toPrintModel(retail.canonical, { itemName }).items), null);
   const r = toReceiptModel(retail.canonical, { itemName });
   assert.equal(r.Lines[0].Name, "مادة 50");
   assert.equal(r.Lines[0].Quantity ?? r.Lines[0].Qty, 75);

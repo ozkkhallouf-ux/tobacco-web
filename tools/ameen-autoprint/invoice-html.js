@@ -169,6 +169,18 @@ function quantityTotalHtml(items) {
   return quantityTotals(items).map((t) => `${qtyText(t)} ${esc(t.unit)}`.trim()).join(" + ");
 }
 
+// فاتورة الجملة A4 (طلب عمر 2026-12-30): رقم واحد «إجمالي الكمية بالكرتونة»، أربع منازل كحد أقصى بلا أصفار زائدة. كل سطر
+// يحمل cartonQty بكامل الدقة من نموذج الطباعة؛ سطر بلا cartonQty (علبة، كف...) يُذكر بوحدته بعده. فاتورة لا يحمله أي
+// سطر فيها (مسار الأمين، المشتريات، المفرق) ⇒ null، فيبقى السطر القديم كما هو.
+const CARTON_TOTAL_LABEL = "إجمالي الكمية بالكرتونة";
+function cartonTotalText(items) {
+  const has = items.filter((it) => Number.isFinite(it.cartonQty));
+  if (!has.length) return null;
+  const sum = has.reduce((a, it) => a + it.cartonQty, 0);
+  const rest = quantityTotals(items.filter((it) => !Number.isFinite(it.cartonQty)));
+  return [`${(Math.round((sum + Number.EPSILON) * 1e4) / 1e4).toLocaleString("en-US", { maximumFractionDigits: 4 })} كرتونة`, ...rest.map((t) => `${qtyText(t)} ${t.unit}`.trim())].join(" + ");
+}
+
 // فاصل tbody الذيل: ما بعده (آخر سطر من الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
 const TAIL_OPEN = `</tbody><tbody class="tail">`;
 
@@ -264,7 +276,8 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   const priced = (linePrices === true || detail) && pricedItems(items);
   // بلا أعمدة أسعار (الطباعة اليدوية والتلقائية): مبلغ الفاتورة في آخر خانة كما كان قبل #455،
   // ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» (طلب المالك 2026-11-30، فاتورة 1400).
-  const qtyTotal = quantityTotalHtml(items);
+  const cartonTotal = cartonTotalText(items);
+  const qtyTotal = cartonTotal ? `${CARTON_TOTAL_LABEL}: ${esc(cartonTotal)}` : quantityTotalHtml(items);
   const brand = brandImages();
   const phone = customerPhoneText(inv.customerPhone);
 
@@ -502,8 +515,8 @@ ${priced ? PRICE_CSS : ""}</head>
       <tr class="totrow${totZ}">${priced
         ? `
         <td colspan="2">إجمالي الفاتورة</td>
-        <td>${qtyTotal}</td>
-        <td class="num"></td>
+        ${cartonTotal ? `<td colspan="2">${qtyTotal}</td>` : `<td>${qtyTotal}</td>
+        <td class="num"></td>`}
         <td class="num">${T(inv.total)}</td>`
         : `
         <td colspan="2">إجمالي الفاتورة${qtyTotal ? `<span class="tot-amt">${qtyTotal}</span>` : ""}</td>
@@ -522,4 +535,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };
+module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, cartonTotalText, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };

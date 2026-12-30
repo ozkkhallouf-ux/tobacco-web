@@ -10,7 +10,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { money2, unitPrice2, qtyText, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
+const { money2, unitPrice2, qtyText, cartonTotalText, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
 
 const TOL = 0.01;
 const close = (a, b, tol = TOL) => Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) <= tol;
@@ -61,6 +61,8 @@ function invoiceExpectations(model, canonical) {
   const expect = [String(model.number)];
   if (flat(model.customer)) expect.push(flat(model.customer));
   for (const it of items) expect.push(flat(it.name), qtyText(it), unitPrice2(it.unitPrice), money2(it.lineTotal));
+  const cartons = cartonTotalText(items); // «إجمالي الكمية بالكرتونة» لفاتورة الجملة
+  if (cartons) expect.push(cartons);
   // فاتورة الدولار: إجمالياتها وأرصدتها بلا كسور كما يطبعها القالب (invoice-html.js، طلب عمر 2026-12-19)، بالدالة نفسها.
   // فاتورة المشتريات خارج قاعدة «بلا كسور» (كما في القالب): بسنتين.
   const whole = !purchase && String(model.currencyIso || "").trim().toUpperCase() === "USD" ? customerUsdMoney() : null;

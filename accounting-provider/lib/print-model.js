@@ -38,6 +38,18 @@ function displayLine(l, currency) {
   return { unit: c.unit, qty, unitPrice, qtyDigits };
 }
 
+// «إجمالي الكمية بالكرتونة» أسفل فاتورة الجملة (طلب عمر 2026-12-30): سطر الكرتونة بعدد كراتينه (بمعامل بطاقته)، وكل
+// كروز متبقٍّ على الكرتونة المعيارية 50 كروز. بكامل الدقة؛ التقريب مرة واحدة عند الرسم (invoice-html.js).
+// وحدة لا كروز فيها ولا كرتونة (علبة، كف، قطعة) لا معامل معتمد لها ⇒ null، فتُذكر بوحدتها بدل إسقاطها أو تخمينها.
+const STANDARD_CARTON = 50;
+const isCarton = (u) => /^كرتون[ةه]?$/.test(String(u || "").trim());
+function cartonQty(l) {
+  if (l.displayCarton) return l.qty / l.displayCarton.factor;
+  if (isCarton(l.unit)) return l.qty;
+  if (String(l.unitFactor > 1 ? l.baseUnit || "" : l.unit).trim() === "كروز") return (l.qty * l.unitFactor) / STANDARD_CARTON;
+  return null;
+}
+
 // canonical: ناتج toCanonical. opts: { itemName(itemId) → string, partyName?, partyPhone?, balance? {found, value} }
 // partyPhone: هاتف بطاقة الزبون كنص كما هو (الصفر البادئ محفوظ)؛ القالب يرسمه تحت الاسم أو لا يرسم شيئاً.
 function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null, balance = null } = {}) {
@@ -49,10 +61,11 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
   const items = canonical.lines.map((l) => {
     const name = String(itemName(l.itemId) || "").trim();
     if (!name) throw printError(`no name for item ${l.itemId} (line ${l.lineNo})`);
+    const cartons = canonical.channel === "wholesale" && (canonical.kind === "sale" || canonical.kind === "sale_return") ? cartonQty(l) : null;
     // سعر الوحدة وإجمالي السطر لنسخة الأرشيف ذات أعمدة الأسعار (buildInvoiceHtml بـlinePrices)؛
     // القالب العادي لا يطبعهما، فالورقة الحالية لا تتغيّر.
     // سطر الهدية (مشتريات): اسم المادة مع «(هدية)»، سعره وإجماليه صفر.
-    return { name: l.bonus ? `${name} (هدية)` : name, ...displayLine(l, canonical.currency), lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
+    return { name: l.bonus ? `${name} (هدية)` : name, ...displayLine(l, canonical.currency), ...(cartons === null ? {} : { cartonQty: cartons }), lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
   });
   const model = {
     guid: canonical.key,
