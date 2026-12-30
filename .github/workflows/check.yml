@@ -460,6 +460,10 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-CashierReprintEdari.ps1
 
+      - name: Cashier reprint - update of an installed copy, backup and rollback
+        shell: powershell
+        run: .\tools\tests\Test-CashierReprintUpdate.ps1
+
       # الرسّام المقيم لعامل الطباعة: عملية واحدة تطبع إيصالات متتالية بلا إعادة تحميل، تعلن بصمة ما حمّلته،
       # وتُقتل عند التعليق أو الموت أو تغيّر البصمة؛ التصنيف (مطبوع/لم يُطبع/غير مؤكد) كما في المسار القديم. رسّام وهمي.
       - name: Cashier reprint - persistent receipt renderer host (warm, pinned, killed on doubt)

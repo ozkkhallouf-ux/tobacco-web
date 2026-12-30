@@ -242,6 +242,9 @@ powershell -File app\cashier-reprint.ps1 -Mode Health          # فحص بلا �
 السنة: تاريخ يكتبه المحاسب يحدّد شركة سنته، وبلا تاريخ تُقرأ السنة النشطة في `fiscal-years.json`. لا تكتب `alias` في `config.json`.
 الأداة تحتاج `tools\edari-read\edari-fiscal-year.ps1` بجانب `edari-snapshot.ps1`.
 
+تحديث النسخة المثبّتة على جهاز المحاسب (`edari.remoteUrl`): `update-app.ps1 -DryRun` ثم `update-app.ps1 -RestartAgent` كمسؤول. نسخة احتياطية ثم تحقق،
+و`-Rollback app-<التاريخ>` للرجوع. ملفات العامل في `edari-worker-files.json`، ويحرسها `cashier-worker-files.test.mjs`.
+
 قسم اختياري في `config.json`:
 
 ```json
