@@ -137,7 +137,7 @@ test("زر الحركة: payment_out يُصدَّر سند صرف قبل الب�
   assert.equal(movementDocTypeFromButton("sale", 7332.1, 0), "invoice");
   const handlerAt = appJs.indexOf("app.querySelectorAll(\"[data-action='gen-movement-doc']\")");
   assert.ok(handlerAt > 0, "معالج زر الحركة غائب");
-  const handler = appJs.slice(handlerAt, handlerAt + 8000);
+  const handler = appJs.slice(handlerAt, handlerAt + 9000);
   const receiptBranch = handler.indexOf("movementDocTypeFromButton");
   const invoiceSearch = handler.indexOf("customerInvoicesFor(item)");
   assert.ok(receiptBranch > 0 && invoiceSearch > receiptBranch, "فرع سند القبض يجب أن يسبق البحث عن فاتورة البيع");

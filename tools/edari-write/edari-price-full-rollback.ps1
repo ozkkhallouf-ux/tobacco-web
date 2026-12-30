@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 param(
   [Parameter(Mandatory)][string]$PlanDir,   # same folder given to edari-price-full-sync.ps1
-  [string]$Alias = 'edari2026',
+  [string]$Alias = '',
   [string]$RunDir,                          # default <PlanDir>\run (must hold the Backup snapshot)
   [string]$Writer = (Join-Path $PSScriptRoot 'edari-price-write.ps1'),
   [switch]$Prepare,                         # build rollback-batch-NN.json files only (SELECT only, no writes)
@@ -18,6 +18,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $script:FsCs = $null; $script:FsStatsUrl = $null
 . (Join-Path $PSScriptRoot 'edari-full-sync-lib.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
 $script:FsCs = FS-ConnString $Alias
 
 $AllowedLevels = @(1, 2)

@@ -81,7 +81,7 @@
 [CmdletBinding()]
 param(
     [string]$EnvFile = 'C:\Users\LOQ\Documents\OZK-TOBACCO\secrets\accounting-worker.env',
-    [string]$Alias = 'edari2026',
+    [string]$Alias = '',
     [string]$StateDir = 'C:\ProgramData\OZK-TOBACCO\EdariArchive',
     [string]$NodeExe = 'node.exe',
     [string]$ExpectedHost = 'OZK2026',
@@ -106,7 +106,6 @@ if (-not $NotifyScript) { $NotifyScript = Join-Path $repoRoot 'tools\send-telegr
 foreach ($f in @($worker, $snapshotScript)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari archive: missing ' + (Split-Path -Leaf $f)) }
 }
-if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari archive: invalid alias' }
 if ($KeepRuns -lt 1) { $KeepRuns = 1 }
 if ($CycleTimeoutSeconds -lt 5) { $CycleTimeoutSeconds = 5 }
 if ($FailAlertAfter -lt 1) { $FailAlertAfter = 1 }
@@ -323,6 +322,11 @@ trap {
     Register-Failure $msg
     break
 }
+
+# Company year: the active one of fiscal-years.json; an alias of another year is refused (after the trap: a failure here is reported).
+. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
+if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari archive: invalid alias' }
 
 # ---- 0. modes (local file only, before any snapshot) ----
 $m = Invoke-Bounded $NodeExe @($worker, '--check-modes') 60 'modes'

@@ -50,7 +50,7 @@ function approvedSypRate(rows, day, bounds) {
   const same = list.filter((r) => key(r) === latest);
   if (same.length !== 1) return null;
   const rate = Math.round((1 / same[0].equal) * 1000) / 1000;
-  const min = Number(bounds && bounds.min) || 5000, max = Number(bounds && bounds.max) || 50000;
+  const min = Number(bounds && bounds.min) || 5000, max = Number(bounds && bounds.max) || 50000; // القسم print يحمل حدود كل سنة
   return rate >= min && rate <= max ? { sypPerUsd: rate, from: latest || null } : null;
 }
 

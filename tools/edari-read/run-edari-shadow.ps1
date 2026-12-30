@@ -42,7 +42,7 @@ param(
     [string]$AmeenEnvFile = '',
     [string]$ExpectedSqlLogin = 'tobacco_sync_reader',
     [string]$ExpectedDatabase = 'AmnDb002',
-    [string]$Alias = 'edari2026',
+    [string]$Alias = '',
     [string]$StateDir = 'C:\ProgramData\OZK-TOBACCO\EdariShadow',
     [string]$IdentityMapFile = '',
     [string]$ModesPath = '',
@@ -64,6 +64,9 @@ $ameenLib = Join-Path (Split-Path -Parent $PSScriptRoot) 'ameen-invoice-events-l
 foreach ($f in @($worker, $snapshotScript, $ameenLib)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari shadow: missing ' + $f) }
 }
+# Company year: the active one of fiscal-years.json; an alias of another year is refused.
+. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
 if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari shadow: invalid alias' }
 if ($ExpectedSqlLogin -notmatch '^[A-Za-z0-9_.\\-]{1,128}$') { throw 'edari shadow: invalid ExpectedSqlLogin' }
 if ($ExpectedDatabase -notmatch '^[A-Za-z0-9_]{1,128}$') { throw 'edari shadow: invalid ExpectedDatabase' }

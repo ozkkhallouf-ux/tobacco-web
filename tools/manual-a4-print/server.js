@@ -105,7 +105,8 @@ const DEFAULTS = {
   idleExitMinutes: 120,
   // ملف أوضاع المزوّد (local-modes). غيابه ⇒ الأمين كما اليوم.
   modesFile: path.join(process.env.ProgramData || "C:\\ProgramData", "OZK-TOBACCO", "AccountingProvider", "modes.json"),
-  edariAlias: "edari2026",
+  // null ⇒ قاعدة السنة النشطة في fiscal-years.json، أو سنة يختارها المستخدم لإعادة الطباعة. اسم غير مسجَّل كسنة (مختبر) يُستعمل كما هو.
+  edariAlias: null,
   edariPort: 16000,
   edariSnapshotScript: path.join(APP_DIR, "..", "edari-read", "edari-snapshot.ps1"),
   edariLookupTimeoutMs: 120_000,
@@ -501,7 +502,7 @@ function createApp(deps) {
       if (src.source === "edari" && src.remote) {
         h.edari = await remoteHealth();
       } else if (src.source === "edari") {
-        h.edari = { alias: cfg.edariAlias, snapshotScript: fs.existsSync(cfg.edariSnapshotScript), mappingReady: Boolean(edari && edari.mappingReady()), cutoverAt: src.cutoverAt || null };
+        h.edari = { ...(edari && edari.years ? edari.years() : {}), snapshotScript: fs.existsSync(cfg.edariSnapshotScript), mappingReady: Boolean(edari && edari.mappingReady()), cutoverAt: src.cutoverAt || null };
       }
       if (src.source === "off" && src.reason) h.printSourceReason = src.reason;
     } else {
@@ -525,7 +526,7 @@ function createApp(deps) {
     const base = { remote: true, mappingReady: Boolean(edari && edari.mappingReady()) };
     try {
       const p = await edari.ping();
-      return { ...base, reachable: true, ready: p.source === "edari", cutoverAt: p.cutoverAt };
+      return { ...base, ...(edari.years ? edari.years() : {}), reachable: true, ready: p.source === "edari", cutoverAt: p.cutoverAt };
     } catch (err) {
       return { ...base, reachable: false, ready: false, error: (err && err.code) || "REMOTE_UNAVAILABLE" };
     }
@@ -550,10 +551,10 @@ function createApp(deps) {
     return edari;
   }
 
-  async function edariLookup(number, src) {
+  async function edariLookup(number, src, year = null) {
     const flow = edariFlow(src);
     try {
-      return await flow.search(number, { cutoverAt: src.cutoverAt || null });
+      return await flow.search(number, { cutoverAt: src.cutoverAt || null, year });
     } catch (err) {
       if (err && typeof err[HTTP_PUBLIC] === "string") throw err;
       if (err && /^REMOTE_/.test(String(err.code || ""))) throw httpError(err.code === "REMOTE_OFF" ? 409 : 503, err.message);
@@ -562,17 +563,17 @@ function createApp(deps) {
     }
   }
 
-  async function searchEdari(number, src) {
-    const headers = await edariLookup(number, src);
+  async function searchEdari(number, src, year) {
+    const headers = await edariLookup(number, src, year);
     for (const h of headers) if (h.refusedReason) console.error(`Edari ${h.guid}: ${h.refusedReason}`);
     const matches = headers.map(publicHeader);
     log.append({ event: "search", number, matches: matches.length, source: src.source });
     return matches;
   }
 
-  async function search(number) {
+  async function search(number, year = null) {
     const src = currentSource();
-    if (src.source !== "ameen") return searchEdari(number, src);
+    if (src.source !== "ameen") return searchEdari(number, src, year);
     const rows = await ameen.search(number);
     const matches = rows.map((r) => publicHeader(model.headerFromRow(r, cfg)));
     log.append({ event: "search", number, matches: matches.length });
@@ -613,7 +614,7 @@ function createApp(deps) {
   function edariInvoiceFor(header, modeName) {
     if (modeName !== "original") return roadInvoice(() => edari.roadInvoice(header), { roadMark: false });
     try {
-      const inv = edari.originalInvoice(header, { noBalance: noBalanceParties() });
+      const inv = edari.originalInvoice(header, { noBalance: noBalanceParties(undefined, edariLib ? edariLib.yearOfDocId(header.guid) : null) });
       // القالب الرسمي نفسه بتفصيل الدولار: أعمدة سعر الوحدة والإجمالي، ومبالغ بمنزلتين، وصفوف الرصيد السابق والجديد.
       return { inv, html: buildInvoiceHtml(inv, { usdDetail: true, flowPages: true }) };
     } catch (err) {
@@ -623,7 +624,7 @@ function createApp(deps) {
   }
 
   // يُقرأ عند كل معاينة كي يتبع تعديل الملف بلا إعادة تشغيل. ملف مُعدّ لا يُقرأ ⇒ رفض (لا رصيد لحساب نقدي بالخطأ).
-  function noBalanceParties(what = "الفاتورة الأصلية") {
+  function noBalanceParties(what = "الفاتورة الأصلية", year = null) {
     // جهاز المحاسب: القائمة من OZK2026 مع آخر قراءة (ملفه هو المرجع)؛ غيابها ⇒ رفض كغياب الملف.
     if (edari && edari.remote) {
       const nb = edari.noBalance();
@@ -632,7 +633,7 @@ function createApp(deps) {
     }
     if (!cfg.noBalancePartiesFile) return null;
     try {
-      return edariLib.readNoBalanceParties(cfg.noBalancePartiesFile);
+      return edariLib.readNoBalanceParties(cfg.noBalancePartiesFile, year);
     } catch {
       throw httpError(409, `ملف الحسابات النقدية (بلا رصيد) غير مقروء — لا يُطبع ${what}.`);
     }
@@ -641,16 +642,14 @@ function createApp(deps) {
   async function edariHeaderByGuid(guid, src) {
     const number = knownNumbers.get(guid);
     if (number === undefined) return null;
-    const headers = await edariLookup(number, src);
+    const year = edariLib.yearOfDocId(guid);
+    const headers = await edariLookup(number, src, year);
     return headers.find((h) => h.guid === guid) || null;
   }
 
   // ─── سندات القبض والدفع (الإداري وحده، طباعة يدوية فقط) ───
-  function fiscalYear() {
-    if (cfg.edariFiscalYear) return String(cfg.edariFiscalYear);
-    const m = String(cfg.edariAlias || "").match(/(\d{4})$/);
-    return m ? m[1] : null;
-  }
+  // سنة القاعدة التي قُرئ منها السند: سند مؤرَّخ خارجها يُرفض.
+  const voucherYear = (snap, year, flow) => Number(cfg.edariFiscalYear || (snap && snap.fiscal_year) || year || (flow.years ? flow.years().activeYear : 0)) || null;
 
   function voucherFlow() {
     const src = currentSource();
@@ -660,30 +659,32 @@ function createApp(deps) {
     return { flow, src };
   }
 
-  async function voucherItems(type, number) {
+  async function voucherItems(type, number, wanted = null) {
     const { flow, src } = voucherFlow();
     let snap;
     try {
-      snap = await flow.voucherLookup(number);
+      snap = await flow.voucherLookup(number, wanted);
     } catch (err) {
       if (err && /^REMOTE_/.test(String(err.code || ""))) throw httpError(err.code === "REMOTE_OFF" ? 409 : 503, err.message);
       console.error(`Edari voucher lookup: ${err && err.stack || err}`);
       throw httpError(503, "تعذّرت القراءة من الإداري — تأكد أن خادم الإداري يعمل على هذا الجهاز.");
     }
     const cutoverAt = flow.remote ? flow.cutoverAt() : src.cutoverAt || null;
-    const items = voucherLib.classifyVouchers(snap, { number, type, cutoverAt, fiscalYear: fiscalYear() });
-    return { snap, items, src };
+    const year = voucherYear(snap, wanted, flow);
+    if (wanted && Number(wanted) !== year) throw httpError(503, "قراءة الإداري أعادت سنة أخرى — لم يُطبع شيء.");
+    const items = voucherLib.classifyVouchers(snap, { number, type, cutoverAt, fiscalYear: year, ...(flow.mappingFor && year ? { mapping: flow.mappingFor(year) } : {}) });
+    return { snap, items, src, year };
   }
 
   // رأس نتيجة البحث لكل مستند: المعرّف برقم القيد دائماً (File12n.Num)، فسند الوحدة R.V 155 وقيد رقمه 155 لا يختلطان.
   const VOUCHER_SOURCE_LABEL = { voucher_unit: "وحدة السندات", journal: "قيد يومية" };
-  function voucherHeader(type, item) {
+  function voucherHeader(type, item, year) {
     const wrongType = item.printable && item.kind !== type;
     const v = item.voucher;
     const typeText = voucherLib.VOUCHER_TYPES[item.kind];
     const unitRef = item.voucherNo ? `${item.kind === "payment" ? "P.V" : "R.V"} ${item.voucherNo}` : "";
     return {
-      guid: `edari-voucher:${type}:${item.entryNumber}`,
+      guid: `edari-voucher:${type}:${year ? edariLib.docId(year, item.entryNumber).slice(6) : item.entryNumber}`,
       number: item.entryNumber,
       voucherRef: unitRef,
       sourceLabel: typeText ? (VOUCHER_SOURCE_LABEL[item.source] || "") : "",
@@ -700,10 +701,10 @@ function createApp(deps) {
     };
   }
 
-  async function voucherSearch(type, number) {
+  async function voucherSearch(type, number, wanted = null) {
     if (!["receipt", "payment"].includes(type)) throw httpError(400, "نوع سند غير معروف");
-    const { items, src } = await voucherItems(type, number);
-    const matches = items.map((it) => voucherHeader(type, it));
+    const { items, src, year } = await voucherItems(type, number, wanted);
+    const matches = items.map((it) => voucherHeader(type, it, year));
     log.append({ event: "search", kind: `voucher_${type}`, number, matches: matches.length, source: src.source });
     return matches;
   }
@@ -711,17 +712,18 @@ function createApp(deps) {
   async function voucherPreview(guid, paper) {
     const m = voucherLib.VOUCHER_ID_RE.exec(guid);
     if (!m) throw httpError(400, "معرّف سند غير صالح");
-    const [, type, numText] = m;
+    const [, type, , numText] = m;
+    const wanted = edariLib.yearOfDocId(guid);
     const number = Number(numText);
     if (knownNumbers.get(guid) !== number) throw httpError(404, "السند غير موجود — ابحث عنه أولاً");
     // يُعاد التصنيف من قراءة جديدة: سند عُدّل بعد البحث يُطبع بآخر قيمه، ونوع تغيّر يُرفض.
-    const { snap, items: found, src } = await voucherItems(type, number);
+    const { snap, items: found, src, year } = await voucherItems(type, number, wanted);
     // المعرّف رقم قيد: المعاينة لهذا القيد وحده، لا لسند وحدة رقمه في الوحدة يساوي الرقم نفسه.
     const items = found.filter((it) => it.entryNumber === number);
     if (items.length !== 1) throw httpError(404, "السند غير موجود");
-    const header = voucherHeader(type, items[0]);
+    const header = voucherHeader(type, items[0], year);
     if (!header.printable) throw httpError(409, header.blockReason);
-    const balance = voucherLib.voucherBalance(snap, items[0], { noBalance: noBalanceParties("السند"), includesUnposted: true });
+    const balance = voucherLib.voucherBalance(snap, items[0], { noBalance: noBalanceParties("السند", year), includesUnposted: true });
     const html = voucherLib.buildVoucherHtml(items[0].voucher, balance);
     const fontEmbedded = /@font-face\{font-family:"Cairo"/.test(html);
     const token = guard.issue(guid, { paper: paper.label, number, mode: "voucher" });
@@ -947,6 +949,12 @@ function createHttpHandler(app, cfg, sessionKey) {
     });
   }
 
+  // السنة المختارة لإعادة الطباعة؛ غيابها ⇒ السنة النشطة.
+  const yearParam = (url) => {
+    const y = String(url.searchParams.get("year") || "").trim();
+    if (y && !/^20\d\d$/.test(y)) throw httpError(400, "سنة غير صالحة");
+    return y ? Number(y) : null;
+  };
   // جدول المسارات: "METHOD path" ← معالج يعيد [status, body, type?].
   const routes = {
     "GET /": async () => [200, fs.readFileSync(uiFile), "text/html; charset=utf-8"],
@@ -956,7 +964,7 @@ function createHttpHandler(app, cfg, sessionKey) {
       const raw = String(url.searchParams.get("number") || "").trim();
       if (!/^\d{1,9}$/.test(raw)) throw httpError(400, "أدخل رقم فاتورة صحيحاً (أرقام فقط)");
       const number = Number(raw);
-      const matches = await app.search(number);
+      const matches = await app.search(number, yearParam(url));
       for (const m of matches) app.knownNumbers.set(m.guid, number);
       return [200, { number, matches }];
     },
@@ -966,7 +974,7 @@ function createHttpHandler(app, cfg, sessionKey) {
       if (!/^\d{1,9}$/.test(raw)) throw httpError(400, "أدخل رقم سند صحيحاً (أرقام فقط)");
       const number = Number(raw);
       if (number < 1) throw httpError(400, "أدخل رقم سند صحيحاً");
-      const matches = await app.voucherSearch(type, number);
+      const matches = await app.voucherSearch(type, number, yearParam(url));
       // المعرّف برقم القيد (قد يختلف عن الرقم المبحوث حين يطابق رقم السند في الوحدة R.V/P.V).
       for (const m of matches) app.knownNumbers.set(m.guid, m.number);
       return [200, { number, type, matches }];
@@ -1121,7 +1129,7 @@ async function serveEdariRemote() {
       script: cfg.edariSnapshotScript, alias: cfg.edariAlias, port: cfg.edariPort, profile: "voucher_by_number",
       outRoot: path.join(cfg.dataDir, "edari-remote-lookup"), timeoutMs: cfg.edariLookupTimeoutMs, retry,
     }), token: remote.readTokenFile(s.tokenFile), allowFrom: s.allowFrom,
-    noBalance: () => (cfg.noBalancePartiesFile ? edariLib.readNoBalanceParties(cfg.noBalancePartiesFile) : null),
+    noBalance: (year) => (cfg.noBalancePartiesFile ? edariLib.readNoBalanceParties(cfg.noBalancePartiesFile, year) : null),
     log: (e) => log.append(e),
   });
   const port = Number(s.port) || 47617;

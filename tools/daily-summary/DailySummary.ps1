@@ -26,7 +26,7 @@ param(
   [switch]$NoTelegram,         # لا تنبيه نصي عند الفشل
   [switch]$Force,              # اعمل حتى لو كان اليوم جمعة
   [string]$StateDir = (Join-Path $env:LOCALAPPDATA 'OZK\DailySummary'),
-  [string]$Alias = 'edari2026',
+  [string]$Alias = '',
   [string]$NodeExe = 'node.exe',
   [string]$ExpectedHost = 'OZK2026',
   [int]$CatchUpDays = 3
@@ -49,6 +49,9 @@ $Consignment = 'مالبورو غولد كرتون'   # بضاعة أمانة �
 $SourceName  = 'برنامج الإداري'
 
 if ($ExpectedHost -and ($env:COMPUTERNAME -ne $ExpectedHost)) { throw ('daily summary: wrong host ' + $env:COMPUTERNAME) }
+# Company year: the active one of fiscal-years.json; an alias of another year is refused.
+. (Join-Path $PSScriptRoot '..\edari-read\edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
 if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'daily summary: invalid alias' }
 New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 $StateFiles = Join-Path $StateDir 'state'

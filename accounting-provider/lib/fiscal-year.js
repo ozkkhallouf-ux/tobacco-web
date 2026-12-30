@@ -29,6 +29,9 @@ function validateFiscalYears(cfg) {
     aliases.add(y.alias.toLowerCase());
     if (!STATUSES.includes(y.status)) throw fyError("FISCAL_CONFIG_INVALID", `${key}: status must be ${STATUSES.join("|")}`);
     if (y.status !== "founding" && !y.mapping) throw fyError("FISCAL_CONFIG_INVALID", `${key}: mapping required once the year is ${y.status}`);
+    // شروط الجاهزية (اعتماد الربط والجرد والأرصدة…): سنة عليها شرط ناقص لا تُفعَّل، فلا يكفي تغيير رقم السنة بالخطأ.
+    if (y.pending !== undefined && !Array.isArray(y.pending)) throw fyError("FISCAL_CONFIG_INVALID", `${key}: pending must be a list`);
+    if (y.status === "active" && (y.pending || []).length) throw fyError("FISCAL_YEAR_NOT_READY", `${key}: ${y.pending.join("; ")}`);
   }
   const active = Object.keys(cfg.years).filter((k) => cfg.years[k].status === "active");
   if (active.length !== 1 || Number(active[0]) !== Number(cfg.active)) throw fyError("FISCAL_CONFIG_INVALID", "exactly one active year, equal to 'active'");
@@ -85,14 +88,29 @@ function yearStateDir(dir, year) {
   return Number(year) === BARE_ID_YEAR ? dir : path.join(dir, `fy${Number(year)}`);
 }
 
-// ملف mapping السنة النشطة (دفاترها وصناديقها ومستودعاتها وحدود سعر ليرتها). السنة النشطة بلا mapping مرفوضة في validate.
-function activeMappingFile(cfg = loadFiscalYears()) {
-  return path.join(__dirname, "../config", cfg.years[cfg.active].mapping);
+// ملف mapping سنة (دفاترها وصناديقها ومستودعاتها وحدود سعر ليرتها). السنة النشطة والمقفلة بلا mapping مرفوضتان في validate.
+function mappingFile(year, cfg = loadFiscalYears()) {
+  const y = cfg.years[year];
+  if (!y || !y.mapping) throw fyError("FISCAL_MAPPING_MISSING", `${year}: no mapping`);
+  return path.join(__dirname, "../config", y.mapping);
+}
+const activeMappingFile = (cfg = loadFiscalYears()) => mappingFile(cfg.active, cfg);
+const activeAlias = (cfg = loadFiscalYears()) => cfg.years[cfg.active].alias;
+
+// سنوات يجوز قراءة مستنداتها وإعادة طباعتها: النشطة والمقفلة، الأحدث أولاً. شركة قيد التأسيس ليست منها.
+function readableYears(cfg = loadFiscalYears()) {
+  return Object.keys(cfg.years).filter((k) => cfg.years[k].status !== "founding").map(Number).sort((a, b) => b - a);
+}
+function aliasForYear(year, cfg = loadFiscalYears()) {
+  const y = Number(year);
+  if (!readableYears(cfg).includes(y)) throw fyError("FISCAL_YEAR_NOT_READABLE", `${year} is not an open or closed company year`);
+  return cfg.years[y].alias;
 }
 
 // حسابات «بلا سطر رصيد» (no-balance-parties.json على الجهاز) أرقام Seq، والرقم نفسه زبون آخر في سنة أخرى: القائمة
 // القديمة parties لسنة 2026 وحدها، وكل سنة بعدها قائمتها في years["2027"]. غيابها ⇒ خطأ، لا إخفاء رصيد زبون بالخطأ.
-function noBalanceList(raw, year = loadFiscalYears().active) {
+function noBalanceList(raw, year = null) {
+  if (year === null) year = loadFiscalYears().active;
   const list = Number(year) === BARE_ID_YEAR ? raw.parties : raw.years && raw.years[year];
   if (!Array.isArray(list)) throw fyError("FISCAL_NO_BALANCE_LIST_MISSING", `no-balance parties: list for ${year} required`);
   return list;
@@ -105,4 +123,11 @@ function floorDay(year, day) {
   return year === null || Number(year) === BARE_ID_YEAR || day >= first ? day : first;
 }
 
-module.exports = { floorDay, registeredYear, activeMappingFile, noBalanceList, SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };
+// سنة طلب القراءة (إعادة طباعة): فارغ أو 0 ⇒ النشطة، وغير ذلك سنة نشطة أو مقفلة حصراً.
+function requestedYear(value, cfg = loadFiscalYears()) {
+  if (value === undefined || value === null || value === "" || Number(value) === 0) return Number(cfg.active);
+  aliasForYear(value, cfg);
+  return Number(value);
+}
+
+module.exports = { requestedYear, mappingFile, activeAlias, readableYears, aliasForYear, floorDay, registeredYear, activeMappingFile, noBalanceList, SCHEMA, BARE_ID_YEAR, validateFiscalYears, loadFiscalYears, yearForAlias, requireActiveAlias, attachChart, scopedId, yearStateDir };
