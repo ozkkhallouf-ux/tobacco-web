@@ -186,6 +186,17 @@ function Set-EdariCommandTimeout {
   if ($cfg.provider -eq 'adonet') { $Command.CommandTimeout = $Seconds * 1000 } else { $Command.CommandTimeout = $Seconds }
 }
 
+# The provider's native transport (AdoServerConnectorV4_64.dll) is found by Windows through the DLL search order,
+# not through assemblyPath: without its folder on PATH every open fails with "AdoServerConnectorV4_64.dll not found"
+# (seen live on OZK2026 2026-12-30). The two DLLs live side by side; their folder is put first on the PATH of THIS
+# process only. System32 and the machine PATH stay untouched, so the Edari server never sees the DLL.
+function Add-EdariProviderSearchPath {
+  param([Parameter(Mandatory)][string]$AssemblyPath)
+  $dir = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($AssemblyPath))
+  $first = @(([string]$env:PATH) -split ';')[0].TrimEnd('\')
+  if ($first -ne $dir) { $env:PATH = $dir + ';' + [string]$env:PATH }
+}
+
 function New-EdariDbConnection {
   param([Parameter(Mandatory)][string]$ConnectionString, [int]$TimeoutSeconds = 15, [switch]$NoOpen)
   $cfg = Get-EdariConnectionConfig
@@ -194,6 +205,7 @@ function New-EdariDbConnection {
     $c = New-Object System.Data.Odbc.OdbcConnection($ConnectionString)
     $c.ConnectionTimeout = $TimeoutSeconds
   } else {
+    Add-EdariProviderSearchPath -AssemblyPath $cfg.adonet.assemblyPath
     $t = $cfg.adonet.connectionType -as [type]
     if (-not $t) {
       try { [void][Reflection.Assembly]::LoadFrom($cfg.adonet.assemblyPath) }

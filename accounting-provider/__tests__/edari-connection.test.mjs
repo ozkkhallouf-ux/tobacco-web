@@ -72,3 +72,11 @@ test("edari command timeouts: one helper, milliseconds for the official ADO.NET 
     assert.doesNotMatch(read(f), /\.CommandTimeout\s*=/, `${f} sets timeouts only through Set-EdariCommandTimeout`);
   }
 });
+
+test("the official provider finds its native DLL next to the assembly, for this process only (2026-12-30)", () => {
+  const src = read("tools/edari-read/edari-connection.ps1");
+  assert.match(src, /function Add-EdariProviderSearchPath/);
+  const open = src.slice(src.indexOf("function New-EdariDbConnection"));
+  assert.ok(open.indexOf("Add-EdariProviderSearchPath") < open.indexOf("LoadFrom"), "search path is set before the assembly is loaded");
+  assert.doesNotMatch(src, /SetEnvironmentVariable\('PATH'[^)]*(Machine|User)/i, "never the machine or user PATH");
+});
