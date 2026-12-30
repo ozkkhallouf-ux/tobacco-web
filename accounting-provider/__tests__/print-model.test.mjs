@@ -10,6 +10,8 @@ const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html.j
 
 const NAMES = { "item-a": "مالبورو أحمر", "item-b": "<b>ونستون</b> & سلفر" };
 const itemName = (id) => NAMES[id];
+// «إجمالي الكمية بالكرتونة» (طلب عمر 2026-12-30) هو الفرق الوحيد المقصود عن ورقة الأمين؛ بدونه تبقى مطابقة حرفياً.
+const plain = (m) => ({ ...m, items: m.items.map(({ total, ...it }) => it) });
 
 // فاتورة جملة بالليرة مع تدوير (extra) ودفعة أولى ووحدتين مختلفتين، كما يبنيها groupIntoInvoices.
 const ameenObject = {
@@ -29,14 +31,15 @@ const canonical = toCanonical("edari", {
 
 test("print model: canonical (any provider) renders byte-identical HTML to today's Ameen auto-print", () => {
   const model = toPrintModel(canonical, { itemName, balance: { found: true, value: 12500.5 } });
-  assert.equal(buildInvoiceHtml(model), buildInvoiceHtml(ameenObject));
+  assert.equal(buildInvoiceHtml(plain(model)), buildInvoiceHtml(ameenObject));
+  assert.match(buildInvoiceHtml(model), /إجمالي الكمية بالكرتونة: 2 كرتونة/);
   assert.equal(model.firstPay, 1000);
   assert.equal(model.items[1].qty, 0.3);
 });
 
 test("print model: missing balance prints «غير متاح», exactly like the watcher", () => {
   const model = toPrintModel(canonical, { itemName });
-  const html = buildInvoiceHtml(model);
+  const html = buildInvoiceHtml(plain(model));
   assert.equal(html, buildInvoiceHtml({ ...ameenObject, customerBalanceFound: false, customerBalance: null }));
   assert.ok(html.includes("غير متاح"));
 });
@@ -55,7 +58,7 @@ test("print model: refuses instead of guessing (no item name, no number, unsuppo
 
 test("print model: customer phone from the party card under the name, leading zero kept; none ⇒ same HTML", () => {
   const withPhone = buildInvoiceHtml(toPrintModel(canonical, { itemName, partyPhone: " 0944123456 " }));
-  assert.match(withPhone, /<div class="ph" dir="ltr">0944123456<\/div>/);
+  assert.match(withPhone, /<div class="ph">الهاتف: <bdi dir="ltr">0944123456<\/bdi><\/div>/);
   assert.ok(withPhone.indexOf('class="ph"') > withPhone.indexOf("زبون تجريبي"));
   for (const partyPhone of [null, "", "   "]) {
     const model = toPrintModel(canonical, { itemName, partyPhone });

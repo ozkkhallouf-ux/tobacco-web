@@ -19,6 +19,7 @@
 //
 // المخرجات فيها أسماء أطراف وأرصدة حقيقية: تبقى في مجلد خاص على الجهاز (C:\OZK-MIG) ولا تدخل المستودع.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 
@@ -108,7 +109,7 @@ async function main(argv) {
   if (!snapDir || !from || !out) throw new Error("--snap, --from and --out required");
   const fromAt = Date.parse(from);
   if (!Number.isFinite(fromAt)) throw new Error("--from must be an ISO instant");
-  const mapping = JSON.parse(fs.readFileSync(arg("mapping") || path.join(__dirname, "..", "config", "edari-odbc.mapping.json"), "utf8"));
+  const mapping = JSON.parse(fs.readFileSync(arg("mapping") || activeMappingFile(), "utf8"));
   const nbFile = arg("no-balance") || (() => {
     const cfgFile = path.join(process.env.ProgramData || "C:\\ProgramData", "OZK-TOBACCO", "EdariArchive", "config.json");
     return fs.existsSync(cfgFile) ? JSON.parse(fs.readFileSync(cfgFile, "utf8").replace(/^\uFEFF/, "")).noBalancePartiesPath : null;

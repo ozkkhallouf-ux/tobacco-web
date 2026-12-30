@@ -14,6 +14,7 @@
 // لا يطبع ولا يتصل بطابعة: يكتب ملف الإيصال JSON فقط، والطباعة يجريها الرسّام المثبّت من أداة الكاشير.
 // الخرج سطر JSON واحد بمحارف ASCII (\uXXXX للعربية) كي يقرأه Windows PowerShell 5.1 بلا تشويه ترميز.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { resolveFromRaw, prepareReceipt, publicResult, asciiJson, readJson } = require("./edari-reprint");
@@ -98,7 +99,7 @@ async function main(argv) {
   if (cmd !== "resolve" && cmd !== "prepare") throw new Error("usage: edari-reprint-remote.js resolve|prepare --remote-url ... --number N");
   const url = arg("remote-url"), tokenFile = arg("remote-token-file"), certFile = arg("remote-cert-file");
   if (!url || !tokenFile || !certFile) throw new Error("--remote-url و--remote-token-file و--remote-cert-file مطلوبة");
-  const mappingFile = arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json"));
+  const mappingFile = arg("mapping", activeMappingFile());
   const opts = {
     fetchByNumber: createFetcher({ url, tokenFile, certFile, timeoutMs: Number(arg("timeout-ms", "130000")) || 130_000 }),
     number: arg("number"), date: arg("date"),

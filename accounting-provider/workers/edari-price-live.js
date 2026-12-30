@@ -25,6 +25,8 @@ const { spawnSync } = require("child_process");
 const { validateMap } = require("../lib/identity-map");
 const { runPriceWrite } = require("../lib/price-write-runner");
 const { loadModes, DEFAULT_PATH } = require("../lib/local-modes");
+const { activeMappingFile, requireActiveAlias, loadFiscalYears, BARE_ID_YEAR } = require("../lib/fiscal-year");
+const { createYearIdentity, yearPriceScope } = require("../lib/year-identity");
 const { loadEdariAccess } = require("../lib/worker-gate");
 const { workerRole } = require("../lib/domain-modes");
 const { createSupabaseWriteLease } = require("../lib/supabase-write-lease");
@@ -32,7 +34,7 @@ const { createEdariPriceTarget, screenEntry } = require("../adapters/edari-odbc/
 const { planPriceBatch, diffAgainstCurrent } = require("../lib/price-write-plan");
 
 const SCRIPT = path.join(__dirname, "..", "..", "tools", "edari-write", "edari-price-write.ps1");
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 const IDENTITY_EVIDENCE = Object.freeze([
   { kind: "code", ref: "site approved_price_items.item_code = Edari File13n.Num (342/343, phase L/S)" },
   { kind: "owner_decision", ref: "owner approved the full price update by this rule, 2026-12-02 13:17Z/13:40Z" },
@@ -46,6 +48,7 @@ const PS_WRITE_TIMEOUT_MS = 240 * 1000;
 
 function createLivePsIo(alias, { apply, maxBatch, levels, run = spawnSync, readTimeoutMs = PS_READ_TIMEOUT_MS, writeTimeoutMs = PS_WRITE_TIMEOUT_MS }) {
   if (!/^[A-Za-z0-9_]{1,60}$/.test(String(alias || ""))) throw new Error("bad --alias");
+  requireActiveAlias(alias); // رقم المادة نفسه مادة أخرى في سنة أخرى: لا قراءة ولا كتابة أسعار إلا على السنة النشطة
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "edari-price-live-"));
   const ps = (args, timeout) => {
     const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, ...args, "-ExitProcess"],
@@ -323,7 +326,7 @@ const mapRowCode = (row) => String(row.item_code || "").trim();
 // الأوضاع وعلم الكتابة يُقرآن في كل دورة: حذف apply-enabled.flag يحوّل العامل إلى تشغيل جاف فوراً (رجوع آمن).
 // أي خطأ (انقطاع الشبكة/الإداري) لا يوقف الحلقة: تراجع متدرّج حتى دقيقة، والمعلّق يبقى في الطابور حتى يُكتب.
 async function watchLoop({ getRpc, makeIo, loadModesNow, applyAllowed, log = () => {}, pollMs = 3000, fullEveryMs = 30 * 60 * 1000, heartbeatMs = 60 * 1000,
-  maxRunMs = 24 * 60 * 60 * 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, maxBatch = 200, stop = () => false }) {
+  maxRunMs = 24 * 60 * 60 * 1000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, maxBatch = 200, stop = () => false, yearScope = (x) => x }) {
   const started = now();
   let lastFull = 0, lastBeat = 0, backoff = 0, cycles = 0, lastSummary = null;
   while (!stop() && now() - started < maxRunMs) {
@@ -338,7 +341,7 @@ async function watchLoop({ getRpc, makeIo, loadModesNow, applyAllowed, log = () 
         waitMs = 30 * 1000;
       } else {
         const full = now() - lastFull >= fullEveryMs;
-        const r = await syncQueueCycle({ rpc, io: makeIo(apply), modesLoaded, apply, maxBatch, token: `edari-price-watch-${started}-${cycles}`, full });
+        const r = await syncQueueCycle({ ...yearScope({ rpc, io: makeIo(apply) }), modesLoaded, apply, maxBatch, token: `edari-price-watch-${started}-${cycles}`, full });
         if (full) lastFull = now();
         lastSummary = { status: r.status, full: Boolean(r.full), pending: r.pending, written: r.written || 0, at: new Date(now()).toISOString() };
         if (r.status !== "idle_no_pending") log({ cycle: cycles, apply, ...r, audit: undefined, screened: (r.screened || []).length, auditCount: (r.audit || []).length, auditSample: (r.audit || []).slice(0, 20) });
@@ -422,6 +425,16 @@ function parsePids(text) {
   return String(text || "").split(",").map((v) => Number(v.trim())).filter((n) => Number.isInteger(n) && n > 0);
 }
 
+// السنة النشطة بعد 2026: --identity و--links إلزاميان؛ بلا أحدهما يتوقف العامل ولا يكتب.
+function yearScopeFor(arg) {
+  const year = loadFiscalYears().active;
+  if (year === BARE_ID_YEAR) return (x) => x;
+  const json = (k) => { if (!arg(k)) throw new Error(`--${k} required for ${year}`); return JSON.parse(fs.readFileSync(arg(k), "utf8").replace(/^\uFEFF/, "")); };
+  const map = json("identity");
+  const identity = createYearIdentity({ year, identityRows: Array.isArray(map) ? map : map.rows || [], links: json("links") });
+  return ({ rpc, io }) => yearPriceScope({ identity, rpc, io });
+}
+
 async function watchMain(argv, arg) {
   const stateDir = arg("state-dir");
   if (!stateDir) throw new Error("--watch needs --state-dir");
@@ -446,7 +459,7 @@ async function watchMain(argv, arg) {
   logLine({ event: "watch_start", pid: process.pid, wantApply, parents });
   try {
     const out = await watchLoop({
-      getRpc,
+      getRpc, yearScope: yearScopeFor(arg),
       makeIo: (apply) => createLivePsIo(arg("alias"), { apply, maxBatch, levels }),
       loadModesNow: () => loadModes(modesPath, loadEdariAccess()),
       applyAllowed: () => wantApply && fs.existsSync(flag),
@@ -474,7 +487,7 @@ async function main(argv) {
   if (role === "shadow") {
     const rpc = await supabaseRpcFromEnv();
     const io = createLivePsIo(arg("alias"), { apply: false, maxBatch, levels: [MAPPING.priceLevels.wholesale, MAPPING.priceLevels.retail].filter(Boolean) });
-    const ev = await shadowEvidenceCycle({ rpc, io, modesLoaded, record: !argv.includes("--no-record") });
+    const ev = await shadowEvidenceCycle({ ...yearScopeFor(arg)({ rpc, io }), modesLoaded, record: !argv.includes("--no-record") });
     const out = arg("report");
     if (out) fs.writeFileSync(out, JSON.stringify(ev, null, 1));
     return { status: ev.status, total: ev.total, byKind: ev.byKind, runId: ev.runId || null };
@@ -485,7 +498,7 @@ async function main(argv) {
   }
   const rpc = await supabaseRpcFromEnv();
   const io = createLivePsIo(arg("alias"), { apply, maxBatch, levels: [MAPPING.priceLevels.wholesale, MAPPING.priceLevels.retail].filter(Boolean) });
-  const report = await runCycle({ rpc, io, modesLoaded, apply, maxBatch, token: `edari-price-${Date.now()}-${process.pid}` });
+  const report = await runCycle({ ...yearScopeFor(arg)({ rpc, io }), modesLoaded, apply, maxBatch, token: `edari-price-${Date.now()}-${process.pid}` });
   const out = arg("report");
   if (out) fs.writeFileSync(out, JSON.stringify(report, null, 1));
   return { status: report.status, planned: report.planned, toWrite: report.toWrite, written: report.written, mismatches: (report.mismatches || []).length, screened: (report.screened || []).length, error: report.error || null };

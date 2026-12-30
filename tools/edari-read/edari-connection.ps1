@@ -113,15 +113,30 @@ function Get-EdariConnectionConfig {
 # is refused everywhere, and on port 16000 only the aliases listed here are accepted. Adding a company (such as
 # edari2027) is a deliberate code change with its own review.
 $script:EdariLiveAliases = @('edari2026')
+# Company still being built: readable ONLY by a caller that asks for its cards (-CardsRead: the 'cards' snapshot
+# profile = items, item groups, accounts, warehouses; for the owner's year-linking page). Every other tool, and
+# every write, still refuses it.
+$script:EdariFoundingAliases = @('edari2027')
 
 function Assert-EdariNotTraining {
-  param([int]$Port = 0, [string]$Alias, [string]$DataPath)
+  param([int]$Port = 0, [string]$Alias, [string]$DataPath, [switch]$CardsRead)
   if ($Alias -match '(?i)train' -or $DataPath -match '(?i)train') {
     throw 'edari connection: training company refused (training data never reaches the site, Telegram or Supabase)'
   }
+  if ($CardsRead -and $Alias -in $script:EdariFoundingAliases) { return }
   if ($Port -eq 16000 -and $Alias -and $Alias -notin $script:EdariLiveAliases) {
     throw "edari connection: alias '$Alias' is not a live company alias on port 16000 (allowed: $($script:EdariLiveAliases -join ', '))"
   }
+}
+
+# Price writes: only the active company year of accounting-provider/config/fiscal-years.json: the same item id and
+# code can be another item in another year, so a plan built for one year must never reach another one.
+function Assert-EdariActiveYear {
+  param([Parameter(Mandatory)][string]$Alias)
+  $file = Join-Path $PSScriptRoot '..\..\accounting-provider\config\fiscal-years.json'
+  $cfg = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8) | ConvertFrom-Json
+  $active = [string]$cfg.years.([string]$cfg.active).alias
+  if (-not $active -or $Alias -ne $active) { throw "edari write: '$Alias' is not the active company year ('$active')" }
 }
 
 # Live server alias (loopback only) or a sandbox. -DataPath = embedded mode, allowed ONLY for
@@ -131,7 +146,8 @@ function New-EdariConnString {
     [string]$ServerHost = '127.0.0.1',
     [int]$Port = 16000,
     [string]$Alias,
-    [string]$DataPath
+    [string]$DataPath,
+    [switch]$CardsRead
   )
   $cfg = Get-EdariConnectionConfig
   if ($DataPath) {
@@ -147,7 +163,7 @@ function New-EdariConnString {
   if ($Port -lt 1 -or $Port -gt 65535) { throw 'edari connection: bad port' }
   if ($Alias -notmatch '^[A-Za-z0-9_-]{1,64}$') { throw 'edari connection: alias must be a server alias name, not a path' }
   Assert-EdariLabTarget -Port $Port -Alias $Alias
-  Assert-EdariNotTraining -Port $Port -Alias $Alias
+  Assert-EdariNotTraining -Port $Port -Alias $Alias -CardsRead:$CardsRead
   if ($cfg.provider -eq 'odbc') { return "DRIVER={$($cfg.odbcDriver)};Server=$ServerHost;Port=$Port;Database=$Alias" }
   if (-not $cfg.adonet.connectionTemplate) { throw 'edari connection: adonet connectionTemplate ({alias}) is not configured' }
   return $cfg.adonet.connectionTemplate.Replace('{server}', $ServerHost).Replace('{port}', [string]$Port).Replace('{alias}', $Alias)

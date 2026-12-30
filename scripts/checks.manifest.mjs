@@ -96,6 +96,7 @@ export const CHECKS = [
   'check-evening-supplier-purchases.mjs',
   'check-expense-entries-pipeline.mjs',
   'check-expense-entries-security.mjs',
+  'check-fiscal-link-ui.mjs',
   'check-health-check-logic.mjs',
   'check-icloud-archive-console-silence.mjs',
   'check-inventory-excluded-stores.mjs',

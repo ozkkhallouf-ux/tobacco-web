@@ -35,6 +35,7 @@ const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/cano
 const { loadModes, roleFor, DEFAULT_PATH: MODES_PATH } = require("../lib/local-modes");
 const { createWorkerGate, loadEdariAccess } = require("../lib/worker-gate");
 const { loadState, saveState, advance } = require("./edari-sync-state");
+const { activeMappingFile, BARE_ID_YEAR, requireActiveAlias, yearStateDir } = require("../lib/fiscal-year");
 const { renderDocuments, readNoBalanceParties } = require("./edari-print-preview");
 const { unverifiedAlert } = require("../lib/invoice-balance");
 
@@ -53,7 +54,7 @@ const TARGETS = Object.freeze(["a4", "receipt", "none"]);
 const DEFAULT_TARGETS = Object.freeze({ wholesale: "a4", retail: "receipt" });
 
 // أسباب «لا» من الدفتر: مؤقتة ⇒ تأجيل وإعادة في الدورة التالية؛ غير محسومة ⇒ in_doubt للمصالحة اليدوية؛ غير ذلك ⇒ تخطٍّ نهائي.
-const DEFER_REASONS = new Set(["ledger_unreachable", "in_progress", "retry", "in_progress_other_provider", "doc_key_reuse_awaiting_full_pass"]);
+const DEFER_REASONS = new Set(["ledger_unreachable", "in_progress", "retry", "in_progress_other_provider"]);
 // صفوف سجل الطباعة التي تحمل مطالبة قائمة في الدفتر (أُرسلت أو بقيت معلّقة): وحدها تُعدّ «صاحبة» المفتاح المحاسبي.
 const LEDGER_HOLDER_STATES = new Set(["printed", "in_doubt", "dispatching"]);
 const DOUBT_REASONS = new Set(["in_doubt", "claim_stale", "effect_already_started", "already_claimed"]);
@@ -156,40 +157,35 @@ function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs, phasesInput }
 }
 
 // رقم فاتورة أعاد الإداري استعماله (قرار المالك 2026-12-12 بعد 13824 = 7238): الدفتر يرفض المفتاح المحاسبي
-// (نوع+قناة+رقم+تاريخ) لأن مستنداً آخر من الإداري طُبع به (doc_key_conflict). يُسمح بالطباعة فقط إن:
+// (نوع+قناة+رقم+تاريخ) لأن مستنداً آخر من الإداري طُبع به (doc_key_conflict). هوية المستند معرّفه
+// الداخلي لا رقمه (قرار المالك 2026-12-30)، سواء حُذف صاحب الرقم أو بقي. يُسمح بالطباعة فقط إن:
 //   * صاحب المفتاح سطر معروف في سجل الطباعة نفسه، بمعرّف داخلي مختلف (هوية مختلفة)، وحمل مطالبة في الدفتر؛ و
-//   * مرور كامل في هذه الدورة (وحده يكشف الحذف) يُثبت أن ذلك المستند لم يعد موجوداً في الإداري.
-//   * ومحتواها (بصمة الفاتورة المحاسبية) يختلف عن المحذوفة: المحتوى نفسه بمعرّف جديد = البيعة نفسها أُعيد إدراجها ⇒ حجب.
+//   * محتواها (بصمة الفاتورة المحاسبية) يختلف عن المحذوفة: المحتوى نفسه بمعرّف جديد = البيعة نفسها أُعيد إدراجها ⇒ حجب.
 // عندها تُطالَب الفاتورة الجديدة بمفتاح مميَّز بمعرّفها (<المفتاح>~<المعرّف>، اصطلاح distinct_document نفسه)، فلا يُمسّ
-// سطر الدفتر القديم ولا سجل الطباعة التاريخي، ويبقى منع التكرار بمعرّف المستند كما هو. بلا مرور كامل ⇒ انتظار (تأجيل
-// يفرض مروراً كاملاً في الدورة التالية، وحارس التقادم يحسم إن طال)؛ المستند القديم ما زال موجوداً أو صاحب المفتاح
-// مجهول ⇒ الحجب كما هو والطباعة يدوية.
+// سطر الدفتر القديم ولا سجل الطباعة التاريخي، ويبقى منع التكرار بمعرّف المستند كما هو. صاحب المفتاح مجهول ⇒ الحجب كما هو
+// والطباعة يدوية.
 // المفتاح المحاسبي الأصلي بلا لاحقة «~<المعرّف>»: بديل طُبع سابقاً بمفتاح مميَّز (A حُذفت ⇒ B طُبعت) يبقى صاحباً للرقم
 // نفسه، فيدخل فحص الوجود والبصمة لأي بديل لاحق (Codex P2 على #509: B حُذفت وأُعيد إدراجها C بالمحتوى نفسه).
 const baseDocKey = (k) => String(k).trim().toLowerCase().split("~")[0];
 
-function reusedNumberDecision(e, printLog, cycle) {
+function reusedNumberDecision(e, printLog) {
   const key = baseDocKey(e.ledgerDoc.docKey);
   const id = (x) => String(x).trim().toLowerCase();
   const holders = Object.values(printLog.entries).filter((x) => x !== e && x.ledgerDoc && LEDGER_HOLDER_STATES.has(x.state)
     && baseDocKey(x.ledgerDoc.docKey) === key && id(x.docId) !== id(e.docId));
   const previous = holders.map((x) => ({ docId: x.docId, number: x.number }));
   if (!holders.length) return { decision: "blocked", reason: "doc_key_conflict_unknown_holder", previous };
-  if (!cycle || !cycle.full) return { decision: "wait", reason: "doc_key_reuse_awaiting_full_pass", previous };
-  const fps = cycle.fingerprints || {};
-  const alive = holders.filter((x) => Object.prototype.hasOwnProperty.call(fps, String(x.docId).trim()));
-  if (alive.length) return { decision: "blocked", reason: "doc_key_conflict_previous_exists", previous };
   // المحتوى نفسه بمعرّف جديد (حذف وإعادة إدراج للبيعة نفسها) ليس بيعة جديدة ⇒ لا ورق ثانٍ.
   const fp = e.ledgerDoc.fingerprint;
   if (fp && holders.some((x) => x.ledgerDoc.fingerprint === fp)) return { decision: "blocked", reason: "doc_key_reuse_same_content", previous };
-  return { decision: "distinct", reason: "previous_deleted", docKey: `${key}~${id(e.docId)}`.slice(0, 200), previous };
+  return { decision: "distinct", reason: "other_document", docKey: `${key}~${id(e.docId)}`.slice(0, 200), previous };
 }
 
 // المطالبة بالدفتر، ومع doc_key_conflict يُحسم «رقم أُعيد استعماله» بـreusedNumberDecision (مطالبة ثانية بمفتاح مميَّز أو رفض).
-async function claimAllowingReusedNumber({ gate, key, e, printLog, cycle, report, at }) {
+async function claimAllowingReusedNumber({ gate, key, e, printLog, report, at }) {
   const claim = await gate.claim(e.ledgerDoc);
   if (claim.emit || claim.reason !== "doc_key_conflict") return claim;
-  const reuse = reusedNumberDecision(e, printLog, cycle);
+  const reuse = reusedNumberDecision(e, printLog);
   e.numberReuse = { decision: reuse.decision, reason: reuse.reason, previous: reuse.previous, at };
   report.numberReuse.push({ key, number: e.number, decision: reuse.decision, reason: reuse.reason, previous: reuse.previous });
   if (reuse.decision !== "distinct") return { emit: false, reason: reuse.reason, token: null };
@@ -228,7 +224,7 @@ async function runCycle(deps) {
   const {
     startup = null, rpcLog = [], mapping, modesLoaded, edariAccess = null, takeSnapshot, stateDir, printRequested = false, ledgerMode = "off", ledgerMergedClaim = false, rpc = null,
     dispatch = {}, noBalance = null, retailSypRateFallback = null, fullPassMinutes = 10, maxAttempts = 3, retryWindowMinutes = 120, awaitingPostDays = 3,
-    now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null,
+    now = () => new Date(), log = () => {}, detectedAt = null, maxSaveAgeMinutes = DEFAULT_MAX_SAVE_AGE_MINUTES, windowStart = null, fiscalYear = BARE_ID_YEAR,
   } = deps;
   const report = { status: null, timings: {}, printMode: "dry_run", dryRunReasons: [], added: 0, changed: [], deleted: [], printed: [], dryRun: [], duplicate: 0, suppressed: {}, refused: {}, refusedDocs: [], deferred: [], failed: [], inDoubt: [], abandoned: [], stale: [], numberReuse: [], balanceUnverified: [], retried: 0, skipped: {} };
 
@@ -242,7 +238,7 @@ async function runCycle(deps) {
   const cutoverAt = modesLoaded.modes.domains.invoices.cutoverAt || modesLoaded.modes.domains.print_auto.cutoverAt || null;
   if (!cutoverAt) return { ...report, status: "idle_no_cutover" };
 
-  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, ledgerMergedClaim, rpc, log, edariAccess, load: () => modesLoaded });
+  const gate = createWorkerGate({ providerId: "edari", domain: "print_auto", ledgerMode, ledgerMergedClaim, rpc, log, fiscalYear, edariAccess, load: () => modesLoaded });
   const flagPresent = fs.existsSync(path.join(stateDir, FLAG_NAME));
   if (!printRequested) report.dryRunReasons.push("no_print_switch");
   if (!flagPresent) report.dryRunReasons.push("flag_absent");
@@ -251,8 +247,11 @@ async function runCycle(deps) {
   const printEnabled = report.dryRunReasons.length === 0;
   if (printEnabled) report.printMode = "print";
 
-  const logFile = path.join(stateDir, "print-log.json");
-  const syncFile = path.join(stateDir, "sync-state.json");
+  // سجل الطباعة وبصماتها مفاتيحهما Seq: لكل سنة ملفاها. القفل وملف التفعيل مشتركان في stateDir.
+  const yearDir = yearStateDir(stateDir, fiscalYear);
+  fs.mkdirSync(yearDir, { recursive: true });
+  const logFile = path.join(yearDir, "print-log.json");
+  const syncFile = path.join(yearDir, "sync-state.json");
   const outDir = path.join(stateDir, "out", now().toISOString().slice(0, 10));
   const printLog = loadPrintLog(logFile);
   const persistLog = () => saveState(logFile, printLog);
@@ -265,13 +264,10 @@ async function runCycle(deps) {
   }
   if (recovered) persistLog();
 
-  // حالة الإداري كما قرأتها هذه الدورة (تُضبط بعد advance): لحسم «رقم أُعيد استعماله» وحده.
-  let cycleDocs = null;
-
   async function effect(key, e) {
     const tClaim = Date.now();
     const rpc0 = rpcLog.length;
-    const claim = await claimAllowingReusedNumber({ gate, key, e, printLog, cycle: cycleDocs, report, at: now().toISOString() });
+    const claim = await claimAllowingReusedNumber({ gate, key, e, printLog, report, at: now().toISOString() });
     const claimEndMs = Date.now();
     const claimMs = claimEndMs - tClaim;
     const claimRpcs = rpcLog.slice(rpc0);
@@ -340,7 +336,6 @@ async function runCycle(deps) {
   report.timings.snapshotSource = snapshot.source || "spawn";
   try {
     const adv = advance(sync, snapshot.raw, { now: now().toISOString() });
-    cycleDocs = { full: Boolean(adv.full), fingerprints: adv.state.fingerprints };
     if (adv.baseline) {
       saveState(syncFile, adv.state);
       printLog.lastFullPassAt = now().toISOString();
@@ -790,15 +785,15 @@ function acquireLock(file) {
 }
 
 // --plan: خطة القراءة للدورة التالية من ملفات الحالة وحدها (لا قفل، لا كتابة، لا اتصال بالإداري).
-function planOnly({ cfg, stateDir, noBalance, modesFile, print, windowStart = null }) {
+function planOnly({ cfg, stateDir, fiscalYear = BARE_ID_YEAR, noBalance, modesFile, print, windowStart = null }) {
   const modesLoaded = loadModes(modesFile, loadEdariAccess());
   const domains = roleFor("print_auto", "edari", modesLoaded).role === "produce" ? modesLoaded.modes.domains : null;
   const cutoverAt = domains ? (domains.invoices.cutoverAt || domains.print_auto.cutoverAt || null) : null;
   if (!cutoverAt) return { status: "plan", plan: { read: false } };
   // نفس شروط runCycle (ومنها windowStart) حتى تطابق خطة القراءة المسبقة خطة الدورة.
   const printEnabled = print && fs.existsSync(path.join(stateDir, FLAG_NAME)) && (cfg.ledgerMode || "off") === "enforce" && Number.isFinite(Date.parse(windowStart || ""));
-  const sync = loadState(path.join(stateDir, "sync-state.json"));
-  const printLog = loadPrintLog(path.join(stateDir, "print-log.json"));
+  const sync = loadState(path.join(yearStateDir(stateDir, fiscalYear), "sync-state.json"));
+  const printLog = loadPrintLog(path.join(yearStateDir(stateDir, fiscalYear), "print-log.json"));
   const p = snapshotPlan({ sync, printLog, printEnabled, now: new Date(), fullPassMinutes: cfg.fullPassMinutes || 10 });
   return { status: "plan", plan: { read: !p.baseline && Boolean(p.cursor), baseline: p.baseline, cursor: p.cursor, fullPass: p.fullPass, skipLedgerAccounts: [...(noBalance || [])] } };
 }
@@ -886,7 +881,8 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const cfg = arg("config") ? JSON.parse(fs.readFileSync(arg("config"), "utf8").replace(/^\uFEFF/, "")) : {};
   const stateDir = arg("state-dir", cfg.stateDir || DEFAULT_STATE_DIR);
-  const mapping = JSON.parse(fs.readFileSync(arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json")), "utf8"));
+  const fiscalYear = requireActiveAlias(cfg.alias || "edari2026"); // سنة غير نشطة ⇒ لا لقطة ولا طباعة
+  const mapping = JSON.parse(fs.readFileSync(arg("mapping", activeMappingFile()), "utf8"));
   // قرار المالك (2026-12-07): سعر ليرة المفرق من الفاتورة نفسها حصراً (عملة الليرة وسعرها في رأسها، أو البيان)،
   // بلا أي احتياطي من خارجها. إعداد يضبط retailSypRateFallback يُرفض قبل أي اتصال بدل أن يُطبع سعر غير فعلي.
   if (cfg.retailSypRateFallback) return { status: "refused_retail_syp_fallback_forbidden" };
@@ -897,7 +893,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesFile || null);
   // --plan: خطة القراءة فقط (لا قفل، لا كتابة، لا اتصال)، كي يقرأ مراقب -Watch اللقطة باتصاله المفتوح قبل الدورة.
   // read=false ⇒ الدورة خاملة أو خط أساس، فلا قراءة مسبقة (الخمول لا يتصل بالإداري).
-  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print"), windowStart: arg("window-start") });
+  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, fiscalYear, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print"), windowStart: arg("window-start") });
   fs.mkdirSync(stateDir, { recursive: true });
   const release = acquireLock(path.join(stateDir, "autoprint.lock"));
   let dispatch = {};
@@ -917,7 +913,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
     }
     const report = await runCycle({
       startup: { processStartedAtMs: requestAtMs || PROCESS_STARTED_MS, mainAtMs, signInMs, resident: Boolean(requestAtMs) }, rpcLog,
-      mapping, modesLoaded, edariAccess, stateDir, printRequested, ledgerMode, ledgerMergedClaim: cfg.ledgerMergedClaim === true, rpc, dispatch,
+      mapping, modesLoaded, edariAccess, stateDir, fiscalYear, printRequested, ledgerMode, ledgerMergedClaim: cfg.ledgerMergedClaim === true, rpc, dispatch,
       takeSnapshot: createSnapshotTaker({
         alias: cfg.alias || "edari2026", outRoot: path.join(stateDir, "snapshots"), skipLedgerAccounts: noBalance,
         preTakenDir: arg("snapshot-dir"), log: (m) => console.error(m),

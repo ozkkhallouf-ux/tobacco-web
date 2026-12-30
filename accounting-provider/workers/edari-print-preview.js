@@ -19,6 +19,7 @@ const fs = require("fs");
 const path = require("path");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const { emissionDecision, printDecision, consistencyIssues } = require("../lib/canonical-invoice");
+const { activeMappingFile, noBalanceList, attachChart } = require("../lib/fiscal-year");
 const { toPrintModel } = require("../lib/print-model");
 const { toReceiptModel } = require("../lib/receipt-model");
 const { invoiceBalanceAt, previewBalanceNow, balanceForPrint, withUnverifiedNotice } = require("../lib/invoice-balance");
@@ -32,7 +33,7 @@ function readSnapshot(dir) {
     if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`bad query name ${name}`);
     raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
   }
-  return raw;
+  return attachChart(raw, manifest.alias);
 }
 
 // noBalance: مجموعة أرقام Seq لحسابات الكاش العامة (زبون سوري 219، زبون نقدي 222، زبون دولار 147، بسطة 86): حسابها
@@ -69,7 +70,7 @@ function readNoBalanceParties(file) {
   if (!file) return null;
   const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   if (!raw || raw.schema !== NO_BALANCE_SCHEMA || !Array.isArray(raw.parties)) throw new Error(`no-balance parties: ${NO_BALANCE_SCHEMA} with parties[] required`);
-  const seqs = raw.parties.map((x) => String(x).trim());
+  const seqs = noBalanceList(raw).map((x) => String(x).trim());
   if (seqs.some((x) => !/^\d+$/.test(x))) throw new Error("no-balance parties: Edari Seq numbers only");
   return new Set(seqs);
 }
@@ -78,7 +79,7 @@ function main(argv) {
   const arg = (k, d = null) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
   const ref = readSnapshot(arg("ref"));
   const snap = arg("snap") ? readSnapshot(arg("snap")) : ref;
-  const mapping = JSON.parse(fs.readFileSync(arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json")), "utf8"));
+  const mapping = JSON.parse(fs.readFileSync(arg("mapping", activeMappingFile()), "utf8"));
   const out = arg("out");
   if (!out) throw new Error("--out required");
   const noBalance = readNoBalanceParties(arg("no-balance-parties"));

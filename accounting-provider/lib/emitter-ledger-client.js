@@ -14,15 +14,19 @@
 // rpc(name, args) يُحقن (Supabase REST بحساب المالك)؛ لا مفاتيح في هذا الملف.
 
 const crypto = require("crypto");
+const { BARE_ID_YEAR, scopedId } = require("./fiscal-year");
 
 const MODES = Object.freeze(["off", "observe", "enforce"]);
 
 // doc = { provider, docType, docId, docKey, docDate (YYYY-MM-DD), createdAt (ISO أو null), migrated, fingerprint }
 // docKey: الهوية المحاسبية المشتركة بين الأمين والإداري (accountingDocKey في canonical-invoice.js).
+// معرّف المستند في الدفتر: 2026 كما هو، وكل سنة بعدها مسبوقة برقمها (القيد UNIQUE بلا عمود سنة)، ومثله المفتاح المحاسبي.
+const ledgerDocId = (doc) => scopedId(doc.fiscalYear === undefined ? BARE_ID_YEAR : doc.fiscalYear, doc.docId);
+
 function claimArgs(emitter, doc, token) {
   return {
-    p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: String(doc.docId),
-    p_doc_key: doc.docKey == null ? null : String(doc.docKey), p_doc_date: doc.docDate || null,
+    p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: ledgerDocId(doc),
+    p_doc_key: doc.docKey == null ? null : scopedId(doc.fiscalYear === undefined ? BARE_ID_YEAR : doc.fiscalYear, doc.docKey), p_doc_date: doc.docDate || null,
     p_created_at: doc.createdAt || null, p_migrated: doc.migrated === false ? false : null,
     p_token: token, p_fingerprint: doc.fingerprint || null,
   };
@@ -31,13 +35,15 @@ function claimArgs(emitter, doc, token) {
 // م4 (هجرة 43): مطالبة وبدء أثر في استدعاء واحد. غياب الدالة أو رفض الحارس لمسارها ⇒ يعود للطلبين المعتادين ولا يعاود المحاولة.
 const MERGED_UNAVAILABLE = /HTTP 404|PGRST202|Could not find the function|accounting_worker_not_allowed/;
 
-function createEmitterLedger({ mode = "off", rpc, log = () => {}, mergedClaim = false } = {}) {
+function createEmitterLedger({ mode = "off", rpc, log = () => {}, mergedClaim = false, fiscalYear = BARE_ID_YEAR } = {}) {
   if (!MODES.includes(mode)) throw new Error(`emitter ledger mode must be one of ${MODES}`);
   if (mode !== "off" && typeof rpc !== "function") throw new Error("rpc required unless mode is off");
   let merged = Boolean(mergedClaim);
 
-  async function claim(emitter, doc) {
+  async function claim(emitter, given) {
     if (mode === "off") return { emit: true, reason: "ledger_off", token: null };
+    const doc = { fiscalYear, ...given };
+    ledgerDocId(doc); // معرّف أو سنة غير صالحين خطأ برمجي: يُرمى هنا، لا يُبتلع كأن الدفتر غير متاح
     const token = `${emitter}-${crypto.randomUUID()}`;
     try {
       if (merged) {
@@ -62,7 +68,7 @@ function createEmitterLedger({ mode = "off", rpc, log = () => {}, mergedClaim = 
       }
       // إعلان بدء الأثر مباشرة قبل تنفيذه (accounting_emitter_begin_effect): يعيد فحص الوضع،
       // فمجال أُطفئ (إيقاف طارئ) أو مزوّد تغيّر أو مطالبة تقادمت ⇒ لا أثر. والتأكيد بعده فقط.
-      const b = await rpc("accounting_emitter_begin_effect", { p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: String(doc.docId), p_token: token });
+      const b = await rpc("accounting_emitter_begin_effect", { p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: ledgerDocId(doc), p_token: token });
       const go = !!(b && b.go);
       log({ event: "begin_effect", mode, emitter, docId: doc.docId, reason: b && b.reason, go });
       if (mode === "observe") return { emit: true, reason: `observe:${go ? reason : b && b.reason}`, token: go ? token : null };
@@ -92,10 +98,11 @@ function createEmitterLedger({ mode = "off", rpc, log = () => {}, mergedClaim = 
     return { emit: false, reason: b.reason || "begin_refused", token: null };
   }
 
-  async function finish(emitter, doc, claimResult, success) {
+  async function finish(emitter, given, claimResult, success) {
     if (mode === "off" || !claimResult || !claimResult.token) return "skipped";
+    const doc = { fiscalYear, ...given };
     try {
-      const r = await rpc("accounting_emitter_finish", { p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: String(doc.docId), p_token: claimResult.token, p_success: !!success });
+      const r = await rpc("accounting_emitter_finish", { p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: ledgerDocId(doc), p_token: claimResult.token, p_success: !!success });
       log({ event: "finish", mode, emitter, docId: doc.docId, success: !!success, result: r });
       return r;
     } catch (err) {

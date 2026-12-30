@@ -15,6 +15,7 @@
 // التعديل والإلغاء: كل دورة تُطابق ما في المجموعة مع اللقطة الحالية. اختلاف ثبت في لقطتين ⇒ تُسحب الرسالة القديمة فوراً،
 // ثم تُرسل النسخة المعدّلة حين يؤرشفها عامل الأرشيف. مستند يعود كما كان بعد إلغائه يُرسل من جديد.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -337,7 +338,7 @@ async function main(argv) {
   fs.mkdirSync(logDir, { recursive: true });
   const log = (e) => { try { fs.appendFileSync(path.join(logDir, `staff-${e.at.slice(0, 7)}.jsonl`), `${JSON.stringify(e)}\n`); } catch { /* السجل لا يوقف العامل */ } };
   try {
-    const mapping = JSON.parse(fs.readFileSync(archiveCfg.mappingPath || path.join(__dirname, "../config/edari-odbc.mapping.json"), "utf8"));
+    const mapping = JSON.parse(fs.readFileSync(archiveCfg.mappingPath || activeMappingFile(), "utf8"));
     const check = createChecker({ snap: loadSnapshot(arg("snap")).raw, archiveCfg, mapping, noBalance: readNoBalanceParties(archiveCfg.noBalancePartiesPath) });
     return await createStaffWorker({ cfg, archiveDir: archiveCfg.dataDir, client, check, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, host: os.hostname() }).cycle();
   } finally {

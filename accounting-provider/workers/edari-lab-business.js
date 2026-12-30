@@ -18,13 +18,14 @@
 // الموحّدة، ورقة A4 (بصمة sha256 للـHTML الناتج) وحقول إيصال 80mm، بالرسّام نفسه الذي يستعمله العامل الآلي
 // (edari-print-preview.renderDocuments)، والمرفوض/المكتوم برموزه. لا طابعة ولا ملف HTML يُكتب: مقارنة فقط.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
 const { EMPTY: EMPTY_SYNC, advance } = require("./edari-sync-state");
 
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 function args(argv) {

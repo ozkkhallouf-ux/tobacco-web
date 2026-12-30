@@ -13,12 +13,13 @@
 const { ProviderError } = require("./contract");
 const { BUSINESS_DOMAINS } = require("./domain-modes");
 const { emissionDecision } = require("./canonical-invoice");
+const { BARE_ID_YEAR, scopedId } = require("./fiscal-year");
 
 function ledgerKey(emitter, doc) {
   if (!doc || !doc.provider || !doc.docType || doc.docId === undefined || doc.docId === null || doc.docId === "") {
     throw new ProviderError("BAD_DOC", "doc needs provider, docType, docId");
   }
-  return `${emitter}|${doc.provider}|${doc.docType}|${String(doc.docId).trim().toLowerCase()}`;
+  return `${emitter}|${doc.provider}|${doc.docType}|${scopedId(doc.fiscalYear === undefined ? BARE_ID_YEAR : doc.fiscalYear, doc.docId).trim().toLowerCase()}`;
 }
 
 // doc = { provider, docType, docId, createdAt, migratedFromAmeen }

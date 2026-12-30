@@ -8,12 +8,13 @@
 //        [--opening-vouchers 10960,10999]   (تجربة قائمة قيود افتتاح مرشّحة بلا تعديل الإعداد)
 // unresolvedDocs: أكبر المستندات غير المحسومة (رقم المستند، تاريخه، عدد الأسطر والحسابات، المجموع) لمراجعة المالك.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
 const { createLineKindClassifier } = require("../lib/edari-line-kinds");
 const { periodStart, PERIOD_DAYS } = require("../lib/edari-movement-rows");
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 
 const s = (v) => String(v == null ? "" : v).trim();
 const r2 = (x) => Math.round(x * 100) / 100;

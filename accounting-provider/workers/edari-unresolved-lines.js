@@ -10,12 +10,13 @@
 // والقرار للمالك. لا استنتاج من الاسم أو الملاحظة. ويعرض قيود الافتتاح المرشّحة بأرقامها ومجاميعها.
 // الناتج فيه أسماء ومبالغ: يبقى على الجهاز ولا يدخل المستودع.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
 const { createLineKindClassifier, lineKindConfig } = require("../lib/edari-line-kinds");
 const { periodStart, PERIOD_DAYS } = require("../lib/edari-movement-rows");
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 
 const s = (v) => String(v == null ? "" : v).trim();
 const r2 = (x) => Math.round(x * 100) / 100;

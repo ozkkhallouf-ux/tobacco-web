@@ -25,14 +25,14 @@
 // حساب بالليرة (Acur = 2): رصيده بعملته غير مثبت بعد ⇒ «غير متاح» بدل رقم بالدولار قد يُفهم بالليرة.
 // الحسابات النقدية (no-balance-parties) بلا أي سطر رصيد.
 
-const { ledger: normalizeLedger, PARTY_MASTER } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
+const { ledger: normalizeLedger, chartOf } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
 const { ledgerByAccount, effectOf, EFFECT_TOLERANCE_USD } = require("../../../accounting-provider/adapters/edari-odbc/ledger-running");
 const { parseAmeenMigrationTag } = require("../../../accounting-provider/lib/ameen-migration-tag");
-const COMMITTED_MAPPING = require("../../../accounting-provider/config/edari-odbc.mapping.json");
+const { activeMappingFile } = require("../../../accounting-provider/lib/fiscal-year");
+const COMMITTED_MAPPING = require(activeMappingFile());
 
 const VOUCHER_TYPES = Object.freeze({ receipt: "سند قبض", payment: "سند دفع" });
 const VOUCHER_ID_RE = /^edari-voucher:(receipt|payment):([0-9]{1,9})$/;
-const CURRENCY_BY_CURR = Object.freeze({ 0: "USD", 2: "SYP" });
 const str = (v) => (v == null ? "" : String(v).trim());
 const r2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 
@@ -113,7 +113,7 @@ function headerGate(own, lines, base, { cutoverAt, fiscalYear, shape }) {
 }
 
 // جهتا القيد: الصندوق والطرف المقابل. صندوق مدين = قبض، دائن = دفع. أي شكل آخر ⇒ { kind, reason } مرفوض.
-function voucherSides(lines, acc, cash) {
+function voucherSides(lines, acc, cash, chart) {
   if (lines.some((l) => !acc(l))) return { kind: "unknown_account", reason: MSG.unknownAccount };
   const isCash = (l) => cash.has(str(acc(l).Num));
   const boxLines = lines.filter(isCash);
@@ -128,8 +128,8 @@ function voucherSides(lines, acc, cash) {
   const boxCurr = new Set(boxLines.map((l) => str(l.currency)));
   const partyCurr = new Set(partyLines.map((l) => str(l.currency)));
   if (boxCurr.size > 1 || partyCurr.size > 1) return { kind, reason: MSG.mixedCurrency };
-  const currencyIso = CURRENCY_BY_CURR[[...boxCurr][0]];
-  const partyCurrencyIso = CURRENCY_BY_CURR[[...partyCurr][0]];
+  const currencyIso = chart.currency[[...boxCurr][0]];
+  const partyCurrencyIso = chart.currency[[...partyCurr][0]];
   if (!currencyIso || !partyCurrencyIso) return { kind, reason: MSG.unknownCurrency };
   const boxUsd = sumOf(boxLines, (l) => l.amount_usd);
   const partyUsd = sumOf(partyLines, (l) => l.amount_usd);
@@ -139,11 +139,7 @@ function voucherSides(lines, acc, cash) {
 
 const sumOf = (list, f) => list.reduce((a, l) => a + Number(f(l)), 0);
 const round6 = (x) => Math.round(x * 1e6) / 1e6;
-const accountCurrency = (a) => {
-  const c = Number(a.Acur);
-  if (c === 2) return "SYP";
-  return c === 0 ? "USD" : null;
-};
+const accountCurrency = (a, chart) => chart.currency[Number(a.Acur)] || null;
 
 // لقطة voucher_by_number ⇒ قرار لكل مستند مطابق، مستند لكل رقم قيد:
 //   • القيد الذي رقمه number (File12n.Num، رقم واحد في السنة، لكن الكود لا يفترض ذلك).
@@ -166,18 +162,18 @@ function classifyVouchers(snap, { number, type = null, cutoverAt = null, fiscalY
   }
   // لكل رقم قيد كل أسطره (لا أسطر النوع المطابق وحدها): سند صالح لا يُبنى من نصف قيد.
   for (const num of byEntry.keys()) byEntry.set(num, snap.voucher_lines_by_number.filter((r) => str(r.Num) === num));
-  const ctx = { accounts: new Map(snap.accounts_raw.map((a) => [str(a.Seq), a])), cash: cashCodes(mapping), cutoverAt, fiscalYear };
+  const ctx = { accounts: new Map(snap.accounts_raw.map((a) => [str(a.Seq), a])), cash: cashCodes(mapping), chart: chartOf(snap), cutoverAt, fiscalYear };
   return [...byEntry.entries()]
     .sort((x, y) => (x[0] === String(number) ? -1 : y[0] === String(number) ? 1 : Number(x[0]) - Number(y[0])))
     .map(([num, own]) => classifyEntry(num, own, ctx));
 }
 
-// نوع الحساب المقابل من سلسلة آبائه في دليل الإداري (82/83 زبائن، 31 موردون — PARTY_MASTER نفسه في المحوّل)، أو null.
+// نوع الحساب المقابل من سلسلة آبائه في دليل الإداري (chartOf في المحوّل: لكل سنة شجرتها)، أو null.
 // يقرّر قاعدة «بلا كسور» في قالب السند (زبون بالدولار وحده؛ الموردون والمصاريف لا تُمسّ).
-function partyKindOf(accounts, seq) {
+function partyKindOf(accounts, seq, { partyMaster }) {
   let cur = str((accounts.get(str(seq)) || {}).Master);
   for (let i = 0; i < 32 && cur && cur !== "0"; i++) {
-    if (PARTY_MASTER[cur]) return PARTY_MASTER[cur];
+    if (partyMaster[cur]) return partyMaster[cur];
     cur = str((accounts.get(cur) || {}).Master);
   }
   return null;
@@ -190,7 +186,7 @@ function partyLabel(own, { accounts, cash }) {
 }
 
 function classifyEntry(num, own, ctx) {
-  const { accounts, cash, cutoverAt, fiscalYear } = ctx;
+  const { accounts, cash, chart, cutoverAt, fiscalYear } = ctx;
   const shape = docShape(own);
   const lines = normalizeLedger({ ledger_raw: own });
   const raws = new Map(own.map((r) => [str(r.Seq), r]));
@@ -217,7 +213,7 @@ function classifyEntry(num, own, ctx) {
   const gate = headerGate(own, lines, base, { cutoverAt, fiscalYear, shape });
   if (gate) return refuse(shape.declared && gate[0] !== "invoice" ? shape.declared : gate[0], gate[1]);
   const acc = (l) => accounts.get(str(l.account_id));
-  const sides = voucherSides(lines, acc, cash);
+  const sides = voucherSides(lines, acc, cash, chart);
   if (sides.reason) return refuse(shape.declared || sides.kind, sides.reason);
   if (shape.declared && shape.declared !== sides.kind) return refuse(shape.declared, MSG.kindMismatch);
 
@@ -246,7 +242,7 @@ function classifyEntry(num, own, ctx) {
       partyCurrencyIso: sides.partyCurrencyIso,
       amountUsd: round6(sides.partyUsd),
       box: { seq: str(box.Seq), code: str(box.Num), name: str(box.Name1) },
-      party: { seq: str(party.Seq), code: str(party.Num), name: str(party.Name1), currency: accountCurrency(party), kind: partyKindOf(accounts, party.Seq) },
+      party: { seq: str(party.Seq), code: str(party.Num), name: str(party.Name1), currency: accountCurrency(party, chart), kind: partyKindOf(accounts, party.Seq, chart) },
       remarks: [...new Set(lines.flatMap(remarksOf))].join(" — "),
     },
     // للخادم وحده: لا يصل الواجهة. entryIds = أسطر القيد نفسها (File12n.Seq) لإثبات الرصيد بلا مطابقة بالرقم.

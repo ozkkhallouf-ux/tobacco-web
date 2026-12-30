@@ -44,13 +44,17 @@ function createBackend() {
     // تيليغرام: lostReply يوصل المستند ثم يقطع الاتصال؛ unreadable يوصله بجسم غير مقروء؛ delayMs يبطئه.
     // failAt/lostReplyAt: Set بترتيب نداء تيليغرام (1 فصاعداً) لإفشال أو قطع رسالة واحدة بعينها
     // ضمن دفعة مُقسَّمة لعدة رسائل، بمعزل عن الرسائل الأخرى في الدفعة نفسها.
-    lostReply: 0, unreadable: 0, delayMs: 0, telegramFailAt: null, lostReplyAt: null, telegramCallIndex: 0 };
+    noConnect: 0, lostReply: 0, unreadable: 0, delayMs: 0, telegramFailAt: null, lostReplyAt: null, telegramCallIndex: 0 };
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
   async function telegramApi(u, init) {
     s.telegramCallIndex++;
     const callIndex = s.telegramCallIndex;
     if (s.delayMs) await new Promise((r) => setTimeout(r, s.delayMs));
+    if (s.noConnect > 0) {
+      s.noConnect--;
+      throw new TypeError(`error sending request for url (${u.href}): client error (Connect): dns error: failed to lookup address information`);
+    }
     if (s.telegramFail > 0 || (s.telegramFailAt && s.telegramFailAt.has(callIndex))) {
       if (s.telegramFail > 0) s.telegramFail--;
       return json(s.telegramStatus, { ok: false, error_code: s.telegramStatus, description: "Too Many Requests: retry after 5" });
@@ -435,6 +439,21 @@ test("Edge: ضياع ردّ تيليغرام بعد الوصول ⇒ 409 deliver
   assert.equal((await handler(notifyRequest(FIELDS))).status, 409, "ولا بعد ساعة");
   assert.equal(b.s.telegram.length, 1, "وصل مرة واحدة ولم يُعَد");
   assert.equal(b.s.recordCalls, 0);
+});
+
+test("Edge: فشل قبل اكتمال الاتصال بتيليغرام (7334) ⇒ الحجز محرَّر، والإعادة ترسل مرة واحدة، ولا توكن في السجل أو الرد", { skip: SKIP }, async () => {
+  const b = createBackend();
+  const handler = await loadHandler(ENV, b.fetchMock);
+  b.s.noConnect = 1;
+  const cap = captureConsole();
+  let r1, text;
+  try { r1 = await handler(notifyRequest(FIELDS)); text = await r1.text(); } finally { cap.restore(); }
+  assert.notEqual(r1.status, 409);
+  assert.ok(r1.status >= 500);
+  assert.doesNotMatch(text + cap.lines.join(), /api\.telegram\.org|dns error/);
+  assert.equal(b.s.claims.get(FIELDS.job_id).state, "released");
+  for (let i = 0; i < 2; i++) assert.equal((await handler(notifyRequest(FIELDS))).status, 200);
+  assert.equal(b.s.telegram.length, 1);
 });
 
 test("Edge: ردّ 200 غير مقروء أو بلا message_id ⇒ مجهول بلا إعادة", { skip: SKIP }, async () => {

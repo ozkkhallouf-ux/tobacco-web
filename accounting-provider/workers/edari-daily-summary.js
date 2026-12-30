@@ -10,13 +10,14 @@
 //
 // لا شبكة ولا كتابة إلا ملف الناتج. اللقطة أقدم من حد edari-shadow-sync تُرفض (لا تقرير من بيانات قديمة).
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { loadSnapshot } = require("./edari-shadow-sync");
 const { createEdariOdbcAdapter } = require("../adapters/edari-odbc/adapter");
 const { buildDailySummary } = require("../lib/edari-daily-summary");
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 

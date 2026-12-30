@@ -24,13 +24,14 @@ const { execFile } = require("child_process");
 
 const { loadModes, roleFor, DEFAULT_PATH: DEFAULT_MODES_PATH } = require("../../../accounting-provider/lib/local-modes");
 const { loadEdariAccess } = require("../../../accounting-provider/lib/worker-gate");
+const { attachChart, activeMappingFile, noBalanceList } = require("../../../accounting-provider/lib/fiscal-year");
 const { buildCanonicalInvoices, assertPrintMapping } = require("../../../accounting-provider/adapters/edari-odbc/print-source");
 const { invoices } = require("../../../accounting-provider/adapters/edari-odbc/normalize");
 const { emissionDecision, consistencyIssues } = require("../../../accounting-provider/lib/canonical-invoice");
 const { toPrintModel } = require("../../../accounting-provider/lib/print-model");
 const { invoiceBalanceAt, balanceForPrint } = require("../../../accounting-provider/lib/invoice-balance");
 const { parseAmeenMigrationTag } = require("../../../accounting-provider/lib/ameen-migration-tag");
-const COMMITTED_MAPPING = require("../../../accounting-provider/config/edari-odbc.mapping.json");
+const COMMITTED_MAPPING = require(activeMappingFile());
 
 const { sypFactor, sypFromPricedItems, sypError } = require("./syp-view");
 const { TOLERANCE } = require("./line-prices");
@@ -73,7 +74,7 @@ function readSnapshotDir(dir) {
     if (!/^[a-z_]{1,40}$/.test(name)) throw new Error(`edari lookup: bad query name ${name}`);
     raw[name] = JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8").replace(/^﻿/, ""));
   }
-  return raw;
+  return attachChart(raw, manifest.alias);
 }
 
 // لقطة by_number ⇒ الأسماء التي يقرؤها normalize/print-source.
@@ -86,6 +87,7 @@ function fromByNumberSnapshot(snap) {
   if (Array.isArray(snap.ledger_raw)) raw.ledger_raw = snap.ledger_raw;
   // أسعار الصرف التي يضبطها المستخدم في الإداري (File17n): سعر الليرة لفاتورة A4 بالليرة. غيابها ⇒ رفض لا تخمين.
   if (Array.isArray(snap.currency_rates)) raw.currency_rates = snap.currency_rates;
+  if (snap.chart) raw.chart = snap.chart;
   return raw;
 }
 
@@ -313,7 +315,7 @@ const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";
 function readNoBalanceParties(file) {
   const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   if (!raw || raw.schema !== NO_BALANCE_SCHEMA || !Array.isArray(raw.parties)) throw new Error(`no-balance parties: ${NO_BALANCE_SCHEMA} with parties[] required`);
-  const seqs = raw.parties.map((x) => str(x));
+  const seqs = noBalanceList(raw).map((x) => str(x));
   if (seqs.some((x) => !/^\d+$/.test(x))) throw new Error("no-balance parties: Edari Seq numbers only");
   return new Set(seqs);
 }

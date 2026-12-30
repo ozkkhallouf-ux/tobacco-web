@@ -49,6 +49,8 @@ param(
     # Sales analytics (migration 58): approved identity map shared with the report publisher.
     [string]$SalesIdentity = 'C:\ProgramData\OZK-TOBACCO\EdariReportPublisher\reference\identity-approved.json',
     [string]$SalesFromDay = '2026-01-01',
+    # Approved links between fiscal years (owner page). Needed only when the active year is after 2026.
+    [string]$LinksFile = 'C:\ProgramData\OZK-TOBACCO\EdariYearCards\fiscal-links.json',
     [switch]$Apply
 )
 
@@ -176,6 +178,7 @@ if (-not $snapDir -or -not (Test-Path -LiteralPath (Join-Path $snapDir 'manifest
 
 # ---- 2. scan (+ publish when enabled) ----
 $scanArgs = @($scanner, '--snapshot', $snapDir, '--out', $runDir, '--state-file', $stateFile, '--from-day', $fromDay, '--domains', $Domains)
+if (Test-Path -LiteralPath $LinksFile -PathType Leaf) { $scanArgs += @('--links', $LinksFile) }
 if ($doApply) { $scanArgs += '--apply'; Import-WorkerEnv }
 try {
     $r = Invoke-Node $scanArgs
@@ -223,7 +226,9 @@ if ($Apply -and (Test-Path -LiteralPath $salesFlag -PathType Leaf)) {
         $salesDir = Join-Path $runDir 'sales-analytics'
         Import-WorkerEnv 'OZK_SALES_ANALYTICS_APPLY'
         try {
-            $sr = Invoke-Node @($salesWorker, '--snapshot', $snapDir, '--identity', $SalesIdentity, '--out', $salesDir, '--from-day', $SalesFromDay, '--state-dir', $StateDir, '--apply')
+            $salesArgs = @($salesWorker, '--snapshot', $snapDir, '--identity', $SalesIdentity, '--out', $salesDir, '--from-day', $SalesFromDay, '--state-dir', $StateDir, '--apply')
+            if (Test-Path -LiteralPath $LinksFile -PathType Leaf) { $salesArgs += @('--links', $LinksFile) }
+            $sr = Invoke-Node $salesArgs
         } finally {
             Clear-WorkerEnv
         }

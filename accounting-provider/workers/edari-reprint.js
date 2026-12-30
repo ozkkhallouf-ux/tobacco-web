@@ -16,6 +16,7 @@
 //     enforce: «لا» صريحة أو تعذّر الوصول ⇒ لا طباعة (الطلب يدوي ويمكن إعادته بأمان). observe: يُسأل ويُسجّل فقط.
 // الخرج سطر JSON واحد بمحارف ASCII (\uXXXX للعربية) كي يقرأه Windows PowerShell 5.1 بلا تشويه ترميز.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { loadModes, roleFor, DEFAULT_PATH } = require("../lib/local-modes");
@@ -240,7 +241,7 @@ async function main(argv) {
     return { Status: "ok", Provider: reprintProvider(loaded), ModesState: loaded.state };
   }
   if (cmd !== "resolve" && cmd !== "prepare") throw new Error("usage: edari-reprint.js role|resolve|prepare ...");
-  const mappingFile = arg("mapping", path.join(__dirname, "../config/edari-odbc.mapping.json"));
+  const mappingFile = arg("mapping", activeMappingFile());
   const opts = {
     snapDir: arg("snap"), refDir: arg("ref"), number: arg("number"), date: arg("date"), modesPath,
     mapping: readJson(mappingFile), noBalance: readNoBalanceParties(arg("no-balance-parties")),

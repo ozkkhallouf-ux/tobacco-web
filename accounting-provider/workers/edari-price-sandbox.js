@@ -11,6 +11,7 @@
 // للكرتونة). الربط رمز الموقع = رقم المادة في الإداري. وضع المجالات والقفل والربط هنا للتجربة فقط
 // (approvedBy = "sandbox-harness")، ولا يُكتب منها شيء في Supabase.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -67,7 +68,7 @@ async function main(argv) {
   const apply = argv.includes("--apply");
   const maxBatch = Number(arg("max", 200));
   const allSite = JSON.parse(fs.readFileSync(arg("site"), "utf8"));
-  const mapping = JSON.parse(fs.readFileSync(path.join(__dirname, "../config/edari-odbc.mapping.json"), "utf8"));
+  const mapping = JSON.parse(fs.readFileSync(activeMappingFile(), "utf8"));
   const io = createSandboxIo(sandbox, { apply, maxBatch });
   const cards = new Map((await io.readCards(allSite.map((r) => r.code))).map((c) => [String(c.Num).trim(), c]));
   const screened = [];

@@ -14,6 +14,7 @@
 // --item-codes يسدّ رمز المادة للأمين ما دام تقرير المخزون المنشور لا يحمل itemCode بعد.
 // المخرجات: item-proposal.json، party-proposal.json، review-items.csv، review-parties.csv، summary.json.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { loadSnapshot } = require("./edari-shadow-sync");
@@ -22,7 +23,7 @@ const { proposeItemIdentity } = require("../lib/item-identity-proposal");
 const { proposePartyIdentity } = require("../lib/party-identity-proposal");
 const { edariNetByItem } = require("../lib/edari-stock-rows");
 
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 
 function args(argv) {
   const out = {};

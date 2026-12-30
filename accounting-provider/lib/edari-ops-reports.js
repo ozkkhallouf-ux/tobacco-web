@@ -76,7 +76,7 @@ function windowOf(date, windowDays) {
 const storeRef = (id, names) => ({ guid: s(id) ? `edari-store:${s(id)}` : "", name: s(names[s(id)]) || (s(id) ? `مستودع الإداري ${s(id)}` : "") });
 
 // heads/lines: صفوف invoices_changed وinvoice_lines المحايدة (normalize.js). accounts: صفوف accounts (أسماء الأطراف).
-function buildEdariPurchaseInvoices({ heads, lines, accounts, books = {}, storeNames = {}, currencyByCurr = {}, stock, date, windowDays = WINDOW_DAYS, now = Date.now() } = {}) {
+function buildEdariPurchaseInvoices({ heads, lines, accounts, books = {}, storeNames = {}, currencyByCurr = {}, stock, date, windowDays = WINDOW_DAYS, now = Date.now(), supplierKey = (id) => `edari-party:${id}` } = {}) {
   const itemOf = needStock(stock);
   const fromDate = windowOf(date, windowDays);
   const names = new Map((accounts || []).map((a) => [s(a.account_id), s(a.name)]));
@@ -123,7 +123,7 @@ function buildEdariPurchaseInvoices({ heads, lines, accounts, books = {}, storeN
   const suppliers = new Map();
   for (const d of docs) {
     const key = d.partyId || "none";
-    if (!suppliers.has(key)) suppliers.set(key, { name: names.get(d.partyId) || (d.partyId ? `حساب الإداري ${d.partyId}` : "بلا مورد"), supplierGuid: d.partyId ? `edari-party:${d.partyId}` : "", truncated: false, invoices: [] });
+    if (!suppliers.has(key)) suppliers.set(key, { name: names.get(d.partyId) || (d.partyId ? `حساب الإداري ${d.partyId}` : "بلا مورد"), supplierGuid: d.partyId ? supplierKey(d.partyId) : "", truncated: false, invoices: [] });
     const stores = [...new Set(d.items.map((x) => x.storeId).filter(Boolean))];
     const store = stores.length === 1 ? storeRef(stores[0], storeNames) : { guid: "", name: "" };
     suppliers.get(key).invoices.push({

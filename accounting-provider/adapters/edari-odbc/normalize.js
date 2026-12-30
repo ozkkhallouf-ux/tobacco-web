@@ -79,14 +79,15 @@ function itemTotals(raw) {
 // الحسابات الفرعية وحدها (SubCount=0). الرصيد = Tot1 − Tot2 (موجب = مدين)، ويشمل القيود غير المرحّلة
 // تماماً كما يعرضه ميزان المراجعة في واجهة الإداري.
 function balances(raw) {
+  const currencyOf = chartOf(raw).currency;
   return need(raw, "accounts_raw").filter((r) => Number(r.SubCount) === 0).map((r) => ({
     account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1),
     balance: Math.round((numOr(r.Tot1, 0) - numOr(r.Tot2, 0)) * 1e6) / 1e6, currency: "USD",
     // بعملة الحساب (طلب عمر 2026-12-15): حساب الليرة CTot1 − CTot2 كما في كشفه بالإداري، والدولار = balance.
     // عملة أو حقول غائبة ⇒ null (لا يُخترع رصيد، ويبقى المستهلك على balance).
-    account_currency: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] || null,
-    balance_native: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] === "USD" ? Math.round((numOr(r.Tot1, 0) - numOr(r.Tot2, 0)) * 1e6) / 1e6
-      : ACCOUNT_CURRENCY[numOr(r.Acur, -1)] === "SYP" && (r.CTot1 != null || r.CTot2 != null) ? Math.round((numOr(r.CTot1, 0) - numOr(r.CTot2, 0)) * 1e4) / 1e4 : null,
+    account_currency: currencyOf[numOr(r.Acur, -1)] || null,
+    balance_native: currencyOf[numOr(r.Acur, -1)] === "USD" ? Math.round((numOr(r.Tot1, 0) - numOr(r.Tot2, 0)) * 1e6) / 1e6
+      : currencyOf[numOr(r.Acur, -1)] === "SYP" && (r.CTot1 != null || r.CTot2 != null) ? Math.round((numOr(r.CTot1, 0) - numOr(r.CTot2, 0)) * 1e4) / 1e4 : null,
   }));
 }
 
@@ -94,9 +95,14 @@ function balances(raw) {
 // 44 مصاريف. Acur: 0 دولار، 2 ليرة. الأوراق فقط (SubCount = 0).
 const ACCOUNT_CURRENCY = Object.freeze({ 0: "USD", 2: "SYP" });
 const PARTY_MASTER = Object.freeze({ 82: "customer", 83: "customer", 31: "supplier" });
+// شجرة الشركة التي أُخذت منها اللقطة: { currency, partyMaster }. الأرقام أعلاه لشركة 2026 وحدها؛ شركة كل سنة لها شجرتها
+// ورموز عملاتها (83 في 2027 صناديق لا زبائن، والليرة 1 لا 2)، ويرفقها محمّل اللقطة من fiscal-years.json (attachChart).
+const DEFAULT_CHART = Object.freeze({ currency: ACCOUNT_CURRENCY, partyMaster: PARTY_MASTER });
+const chartOf = (raw) => (raw && raw.chart) || DEFAULT_CHART;
 // ancestors: سلسلة الآباء كاملة (Master → Master الأب ...)، لأن الصندوق أو الزبون قد يقع تحت حساب
 // فرعي من الأب المعرّف (7 أو 82 ...) لا تحته مباشرة؛ الأب المباشر وحده أسقط صناديق من الحركة.
 function accounts(raw) {
+  const currencyOf = chartOf(raw).currency;
   const all = need(raw, "accounts_raw");
   const parentOf = new Map(all.map((r) => [str(r.Seq), str(r.Master)]));
   const chain = (seq) => {
@@ -108,7 +114,7 @@ function accounts(raw) {
   const has = (r, f) => r[f] !== undefined && r[f] !== null && r[f] !== "";
   return all.filter((r) => Number(r.SubCount) === 0).map((r) => ({
     account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1), master: str(r.Master), ancestors: chain(str(r.Seq)),
-    currency: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] || null,
+    currency: currencyOf[numOr(r.Acur, -1)] || null,
     // الرصيد الافتتاحي في بطاقة الحساب (Bal، وCBal بعملة الحساب) ليس قيداً في File12n، ورصيد الإداري الرسمي
     // Tot1 − Tot2 = مجموع كل أسطر File12n (المؤرَّخة وغير المؤرَّخة) − Bal: مثبت على OZK2026 2026-12-13 في 394/394
     // حساباً، و51/51 بعملة الحساب (CTot1 − CTot2 = أسطر العملة − CBal). فالسالب مدين: الافتتاحي = −Bal.
@@ -120,7 +126,8 @@ function accounts(raw) {
   }));
 }
 function parties(raw) {
-  const kindOf = (a) => PARTY_MASTER[a.ancestors.find((m) => PARTY_MASTER[m])];
+  const { partyMaster } = chartOf(raw);
+  const kindOf = (a) => partyMaster[a.ancestors.find((m) => partyMaster[m])];
   return accounts(raw).filter((a) => kindOf(a)).map((a) => ({
     account_id: a.account_id, code: a.code, name: a.name, kind: kindOf(a), currency: a.currency,
   }));
@@ -260,4 +267,4 @@ function runQueryFromRaw(raw) {
   };
 }
 
-module.exports = { zoned, aggregatesFromLines, KIND_SIGN, MASTER_TYPE, stores, items, prices, stock, itemTotals, balances, accounts, parties, ledger, ACCOUNT_CURRENCY, PARTY_MASTER, watermark, invoices, fingerprints, diffFingerprints, runQueryFromRaw };
+module.exports = { chartOf, zoned, aggregatesFromLines, KIND_SIGN, MASTER_TYPE, stores, items, prices, stock, itemTotals, balances, accounts, parties, ledger, ACCOUNT_CURRENCY, PARTY_MASTER, watermark, invoices, fingerprints, diffFingerprints, runQueryFromRaw };

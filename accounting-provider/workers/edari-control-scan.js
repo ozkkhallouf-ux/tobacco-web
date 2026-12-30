@@ -17,6 +17,8 @@
 // ضوابط: لا كتابة على الإداري ولا الأمين (اللقطة ملفات JSON مقروءة مسبقاً). لا تيليغرام من هنا: التنبيهات تُبنى
 // في Supabase في طابور مطفأ (control_alert_outbox).
 
+const { activeMappingFile, BARE_ID_YEAR, floorDay, registeredYear, yearStateDir } = require("../lib/fiscal-year");
+const { createYearIdentity } = require("../lib/year-identity");
 const fs = require("fs");
 const path = require("path");
 
@@ -76,14 +78,30 @@ function fromDayOf(nowIso, windowDays) {
 }
 
 // النواة القابلة للاختبار: بلا ملفات ولا شبكة.
-function runControlScan({ raw, manifest, mapping, state, nowIso, fromDay, options = {} }) {
+// identity: هوية السنة بعد 2026 (year-identity). معرّفات الوثائق والأطراف والمواد في مخازن الرقابة بلا سنة، فتُميَّز قبل أي مقارنة أو إرسال.
+function scopeInputs(inputs, identity) {
+  const id = (entity, v) => (v == null || v === "" ? v : identity.idOf(entity, v));
+  const doc = (k) => String(k).replace(":", `:${identity.year}:`);
+  const party = (r) => ({ ...r, partyId: id("party", r.partyId) });
+  return {
+    ...inputs,
+    pass: { ...inputs.pass, documents: inputs.pass.documents.map((d) => ({ ...party(d), docKey: doc(d.docKey) })) },
+    receipts: inputs.receipts.map((r) => ({ ...party(r), receiptKey: doc(r.receiptKey), voucherKey: doc(r.voucherKey) })),
+    parties: (inputs.parties || []).map(party),
+    saleLines: inputs.saleLines.map((l) => ({ ...party(l), docKey: doc(l.docKey), itemId: id("item", l.itemId) })),
+    priceObservations: inputs.priceObservations.map((o) => ({ ...o, itemId: id("item", o.itemId) })),
+  };
+}
+
+function runControlScan({ raw, manifest, mapping, state, nowIso, fromDay, identity = null, options = {} }) {
   const audit = globalThis.ozkControlAuditTrail;
   // وثائق الحالة التي كانت داخل النافذة: إن رُجّع تاريخ إحداها خارجها تبقى في المرور (تغيّر تاريخ، لا حذف زائف).
   const prevDocs = (state && state.audit && state.audit.docs) || {};
   const trackedInWindow = Object.entries(prevDocs)
     .filter(([, e]) => e && !e.deleted && e.doc && /^\d{4}-\d{2}-\d{2}$/.test(String(e.doc.date || "")) && e.doc.date >= fromDay)
-    .map(([k]) => k);
-  const inputs = buildControlInputs(raw, manifest, { mapping, fromDay, nowIso, trackedInWindow });
+    .map(([k]) => (identity ? k.replace(`:${identity.year}:`, ":") : k));
+  const built = buildControlInputs(raw, manifest, { mapping, fromDay, nowIso, trackedInWindow });
+  const inputs = identity ? scopeInputs(built, identity) : built;
   const auditResult = audit.runAuditPass(state ? state.audit : null, inputs.pass, options.audit);
   const out = {
     nowIso, fromDay, complete: inputs.pass.complete, problems: inputs.problems,
@@ -303,14 +321,23 @@ async function main(argv, { rpcFactory, now } = {}) {
   const { loadSnapshot } = require("./edari-shadow-sync");
   const nowIso = a.now || (now ? new Date(now).toISOString() : new Date().toISOString());
   const { manifest, raw } = loadSnapshot(a.snapshot, { now: Date.parse(nowIso) });
-  const mapping = readJson(a.mapping || path.join(__dirname, "..", "config", "edari-odbc.mapping.json"), {});
-  const fromDay = a["from-day"] || fromDayOf(nowIso, Number(a["window-days"] || 60));
+  const mapping = readJson(a.mapping || activeMappingFile(), {});
+  const year = registeredYear(manifest.alias);
+  const newYear = year !== null && year !== BARE_ID_YEAR;
+  const fromDay = floorDay(year, a["from-day"] || fromDayOf(nowIso, Number(a["window-days"] || 60)));
+  const identity = newYear ? createYearIdentity({ year, identityRows: [], links: readJson(a.links, null) }) : null;
+  const applyDir = a["state-file"] ? path.dirname(a["state-file"]) : null;
+  // حالة كل سنة في مجلدها: حالة 2026 مع لقطة 2027 تعني أن كل وثيقة حُذفت.
+  if (newYear && applyDir) {
+    fs.mkdirSync(yearStateDir(applyDir, year), { recursive: true });
+    a["state-file"] = path.join(yearStateDir(applyDir, year), path.basename(a["state-file"]));
+  }
   // --apply: الشروط والدفعة المعلّقة قبل أي قراءة للحالة، كي يُبنى المرور على الحالة التي قبلتها القاعدة فعلاً.
   let rpc = null, replayed = null;
   if (a.apply) {
     const stateFile = a["state-file"];
     if (!stateFile) throw new Error("--apply needs --state-file");
-    const flag = path.join(path.dirname(stateFile), "control-apply-enabled.flag");
+    const flag = path.join(applyDir, "control-apply-enabled.flag");
     if (!fs.existsSync(flag) || process.env.OZK_CONTROL_APPLY !== "1") throw new Error(`apply disabled: needs ${flag} and OZK_CONTROL_APPLY=1`);
     rpc = rpcFactory ? await rpcFactory() : await require("./worker-rpc").supabaseRpcFromEnv();
     replayed = await replayPending(rpc, stateFile);
@@ -319,7 +346,7 @@ async function main(argv, { rpcFactory, now } = {}) {
   const pendingDry = !a.apply && a["state-file"] ? readJson(pendingFileOf(a["state-file"]), null) : null;
   const state = pendingDry && pendingDry.nextState ? pendingDry.nextState : readJson(a["state-file"], null);
   const salesConfig = readJson(a["sales-config"], null);
-  const result = runControlScan({ raw, manifest, mapping, state, nowIso, fromDay, options: { sales: salesConfig } });
+  const result = runControlScan({ raw, manifest, mapping, state, nowIso, fromDay, identity, options: { sales: salesConfig } });
   fs.mkdirSync(a.out, { recursive: true });
   const summary = {
     nowIso, fromDay, complete: result.complete, ok: result.audit.ok, reason: result.audit.reason || null,

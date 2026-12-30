@@ -936,7 +936,7 @@ test("B1 2026-12-13: CLI baseline without the flag works with config ledgerMode=
   fs.mkdirSync(snapDir);
   const raw = full([HIST]);
   for (const [k, v] of Object.entries(raw)) fs.writeFileSync(path.join(snapDir, `${k}.json`), JSON.stringify(v));
-  fs.writeFileSync(path.join(snapDir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", finishedAt: new Date().toISOString(), queries: Object.fromEntries(Object.keys(raw).map((k) => [k, {}])) }));
+  fs.writeFileSync(path.join(snapDir, "manifest.json"), JSON.stringify({ schema: "ozk.edari-snapshot.v1", alias: "edari2026", finishedAt: new Date().toISOString(), queries: Object.fromEntries(Object.keys(raw).map((k) => [k, {}])) }));
   const env = { ...process.env, ProgramData: pd, PROGRAMDATA: pd, OZK_EDARI_ARCHIVE_CONFIG: "" };
   delete env.ACCOUNTING_WORKER_PASSWORD;
   const out = execFileSync(process.execPath, [require.resolve("../workers/edari-archive.js"), "--baseline", "--snap", snapDir], { env, encoding: "utf8" });
@@ -1282,16 +1282,40 @@ test("invoice number reused after the first one was deleted: the new invoice is 
   assert.equal(t.logs.filter((e) => e.event === "ledger_number_reused").length, 1);
 });
 
-test("same number while the first invoice still exists: held for the owner, nothing sent", async () => {
+test("two living invoices with the same number and date (7348): both archived and sent once each; the first is untouched", async () => {
   const t = await setup();
   t.baseline(full([HIST]));
   await run(t, full([HIST, A7294]));
+  const before = JSON.stringify([...t.ledger.rows]);
   const r = await run(t, full([HIST, A7294, B7294]));
-  assert.equal(r.ledgerBlocked, 1);
+  assert.equal(r.ledgerBlocked, 0);
+  assert.equal(JSON.stringify([...t.ledger.rows].slice(0, 2)), before);
+  await run(t, full([HIST, A7294, B7294]));
+  assert.deepEqual(t.store.jobs().filter((j) => j.number === "7294").map((j) => [j.edariDocId, j.status]).sort(), [["2", "notified"], ["8", "notified"]]);
+  assert.equal(t.edgeFake.state.sent.length, 2);
+});
+
+test("the same content under a second internal id is a double entry: held for the owner", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  await run(t, full([HIST, A7294]));
+  await run(t, full([HIST, A7294, { h: head(8, { Num: 7294 }), l: [line(8)] }]));
   const job = t.store.jobs().find((j) => j.edariDocId === "8");
-  assert.equal(job.ownerRetryOnly, true);
-  assert.match(job.lastError, /doc_key_conflict_previous_exists/);
+  assert.deepEqual([job.ownerRetryOnly, job.lastError], [true, "ledger_archive:doc_key_reuse_same_content"]);
   assert.equal(t.edgeFake.state.sent.length, 1);
+});
+
+test("a job held before this update stays with the owner: the update sends nothing by itself", async () => {
+  const t = await setup();
+  t.baseline(full([HIST]));
+  await run(t, full([HIST, A7294]));
+  await run(t, full([HIST, A7294, B7294]));
+  const job = t.store.jobs().find((j) => j.edariDocId === "8");
+  Object.assign(job, { status: "rendered", failed: true, ownerRetryOnly: true, ledger: {}, telegram: null, lastError: "ledger_archive:doc_key_conflict_previous_exists" });
+  t.store.saveJob(job);
+  const n = t.edgeFake.state.sent.length;
+  await run(t, full([HIST, A7294, B7294]));
+  assert.equal(t.edgeFake.state.sent.length, n);
 });
 
 test("number held by a document this worker does not know: held for the owner", async () => {
@@ -1303,19 +1327,6 @@ test("number held by a document this worker does not know: held for the owner", 
   t.store.saveJob(old);
   await run(t, full([HIST, B7294]));
   assert.match(t.store.jobs().find((j) => j.edariDocId === "8").lastError, /doc_key_conflict_unknown_holder/);
-  assert.equal(t.edgeFake.state.sent.length, 1);
-});
-
-test("an incomplete snapshot never proves a deletion: held for the owner", async () => {
-  const t = await setup();
-  t.baseline(full([HIST]));
-  await run(t, full([HIST, A7294]));
-  const snap = full([HIST, B7294]);
-  const partial = { ...snap, invoice_heads_changed: snap.invoice_heads_raw };
-  delete partial.invoice_heads_raw;
-  await run(t, partial);
-  const job = t.store.jobs().find((j) => j.edariDocId === "8");
-  if (job) assert.match(job.lastError || "", /doc_key_conflict$/);
   assert.equal(t.edgeFake.state.sent.length, 1);
 });
 

@@ -94,6 +94,9 @@ if ($Watch) {
     $nodeArgs = @($worker, '--alias', $Alias, '--max', [string]$MaxBatch, '--report', $report)
 }
 if ($doApply) { $nodeArgs += '--apply' }
+# Company years after 2026: the worker matches cards by the owner's approved links, never by a reused item code.
+# It refuses to run without both files; for 2026 they are not read.
+$nodeArgs += @('--identity', 'C:\ProgramData\OZK-TOBACCO\EdariReportPublisher\reference\identity-approved.json', '--links', 'C:\ProgramData\OZK-TOBACCO\EdariYearCards\fiscal-links.json')
 Write-WorkerLog ('start watch={0} apply={1}' -f [bool]$Watch, $doApply)
 
 $global:LASTEXITCODE = 0

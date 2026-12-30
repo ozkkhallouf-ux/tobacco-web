@@ -48,6 +48,7 @@ const { createEmitterLedger, MODES: LEDGER_MODES } = require("../lib/emitter-led
 const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/canonical-invoice");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const syncState = require("./edari-sync-state");
+const { activeMappingFile, BARE_ID_YEAR, scopedId, yearStateDir, requireActiveAlias } = require("../lib/fiscal-year");
 const { readNoBalanceParties } = require("./edari-print-preview");
 const { invoiceBalanceAt } = require("../lib/invoice-balance");
 const vouchers = require("./edari-archive-vouchers");
@@ -143,7 +144,9 @@ const EXIT_UNSETTLED = 125;
 
 // UUID ثابت بنمط الإصدار 5 من sha256 (كمعرّف سند القبض المشتق): جدول الأرشيف ودالة Edge يطلبان source_guid
 // وcustomer_guid بصيغة UUID، ومعرّفات الإداري أرقام (Seq). البادئة تمنع أي تصادم مع معرّف أمين.
-function derivedGuid(kind, id) {
+// fiscalYear: سنة قاعدة الإداري المفتوحة. 2026 كما كانت بايتاً ببايت، وما بعدها مسبوق بالسنة (Seq يبدأ من جديد كل سنة).
+function derivedGuid(kind, id, fiscalYear = BARE_ID_YEAR) {
+  id = scopedId(fiscalYear, id);
   const h = crypto.createHash("sha256").update(`ozk-edari-${kind}|${String(id).trim().toLowerCase()}`).digest();
   h[6] = (h[6] & 0x0f) | 0x50;
   h[8] = (h[8] & 0x3f) | 0x80;
@@ -200,7 +203,11 @@ function effectiveMode(cfgMode, flagPresent) {
 
 function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null, edge = null, rpc = null, log = () => {}, now = () => Date.now(),
   loadModesFile = () => loadModes(cfg.modesPath, loadEdariAccess()), flagPresent = () => fs.existsSync(FLAG_FILE), mapping, noBalance = null,
-  syncFile = path.join(cfg.dataDir, "edari-sync-state.json") }) {
+  fiscalYear = BARE_ID_YEAR, syncFile = path.join(yearStateDir(cfg.dataDir, fiscalYear), "edari-sync-state.json") }) {
+  const yearGuid = (kind, id) => derivedGuid(kind, id, fiscalYear);
+  // الحالة (المعلّق، بصمات القيود، الإشعارات) مفاتيحها Seq ورقم القيد: سجل منفصل لكل سنة بعد 2026.
+  const stateKey = fiscalYear === BARE_ID_YEAR ? "edari" : `edari${fiscalYear}`;
+  fs.mkdirSync(path.dirname(syncFile), { recursive: true });
   const ledger = createEmitterLedger({ mode: cfg.ledgerMode, rpc, log: (e) => emit("ledger", e) });
 
   function emit(event, data) {
@@ -209,12 +216,12 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
 
   function edState() {
     const s = store.state;
-    s.edari = s.edari || {};
-    s.edari.pending = s.edari.pending || {};
-    s.edari.skipped = s.edari.skipped || {};
-    s.edari.vouchers = s.edari.vouchers || { baselinedAt: null, fingerprints: {}, pending: {}, skipped: {} };
-    s.edari.notices = s.edari.notices || {};
-    return s.edari;
+    const ed = s[stateKey] = s[stateKey] || {};
+    ed.pending = ed.pending || {};
+    ed.skipped = ed.skipped || {};
+    ed.vouchers = ed.vouchers || { baselinedAt: null, fingerprints: {}, pending: {}, skipped: {} };
+    ed.notices = ed.notices || {};
+    return ed;
   }
 
   const vopt = () => ({ unit: cfg.vouchersUnit === true });
@@ -294,11 +301,11 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   function invoiceDocType(c) { return (c && GATED_TYPE_BY_KIND[c.kind]) || DOC_TYPE; }
   // المعرّف المشتق ببادئة النوع: Seq الإداري فريد في File15n لكل الدفاتر، والبادئة ضمان إضافي ألا تلتقي فاتورة مشتريات
   // بفاتورة بيع ولو تشابه الرقم (الرقم وحده لا يُستعمل هوية أبداً).
-  function invoiceGuid(c, id) { return derivedGuid(c && GATED_TYPE_BY_KIND[c.kind] ? c.kind : "invoice", id); }
+  function invoiceGuid(c, id) { return yearGuid(c && GATED_TYPE_BY_KIND[c.kind] ? c.kind : "invoice", id); }
   function latestInvoice(id) {
-    return store.latestVersion(DOC_TYPE, derivedGuid("invoice", id)) || store.latestVersion(PURCHASE_DOC_TYPE, derivedGuid("purchase", id))
-      || store.latestVersion(PURCHASE_RETURN_DOC_TYPE, derivedGuid("purchase_return", id))
-      || store.latestVersion(SALE_RETURN_DOC_TYPE, derivedGuid("sale_return", id));
+    return store.latestVersion(DOC_TYPE, yearGuid("invoice", id)) || store.latestVersion(PURCHASE_DOC_TYPE, yearGuid("purchase", id))
+      || store.latestVersion(PURCHASE_RETURN_DOC_TYPE, yearGuid("purchase_return", id))
+      || store.latestVersion(SALE_RETURN_DOC_TYPE, yearGuid("sale_return", id));
   }
 
   // ─── المستندات المفعّلة بمفتاح (المشتريات ومرتجعها، مرتجع المبيعات): خط الأساس والإلغاء ─────────────────────────────
@@ -497,7 +504,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   function newJob(fields) {
     return {
       provider: "edari", status: STATUS.RENDERED, createdAt: new Date(now()).toISOString(),
-      attempts: 0, nextAttemptAt: 0, failed: false, drive: null, telegram: null, ledger: {}, ...fields,
+      attempts: 0, nextAttemptAt: 0, failed: false, drive: null, telegram: null, ledger: {}, fiscalYear, ...fields,
     };
   }
 
@@ -541,7 +548,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       jobId, docType, sourceGuid,
       edariDocId: c.docId, edariDocKey: accountingDocKey(c), edariCreatedAt: c.createdAt,
       number: c.number, date: c.date, typeGuid: null,
-      customerGuid: c.partyId ? derivedGuid("party", c.partyId) : "", customerName: c.partyName || "",
+      customerGuid: c.partyId ? yearGuid("party", c.partyId) : "", customerName: c.partyName || "",
       amount: Math.round(template.invoiceSummary(p.model).net * 1000) / 1000, currencyIso: p.model.currencyIso,
       version, versionHash, hashSchema: HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
       previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
@@ -571,7 +578,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       edariDocId: `voucher:${num}`, edariDocKey: `voucher:${v.kind}:${num}:${v.date}`,
       edariCreatedAt: Number.isFinite(created) ? new Date(created).toISOString() : null,
       number: String(num), date: v.date, typeGuid: null,
-      customerGuid: derivedGuid("party", v.party.seq), customerName: v.party.name || "",
+      customerGuid: yearGuid("party", v.party.seq), customerName: v.party.name || "",
       amount: Math.round(Number(v.amount) * 1000) / 1000, currencyIso: v.currencyIso,
       version, versionHash, hashSchema: VOUCHER_HASH_SCHEMA, changeKind: version > 1 ? "edited" : "new",
       previousJobId: latest ? latest.jobId : null, pdfSha256: sha256(pdf), pdfBytes: pdf.length,
@@ -714,32 +721,32 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   // مستند الدفتر: النسخة الأولى بمعرّف الإداري ومفتاحه المحاسبي، والنسخ اللاحقة بلاحقة :vN (الدفتر فريد لكل مستند).
   function ledgerDoc(job) {
     const suffix = job.version > 1 ? `:v${job.version}` : "";
-    return { docType: job.docType || DOC_TYPE, docId: `${job.edariDocId}${suffix}`, docKey: `${job.edariDocKey}${suffix}`, docDate: job.date,
+    // سنة المهمة لا سنة الدورة: مهمة 2026 معلّقة تُكمل بمعرّفها نفسه بعد التحويل إلى سنة جديدة.
+    return { fiscalYear: job.fiscalYear || BARE_ID_YEAR, docType: job.docType || DOC_TYPE, docId: `${job.edariDocId}${suffix}`, docKey: `${job.edariDocKey}${suffix}`, docDate: job.date,
       // نسخة معدّلة (V2+) أو تعديل مستند تاريخي: لحظة الإصدار هي لحظة إنشاء هذه النسخة في العامل (بعد التفعيل حتماً)،
       // لا إنشاء الأصل. وإلا رفض الدفتر تعديل مستند أُنشئ قبل وقت تحويل تيليغرام، ومنه كل ما أرسله اللحاق (حادثة C2 13/12).
       createdAt: job.historicalEdit || job.version > 1 ? job.createdAt : job.edariCreatedAt, migrated: false, fingerprint: job.versionHash };
   }
 
   // رقم أُعيد استعماله (حادثة 7294، 2026-12-22): فاتورة أُرشفت ثم حُذفت من الإداري، وسُجّلت أخرى بالرقم والتاريخ
-  // نفسيهما، فيرفض الدفتر مفتاحها المحاسبي (doc_key_conflict). نفس قاعدة عامل الطباعة (reusedNumberDecision): تُطالَب
-  // الجديدة بمفتاح مميَّز بمعرّفها فقط إن كان صاحب المفتاح مهمة معروفة هنا، ولقطة كاملة في هذه الدورة تُثبت أنه لم
-  // يعد في الإداري، ومحتواها مختلف عنه. غير ذلك يبقى الحجب لقرار المالك. سطر الدفتر القديم وملفه لا يُمسّان.
+  // نفسيهما، فيرفض الدفتر مفتاحها المحاسبي (doc_key_conflict). ومثلها فاتورتان قائمتان معاً بالرقم والتاريخ نفسيهما
+  // (7348، 2026-12-29: واحدة بالليرة وأخرى بالدولار). هوية المستند سنته ونوعه ومعرّفه الداخلي لا رقمه (قرار المالك
+  // 2026-12-30): تُطالَب الثانية بمفتاح مميَّز بمعرّفها إن كان صاحب المفتاح مهمة معروفة هنا ومحتواها مختلف عنه. المحتوى
+  // نفسه بمعرّف آخر = إدخال مكرر ⇒ الحجب لقرار المالك. سطر الدفتر القديم وملفه لا يُمسّان.
   const baseDocKey = (k) => String(k || "").trim().toLowerCase().split("~")[0];
-  function reusedNumberDecision(job, present) {
-    if (!present) return { distinct: false, reason: "doc_key_conflict" };
-    const id = (x) => String(x).trim().toLowerCase();
-    const holders = store.jobs().filter((j) => j.provider === "edari" && j.docType === job.docType && id(j.edariDocId) !== id(job.edariDocId)
+  function reusedNumberDecision(job) {
+    const id = (j) => scopedId(j.fiscalYear || BARE_ID_YEAR, String(j.edariDocId).trim().toLowerCase());
+    const holders = store.jobs().filter((j) => j.provider === "edari" && j.docType === job.docType && id(j) !== id(job)
       && baseDocKey(j.edariDocKey) === baseDocKey(job.edariDocKey) && j.ledger && Object.keys(j.ledger).length > 0);
     if (!holders.length) return { distinct: false, reason: "doc_key_conflict_unknown_holder" };
-    if (holders.some((j) => present.has(id(j.edariDocId)))) return { distinct: false, reason: "doc_key_conflict_previous_exists" };
     if (holders.some((j) => j.versionHash === job.versionHash)) return { distinct: false, reason: "doc_key_reuse_same_content" };
-    return { distinct: true, docKey: `${baseDocKey(job.edariDocKey)}~${id(job.edariDocId)}`, previous: holders.map((j) => j.edariDocId) };
+    return { distinct: true, docKey: `${baseDocKey(job.edariDocKey)}~${String(job.edariDocId).trim().toLowerCase()}`, previous: holders.map((j) => j.edariDocId) };
   }
 
   // قبل الأثر: مطالبة لكل مهمة لم يُطالَب لها بعد. «لا» صريحة ⇒ المهمة موقوفة لإعادة المالك وحدها.
   // مستندات اللحاق المعتمدة (catchUp) لا تمرّ بالدفتر: الخادم يرفض كل ما قبل وقت التحويل، وهي قائمة صريحة
   // اعتمدها المالك. منع تكرارها: الصندوق المحلي (البصمة) + حجز الإرسال في دالة Edge بمعرّف المهمة.
-  async function claimStage(emitter, status, present) {
+  async function claimStage(emitter, status) {
     let blocked = 0;
     for (const job of store.jobs()) {
       if (job.provider !== "edari" || job.status !== status || job.ownerRetryOnly || job.catchUp) continue;
@@ -747,7 +754,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       if (job.ledger[emitter]) continue;
       let r = await ledger.claim(emitter, { provider: "edari", ...ledgerDoc(job) });
       if (!r.emit && r.reason === "doc_key_conflict") {
-        const reuse = reusedNumberDecision(job, present);
+        const reuse = reusedNumberDecision(job);
         if (reuse.distinct) {
           // المفتاح المميَّز يُحفظ في المهمة: مرحلة تيليغرام والتأكيد يستعملانه نفسه.
           job.edariDocKey = reuse.docKey;
@@ -783,14 +790,14 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   }
 
   // المراحل الخارجية (رفع، إرسال، تقرير) بعد الرصد، مشتركة بين الدورة واللحاق.
-  async function effects(out, { mode, telegramOn, archiver, host, version, present = null }) {
+  async function effects(out, { mode, telegramOn, archiver, host, version }) {
     if (MODES[mode].upload) {
-      out.ledgerBlocked = await claimStage("archive", STATUS.RENDERED, present);
+      out.ledgerBlocked = await claimStage("archive", STATUS.RENDERED);
       out.upload = await archiver.uploadStage();
       await finishStage("archive", [STATUS.UPLOADED, STATUS.NOTIFIED]);
     }
     if (MODES[mode].notify && telegramOn && edge) {
-      out.ledgerBlocked = (out.ledgerBlocked || 0) + await claimStage("telegram", STATUS.UPLOADED, present);
+      out.ledgerBlocked = (out.ledgerBlocked || 0) + await claimStage("telegram", STATUS.UPLOADED);
       out.notify = await archiver.notifyStage();
       await finishStage("telegram", [STATUS.NOTIFIED]);
     }
@@ -956,9 +963,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     store.saveState();
     syncState.saveState(syncFile, adv.state); // آخر خطوة: انقطاع قبلها يعيد الفرق نفسه، والبصمة تمنع أي تكرار
     const out = { status: "ok", mode, telegram: telegramOn, detect: { added: adv.added.length, changed: adv.changed.length, created, outcomes, vouchers: vOutcomes }, upload: null, notify: null, report: null };
-    // معرّفات كل فواتير الإداري الموجودة الآن؛ لقطة غير كاملة لا تُثبت حذفاً ⇒ null.
-    const present = adv.full ? new Set(Object.keys(adv.state.fingerprints).map((k) => k.toLowerCase())) : null;
-    await effects(out, { mode, telegramOn, archiver, host, version, present });
+    await effects(out, { mode, telegramOn, archiver, host, version });
     out.backlog = backlog({ mode, telegramOn });
     // للمشغّل: إشعارات الإلغاء، وفواتير المشتريات المحجوزة لتعذّر إثبات الرصيد أو لرفض بنائها (تنبيه صريح للمالك).
     out.notices = MODES[mode].upload ? pendingNotices() : [];
@@ -1001,7 +1006,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
           try { model = invoiceModel(item, itemName); invoiceExpectations(model, c); } catch (err) { decision = err && err.code === "VERIFY" ? `check_${err.check}` : "print_refused"; }
         }
       }
-      const archived = store.latestVersion(invoiceDocType(c), derivedGuid("invoice", c.docId));
+      const archived = store.latestVersion(invoiceDocType(c), yearGuid("invoice", c.docId));
       invoicesOut.push({
         number: String(c.number), docId: c.docId, channel: c.channel, date: c.date, createdAt: c.createdAt, customer: c.partyName || "",
         currency: c.currency, net: model ? Math.round(template.invoiceSummary(model).net * 100) / 100 : null,
@@ -1156,7 +1161,7 @@ async function main(argv) {
   }
   const snapDir = arg("snap");
   if (!snapDir) throw new Error("--snap required");
-  const mapping = JSON.parse(fs.readFileSync(cfg.mappingPath || path.join(__dirname, "../config/edari-odbc.mapping.json"), "utf8"));
+  const mapping = JSON.parse(fs.readFileSync(cfg.mappingPath || activeMappingFile(), "utf8"));
   // قائمة الحسابات النقدية إلزامية: بلاها قد يُطبع رصيد لحساب نقدي (حادثة 7225 في الطباعة الآلية).
   if (!cfg.noBalancePartiesPath) throw new Error("noBalancePartiesPath required (no-balance-parties.json)");
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesPath);
@@ -1184,7 +1189,9 @@ async function main(argv) {
   }) : null;
   const host = `${os.hostname()}${HOST_SUFFIX}`.slice(0, 64);
   try {
-    const snap = loadSnapshot(snapDir).raw;
+    const loaded = loadSnapshot(snapDir);
+    const snap = loaded.raw;
+    const fiscalYear = requireActiveAlias(loaded.manifest.alias); // سنة غير نشطة أو قاعدة مجهولة ⇒ لا أرشفة ولا إرسال
     const { createRenderer, puppeteerPath } = require(path.join(DA, "renderer"));
     const { paperFor } = require(path.join(DA, "..", "..", "manual-a4-print", "lib", "paper"));
     const renderer = createRenderer({ browserPath: cfg.browserPath });
@@ -1210,7 +1217,7 @@ async function main(argv) {
       // الفشل: لو ظهر الملف المفعِّل أثناء هذه العملية لا يُرفع ولا يُرسل شيء بلا دفتر.
       deps.rpc = NO_LEDGER_RPC;
     }
-    const ea = createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, mapping, noBalance, ...deps });
+    const ea = createEdariArchive({ cfg, store, renderer, paper: paperFor("A4", { papers: ["A4"] }), log, mapping, noBalance, fiscalYear, ...deps });
     try {
       if (argv.includes("--baseline")) return ea.baseline(snap);
       // تبعية الرسم تُحمَّل كسولاً عند أول مستند: غيابها كان يُفشل كل مستند بـMODULE_NOT_FOUND بينما تنجح الدورة

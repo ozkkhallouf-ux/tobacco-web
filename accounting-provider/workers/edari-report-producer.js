@@ -25,8 +25,12 @@
 //   node accounting-provider/workers/edari-report-producer.js --snapshot <مجلد لقطة full> \
 //     [--ameen-stock <تقرير ameen_sql_agent JSON>] [--ameen-balances <تقرير ameen_customer_balances JSON>] [--mode native|parity] \
 //     --identity <صفوف identity map المعتمدة JSON> --date YYYY-MM-DD --out <مجلد> [--invoices-from YYYY-MM-DD] \
+//     [--previous-tail <ذيل السنة المقفلة>] [--tail-out <ملف: يبني الذيل من لقطة الإقفال>] \
 //     [--line-kinds-overrides <ملف أسطر المالك المحلي؛ بصمته في mapping.lineKinds.overridesSha256>]
 
+const { yearIdentityRows, createYearIdentity } = require("../lib/year-identity");
+const { buildYearTail, saleDaysOf, scopeDocuments, mergeYearTail } = require("../lib/previous-year-tail");
+const { registeredYear, BARE_ID_YEAR, activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { loadSnapshot } = require("./edari-shadow-sync");
@@ -44,7 +48,7 @@ const { createLineKindClassifier, resolveLineKinds } = require("../lib/edari-lin
 const { buildEdariInvoiceSeries } = require("../lib/edari-invoice-series");
 const { validateMap } = require("../lib/identity-map");
 
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 const s = (v) => String(v == null ? "" : v).trim();
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -110,12 +114,15 @@ function invoiceWindowFrom(date, days = INVOICE_WINDOW_DAYS) {
 //   "parity" السلوك السابق: كل مادة وزبون يجب أن يُربط بالأمين وإلا رُفضت الحمولة كلها.
 const MODES = new Set(["native", "parity"]);
 
-async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = [], identityRows, date, invoicesFrom = null, mapping = MAPPING, now, mode = "native", lineOverridesText = null } = {}) {
+async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = [], identityRows, date, invoicesFrom = null, mapping = MAPPING, now, mode = "native", lineOverridesText = null, links = null, previousTail = null, tailOf = null } = {}) {
   if (!MODES.has(mode)) throw new Error(`bad mode ${mode}`);
   const native = mode === "native";
   const { manifest, raw, runQuery } = loadSnapshot(snapshotDir, now ? { now } : undefined);
   const adapter = createEdariOdbcAdapter({ runQuery, mapping });
-  const mapResult = validateMap(identityRows || []);
+  // بعد 2026: المفاتيح من الربط المعتمد، والأسماء والرموز والوحدات من بطاقات السنة نفسها لا من مرجع الأمين.
+  const year = registeredYear(manifest.alias);
+  if (year !== null && year !== BARE_ID_YEAR) ameenStock = [];
+  const mapResult = validateMap(yearIdentityRows({ identityRows, links, year, raw }));
   const excludedPartyIds = native ? [...nonCustomerParties(mapping)] : [];
 
   const stock = await attempt(async () => (native
@@ -172,15 +179,25 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
   // متوسط التكلفة من بطاقات المواد في اللقطة نفسها، بمفاتيح تقرير المخزون (native وحده).
   const itemCosts = await attempt(async () => buildEdariItemCosts({ itemsRaw: raw.items_raw, stock, now: now || Date.now() }));
 
+  const newYear = year !== null && year !== BARE_ID_YEAR;
+  const identity = newYear ? createYearIdentity({ year, identityRows, links }) : null;
   // المشتريات والمناقلات بمفاتيح تقرير المخزون (native وحده)، وأرصدة دليل الحسابات من بطاقات الحسابات نفسها.
   const purchases = await attempt(async () => buildEdariPurchaseInvoices({
     heads: await runQuery("invoices_changed"), lines: await runQuery("invoice_lines"), accounts: await runQuery("accounts"), books: mapping.books || {},
     storeNames: mapping.stores || {}, currencyByCurr: (mapping.print || {}).currencyByCurr || {}, stock, date, now: now || Date.now(),
+    ...(identity ? { supplierKey: (id) => identity.nativeKeyOf("party", id) } : {}),
   }));
   const transfers = await attempt(async () => buildEdariWarehouseTransfers({
     heads: await runQuery("invoices_changed"), lines: await runQuery("invoice_lines"), storeNames: mapping.stores || {}, stock, date, now: now || Date.now(),
   }));
   const accountBalances = await attempt(async () => buildEdariAccountBalances({ balances: await runQuery("balances"), accountsRaw: raw.accounts_raw, now: now || Date.now() }));
+
+  // سنتان في حمولة واحدة: معرّفات مستندات السنة الجديدة تحمل سنتها، ثم يُضم ذيل السنة المقفلة إن وُجد.
+  scopeDocuments({ invoices, movements, purchases, transfers }, year);
+  // بلا ذيل ⇒ خطأ: غيابه يُسقط فواتير آخر السنة الماضية من الموقع بصمت.
+  const previousYear = newYear
+    ? mergeYearTail({ reports: { invoices, movements, purchases, itemSales, stock }, tail: previousTail, year, invoicesFrom: invoicesFrom || invoiceWindowFrom(date) }) : null;
+  const tail = tailOf ? buildYearTail({ year, reports: { invoices, movements, purchases }, saleDays: saleDaysOf({ invoices: (await adapter.getInvoicesChangedSince(null)).items, keyByItemId: stock.keyByItemId }), now: now || Date.now() }) : null;
 
   const brief = (r, n) => ({
     ok: !!r.ok, count: r.ok ? n : 0, problems: (r.problems || []).length, firstProblems: (r.problems || []).slice(0, 10),
@@ -207,10 +224,11 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
     dailyMovement: brief(movement, 1),
     dailyProfit: brief(profit, 1),
     invoicesFrom: invoicesFrom || invoiceWindowFrom(date),
+    ...(newYear ? { fiscalYear: year, previousYear } : {}),
     sent: false,
     note: "files only: nothing was sent to Supabase; sending needs approved identities and the owner's domain switch",
   };
-  return { summary, stock, balances, invoices, movements, movement, profit, series, itemSales, itemDetails, itemCosts, purchases, transfers, accountBalances };
+  return { summary, stock, balances, invoices, movements, movement, profit, series, itemSales, itemDetails, itemCosts, purchases, transfers, accountBalances, tail };
 }
 
 async function main(argv) {
@@ -224,7 +242,10 @@ async function main(argv) {
     mode: a.mode,
     identityRows: Array.isArray(identity) ? identity : identity.rows || [],
     date: a.date,
+    links: a.links && fs.existsSync(a.links) ? JSON.parse(fs.readFileSync(a.links, "utf8")) : null,
     invoicesFrom: a["invoices-from"] || null,
+    previousTail: a["previous-tail"] && fs.existsSync(a["previous-tail"]) ? JSON.parse(fs.readFileSync(a["previous-tail"], "utf8")) : null,
+    tailOf: a["tail-out"] || null,
     lineOverridesText: a["line-kinds-overrides"] && fs.existsSync(a["line-kinds-overrides"]) ? fs.readFileSync(a["line-kinds-overrides"], "utf8") : null,
   });
   fs.mkdirSync(a.out, { recursive: true });
@@ -243,6 +264,7 @@ async function main(argv) {
   w("warehouse-transfers.json", res.transfers);
   w("account-balances.json", res.accountBalances);
   w("summary.json", res.summary);
+  if (a["tail-out"]) fs.writeFileSync(a["tail-out"], JSON.stringify(res.tail), "utf8");
   process.stdout.write(JSON.stringify(res.summary) + "\n");
 }
 

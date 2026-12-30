@@ -14,11 +14,12 @@
 // ملف --line-overrides: مصفوفة {date, accountCode, side, amountUsd, kind} (أو {rows: [...]})، يمسّ أسطر السندات غير
 // المحسومة وحدها (lib/edari-line-kinds.js). الناتج فيه أسماء الزبائن وأرصدتهم: يبقى على الجهاز ولا يدخل المستودع.
 
+const { activeMappingFile } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { produceReports } = require("./edari-report-producer");
-const MAPPING = require("../config/edari-odbc.mapping.json");
+const MAPPING = require(activeMappingFile());
 
 const REPO = path.join(__dirname, "..", "..");
 const s = (v) => String(v == null ? "" : v).trim();

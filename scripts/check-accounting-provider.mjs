@@ -114,6 +114,7 @@ const ALLOWED_LAUNCHERS = {
   "tools/edari-read/run-edari-archive.ps1": ["accounting-provider/workers/edari-archive.js", "accounting-provider/workers/edari-archive-staff.js", "accounting-provider/workers/edari-expense-alerts.js"],
   // مراقب إعدادات الإداري (2026-12-15): قراءة فقط، تنبيه تيليغرام عند تغيّر السعر الأساسي أو سعر يومي غير منطقي أو «آخر سعر».
   "tools/edari-read/run-edari-settings-guard.ps1": ["accounting-provider/workers/edari-settings-guard.js"],
+  "tools/edari-read/run-edari-year-cards.ps1": ["accounting-provider/workers/edari-year-cards.js"],
   // إعادة طباعة الكاشير من الإداري: يُشغَّل فقط حين يقول ملف الأوضاع إن reprint على الإداري.
   // جهاز المحاسب (edari.remoteUrl): العامل البعيد يقرأ لقطة by_number من مستمع OZK2026، بلا خادم إداري محلي.
   "tools/cashier-reprint/cashier-reprint-edari.ps1": ["accounting-provider/workers/edari-reprint.js", "accounting-provider/workers/edari-reprint-remote.js"],
@@ -135,6 +136,8 @@ const MANUAL_EDARI = "tools/manual-a4-print/lib/edari-source.js";
 const MANUAL_EDARI_IMPORTS = [
   "../../../accounting-provider/lib/local-modes",
   "../../../accounting-provider/lib/worker-gate",
+  // شجرة حسابات شركة السنة ورموز عملاتها (2026-12-30): إعداد يُقرأ فقط، بلا كتابة ولا شبكة.
+  "../../../accounting-provider/lib/fiscal-year",
   "../../../accounting-provider/adapters/edari-odbc/print-source",
   "../../../accounting-provider/adapters/edari-odbc/normalize",
   "../../../accounting-provider/lib/canonical-invoice",
@@ -142,7 +145,6 @@ const MANUAL_EDARI_IMPORTS = [
   // رصيد الفاتورة الموحّد بعملة الحساب (2026-12-15): حساب ونموذج فقط، بلا كتابة ولا شبكة.
   "../../../accounting-provider/lib/invoice-balance",
   "../../../accounting-provider/lib/ameen-migration-tag",
-  "../../../accounting-provider/config/edari-odbc.mapping.json",
 ];
 {
   const text = read(MANUAL_EDARI);
@@ -158,7 +160,7 @@ const MANUAL_VOUCHER_IMPORTS = [
   "../../../accounting-provider/adapters/edari-odbc/normalize",
   "../../../accounting-provider/adapters/edari-odbc/ledger-running",
   "../../../accounting-provider/lib/ameen-migration-tag",
-  "../../../accounting-provider/config/edari-odbc.mapping.json",
+  "../../../accounting-provider/lib/fiscal-year",
 ];
 {
   const text = read(MANUAL_VOUCHERS);
@@ -168,7 +170,10 @@ const MANUAL_VOUCHER_IMPORTS = [
   const srv = read("tools/manual-a4-print/server.js");
   assert.match(srv, /try \{[\s\S]{0,400}require\("\.\/lib\/voucher-source"\)/, "server.js: وحدة السندات تُحمَّل داخل try");
 }
-const manualPaths = [MANUAL_EDARI, MANUAL_VOUCHERS].map((p) => p.split("/").join(path.sep));
+// طبقة الاتصال تقرأ ملف السنوات وحده، لمنع كتابة الأسعار على سنة غير نشطة (Assert-EdariActiveYear، 2026-12-30).
+const YEAR_GUARD = "tools/edari-read/edari-connection.ps1";
+assert.deepEqual([...read(YEAR_GUARD).matchAll(/accounting-provider[\\/][\w.\\/-]+/g)].map((m) => m[0].replaceAll("\\", "/")).filter((x, i, l) => l.indexOf(x) === i), ["accounting-provider/config/fiscal-years.json"], `${YEAR_GUARD}: ملف السنوات وحده`);
+const manualPaths = [MANUAL_EDARI, MANUAL_VOUCHERS, YEAR_GUARD].map((p) => p.split("/").join(path.sep));
 assert.deepEqual(offenders.filter((f) => !ALLOWED_CONSUMERS.includes(f) && !launcherPaths.includes(f) && !manualPaths.includes(f)), [], "مستهلك إنتاجي غير مصرّح به لـaccounting-provider");
 for (const rel of ALLOWED_CONSUMERS) {
   const text = read(rel.split(path.sep).join("/"));

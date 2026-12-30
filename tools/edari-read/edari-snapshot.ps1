@@ -30,7 +30,9 @@ param(
   # autoprint   : the Edari autoprint worker's targeted read (edari-autoprint-snapshot.ps1): only the bills
   #               changed since -Since, their items, party accounts and the whole journal of those parties
   #               (balance proof). -FullPass adds all heads + fingerprints (deletion check). -Query is ignored.
-  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze', 'autoprint')][string]$Profile = 'full',
+  # cards       : item, account and warehouse cards of one company year for the year-linking page. The only
+  #               profile that may open the company still being built; -Query cannot widen it.
+  [ValidateSet('full', 'incremental', 'fingerprint', 'balances', 'ledger', 'by_number', 'voucher_by_number', 'freeze', 'autoprint', 'cards')][string]$Profile = 'full',
   [string[]]$Query,
   # Lines created/modified after this local time (Edari stores local time). Default = everything (first full load).
   # A two-minute safety margin is subtracted, because a transaction may commit after its timestamp.
@@ -75,12 +77,14 @@ $profiles = @{
   # -Since = the freeze date (local midnight); stock_by_store_asof binds it as "Date" < ?.
   freeze      = @('items_raw', 'accounts_raw', 'masters_raw', 'stock_by_store', 'stock_by_store_asof', 'ledger_raw')
   ledger      = @('accounts_raw', 'ledger_raw')
+  cards       = @('items_raw', 'item_groups_raw', 'accounts_raw', 'masters_raw')
   by_number   = @('invoice_heads_by_number', 'invoice_lines_by_number', 'items_raw', 'accounts_raw', 'ledger_raw', 'currency_rates')
   voucher_by_number = @('voucher_lines_by_number', 'ledger_raw', 'accounts_raw')
 }
 $numberProfile = $Profile -in @('by_number', 'voucher_by_number')
 # -File passes '-Query a,b,c' as one string: split on commas (callers such as the Edari autoprint worker).
 $Query = @($Query | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($Profile -eq 'cards' -and $Query.Count -gt 0) { throw 'edari snapshot: -Query is not allowed with the cards profile' }
 if ($Query.Count -eq 0) { $Query = $profiles[$Profile] }
 if ($Profile -eq 'incremental' -and $Since -le [datetime]'1900-01-02') { throw "incremental needs -Since (the previous watermark)" }
 if ($Profile -eq 'freeze' -and ($Since -le [datetime]'1900-01-02' -or $Since.TimeOfDay -ne [TimeSpan]::Zero)) { throw "freeze needs -Since = the freeze date at local midnight" }
@@ -116,7 +120,7 @@ $sinceSafe = if ($Since -le [datetime]'1900-01-02' -or $Profile -eq 'freeze') { 
 $manifest = [ordered]@{ schema = 'ozk.edari-snapshot.v1'; profile = $Profile; alias = $(if ($Alias) { $Alias } else { 'sandbox-embedded' }); utcOffsetNow = [TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).ToString(); since = $Since.ToString('yyyy-MM-ddTHH:mm:ss'); startedAt = (Get-Date).ToUniversalTime().ToString('o'); queries = [ordered]@{} }
 if ($numberProfile) { $manifest.number = $Number }
 
-$conn = $(if ($SandboxDataPath) { Open-EdariSandboxConnection -DataPath $SandboxDataPath } else { Open-EdariConnection -Alias $Alias -Port $Port })
+$conn = $(if ($SandboxDataPath) { Open-EdariSandboxConnection -DataPath $SandboxDataPath } else { Open-EdariConnection -Alias $Alias -Port $Port -CardsRead:($Profile -eq 'cards') })
 try {
   foreach ($name in $sqlByName.Keys) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
