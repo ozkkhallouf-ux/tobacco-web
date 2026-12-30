@@ -9,8 +9,10 @@
   "use strict";
 
   const FROM_YEAR = 2026, TO_YEAR = 2027;
-  const TABS = [["item", "المواد"], ["party", "الزبائن والموردون"], ["account", "الحسابات"], ["cashbox", "الصناديق"], ["store", "المستودعات"], ["log", "سجل التغييرات"]];
-  const RELATIONS = { one_to_one: "واحد لواحد", merge: "دمج", split: "تقسيم", new: "جديدة", retired: "أُوقفت" };
+  const TABS = [["item", "المواد"], ["party", "الزبائن والموردون"], ["account", "الحسابات"], ["cashbox", "الصناديق"], ["store", "المستودعات (اختياري)"], ["log", "سجل التغييرات"]];
+  const RELATIONS = { one_to_one: "واحد لواحد", merge: "دمج", split: "تقسيم", new: "جديدة", retired: "أُنهي التعامل" };
+  // تبويبات التسوية والجرد (src/fiscal-settlement.js، الهجرة 76)؛ بلا الهجرة لا تظهر.
+  const S = window.ozkFiscalSettlement || null;
   const MANY = new Set(["cashbox", "store"]);
   const ERRORS = {
     base_unit_differs: "الوحدة الأولى مختلفة بين البطاقتين، فلا يصح ربط الكميات.", factor_needs_review: "عامل التحويل مختلف. راجعه ثم أكّد.",
@@ -29,8 +31,9 @@
   const factorOf = (c) => (Number(c.factor) > 0 ? Number(c.factor) : null);
   const norm = (v) => String(v || "").replace(/[\u064b-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/\s+/g, " ").trim().toLowerCase();
   const errorText = (e) => {
-    const code = Object.keys(ERRORS).find((k) => String((e && e.message) || "").includes(k));
-    return code ? ERRORS[code] : "تعذّر الحفظ. لم يتغيّر شيء.";
+    const all = { ...ERRORS, ...(S ? S.ERRORS : {}) };
+    const code = Object.keys(all).find((k) => String((e && e.message) || "").includes(k));
+    return code ? all[code] : "تعذّر الحفظ. لم يتغيّر شيء.";
   };
 
   // فحص الصندوق للعرض: الإقفال مقابل الافتتاحي بالعملة نفسها. الخادم يعيده قبل الحفظ.
@@ -81,6 +84,9 @@
       });
       return { kind: drift ? "drift" : "approved", id: l.id, relation: l.relation, from: l.from_cards, to: l.to_cards, at: l.approved_at };
     });
+    // حساب قرّر المالك إنهاء التعامل معه: مراجَع، بلا ربط ولا بطاقة جديدة.
+    const closed = new Set((data.decisions || []).filter((d) => d.entity === entity && d.action === "close").map((d) => `${data.from_year}|${entity}|${d.seq}`));
+    for (const c of old) if (closed.has(key(c)) && !used.has(key(c))) { used.add(key(c)); rows.push({ kind: "closed", from: [c], to: [] }); }
     const free = (c) => !c.missing && !used.has(key(c));
     const freeOld = old.filter(free), freeNew = fresh.filter(free);
     const group = (list) => list.reduce((m, c) => m.set(norm(c.name), [...(m.get(norm(c.name)) || []), c]), new Map());
@@ -127,10 +133,12 @@
     return `${cur}<small>إقفال ${closing} · افتتاحي ${num(c.opening)} · الفرق <b>${num(c.difference)}</b></small>`;
   }
 
-  function rowHtml(entity, r, i, div) {
+  function rowHtml(entity, r, i, data) {
+    const div = data.syp_divisor;
     let badge, note = "", acts = "";
     const pick = button("pick", "اختيار آخر", i);
-    if (r.kind === "approved") { badge = ["g", "معتمد"]; note = `${RELATIONS[r.relation]} · <bdi>${esc(String(r.at || "").slice(0, 10))}</bdi>`; acts = button("edit", "تعديل", i) + button("unlink", "فك الربط", i); }
+    if (r.kind === "approved") { badge = ["g", r.relation === "retired" ? "مراجَع" : "معتمد"]; note = `${RELATIONS[r.relation]} · <bdi>${esc(String(r.at || "").slice(0, 10))}</bdi>`; acts = button("edit", "تعديل", i) + button("unlink", "فك الربط", i); }
+    else if (r.kind === "closed") { badge = ["g", "مراجَع"]; note = "أُنهي التعامل، والقرار في «تسوية الأرصدة»"; }
     else if (r.kind === "drift") { badge = ["r", "تغيّرت البطاقة"]; note = "حُذفت، أو تغيّرت وحدتها أو عاملها أو عملتها بعد اعتمادك"; acts = button("edit", "تعديل", i) + button("unlink", "فك الربط", i); }
     else if (r.kind === "proposal" && !r.problem) { badge = ["y", "اقتراح"]; note = "الاسم نفسه في السنتين"; acts = button("approve", "اعتماد", i, true) + pick; }
     else if (r.kind === "proposal") {
@@ -138,7 +146,10 @@
       acts = (REVIEW[r.problem] ? button("factor", "مراجعة", i, true) : "") + pick;
     } else if (r.kind === "unmatched") {
       const bal = entity === "cashbox" ? boxCheck(r.from, [], div).problem : null;
-      badge = ["r", "بلا مقابل"]; note = bal ? "لا يُوقف قبل أن يُقفل صفراً" : ""; acts = button("pick", "بحث", i) + (bal ? "" : button("approve", "أُوقفت", i));
+      // زبون أو حساب عليه رصيد: ينتهي بقرار تسوية بسببه وقيمته، لا بضغطة هنا.
+      const owes = (entity === "party" || entity === "account") && r.from[0].nature !== "nominal" && !(known(r.from[0].balance) && Number(r.from[0].balance) === 0);
+      const end = entity === "party" || entity === "account" ? "إنهاء التعامل" : "أُوقفت";
+      badge = ["r", "بلا مقابل"]; note = bal ? "لا يُوقف قبل أن يُقفل صفراً" : ""; acts = button("pick", "بحث", i) + (bal ? "" : owes && S && data.decisions ? button("settle", end, i) : button("approve", end, i));
     } else {
       const bal = entity === "cashbox" ? boxCheck([], r.to, div).problem : null;
       badge = ["n", "جديدة"]; note = bal ? "افتتاحيها ليس صفراً، فاختر مصدره" : ""; acts = (bal ? "" : button("approve", "تأكيد أنها جديدة", i, true)) + button("pick", "بحث", i);
@@ -164,13 +175,21 @@
       + `<td data-l="النوع">${esc((TABS.find((t) => t[0] === x.link.entity) || [])[1])} · ${esc(RELATIONS[x.link.relation])}</td><td data-l="الربط">${names(x.link.from_cards)} ← ${names(x.link.to_cards)}</td></tr>`).join("")}</tbody></table>`;
   }
 
+  function settlementLog(log) {
+    if (!(log || []).length) return "";
+    const act = { decide: "قرار تسوية", clear: "محو قرار", approve: "اعتماد نهائي", unapprove: "سقط الاعتماد بفك الربط", stock_final: "تثبيت لقطة مخزون", stock_reopen: "إعادة فتح لقطة" };
+    const kind = { dead_debt: "شطب دين ميت", difference: "فرق حساب", waive_credit: "تنازل عن رصيد دائن" };
+    const row = (x) => { const d = x.after || x.before || {}; const cur = d.currency === "USD" ? "$" : "ل.س"; return `<tr><td data-l="الوقت"><bdi>${esc(new Date(x.at).toLocaleString("en-GB", { timeZone: "Asia/Damascus", dateStyle: "short", timeStyle: "short" }))}</bdi></td><td data-l="الإجراء">${esc(act[x.action] || x.action)}</td><td data-l="الحساب">${esc(d.card ? d.card.name : d.year || "")}</td><td data-l="القيمة">${known(d.original) ? `<bdi>${num(d.original)}</bdi> ← <bdi>${num(d.opening)} ${cur}</bdi>` : "—"}</td><td data-l="السبب">${esc(kind[d.kind] || "")}<small>${esc(d.reason || "")}</small></td></tr>`; };
+    return `<h2>سجل التسويات</h2><table><thead><tr><th>الوقت</th><th>الإجراء</th><th>الحساب</th><th>من ← إلى (عملة ${FROM_YEAR})</th><th>السبب</th></tr></thead><tbody>${log.map(row).join("")}</tbody></table>`;
+  }
+
   function bodyHtml(data, tab, picked) {
-    if (tab === "log") return logHtml(data.log);
+    if (tab === "log") return logHtml(data.log) + settlementLog(data.settlementLog);
     const t = buildTab(data, tab);
     const card = (label, value) => `<div class="fl-k">${label}<b><bdi>${value}</bdi></b></div>`;
-    return `<div class="fl-cards">${card("اكتمال الربط", `${t.percent}%`)}${card("بطاقات مربوطة", `${t.linked} / ${t.total}`)}${card("اقتراح ينتظرك", t.proposals)}${card("بلا مقابل", t.unmatched)}${card("تعارض", t.conflicts)}</div>`
+    return `<div class="fl-cards">${card("اكتمال الربط", `${t.percent}%`)}${card("بطاقات مراجَعة", `${t.linked} / ${t.total}`)}${card("اقتراح ينتظرك", t.proposals)}${card("بلا مقابل", t.unmatched)}${card("تعارض", t.conflicts)}</div>`
       + `<input type="search" data-filter placeholder="بحث في الجدول بالاسم أو الرمز أو المعرّف" aria-label="بحث في الجدول" value="${esc(filter)}">`
-      + (t.rows.length ? `<table><thead><tr><th>بطاقة ${FROM_YEAR}</th><th>بطاقة ${TO_YEAR}</th><th>${tab === "cashbox" ? "العملة والمطابقة" : tab === "item" ? "الوحدة والعامل" : tab === "store" ? "" : "العملة"}</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody>${t.rows.map((r, i) => rowHtml(tab, r, i, data.syp_divisor)).join("")}</tbody></table>` : `<p class="fl-m">لا بطاقات بعد.</p>`)
+      + (t.rows.length ? `<table><thead><tr><th>بطاقة ${FROM_YEAR}</th><th>بطاقة ${TO_YEAR}</th><th>${tab === "cashbox" ? "العملة والمطابقة" : tab === "item" ? "الوحدة والعامل" : tab === "store" ? "" : "العملة"}</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody>${t.rows.map((r, i) => rowHtml(tab, r, i, data)).join("")}</tbody></table>` : `<p class="fl-m">لا بطاقات بعد.</p>`)
       + pickerHtml(t, picked);
   }
 
@@ -183,7 +202,7 @@
 .fl-msg{position:sticky;top:0;z-index:1;background:#2a2115;color:#fff;border-radius:8px;padding:8px 14px}.fl-msg:empty{display:none}
 @media(max-width:720px){.fl thead{display:none}.fl table,.fl tbody,.fl tr,.fl td{display:block;width:100%}.fl tr{border-bottom:3px solid #dccfae;padding:6px 0}.fl td{border:0;padding:5px 12px}.fl td[data-l]:not(:empty)::before{content:attr(data-l);display:block;font-size:12px;color:#7a6a4d}.fl-two{grid-template-columns:1fr}}`;
 
-  let chip = null, panel = null, data = null, tab = "item", picked = null, generation = 0, filter = "", userId = null, watched = false, busy = false;
+  let ui = S ? S.newUi() : null, chip = null, panel = null, data = null, tab = "item", picked = null, generation = 0, filter = "", userId = null, watched = false, busy = false;
   const client = () => window.ozkSupabaseClient || null;
 
   async function load(c) {
@@ -195,11 +214,15 @@
     const res = await c.rpc("fiscal_links_read", { p_from: FROM_YEAR, p_to: TO_YEAR }, { get: true });
     if (res.error || !res.data) return null;
     const has = (y) => (res.data.cards || []).some((x) => x.year === y);
-    return has(FROM_YEAR) && has(TO_YEAR) ? res.data : null;
+    if (!has(FROM_YEAR) || !has(TO_YEAR)) return null;
+    // الهجرة 76 غائبة ⇒ صفحة الربط كما هي بلا تبويبات التسوية. انقطاع ⇒ يُعاد مع التحديث التالي.
+    const more = S ? await c.rpc("fiscal_settlements_read", { p_from: FROM_YEAR, p_to: TO_YEAR }, { get: true }) : null;
+    if (!more || more.error || !more.data) return res.data;
+    return { ...res.data, decisions: more.data.decisions || [], settlementLog: more.data.log || [], book: more.data };
   }
 
   function close() { if (panel) { panel.remove(); panel = null; picked = null; } }
-  function reset() { generation++; data = null; close(); if (chip) { chip.remove(); chip = null; } }
+  function reset() { generation++; data = null; if (S) ui = S.newUi(); close(); if (chip) { chip.remove(); chip = null; } }
 
   function watchAuth(c) {
     if (watched || !c || !c.auth || typeof c.auth.onAuthStateChange !== "function") return;
@@ -224,8 +247,10 @@
 
   function draw() {
     if (!panel || !data) return;
-    panel.querySelector("[data-tabs]").innerHTML = TABS.map(([k, label]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${label}</button>`).join("");
-    panel.querySelector("[data-body]").innerHTML = bodyHtml(data, tab, picked);
+    const tabs = data.book ? [...TABS.slice(0, -1), ...S.TABS, TABS[TABS.length - 1]] : TABS;
+    if (!tabs.some((t) => t[0] === tab)) tab = "item";
+    panel.querySelector("[data-tabs]").innerHTML = tabs.map(([k, label]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${label}</button>`).join("");
+    panel.querySelector("[data-body]").innerHTML = data.book && S.has(tab) ? S.html(tab, data, data.book, ui) : bodyHtml(data, tab, picked);
     applyFilter();
   }
   function message(text) { const el = panel && panel.querySelector("[data-msg]"); if (el) el.textContent = text; }
@@ -234,10 +259,11 @@
     if (panel || !data) return;
     panel = document.createElement("div");
     panel.className = "fl"; panel.dir = "rtl"; panel.setAttribute("role", "dialog"); panel.setAttribute("aria-label", "ربط بطاقات السنتين");
-    panel.innerHTML = `<style>${CSS}</style><main><div class="fl-msg" role="status" data-msg></div><div class="fl-head"><div><h1>ربط بطاقات ${FROM_YEAR} مع ${TO_YEAR}</h1><small>للمالك وحده. لا يُستعمل أي ربط في الحسابات أو الطباعة قبل اعتمادك، ولا يُكتب شيء في الإداري.</small></div><button type="button" data-close>إغلاق</button></div><div class="fl-tabs" role="tablist" data-tabs></div><div data-body></div></main>`;
+    panel.innerHTML = `<style>${CSS}${S ? S.CSS : ""}</style><main><div class="fl-msg" role="status" data-msg></div><div class="fl-head"><div><h1>ربط بطاقات ${FROM_YEAR} مع ${TO_YEAR}</h1><small>للمالك وحده. لا يُستعمل أي ربط في الحسابات أو الطباعة قبل اعتمادك، ولا يُكتب شيء في الإداري.</small></div><button type="button" data-close>إغلاق</button></div><div class="fl-tabs" role="tablist" data-tabs></div><div data-body></div></main>`;
     panel.addEventListener("click", onClick);
     panel.addEventListener("submit", onSubmit);
     panel.addEventListener("input", onSearch);
+    panel.addEventListener("change", (e) => { if (settling()) S.change(e, settleCtx()); });
     document.body.appendChild(panel);
     draw();
   }
@@ -264,15 +290,24 @@
     return false;
   }
 
+  const settling = () => Boolean(data && data.book && S.has(tab));
+  const settleCtx = () => ({
+    tab, data, book: data.book, ui, call, draw, message, armed,
+    show: (sel) => { const el = panel && panel.querySelector(sel); if (el) el.scrollIntoView({ block: "center" }); },
+    count: (n) => { const el = panel && panel.querySelector("[data-count]"); if (el) el.textContent = String(n); },
+  });
+
   function onClick(event) {
     if (event.target.closest("[data-close]")) { close(); return; }
+    if (settling() && S.click(event, settleCtx())) return;
     const t = event.target.closest("[data-tab]");
-    if (t) { tab = t.dataset.tab; picked = null; filter = ""; message(""); draw(); return; }
+    if (t) { tab = t.dataset.tab; picked = null; filter = ""; if (S) ui = { ...S.newUi(), idle: ui.idle }; message(""); draw(); return; }
     const btn = event.target.closest("[data-act]");
     if (!btn) return;
     const row = buildTab(data, tab).rows[Number(btn.dataset.i)];
     if (!row) return;
     const from = row.from.map((c) => c.seq), to = row.to.map((c) => c.seq);
+    if (btn.dataset.act === "settle") { tab = "settle"; filter = ""; ui = { ...S.newUi(), filter: row.from[0].name, picked: new Set([`${row.from[0].entity}|${row.from[0].seq}`]), form: { action: "close", opening: "", kind: "", reason: "" } }; message("اختر نوع التسوية واكتب سببها، ثم «معاينة وحفظ»."); draw(); return; }
     if (btn.dataset.act === "approve") approve(from, to);
     if (btn.dataset.act === "factor" && row.problem === "currency_needs_review") { if (armed(btn, REVIEW[row.problem][1], `العملة كانت ${curText(row.from[0].currency)} وصارت ${curText(row.to[0].currency)}. لا يُحوَّل أي رصيد.`)) approve(from, to, true); return; }
     if (btn.dataset.act === "factor" && armed(btn, REVIEW.factor_needs_review[1], `عدد ${row.to[0].unit} في ${row.to[0].unit2 || row.from[0].unit2}: كان ${factorOf(row.from[0]) ?? "غير محدد"} وصار ${factorOf(row.to[0]) ?? "غير محدد"}.`)) approve(from, to, true);
@@ -297,12 +332,12 @@
   }
 
   function applyFilter() {
-    const q = norm(filter);
+    const q = norm(settling() ? ui.filter : filter);
     for (const tr of panel.querySelectorAll("[data-q]")) tr.style.display = !q || tr.dataset.q.includes(q) ? "" : "none";
   }
 
   function onSearch(event) {
-    if (event.target.matches("[data-filter]")) { filter = event.target.value; applyFilter(); return; }
+    if (event.target.matches("[data-filter]")) { if (settling()) ui.filter = event.target.value; else filter = event.target.value; applyFilter(); return; }
     if (!event.target.matches("[data-search]")) return;
     const q = norm(event.target.value);
     for (const l of panel.querySelectorAll("[data-n]")) l.style.display = !q || l.dataset.n.includes(q) || l.querySelector("input").checked ? "" : "none";

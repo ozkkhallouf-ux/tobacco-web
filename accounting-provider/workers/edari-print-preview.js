@@ -66,11 +66,11 @@ function renderDocuments(item, { itemName, noBalance = null, requireProof = fals
 }
 
 const NO_BALANCE_SCHEMA = "ozk.no-balance-parties.v1";
-function readNoBalanceParties(file) {
+function readNoBalanceParties(file, year = null) {
   if (!file) return null;
   const raw = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   if (!raw || raw.schema !== NO_BALANCE_SCHEMA || !Array.isArray(raw.parties)) throw new Error(`no-balance parties: ${NO_BALANCE_SCHEMA} with parties[] required`);
-  const seqs = noBalanceList(raw).map((x) => String(x).trim());
+  const seqs = noBalanceList(raw, year).map((x) => String(x).trim());
   if (seqs.some((x) => !/^\d+$/.test(x))) throw new Error("no-balance parties: Edari Seq numbers only");
   return new Set(seqs);
 }

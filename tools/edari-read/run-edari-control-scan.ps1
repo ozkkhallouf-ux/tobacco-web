@@ -15,6 +15,9 @@
 #                 second Edari read), only with -Apply and "$StateDir\sales-analytics-apply-enabled.flag"
 #                 -> control_ingest_batch (migration 58). Its own status block; a failure here is
 #                 logged and counted but never fails the control cycle. Rollback = delete that flag.
+#   4. year cards: tools/edari-read/run-edari-year-cards.ps1 -Apply, only with -Apply and
+#                 "$StateDir\year-cards-enabled.flag" (owner 2026-12-30: the year-linking page follows the
+#                 cards the owner types, read only). In its own process; a failure is logged only.
 #
 # Safety:
 #   1. Nothing is written to Edari or Ameen: the snapshot is read once into JSON files.
@@ -37,7 +40,7 @@
 [CmdletBinding()]
 param(
     [string]$EnvFile = 'C:\Users\LOQ\Documents\OZK-TOBACCO\secrets\accounting-worker.env',
-    [string]$Alias = 'edari2026',
+    [string]$Alias = '',
     [string]$StateDir = 'C:\ProgramData\OZK\control',
     [string]$Domains = 'audit,sales,collections,cash,profit',
     [string]$FloorDay = '2026-12-10',
@@ -45,12 +48,13 @@ param(
     [string]$NodeExe = 'node.exe',
     # Tests only: a stand-in for edari-snapshot.ps1 (same parameters, prints the snapshot folder last).
     [string]$SnapshotScript = '',
+    [string]$YearCardsScript = '',
     [int]$KeepRuns = 3,
     # Sales analytics (migration 58): approved identity map shared with the report publisher.
     [string]$SalesIdentity = 'C:\ProgramData\OZK-TOBACCO\EdariReportPublisher\reference\identity-approved.json',
     [string]$SalesFromDay = '2026-01-01',
     # Approved links between fiscal years (owner page). Needed only when the active year is after 2026.
-    [string]$LinksFile = 'C:\ProgramData\OZK-TOBACCO\EdariYearCards\fiscal-links.json',
+    [string]$LinksFile = 'C:\ProgramData\OZK\control\year-cards\fiscal-links.json',
     [switch]$Apply
 )
 
@@ -64,6 +68,9 @@ $snapScript = $(if ($SnapshotScript) { $SnapshotScript } else { Join-Path $PSScr
 foreach ($f in @($scanner, $snapScript)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari control scan: missing ' + (Split-Path -Leaf $f)) }
 }
+# Company year: the active one of fiscal-years.json; an alias of another year is refused.
+. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
 if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari control scan: invalid alias' }
 if ($Domains -notmatch '^[a-z]+(,[a-z]+)*$') { throw 'edari control scan: invalid domain list' }
 if ($FloorDay -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'edari control scan: FloorDay must be YYYY-MM-DD' }
@@ -261,6 +268,21 @@ if ($Apply -and (Test-Path -LiteralPath $salesFlag -PathType Leaf)) {
     $sa = Read-Status
     $sa['salesAnalytics'] = $block
     Write-Status $sa
+}
+
+# ---- 4. cards of the two years for the linking page (isolated: never fails the control cycle) ----
+if ($Apply -and (Test-Path -LiteralPath (Join-Path $StateDir 'year-cards-enabled.flag') -PathType Leaf)) {
+    try {
+        $ycScript = $(if ($YearCardsScript) { $YearCardsScript } else { Join-Path $PSScriptRoot 'run-edari-year-cards.ps1' })
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 0
+        $yc = @(& (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ycScript -StateDir (Join-Path $StateDir 'year-cards') -EnvFile $EnvFile -NodeExe $NodeExe -Apply 2>&1 | ForEach-Object { [string]$_ })
+        Write-ScanLog ('year cards exit={0} {1}' -f $LASTEXITCODE, (Limit ([string]($yc | Select-Object -Last 1)) 600))
+    } catch {
+        Write-ScanLog ('YEAR CARDS FAIL ' + (Limit $_.Exception.Message 300))
+    } finally {
+        $ErrorActionPreference = 'Stop'
+    }
 }
 
 # ---- retention: run folders and snapshots hold customer data; keep only the latest few ----

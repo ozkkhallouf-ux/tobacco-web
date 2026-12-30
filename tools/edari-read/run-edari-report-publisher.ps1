@@ -58,14 +58,14 @@
 [CmdletBinding()]
 param(
     [string]$EnvFile = 'C:\Users\LOQ\Documents\OZK-TOBACCO\secrets\accounting-worker.env',
-    [string]$Alias = 'edari2026',
+    [string]$Alias = '',
     [string]$StateDir = 'C:\ProgramData\OZK-TOBACCO\EdariReportPublisher',
     [string]$ReferenceDir = '',
     [string]$ModesPath = '',
     [string]$NodeExe = 'node.exe',
-    [string]$LinksFile = 'C:\ProgramData\OZK-TOBACCO\EdariYearCards\fiscal-links.json',
+    [string]$LinksFile = 'C:\ProgramData\OZK\control\year-cards\fiscal-links.json',
     # Last weeks of the closed year, built once at the switch (--tail-out). Read only when the active year is after 2026.
-    [string]$PreviousTailFile = 'C:\ProgramData\OZK-TOBACCO\EdariYearCards\previous-year-tail.json',
+    [string]$PreviousTailFile = 'C:\ProgramData\OZK\control\year-cards\previous-year-tail.json',
     [int]$LowThreshold = 50,
     [int]$MaxAgeMinutes = 30,
     [int]$KeepRuns = 3,
@@ -87,6 +87,9 @@ $ameenAgent = Join-Path $repoRoot 'tools\ameen-sync-agent.ps1'
 foreach ($f in @($producer, $publisher, $snapshotScript, $ameenAgent)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari report publisher: missing ' + (Split-Path -Leaf $f)) }
 }
+# Company year: the active one of fiscal-years.json; an alias of another year is refused.
+. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
 if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari report publisher: invalid alias' }
 if ($MaxAgeMinutes -lt 1 -or $MaxAgeMinutes -gt 120) { throw 'edari report publisher: MaxAgeMinutes must be 1..120' }
 if ($KeepRuns -lt 1) { $KeepRuns = 1 }

@@ -16,7 +16,7 @@
 //     enforce: «لا» صريحة أو تعذّر الوصول ⇒ لا طباعة (الطلب يدوي ويمكن إعادته بأمان). observe: يُسأل ويُسجّل فقط.
 // الخرج سطر JSON واحد بمحارف ASCII (\uXXXX للعربية) كي يقرأه Windows PowerShell 5.1 بلا تشويه ترميز.
 
-const { activeMappingFile } = require("../lib/fiscal-year");
+const { activeAlias, BARE_ID_YEAR, mappingFile, readableYears, registeredYear, scopedId } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
 const { loadModes, roleFor, DEFAULT_PATH } = require("../lib/local-modes");
@@ -87,13 +87,19 @@ function resolveReceipt(opts) {
   const cutoverAt = (loaded.modes.domains.invoices && loaded.modes.domains.invoices.cutoverAt) || null;
   const now = opts.now || Date.now();
   let snap = opts.snap, ref = opts.ref;
+  let year = opts.year || null;
   try {
-    if (!snap) snap = loadSnapshot(opts.snapDir, { now }).raw;
+    if (!snap) {
+      const loadedSnap = loadSnapshot(opts.snapDir, { now });
+      snap = loadedSnap.raw;
+      // السنة من القاعدة المقروءة فعلاً. alias غير مسجَّل (مختبر) ⇒ السنة النشطة.
+      year = registeredYear(loadedSnap.manifest.alias) || registeredYear(activeAlias());
+    }
     if (!ref) ref = opts.refDir ? loadSnapshot(opts.refDir, { now }).raw : snap;
   } catch (err) {
     return result("connection_failed", `تعذّرت قراءة لقطة الإداري (${s(err && err.message).slice(0, 80)}). لم يُطبع شيء.`);
   }
-  return resolveFromRaw({ ...opts, snap, ref, cutoverAt, now });
+  return resolveFromRaw({ ...opts, snap, ref, year, cutoverAt, now });
 }
 
 function invalidInput(opts) {
@@ -106,17 +112,20 @@ function invalidInput(opts) {
 
 // الحسم من لقطة خام جاهزة ووقت تحويل معروف — مشترك بين اللقطة المحلية (OZK2026) ولقطة by_number عن بُعد
 // (جهاز المحاسب عبر مستمع OZK2026، edari-reprint-remote.js). كل قواعد الرفض أدناه واحدة للمسارين.
-// opts: { snap, ref, number, date?, cutoverAt, mapping?, now? }
+// year: سنة الشركة المقروءة؛ تحدّد mapping (إن لم يُمرَّر) وتسبق المعرّف بعد 2026 (2027:5)، فلا يصطدم إذن أو قفل أو
+// «آخر إعادة طباعة» لفاتورة 2027 بفاتورة 2026 حملت الرقم الداخلي نفسه.
+// opts: { snap, ref, number, date?, year?, cutoverAt, mapping?, now? }
 function resolveFromRaw(opts) {
   const bad = invalidInput(opts);
   if (bad) return bad;
   const number = Number(opts.number);
   const date = s(opts.date);
   const { snap, ref, cutoverAt } = opts;
+  const year = opts.year || BARE_ID_YEAR;
   const now = opts.now || Date.now();
   let built;
   try {
-    built = buildCanonicalInvoices(snap, ref, opts.mapping);
+    built = buildCanonicalInvoices(snap, ref, opts.mapping || readJson(mappingFile(year)));
   } catch (err) {
     if (err && err.code === "PRINT_UNMAPPED") return result("unmapped", "قواعد طباعة الإداري غير مثبتة بعد على هذا الجهاز (PRINT_UNMAPPED). لم يُطبع شيء.");
     throw err;
@@ -134,7 +143,7 @@ function resolveFromRaw(opts) {
     const refused = built.refused.filter((r) => sameNumber(r.number));
     if (refused.length) return result("refused_invoice", `فاتورة الإداري رقم ${number} لا يمكن تحويلها إلى إيصال كاشير (${s(refused[0].reason).slice(0, 120)}). لم يُطبع شيء.`);
     if (all.length) return result("not_cashier", `الرقم ${number}${dateText} يخص فاتورة جملة أو مرتجعاً وليست فاتورة كاشير «مبيعات مركز». لا تُطبع على الطابعة الحرارية.`);
-    return result("not_found", `لا توجد فاتورة كاشير بالرقم ${number}${dateText} في لقطة الإداري الحديثة.`);
+    return result("not_found", `لا توجد فاتورة كاشير بالرقم ${number}${dateText} في لقطة الإداري الحديثة.${otherYearHint(year)}`);
   }
   const item = cashier[0];
   const c = item.canonical;
@@ -144,13 +153,19 @@ function resolveFromRaw(opts) {
   const invoice = {
     Number: number, Date: c.date, Total: Math.round((c.total - c.discount + c.extra) * 100) / 100, Currency: c.currency,
     Customer: c.partyName || "-", AgeSeconds: Number.isFinite(created) ? Math.round((now - created) / 1000) : null,
-    DocId: c.docId, CreatedAt: c.createdAt,
+    DocId: scopedId(year, c.docId), CreatedAt: c.createdAt,
   };
   if (decision !== "emit") {
     const [status, msg] = REFUSAL[decision] || ["refused", () => `الفاتورة رقم ${number} لا تُطبع (${decision}).`];
     return result(status, msg(number), { Decision: decision, Invoice: invoice });
   }
-  return result("ok", "", { Decision: decision, Invoice: invoice, item, itemName: itemNameResolver(ref) });
+  return result("ok", "", { Decision: decision, Invoice: invoice, year, item, itemName: itemNameResolver(ref) });
+}
+
+// بعد الانتقال السنوي الرقم نفسه موجود في السنتين: بلا تاريخ يُبحث في السنة النشطة وحدها.
+function otherYearHint(year) {
+  const others = readableYears().filter((y) => y !== year);
+  return others.length ? ` البحث كان في سنة ${year}؛ لفاتورة من سنة ${others.join(" أو ")} أدخل تاريخها.` : "";
 }
 
 function itemNameResolver(ref) {
@@ -159,12 +174,12 @@ function itemNameResolver(ref) {
 }
 
 // accounting_reprint_authorize: كل request_id يُسمح مرة واحدة ويُسجَّل بهوية العامل.
-async function authorize(ledgerMode, rpc, c, requestId) {
+async function authorize(ledgerMode, rpc, c, requestId, year = BARE_ID_YEAR) {
   if (ledgerMode === "off") return { mode: "off", go: true, reason: "ledger_off" };
   let r;
   try {
     r = await rpc("accounting_reprint_authorize", {
-      p_provider: "edari", p_doc_type: DOC_TYPE, p_doc_id: c.docId, p_request_id: requestId,
+      p_provider: "edari", p_doc_type: DOC_TYPE, p_doc_id: scopedId(year, c.docId), p_request_id: requestId,
       p_doc_date: c.date, p_created_at: c.createdAt, p_migrated: c.migratedFromAmeen === true,
     });
   } catch (err) {
@@ -198,7 +213,7 @@ async function prepareReceipt(opts) {
     } catch (err) {
       rpc = async () => { throw err; };
     }
-    auth = await authorize(ledgerMode, rpc, c, requestId);
+    auth = await authorize(ledgerMode, rpc, c, requestId, r.year);
   }
   const base = { Decision: r.Decision, Invoice: r.Invoice, Authorization: auth };
   if (!auth.go) {
@@ -210,7 +225,8 @@ async function prepareReceipt(opts) {
   }
   let receipt, balance;
   try {
-    balance = reprintBalance(item, opts.noBalance || null);
+    const noBalance = typeof opts.noBalance === "function" ? opts.noBalance(r.year) : opts.noBalance;
+    balance = reprintBalance(item, noBalance || null);
     receipt = toReceiptModel(c, { itemName, partyPhone: item.partyAccount.phone, balance: balanceForPrint(balance, c) });
     if (balance.unverified) receipt.Description = withUnverifiedNotice(receipt.Description);
   } catch (err) {
@@ -228,7 +244,7 @@ function asciiJson(obj) {
 }
 
 function publicResult(r) {
-  const { item, itemName, ...rest } = r; // eslint-disable-line no-unused-vars
+  const { item, itemName, year, ...rest } = r; // eslint-disable-line no-unused-vars
   return rest;
 }
 
@@ -241,10 +257,9 @@ async function main(argv) {
     return { Status: "ok", Provider: reprintProvider(loaded), ModesState: loaded.state };
   }
   if (cmd !== "resolve" && cmd !== "prepare") throw new Error("usage: edari-reprint.js role|resolve|prepare ...");
-  const mappingFile = arg("mapping", activeMappingFile());
   const opts = {
     snapDir: arg("snap"), refDir: arg("ref"), number: arg("number"), date: arg("date"), modesPath,
-    mapping: readJson(mappingFile), noBalance: readNoBalanceParties(arg("no-balance-parties")),
+    mapping: arg("mapping") ? readJson(arg("mapping")) : null, noBalance: (year) => readNoBalanceParties(arg("no-balance-parties"), year),
   };
   if (!opts.snapDir) throw new Error("--snap required");
   if (cmd === "resolve") return publicResult(resolveReceipt(opts));
@@ -258,4 +273,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { reprintBalance, DOC_TYPE, damascusDate, reprintProvider, reprintDecision, resolveReceipt, resolveFromRaw, prepareReceipt, publicResult, readJson, authorize, asciiJson, main };
+module.exports = { otherYearHint, reprintBalance, DOC_TYPE, damascusDate, reprintProvider, reprintDecision, resolveReceipt, resolveFromRaw, prepareReceipt, publicResult, readJson, authorize, asciiJson, main };

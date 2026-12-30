@@ -41,7 +41,7 @@ test("remote resolve: by_number from OZK2026 ⇒ the same Edari cashier summary,
   assert.equal(r.Remote, true);
   assert.equal(r.Invoice.Number, 42);
   assert.equal(r.Invoice.Total, 620);
-  assert.deepEqual(f.calls, [{ method: "POST", p: "/edari/by-number", body: { number: 42 } }]);
+  assert.deepEqual(f.calls, [{ method: "POST", p: "/edari/by-number", body: { number: 42, year: 0 } }]);
 });
 
 test("remote resolve: OZK2026 cutover is enforced (before cutover / migrated ⇒ refused, never Ameen)", async () => {

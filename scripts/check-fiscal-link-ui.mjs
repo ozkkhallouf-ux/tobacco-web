@@ -54,7 +54,7 @@ async function open(fake, viewport = { width: 1280, height: 900 }) {
   const page = await context.newPage();
   await page.goto(ORIGIN);
   await page.waitForTimeout(150);
-  return { page, writes: () => page.evaluate(() => window.__rpc.filter((x) => x[0] !== "fiscal_links_read")), close: () => context.close() };
+  return { page, writes: () => page.evaluate(() => window.__rpc.filter((x) => !/_read$/.test(x[0]))), close: () => context.close() };
 }
 const CHIP = "[data-ozk-fiscal-link]", row = (page, text) => page.locator(".fl tbody tr", { hasText: text }).first();
 const openPanel = async (fake, vp) => { const o = await open(fake, vp); await o.page.click(CHIP); return o; };

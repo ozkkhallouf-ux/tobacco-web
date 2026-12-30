@@ -46,7 +46,7 @@ function Test-EdariLabSandboxPath {
   $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
   if ($full -notmatch '^(?i)C:\\OZK-MIG\\') { return $false }
   if ($full -notmatch '(?i)\\sandbox') { return $false }
-  if ($full -match '(?i)\\Edari429(\\|$)|\\idari|edari2026') { return $false }
+  if ($full -match '(?i)\\Edari429(\\|$)|\\idari|edari20\d\d') { return $false }
   return $true
 }
 
@@ -85,7 +85,7 @@ function Read-EdariLabConfig {
     if ($port -eq $script:EdariLabLivePort) { throw 'edari lab: target.port 16000 is the live Edari server: refused' }
     if ($port -lt 1024 -or $port -gt 65535) { throw "edari lab: target.port $port out of range 1024..65535" }
     $alias = [string](Get-EdariLabProp $t 'alias' '')
-    if ($alias -match '(?i)^edari2026$') { throw 'edari lab: target.alias edari2026 is the live alias: refused' }
+    if ($alias -match '(?i)^edari20\d\d$') { throw 'edari lab: target.alias edari2026 is the live alias: refused' }
     if ($alias -cnotmatch $script:EdariLabAliasPattern) { throw "edari lab: target.alias must match ozk_sandbox_* (got '$alias')" }
     $target.serverHost = $h; $target.port = $port; $target.alias = $alias
   } else {
@@ -97,7 +97,7 @@ function Read-EdariLabConfig {
 
   $out = [string](Get-EdariLabProp $j 'outputDir' '')
   if (-not $out -or -not (Test-EdariLabUnder -Path $out -Root $script:EdariLabAllowedOutRoot)) { throw "edari lab: outputDir must be under $($script:EdariLabAllowedOutRoot) (got '$out')" }
-  if ($out -match '(?i)edari2026') { throw 'edari lab: outputDir must not name edari2026' }
+  if ($out -match '(?i)edari20\d\d') { throw 'edari lab: outputDir must not name edari2026' }
   $cfg.outputDir = [IO.Path]::GetFullPath($out).TrimEnd('\')
 
   $src = Get-EdariLabProp $j 'source'
@@ -131,8 +131,8 @@ function Read-EdariLabConfig {
   }
   if ($adonet.connectionTemplate -and $adonet.connectionTemplate -notmatch '\{alias\}') { $why += 'connectionTemplate must contain {alias}' }
   if ($adonet.embeddedTemplate -and $adonet.embeddedTemplate -notmatch '\{path\}') { $why += 'embeddedTemplate must contain {path}' }
-  if ($adonet.connectionTemplate -match '(?i)edari2026|(?<![0-9])16000(?![0-9])') { throw 'edari lab: adonet connectionTemplate names the live server; use {server} {port} {alias}' }
-  if ($adonet.embeddedTemplate -match '(?i)edari2026|Edari429|(?<![0-9])16000(?![0-9])') { throw 'edari lab: adonet embeddedTemplate names a live server or folder; use {path}' }
+  if ($adonet.connectionTemplate -match '(?i)edari20\d\d|(?<![0-9])16000(?![0-9])') { throw 'edari lab: adonet connectionTemplate names the live server; use {server} {port} {alias}' }
+  if ($adonet.embeddedTemplate -match '(?i)edari20\d\d|Edari429|(?<![0-9])16000(?![0-9])') { throw 'edari lab: adonet embeddedTemplate names a live server or folder; use {path}' }
   if (($adonet.connectionTemplate + ';' + $adonet.embeddedTemplate) -match '(?i)(password|pwd)\s*=') { throw 'edari lab: adonet templates must not carry a password' }
   if ($adonet.parameterPrefix -notin @('@', ':', '?')) { $why += 'parameterPrefix must be @, : or ?' }
   if ($adonet.dateParameters -notin @('native', 'text-cast')) { $why += 'dateParameters must be native or text-cast' }

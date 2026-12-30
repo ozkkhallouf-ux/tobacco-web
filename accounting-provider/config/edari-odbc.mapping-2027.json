@@ -1,0 +1,219 @@
+{
+  "_comment": "Meaning of Edari codes in the 2027 company. Same rules as edari-odbc.mapping.json (2026); every internal id, account code and currency code here was read from the 2027 company, because Edari reuses 2026 numbers for other things (83 = USD cash boxes, not SYP customers; 333 = wholesale sales, not invoice extras; SYP = currency 1, not 2). In use only once fiscal-years.json makes 2027 active; until then its 'pending' list there says what is not proven.",
+  "books": {
+    "0:0": {
+      "kind": "other",
+      "channel": "none",
+      "evidence": "opening stock (the owner's physical count, entered by hand); FileBlBk 2026-12-30"
+    },
+    "1:0": {
+      "kind": "purchase",
+      "channel": "none",
+      "evidence": "«المشتريات»; FileBlBk 2026-12-30"
+    },
+    "2:0": {
+      "kind": "purchase_return",
+      "channel": "none",
+      "evidence": "«مرتجع المشتريات»; FileBlBk 2026-12-30"
+    },
+    "3:0": {
+      "kind": "other",
+      "channel": "none",
+      "evidence": "stock input; FileBlBk 2026-12-30"
+    },
+    "4:0": {
+      "kind": "sale",
+      "channel": "retail",
+      "evidence": "«مبيعات المفرق»; FileBlBk 2026-12-30"
+    },
+    "4:1": {
+      "kind": "sale",
+      "channel": "wholesale",
+      "evidence": "«مبيعات الجملة»; FileBlBk 2026-12-30"
+    },
+    "5:0": {
+      "kind": "sale_return",
+      "channel": "retail",
+      "evidence": "«مرتجعات مفرق»; FileBlBk 2026-12-30"
+    },
+    "5:1": {
+      "kind": "sale_return",
+      "channel": "wholesale",
+      "evidence": "«مرتجعات الجملة»; FileBlBk 2026-12-30"
+    },
+    "6:0": {
+      "kind": "other",
+      "channel": "none",
+      "evidence": "stock output; FileBlBk 2026-12-30"
+    },
+    "7:0": {
+      "kind": "other",
+      "channel": "none",
+      "evidence": "transfer in; FileBlBk 2026-12-30"
+    },
+    "8:0": {
+      "kind": "other",
+      "channel": "none",
+      "evidence": "transfer out; FileBlBk 2026-12-30"
+    }
+  },
+  "stores": {
+    "1": "مستودع المركز",
+    "2": "مستودع الإحتياطي",
+    "3": "بضاعة الأمانة"
+  },
+  "stockExcludedStores": [
+    "3"
+  ],
+  "stockExcludedStoresEvidence": "Owner rule 2026-09-30: consignment goods are not available stock. In 2027 the consignment warehouse is number 3 («بضاعة الأمانة»); it was 4 in 2026.",
+  "ledgerIncludesUnposted": true,
+  "ledgerIncludesUnpostedEvidence": "Edari behaviour, proven on the 2026 company (385/385 accounts).",
+  "accountMasters": {
+    "customers": [
+      "94",
+      "93"
+    ],
+    "cash": [
+      "83",
+      "84"
+    ],
+    "expenses": [
+      "44"
+    ]
+  },
+  "accountMastersEvidence": "Edari 2027 company read on OZK2026 2026-12-30 (accounts, FileBlBk, FileCrMst, File17n), before any document existed in it: 94 زبائن الدولار, 93 زبائن السوري, 83 صناديق الدولار, 84 صناديق السوري, 44 المصاريف العامة",
+  "journalAdjustments": {
+    "discountAccountCodes": [
+      "34"
+    ],
+    "extraAccountCodes": null,
+    "invoiceDiscountExpenseCodes": null
+  },
+  "journalAdjustmentsEvidence": "34 = الحسم التجاري الممنوح, and the 2027 sale books point their invoice discount at it (not at an expense account as in 2026), so no expense line has to be skipped. No account for invoice extras yet: 333 is wholesale sales in 2027 and must not be used.",
+  "dailyMovement": {
+    "cashboxGroups": [
+      {
+        "key": "usd",
+        "label": "صناديق الدولار",
+        "codes": [
+          "130",
+          "131"
+        ]
+      },
+      {
+        "key": "syp",
+        "label": "صناديق السوري",
+        "codes": [
+          "134",
+          "133"
+        ]
+      },
+      {
+        "key": "shamcash",
+        "label": "صناديق الشام كاش",
+        "codes": [
+          "132",
+          "135"
+        ]
+      }
+    ],
+    "liquidityExcludedCodes": [],
+    "ignoredCashCodes": [],
+    "evidence": "Same grouping as the owner's 2026-12-02 decision, on the 2027 boxes by their own names: 130 عمر $, 131 مركز $, 134 عمر ل.س, 133 مركز ل.س, 132 شام كاش $, 135 شام كاش ل.س. No cash-difference account exists in 2027 yet."
+  },
+  "priceLevels": {
+    "wholesale": 1,
+    "retail": 2
+  },
+  "priceExclusions": {
+    "items": [],
+    "note": "The 2026 exclusions are item codes of the 2026 company; the same codes can be other items in 2027."
+  },
+  "priceUnit": "unit1",
+  "priceCurrency": null,
+  "itemIdentity": {
+    "edariId": "File13n.Num",
+    "siteField": "approved year links (fiscal_year_links), never the code alone",
+    "evidence": "docs/ai/topics/fiscal-year-links.md"
+  },
+  "customerInvoices": {
+    "nonCustomerParties": [
+      {
+        "seq": "19",
+        "name": "صندوق عمر $",
+        "reason": "cash box, not a customer",
+        "decision": "owner 2026-12-12 11:33Z: a cash sales box is not a customer"
+      },
+      {
+        "seq": "20",
+        "name": "صندوق مركز $",
+        "reason": "cash box, not a customer",
+        "decision": "owner 2026-12-12 11:33Z: a cash sales box is not a customer"
+      },
+      {
+        "seq": "85",
+        "name": "صندوق الدولار شام كاش",
+        "reason": "cash box, not a customer",
+        "decision": "owner 2026-12-12 11:33Z: a cash sales box is not a customer"
+      },
+      {
+        "seq": "86",
+        "name": "صندوق مركز ل.س",
+        "reason": "cash box, not a customer",
+        "decision": "owner 2026-12-12 11:33Z: a cash sales box is not a customer"
+      },
+      {
+        "seq": "87",
+        "name": "صندوق عمر ل.س",
+        "reason": "cash box, not a customer",
+        "decision": "owner 2026-12-12 11:33Z: a cash sales box is not a customer"
+      },
+      {
+        "seq": "88",
+        "name": "صندوق ل.س شام كاش",
+        "reason": "cash box, not a customer",
+        "decision": "owner 2026-12-12 11:33Z: a cash sales box is not a customer"
+      }
+    ],
+    "evidence": "Edari 2027 company read on OZK2026 2026-12-30 (accounts, FileBlBk, FileCrMst, File17n), before any document existed in it"
+  },
+  "print": {
+    "unitByOUnt": {
+      "0": "unit1",
+      "1": "unit1",
+      "2": "unit2"
+    },
+    "qtyIn": "base",
+    "partyKey": "Seq",
+    "currencyByCurr": {
+      "0": "USD",
+      "1": "SYP"
+    },
+    "amountsIn": "invoice",
+    "paidField": "Payment",
+    "paidCrossCheck": "TotPayed",
+    "extraField": "none",
+    "retailSypRate": {
+      "pattern": "ل\\.?س\\.?\\s*سعر\\s*([0-9][0-9,.]*)",
+      "min": 50,
+      "max": 1000
+    },
+    "displayCarton": true,
+    "evidence": "Column meanings are Edari's own and proven on the 2026 company. Different in 2027: SYP is currency 1, and it is the new lira (owner 2026-12-30: two zeros removed, base rate 150 per dollar in File17n), so the sane range of a rate is 50-1000."
+  },
+  "settingsGuard": {
+    "sypCurr": 1,
+    "baseSypPerUsd": 150,
+    "dailyMin": 100,
+    "dailyMax": 300
+  },
+  "lineKinds": {
+    "verified": false,
+    "openingVouchers": [],
+    "employeeParties": [],
+    "invoiceDiscountCodes": [
+      "34"
+    ],
+    "_comment": "Unverified = no line kinds, the smart credit limit stays off for 2027 documents until a device evidence run is reviewed and the owner approves (fail closed)."
+  }
+}

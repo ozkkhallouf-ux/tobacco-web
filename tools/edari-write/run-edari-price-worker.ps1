@@ -24,7 +24,7 @@
 [CmdletBinding()]
 param(
     [string]$EnvFile = 'C:\Users\LOQ\Documents\OZK-TOBACCO\secrets\accounting-worker.env',
-    [string]$Alias = 'edari2026',
+    [string]$Alias = '',
     [string]$StateDir = 'C:\ProgramData\OZK-TOBACCO\EdariPriceWorker',
     [string]$NodeExe = 'node.exe',
     [int]$MaxBatch = 200,
@@ -44,6 +44,9 @@ Set-StrictMode -Version 2
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $worker = Join-Path $repoRoot 'accounting-provider\workers\edari-price-live.js'
 if (-not (Test-Path -LiteralPath $worker -PathType Leaf)) { throw 'edari price worker: worker script not found' }
+# Company year: the active one of fiscal-years.json; an alias of another year is refused.
+. (Join-Path $PSScriptRoot '..\edari-read\edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
 if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari price worker: invalid alias' }
 if ($MaxBatch -lt 1 -or $MaxBatch -gt 200) { throw 'edari price worker: MaxBatch must be 1..200' }
 
@@ -96,7 +99,7 @@ if ($Watch) {
 if ($doApply) { $nodeArgs += '--apply' }
 # Company years after 2026: the worker matches cards by the owner's approved links, never by a reused item code.
 # It refuses to run without both files; for 2026 they are not read.
-$nodeArgs += @('--identity', 'C:\ProgramData\OZK-TOBACCO\EdariReportPublisher\reference\identity-approved.json', '--links', 'C:\ProgramData\OZK-TOBACCO\EdariYearCards\fiscal-links.json')
+$nodeArgs += @('--identity', 'C:\ProgramData\OZK-TOBACCO\EdariReportPublisher\reference\identity-approved.json', '--links', 'C:\ProgramData\OZK\control\year-cards\fiscal-links.json')
 Write-WorkerLog ('start watch={0} apply={1}' -f [bool]$Watch, $doApply)
 
 $global:LASTEXITCODE = 0

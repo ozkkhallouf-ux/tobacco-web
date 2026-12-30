@@ -181,3 +181,13 @@ test("customer invoices: a clean report is complete; refused documents before th
   assert.equal(old.ok, true); assert.equal(old.summary.bills, 0);
   assert.equal(buildEdariCustomerInvoices({ ...base, snap, mapResult: idmap.validateMap([{ entity: "x" }]) }).problems[0].kind, "MAP_INVALID");
 });
+
+test("customer invoices: the phone is the one on the card of the account written on the invoice; address text is not a phone", () => {
+  const snap = { invoice_heads_changed: [head(), head({ Seq: 2, Num: 43, Two: 701 }), head({ Seq: 3, Num: 44, Two: 702 })], invoice_lines_changed: [1, 2, 3].map((i) => line({ Seq: i, BillSeq: i })) };
+  const [a, b] = REF.accounts_raw;
+  // الاسم نفسه لحسابين: الرقم يتبع الحساب لا الاسم. وتغيير اسم البطاقة لا يغيّره.
+  const ref = { ...REF, accounts_raw: [{ ...a, Address: " 0900 000  001 " }, { ...b, Name1: a.Name1, Address: "+963 900 000 002" }, { ...b, Seq: 702, Num: "2210901", Name1: "ثالث", Address: "دمشق، شارع 12" }] };
+  const phones = (r) => Object.fromEntries(buildEdariCustomerInvoices({ ...base, ref: r, snap }).items.flatMap((g) => g.invoices.map((i) => [i.number, i.customerPhone])));
+  assert.deepEqual(phones(ref), { 42: "0900 000 001", 43: "+963 900 000 002", 44: undefined });
+  assert.equal(phones({ ...ref, accounts_raw: ref.accounts_raw.map((r) => ({ ...r, Name1: `${r.Name1} (معدّل)` })) })[42], "0900 000 001");
+});

@@ -227,6 +227,25 @@ try {
     Assert-True ([int](Read-Status $s4).salesAnalytics.consecutiveFailures -eq 0) 'sales success resets its counter'
     $all = (Read-Log $s4) + (Read-Text (Join-Path $s4 'status.json')) + $r.Out
     Assert-True ($all -notmatch [regex]::Escape($secret)) 'no secret after sales cycles'
+
+    Write-Host '7. year cards step (owner page), own flag, never fails the cycle'
+    $fakeCards = Join-Path $base 'fake-year-cards.ps1'
+    $cardsCalls = Join-Path $base 'cards-calls.txt'
+    [IO.File]::WriteAllText($fakeCards, ('param([string]$StateDir, [string]$EnvFile, [string]$NodeExe, [switch]$Apply)' + "`r`n" + '[IO.File]::AppendAllText("' + $cardsCalls + '", ($StateDir + "|" + [bool]$Apply + "`n")); Write-Output "cards 10"; exit 3' + "`r`n"), $utf8)
+    Set-Mode 'ok'; Set-SalesMode 'ok'
+    $r = Invoke-Wrapper $s4 @('-Apply', '-YearCardsScript', $fakeCards)
+    Assert-True ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $cardsCalls)) 'no year cards step without year-cards-enabled.flag'
+    [IO.File]::WriteAllText((Join-Path $s4 'year-cards-enabled.flag'), 'test', $utf8)
+    $r = Invoke-Wrapper $s4 @('-YearCardsScript', $fakeCards)
+    Assert-True ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $cardsCalls)) 'no year cards step without -Apply'
+    $r = Invoke-Wrapper $s4 @('-Apply', '-YearCardsScript', $fakeCards)
+    Assert-True ($r.Code -eq 0 -and (Read-Text $cardsCalls).Trim() -eq ((Join-Path $s4 'year-cards') + '|True')) "year cards called once with -Apply and its own folder: $(Read-Text $cardsCalls)"
+    Assert-True ((Read-Log $s4) -match 'year cards exit=3 cards 10') 'year cards exit code and last line logged; the cycle still succeeds'
+
+    Write-Host '8. company year: only the active one'
+    Set-Mode 'ok'
+    $r = Invoke-Wrapper $s4 @('-Alias', 'edari2099')
+    Assert-True ($r.Code -ne 0 -and $r.Out -match 'edari fiscal year' -and @(Read-Calls).Count -eq 0) 'an alias of another year is refused before any read'
 } finally {
     Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -14,10 +14,10 @@
 // لا يطبع ولا يتصل بطابعة: يكتب ملف الإيصال JSON فقط، والطباعة يجريها الرسّام المثبّت من أداة الكاشير.
 // الخرج سطر JSON واحد بمحارف ASCII (\uXXXX للعربية) كي يقرأه Windows PowerShell 5.1 بلا تشويه ترميز.
 
-const { activeMappingFile } = require("../lib/fiscal-year");
+const { BARE_ID_YEAR, readableYears } = require("../lib/fiscal-year");
 const fs = require("fs");
 const path = require("path");
-const { resolveFromRaw, prepareReceipt, publicResult, asciiJson, readJson } = require("./edari-reprint");
+const { otherYearHint, resolveFromRaw, prepareReceipt, publicResult, asciiJson, readJson } = require("./edari-reprint");
 const { readNoBalanceParties } = require("./edari-print-preview");
 const { fromByNumberSnapshot } = require("../../tools/manual-a4-print/lib/edari-source");
 const remote = require("../../tools/manual-a4-print/lib/edari-remote");
@@ -33,10 +33,13 @@ function createFetcher({ url, tokenFile, certFile, timeoutMs = 130_000, request 
   const raw = request || remote.remoteRequest({
     url, token: remote.readTokenFile(tokenFile), certPem: fs.readFileSync(certFile, "utf8"), timeoutMs,
   });
-  return async function fetchByNumber(number) {
+  // السنة: تاريخ كتبه المحاسب يحدّد شركتها، وبلا تاريخ 0 = السنة النشطة على OZK2026 (هو المرجع، لا نسخة هذا الجهاز).
+  return async function fetchByNumber(number, date = "") {
+    const typed = Number(s(date).slice(0, 4));
+    const want = readableYears().includes(typed) ? typed : 0;
     let r;
     try {
-      r = await raw("POST", "/edari/by-number", { number });
+      r = await raw("POST", "/edari/by-number", { number, year: want });
     } catch (err) {
       return { refusal: result("connection_failed", "تعذّرت القراءة من الإداري عبر جهاز OZK2026. تأكد أن OZK2026 يعمل ومتصل بالشبكة ثم أعد المحاولة. لم يُطبع شيء.", { Detail: s(err && err.message).slice(0, 120) }) };
     }
@@ -48,6 +51,9 @@ function createFetcher({ url, tokenFile, certFile, timeoutMs = 130_000, request 
     if (r.json.source !== "edari") return { refusal: result("not_active", "مصدر الطباعة على OZK2026 ليس الإداري الآن (ملف أوضاع المزوّد). لم يُطبع شيء.") };
     // مجال reprint على OZK2026 هو المرجع، كما في العامل المحلي (reprintProvider). غيابه (مستمع أقدم) ⇒ رفض.
     if (r.json.reprint !== "edari") return { refusal: result("not_active", "إعادة طباعة الكاشير ليست على الإداري الآن في ملف أوضاع OZK2026. لم يُطبع شيء.") };
+    // مستمع أقدم لا يذكر السنة ولا يقرأ إلا 2026.
+    const year = r.json.year === undefined ? BARE_ID_YEAR : r.json.year;
+    if (!Number.isInteger(year) || (want && year !== want)) return { refusal: result("connection_failed", `جهاز OZK2026 لم يقرأ سنة ${want || "معروفة"} من الإداري (تحديثه مطلوب). لم يُطبع شيء.`) };
     let snap;
     try {
       snap = fromByNumberSnapshot(r.json.snapshot);
@@ -55,15 +61,15 @@ function createFetcher({ url, tokenFile, certFile, timeoutMs = 130_000, request 
       return { refusal: result("connection_failed", `لقطة الإداري المستلمة ناقصة (${s(err && err.message).slice(0, 80)}). لم يُطبع شيء.`) };
     }
     const noBalance = Array.isArray(r.json.noBalance) ? new Set(r.json.noBalance.map((x) => String(x))) : null;
-    return { snap, cutoverAt: r.json.cutoverAt || null, noBalance };
+    return { snap, year, cutoverAt: r.json.cutoverAt || null, noBalance };
   };
 }
 
 // الرسالة نفسها بصيغة جهاز المحاسب: «في الإداري» بدل «في لقطة الإداري الحديثة» (by_number يقرأ الرقم كله بلا نافذة).
-function localize(r, number, date) {
+function localize(r, number, date, year) {
   if (r && r.Status === "not_found") {
     const dateText = date ? ` بتاريخ ${date}` : "";
-    return { ...r, Message: `لا توجد فاتورة كاشير بالرقم ${number}${dateText} في الإداري.` };
+    return { ...r, Message: `لا توجد فاتورة كاشير بالرقم ${number}${dateText} في الإداري.${otherYearHint(year)}` };
   }
   return r;
 }
@@ -72,10 +78,10 @@ function localize(r, number, date) {
 async function remoteResolve(opts) {
   const number = Number(opts.number);
   if (!Number.isInteger(number) || number <= 0) return result("invalid_input", "أدخل رقم فاتورة صحيحاً.");
-  const got = await opts.fetchByNumber(number);
+  const got = await opts.fetchByNumber(number, opts.date);
   if (got.refusal) return got.refusal;
-  const r = resolveFromRaw({ ...opts, snap: got.snap, ref: got.snap, cutoverAt: got.cutoverAt });
-  return { r: { ...localize(r, number, s(opts.date)), Remote: true }, got };
+  const r = resolveFromRaw({ ...opts, snap: got.snap, ref: got.snap, year: got.year, cutoverAt: got.cutoverAt });
+  return { r: { ...localize(r, number, s(opts.date), got.year), Remote: true }, got };
 }
 
 async function runResolve(opts) {
@@ -88,7 +94,7 @@ async function runPrepare(opts) {
   if (!out.r) return out;
   if (out.r.Status !== "ok") return out.r;
   // الحسابات النقدية بلا رصيد: ملف هذا الجهاز إن وُجد، وإلا قائمة OZK2026 مع هذه القراءة.
-  const noBalance = opts.noBalance || out.got.noBalance;
+  const noBalance = (typeof opts.noBalance === "function" ? opts.noBalance(out.got.year) : opts.noBalance) || out.got.noBalance;
   const r = await prepareReceipt({ ...opts, noBalance, resolver: () => out.r });
   return { ...r, Remote: true };
 }
@@ -99,11 +105,10 @@ async function main(argv) {
   if (cmd !== "resolve" && cmd !== "prepare") throw new Error("usage: edari-reprint-remote.js resolve|prepare --remote-url ... --number N");
   const url = arg("remote-url"), tokenFile = arg("remote-token-file"), certFile = arg("remote-cert-file");
   if (!url || !tokenFile || !certFile) throw new Error("--remote-url و--remote-token-file و--remote-cert-file مطلوبة");
-  const mappingFile = arg("mapping", activeMappingFile());
   const opts = {
     fetchByNumber: createFetcher({ url, tokenFile, certFile, timeoutMs: Number(arg("timeout-ms", "130000")) || 130_000 }),
     number: arg("number"), date: arg("date"),
-    mapping: readJson(mappingFile), noBalance: readNoBalanceParties(arg("no-balance-parties")),
+    mapping: arg("mapping") ? readJson(arg("mapping")) : null, noBalance: (year) => readNoBalanceParties(arg("no-balance-parties"), year),
   };
   if (cmd === "resolve") return publicResult(await runResolve(opts));
   return publicResult(await runPrepare({ ...opts, requestId: arg("request-id"), outFile: arg("out"), ledgerMode: arg("ledger", "off") }));

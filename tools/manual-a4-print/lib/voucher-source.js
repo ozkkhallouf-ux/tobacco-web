@@ -32,7 +32,7 @@ const { activeMappingFile } = require("../../../accounting-provider/lib/fiscal-y
 const COMMITTED_MAPPING = require(activeMappingFile());
 
 const VOUCHER_TYPES = Object.freeze({ receipt: "سند قبض", payment: "سند دفع" });
-const VOUCHER_ID_RE = /^edari-voucher:(receipt|payment):([0-9]{1,9})$/;
+const VOUCHER_ID_RE = /^edari-voucher:(receipt|payment):(?:(20[0-9]{2}):)?([0-9]{1,9})$/;
 const str = (v) => (v == null ? "" : String(v).trim());
 const r2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 
