@@ -54,7 +54,7 @@ const TARGETS = Object.freeze(["a4", "receipt", "none"]);
 const DEFAULT_TARGETS = Object.freeze({ wholesale: "a4", retail: "receipt" });
 
 // أسباب «لا» من الدفتر: مؤقتة ⇒ تأجيل وإعادة في الدورة التالية؛ غير محسومة ⇒ in_doubt للمصالحة اليدوية؛ غير ذلك ⇒ تخطٍّ نهائي.
-const DEFER_REASONS = new Set(["ledger_unreachable", "in_progress", "retry", "in_progress_other_provider", "doc_key_reuse_awaiting_full_pass"]);
+const DEFER_REASONS = new Set(["ledger_unreachable", "in_progress", "retry", "in_progress_other_provider"]);
 // صفوف سجل الطباعة التي تحمل مطالبة قائمة في الدفتر (أُرسلت أو بقيت معلّقة): وحدها تُعدّ «صاحبة» المفتاح المحاسبي.
 const LEDGER_HOLDER_STATES = new Set(["printed", "in_doubt", "dispatching"]);
 const DOUBT_REASONS = new Set(["in_doubt", "claim_stale", "effect_already_started", "already_claimed"]);
@@ -157,40 +157,35 @@ function printTimings(e, { detectedAt, cycle, claimMs, dispatchMs, phasesInput }
 }
 
 // رقم فاتورة أعاد الإداري استعماله (قرار المالك 2026-12-12 بعد 13824 = 7238): الدفتر يرفض المفتاح المحاسبي
-// (نوع+قناة+رقم+تاريخ) لأن مستنداً آخر من الإداري طُبع به (doc_key_conflict). يُسمح بالطباعة فقط إن:
+// (نوع+قناة+رقم+تاريخ) لأن مستنداً آخر من الإداري طُبع به (doc_key_conflict). هوية المستند معرّفه
+// الداخلي لا رقمه (قرار المالك 2026-12-30)، سواء حُذف صاحب الرقم أو بقي. يُسمح بالطباعة فقط إن:
 //   * صاحب المفتاح سطر معروف في سجل الطباعة نفسه، بمعرّف داخلي مختلف (هوية مختلفة)، وحمل مطالبة في الدفتر؛ و
-//   * مرور كامل في هذه الدورة (وحده يكشف الحذف) يُثبت أن ذلك المستند لم يعد موجوداً في الإداري.
-//   * ومحتواها (بصمة الفاتورة المحاسبية) يختلف عن المحذوفة: المحتوى نفسه بمعرّف جديد = البيعة نفسها أُعيد إدراجها ⇒ حجب.
+//   * محتواها (بصمة الفاتورة المحاسبية) يختلف عن المحذوفة: المحتوى نفسه بمعرّف جديد = البيعة نفسها أُعيد إدراجها ⇒ حجب.
 // عندها تُطالَب الفاتورة الجديدة بمفتاح مميَّز بمعرّفها (<المفتاح>~<المعرّف>، اصطلاح distinct_document نفسه)، فلا يُمسّ
-// سطر الدفتر القديم ولا سجل الطباعة التاريخي، ويبقى منع التكرار بمعرّف المستند كما هو. بلا مرور كامل ⇒ انتظار (تأجيل
-// يفرض مروراً كاملاً في الدورة التالية، وحارس التقادم يحسم إن طال)؛ المستند القديم ما زال موجوداً أو صاحب المفتاح
-// مجهول ⇒ الحجب كما هو والطباعة يدوية.
+// سطر الدفتر القديم ولا سجل الطباعة التاريخي، ويبقى منع التكرار بمعرّف المستند كما هو. صاحب المفتاح مجهول ⇒ الحجب كما هو
+// والطباعة يدوية.
 // المفتاح المحاسبي الأصلي بلا لاحقة «~<المعرّف>»: بديل طُبع سابقاً بمفتاح مميَّز (A حُذفت ⇒ B طُبعت) يبقى صاحباً للرقم
 // نفسه، فيدخل فحص الوجود والبصمة لأي بديل لاحق (Codex P2 على #509: B حُذفت وأُعيد إدراجها C بالمحتوى نفسه).
 const baseDocKey = (k) => String(k).trim().toLowerCase().split("~")[0];
 
-function reusedNumberDecision(e, printLog, cycle) {
+function reusedNumberDecision(e, printLog) {
   const key = baseDocKey(e.ledgerDoc.docKey);
   const id = (x) => String(x).trim().toLowerCase();
   const holders = Object.values(printLog.entries).filter((x) => x !== e && x.ledgerDoc && LEDGER_HOLDER_STATES.has(x.state)
     && baseDocKey(x.ledgerDoc.docKey) === key && id(x.docId) !== id(e.docId));
   const previous = holders.map((x) => ({ docId: x.docId, number: x.number }));
   if (!holders.length) return { decision: "blocked", reason: "doc_key_conflict_unknown_holder", previous };
-  if (!cycle || !cycle.full) return { decision: "wait", reason: "doc_key_reuse_awaiting_full_pass", previous };
-  const fps = cycle.fingerprints || {};
-  const alive = holders.filter((x) => Object.prototype.hasOwnProperty.call(fps, String(x.docId).trim()));
-  if (alive.length) return { decision: "blocked", reason: "doc_key_conflict_previous_exists", previous };
   // المحتوى نفسه بمعرّف جديد (حذف وإعادة إدراج للبيعة نفسها) ليس بيعة جديدة ⇒ لا ورق ثانٍ.
   const fp = e.ledgerDoc.fingerprint;
   if (fp && holders.some((x) => x.ledgerDoc.fingerprint === fp)) return { decision: "blocked", reason: "doc_key_reuse_same_content", previous };
-  return { decision: "distinct", reason: "previous_deleted", docKey: `${key}~${id(e.docId)}`.slice(0, 200), previous };
+  return { decision: "distinct", reason: "other_document", docKey: `${key}~${id(e.docId)}`.slice(0, 200), previous };
 }
 
 // المطالبة بالدفتر، ومع doc_key_conflict يُحسم «رقم أُعيد استعماله» بـreusedNumberDecision (مطالبة ثانية بمفتاح مميَّز أو رفض).
-async function claimAllowingReusedNumber({ gate, key, e, printLog, cycle, report, at }) {
+async function claimAllowingReusedNumber({ gate, key, e, printLog, report, at }) {
   const claim = await gate.claim(e.ledgerDoc);
   if (claim.emit || claim.reason !== "doc_key_conflict") return claim;
-  const reuse = reusedNumberDecision(e, printLog, cycle);
+  const reuse = reusedNumberDecision(e, printLog);
   e.numberReuse = { decision: reuse.decision, reason: reuse.reason, previous: reuse.previous, at };
   report.numberReuse.push({ key, number: e.number, decision: reuse.decision, reason: reuse.reason, previous: reuse.previous });
   if (reuse.decision !== "distinct") return { emit: false, reason: reuse.reason, token: null };
@@ -269,13 +264,10 @@ async function runCycle(deps) {
   }
   if (recovered) persistLog();
 
-  // حالة الإداري كما قرأتها هذه الدورة (تُضبط بعد advance): لحسم «رقم أُعيد استعماله» وحده.
-  let cycleDocs = null;
-
   async function effect(key, e) {
     const tClaim = Date.now();
     const rpc0 = rpcLog.length;
-    const claim = await claimAllowingReusedNumber({ gate, key, e, printLog, cycle: cycleDocs, report, at: now().toISOString() });
+    const claim = await claimAllowingReusedNumber({ gate, key, e, printLog, report, at: now().toISOString() });
     const claimEndMs = Date.now();
     const claimMs = claimEndMs - tClaim;
     const claimRpcs = rpcLog.slice(rpc0);
@@ -344,7 +336,6 @@ async function runCycle(deps) {
   report.timings.snapshotSource = snapshot.source || "spawn";
   try {
     const adv = advance(sync, snapshot.raw, { now: now().toISOString() });
-    cycleDocs = { full: Boolean(adv.full), fingerprints: adv.state.fingerprints };
     if (adv.baseline) {
       saveState(syncFile, adv.state);
       printLog.lastFullPassAt = now().toISOString();

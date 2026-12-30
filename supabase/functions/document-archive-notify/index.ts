@@ -105,6 +105,10 @@ type SendOutcome =
 // نتيجة الإرسال بثلاث حالات. not_sent فقط حين يقول تيليغرام صراحةً ok=false (لم يُرسَل).
 // انقطاع أو مهلة أو جسم غير مقروء أو ok بلا message_id ⇒ unknown: قد يكون وصل.
 // لا نعيد نص خطأ تيليغرام (قد يتضمن تفاصيل الطلب)؛ الرمز وحده.
+function neverConnected(err: unknown): boolean {
+  return err instanceof TypeError && /client error \(Connect\)/.test(err.message);
+}
+
 async function telegramSend(method: string, body: FormData | Record<string, unknown>): Promise<SendOutcome> {
   const token = await botToken();
   const init: RequestInit = body instanceof FormData
@@ -113,7 +117,10 @@ async function telegramSend(method: string, body: FormData | Record<string, unkn
   let res: Response;
   try {
     res = await fetch(`https://api.telegram.org/bot${token}/${method}`, { ...init, signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS) });
-  } catch {
+  } catch (err) {
+    // فشل قبل اكتمال الاتصال نفسه (DNS أو TCP أو TLS): لم يخرج من الطلب شيء، فإعادته آمنة ولا تحتاج المالك (الفاتورة 7334).
+    // كل انقطاع بعده يبقى unknown. نص الخطأ يحمل رابطاً فيه التوكن: يُفحص هنا ولا يُسجَّل ولا يُعاد.
+    if (neverConnected(err)) return { outcome: "not_sent", error: `telegram_${method}_connect` };
     return { outcome: "unknown", error: `telegram_${method}_network` };
   }
   const data = await res.json().catch(() => null) as { ok?: boolean; result?: { message_id?: number } } | null;

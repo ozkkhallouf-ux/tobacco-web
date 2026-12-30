@@ -1001,10 +1001,9 @@ test("watcher log: shared append, retried, kept in memory on failure and flushed
 
 // ---- رقم فاتورة أعاد الإداري استعماله (قرار المالك 2026-12-12: 13824 أخذت رقم 7238 بعد حذف فاتورة الاختبار 13823) ----
 // A = Seq 2 رقم 102 (تُطبع ثم تُحذف)، B = Seq 3 بالرقم نفسه والتاريخ نفسه وهوية مختلفة.
-// B بيعة مختلفة المحتوى (سعر ومبلغ آخران)؛ B3same/sameSale = المحتوى نفسه بمعرّف جديد.
+// B بيعة مختلفة المحتوى (سعر ومبلغ آخران)؛ sameSale = المحتوى نفسه بمعرّف جديد.
 const B3 = head({ Seq: 3, Num: 102, Total: 30 });
 const reusedSale = () => sale(3, { Num: 102, Total: 30 }, { Price: 15 });
-const B3same = head({ Seq: 3, Num: 102 });
 const sameSale = () => sale(3, { Num: 102 });
 const logEntries = (h) => JSON.parse(fs.readFileSync(path.join(h.stateDir, "print-log.json"), "utf8")).entries;
 
@@ -1018,21 +1017,11 @@ async function printedThenReused() {
   return { h, oldEntry, oldRow };
 }
 
-test("number reuse: the old invoice deleted + a new one with the same number and another identity ⇒ waits for a full pass, then prints once under a distinct key", async () => {
+test("number reuse: the old invoice deleted + a new one with the same number and another identity ⇒ prints once under a distinct key", async () => {
   const { h, oldEntry, oldRow } = await printedThenReused();
-  // دورة تزايدية: الحذف لا يُرى إلا بمرور كامل ⇒ انتظار، لا ورق، لا محاولة مستهلكة.
   h.push(incRaw([reusedSale()], "2026-12-05T10:06:00+03:00"));
-  const r1 = await h.cycle();
-  assert.deepEqual(r1.printed, []);
-  assert.deepEqual(r1.numberReuse.map((x) => [x.key, x.decision, x.reason]), [["edari:3", "wait", "doc_key_reuse_awaiting_full_pass"]]);
-  assert.deepEqual(r1.deferred.map((x) => [x.key, x.reason]), [["edari:3", "doc_key_reuse_awaiting_full_pass"]]);
-  assert.equal(h.printed.length, 1);
-  // المرور الكامل التالي يُثبت أن A لم تعد موجودة ⇒ B تُطبع مرة واحدة بمفتاح مميَّز بمعرّفها.
-  h.push(fullRaw([H1, B3]));
   const r2 = await h.cycle();
-  assert.equal(h.snapshotCalls.at(-1).fullPass, true, "a waiting reuse forces a full pass");
-  assert.deepEqual(r2.deleted, [{ docId: "2", action: "logged_only" }]);
-  assert.deepEqual(r2.numberReuse.map((x) => [x.key, x.decision, x.reason, x.previous.map((p) => p.docId)]), [["edari:3", "distinct", "previous_deleted", ["2"]]]);
+  assert.deepEqual(r2.numberReuse.map((x) => [x.key, x.decision, x.reason, x.previous.map((p) => p.docId)]), [["edari:3", "distinct", "other_document", ["2"]]]);
   assert.deepEqual(r2.printed.map((p) => [p.key, p.number]), [["edari:3", "102"]]);
   assert.deepEqual(h.printed, [["a4", "wholesale-102-2.html"], ["a4", "wholesale-102-3.html"]]);
   const rowB = [...h.ledger.rows.values()].find((r) => r.docId === "3");
@@ -1048,23 +1037,14 @@ test("number reuse: the old invoice deleted + a new one with the same number and
   assert.equal(h.printed.length, 2);
 });
 
-test("number reuse: the previous invoice with that number still exists ⇒ stays blocked (manual print), nothing printed", async () => {
+test("number reuse: two living invoices with the same number and date ⇒ each prints once", async () => {
   const { h, oldEntry } = await printedThenReused();
   h.push(incRaw([reusedSale()], "2026-12-05T10:06:00+03:00"));
-  await h.cycle();
+  assert.deepEqual((await h.cycle()).printed.map((p) => p.key), ["edari:3"]);
   h.push(fullRaw([H1, H2, B3]));
-  const r = await h.cycle();
-  assert.deepEqual(r.printed, []);
-  assert.deepEqual(r.numberReuse.map((x) => [x.decision, x.reason]), [["blocked", "doc_key_conflict_previous_exists"]]);
-  assert.equal(r.skipped.doc_key_conflict_previous_exists, 1);
-  assert.equal(h.printed.length, 1);
-  assert.equal(logEntries(h)["edari:3"].state, "skipped");
+  assert.deepEqual((await h.cycle()).printed, []);
+  assert.equal(h.printed.length, 2);
   assert.equal(JSON.stringify(logEntries(h)["edari:2"]), oldEntry);
-  assert.equal([...h.ledger.rows.values()].filter((x) => x.docId === "3").length, 0, "no ledger row for the blocked invoice");
-  // ولا محاولة لاحقة ولو حُذفت القديمة بعدها: القرار يدوي.
-  h.push(fullRaw([H1, B3]));
-  await h.cycle();
-  assert.equal(h.printed.length, 1);
 });
 
 test("number reuse: a key held by a document this worker never printed (unknown holder) stays blocked", async () => {
@@ -1083,10 +1063,8 @@ test("number reuse: a key held by a document this worker never printed (unknown 
 
 test("number reuse: a stale save never prints even when the reuse is proven (manual reprint only)", async () => {
   const { h } = await printedThenReused();
-  h.push(incRaw([reusedSale()], "2026-12-05T10:06:00+03:00"));
-  await h.cycle();
   h.deps.maxSaveAgeMinutes = 5; // الحفظ 07:00Z والساعة 07:10Z ⇒ أقدم من 5 دقائق
-  h.push(fullRaw([H1, B3]));
+  h.push(incRaw([reusedSale()], "2026-12-05T10:06:00+03:00"));
   const r = await h.cycle();
   assert.deepEqual(r.printed, []);
   assert.deepEqual(r.stale.map((x) => [x.number, x.reason, x.action]), [["102", "stale_saved_too_long_ago", "manual_reprint_only"]]);
@@ -1109,29 +1087,24 @@ test("number reuse: the same sale re-inserted under a new identity (same content
   const { h } = await printedThenReused();
   // نفس الصنف والكمية والسعر والزبون والمبلغ، بمعرّف داخلي جديد.
   h.push(incRaw([sameSale()], "2026-12-05T10:06:00+03:00"));
-  await h.cycle();
-  assert.equal(logEntries(h)["edari:3"].ledgerDoc.fingerprint, logEntries(h)["edari:2"].ledgerDoc.fingerprint, "same accounting content");
-  h.push(fullRaw([H1, B3same]));
   const r = await h.cycle();
+  assert.equal(logEntries(h)["edari:3"].ledgerDoc.fingerprint, logEntries(h)["edari:2"].ledgerDoc.fingerprint, "same accounting content");
   assert.deepEqual(r.printed, []);
   assert.deepEqual(r.numberReuse.map((x) => [x.decision, x.reason]), [["blocked", "doc_key_reuse_same_content"]]);
   assert.equal(h.printed.length, 1);
 });
 
-test("reusedNumberDecision: same content under a new identity ⇒ blocked; different content after a proven deletion ⇒ distinct key", () => {
+test("reusedNumberDecision: same content under a new identity ⇒ blocked; different content ⇒ distinct key", () => {
   const { reusedNumberDecision } = require("../workers/edari-autoprint.js");
   const old = { docId: "2", number: "102", state: "printed", ledgerDoc: { docKey: "sale:retail:102:2026-12-05", fingerprint: "AAA" } };
   const mk = (fp) => ({ docId: "3", number: "102", ledgerDoc: { docKey: "sale:retail:102:2026-12-05", fingerprint: fp } });
   const log = (e) => ({ entries: { "edari:2": old, "edari:3": e } });
-  const gone = { full: true, fingerprints: { 1: "x", 3: "y" } };
   let e = mk("AAA");
-  assert.equal(reusedNumberDecision(e, log(e), gone).reason, "doc_key_reuse_same_content");
+  assert.equal(reusedNumberDecision(e, log(e)).reason, "doc_key_reuse_same_content");
   e = mk("BBB");
-  assert.deepEqual(reusedNumberDecision(e, log(e), gone).docKey, "sale:retail:102:2026-12-05~3");
-  assert.equal(reusedNumberDecision(e, log(e), { full: false, fingerprints: {} }).reason, "doc_key_reuse_awaiting_full_pass");
-  assert.equal(reusedNumberDecision(e, log(e), { full: true, fingerprints: { 2: "z" } }).reason, "doc_key_conflict_previous_exists");
+  assert.deepEqual(reusedNumberDecision(e, log(e)).docKey, "sale:retail:102:2026-12-05~3");
   for (const state of ["skipped", "failed", "abandoned", "cancelled", "deferred"]) {
-    assert.equal(reusedNumberDecision(e, { entries: { a: { ...old, state }, b: e } }, gone).reason, "doc_key_conflict_unknown_holder", state);
+    assert.equal(reusedNumberDecision(e, { entries: { a: { ...old, state }, b: e } }).reason, "doc_key_conflict_unknown_holder", state);
   }
 });
 
@@ -1145,12 +1118,10 @@ test("reusedNumberDecision: an earlier printed replacement (key~id) still guards
   const log = (c) => ({ entries: { "edari:2": a, "edari:3": b, "edari:4": c } });
   let c = mk("BBB");
   // B حُذفت وأُعيد إدراجها C بالمحتوى نفسه ⇒ لا ورق ثانٍ.
-  assert.equal(reusedNumberDecision(c, log(c), { full: true, fingerprints: { 4: "x" } }).reason, "doc_key_reuse_same_content");
-  // B ما زالت موجودة ⇒ حجب، مهما اختلف محتوى C.
+  assert.equal(reusedNumberDecision(c, log(c)).reason, "doc_key_reuse_same_content");
   c = mk("CCC");
-  assert.equal(reusedNumberDecision(c, log(c), { full: true, fingerprints: { 3: "y", 4: "x" } }).reason, "doc_key_conflict_previous_exists");
   // A وB كلتاهما محذوفتان وC محتوى جديد ⇒ مفتاح مميَّز من الأصل (لا تراكم لواحق).
-  const d = reusedNumberDecision(c, log(c), { full: true, fingerprints: { 4: "x" } });
+  const d = reusedNumberDecision(c, log(c));
   assert.equal(d.decision, "distinct");
   assert.equal(d.docKey, `${base}~4`);
   assert.deepEqual(d.previous.map((x) => x.docId).sort(), ["2", "3"]);

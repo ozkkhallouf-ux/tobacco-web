@@ -729,25 +729,24 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   }
 
   // رقم أُعيد استعماله (حادثة 7294، 2026-12-22): فاتورة أُرشفت ثم حُذفت من الإداري، وسُجّلت أخرى بالرقم والتاريخ
-  // نفسيهما، فيرفض الدفتر مفتاحها المحاسبي (doc_key_conflict). نفس قاعدة عامل الطباعة (reusedNumberDecision): تُطالَب
-  // الجديدة بمفتاح مميَّز بمعرّفها فقط إن كان صاحب المفتاح مهمة معروفة هنا، ولقطة كاملة في هذه الدورة تُثبت أنه لم
-  // يعد في الإداري، ومحتواها مختلف عنه. غير ذلك يبقى الحجب لقرار المالك. سطر الدفتر القديم وملفه لا يُمسّان.
+  // نفسيهما، فيرفض الدفتر مفتاحها المحاسبي (doc_key_conflict). ومثلها فاتورتان قائمتان معاً بالرقم والتاريخ نفسيهما
+  // (7348، 2026-12-29: واحدة بالليرة وأخرى بالدولار). هوية المستند سنته ونوعه ومعرّفه الداخلي لا رقمه (قرار المالك
+  // 2026-12-30): تُطالَب الثانية بمفتاح مميَّز بمعرّفها إن كان صاحب المفتاح مهمة معروفة هنا ومحتواها مختلف عنه. المحتوى
+  // نفسه بمعرّف آخر = إدخال مكرر ⇒ الحجب لقرار المالك. سطر الدفتر القديم وملفه لا يُمسّان.
   const baseDocKey = (k) => String(k || "").trim().toLowerCase().split("~")[0];
-  function reusedNumberDecision(job, present) {
-    if (!present) return { distinct: false, reason: "doc_key_conflict" };
-    const id = (x) => String(x).trim().toLowerCase();
-    const holders = store.jobs().filter((j) => j.provider === "edari" && j.docType === job.docType && id(j.edariDocId) !== id(job.edariDocId)
+  function reusedNumberDecision(job) {
+    const id = (j) => scopedId(j.fiscalYear || BARE_ID_YEAR, String(j.edariDocId).trim().toLowerCase());
+    const holders = store.jobs().filter((j) => j.provider === "edari" && j.docType === job.docType && id(j) !== id(job)
       && baseDocKey(j.edariDocKey) === baseDocKey(job.edariDocKey) && j.ledger && Object.keys(j.ledger).length > 0);
     if (!holders.length) return { distinct: false, reason: "doc_key_conflict_unknown_holder" };
-    if (holders.some((j) => present.has(id(j.edariDocId)))) return { distinct: false, reason: "doc_key_conflict_previous_exists" };
     if (holders.some((j) => j.versionHash === job.versionHash)) return { distinct: false, reason: "doc_key_reuse_same_content" };
-    return { distinct: true, docKey: `${baseDocKey(job.edariDocKey)}~${id(job.edariDocId)}`, previous: holders.map((j) => j.edariDocId) };
+    return { distinct: true, docKey: `${baseDocKey(job.edariDocKey)}~${String(job.edariDocId).trim().toLowerCase()}`, previous: holders.map((j) => j.edariDocId) };
   }
 
   // قبل الأثر: مطالبة لكل مهمة لم يُطالَب لها بعد. «لا» صريحة ⇒ المهمة موقوفة لإعادة المالك وحدها.
   // مستندات اللحاق المعتمدة (catchUp) لا تمرّ بالدفتر: الخادم يرفض كل ما قبل وقت التحويل، وهي قائمة صريحة
   // اعتمدها المالك. منع تكرارها: الصندوق المحلي (البصمة) + حجز الإرسال في دالة Edge بمعرّف المهمة.
-  async function claimStage(emitter, status, present) {
+  async function claimStage(emitter, status) {
     let blocked = 0;
     for (const job of store.jobs()) {
       if (job.provider !== "edari" || job.status !== status || job.ownerRetryOnly || job.catchUp) continue;
@@ -755,7 +754,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       if (job.ledger[emitter]) continue;
       let r = await ledger.claim(emitter, { provider: "edari", ...ledgerDoc(job) });
       if (!r.emit && r.reason === "doc_key_conflict") {
-        const reuse = reusedNumberDecision(job, present);
+        const reuse = reusedNumberDecision(job);
         if (reuse.distinct) {
           // المفتاح المميَّز يُحفظ في المهمة: مرحلة تيليغرام والتأكيد يستعملانه نفسه.
           job.edariDocKey = reuse.docKey;
@@ -791,14 +790,14 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
   }
 
   // المراحل الخارجية (رفع، إرسال، تقرير) بعد الرصد، مشتركة بين الدورة واللحاق.
-  async function effects(out, { mode, telegramOn, archiver, host, version, present = null }) {
+  async function effects(out, { mode, telegramOn, archiver, host, version }) {
     if (MODES[mode].upload) {
-      out.ledgerBlocked = await claimStage("archive", STATUS.RENDERED, present);
+      out.ledgerBlocked = await claimStage("archive", STATUS.RENDERED);
       out.upload = await archiver.uploadStage();
       await finishStage("archive", [STATUS.UPLOADED, STATUS.NOTIFIED]);
     }
     if (MODES[mode].notify && telegramOn && edge) {
-      out.ledgerBlocked = (out.ledgerBlocked || 0) + await claimStage("telegram", STATUS.UPLOADED, present);
+      out.ledgerBlocked = (out.ledgerBlocked || 0) + await claimStage("telegram", STATUS.UPLOADED);
       out.notify = await archiver.notifyStage();
       await finishStage("telegram", [STATUS.NOTIFIED]);
     }
@@ -964,9 +963,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     store.saveState();
     syncState.saveState(syncFile, adv.state); // آخر خطوة: انقطاع قبلها يعيد الفرق نفسه، والبصمة تمنع أي تكرار
     const out = { status: "ok", mode, telegram: telegramOn, detect: { added: adv.added.length, changed: adv.changed.length, created, outcomes, vouchers: vOutcomes }, upload: null, notify: null, report: null };
-    // معرّفات كل فواتير الإداري الموجودة الآن؛ لقطة غير كاملة لا تُثبت حذفاً ⇒ null.
-    const present = adv.full ? new Set(Object.keys(adv.state.fingerprints).map((k) => k.toLowerCase())) : null;
-    await effects(out, { mode, telegramOn, archiver, host, version, present });
+    await effects(out, { mode, telegramOn, archiver, host, version });
     out.backlog = backlog({ mode, telegramOn });
     // للمشغّل: إشعارات الإلغاء، وفواتير المشتريات المحجوزة لتعذّر إثبات الرصيد أو لرفض بنائها (تنبيه صريح للمالك).
     out.notices = MODES[mode].upload ? pendingNotices() : [];

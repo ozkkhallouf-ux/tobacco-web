@@ -20,13 +20,13 @@ const MODES = Object.freeze(["off", "observe", "enforce"]);
 
 // doc = { provider, docType, docId, docKey, docDate (YYYY-MM-DD), createdAt (ISO أو null), migrated, fingerprint }
 // docKey: الهوية المحاسبية المشتركة بين الأمين والإداري (accountingDocKey في canonical-invoice.js).
-// معرّف المستند في الدفتر: 2026 كما هو، وكل سنة بعدها مسبوقة برقمها (القيد UNIQUE بلا عمود سنة).
+// معرّف المستند في الدفتر: 2026 كما هو، وكل سنة بعدها مسبوقة برقمها (القيد UNIQUE بلا عمود سنة)، ومثله المفتاح المحاسبي.
 const ledgerDocId = (doc) => scopedId(doc.fiscalYear === undefined ? BARE_ID_YEAR : doc.fiscalYear, doc.docId);
 
 function claimArgs(emitter, doc, token) {
   return {
     p_emitter: emitter, p_provider: doc.provider, p_doc_type: doc.docType, p_doc_id: ledgerDocId(doc),
-    p_doc_key: doc.docKey == null ? null : String(doc.docKey), p_doc_date: doc.docDate || null,
+    p_doc_key: doc.docKey == null ? null : scopedId(doc.fiscalYear === undefined ? BARE_ID_YEAR : doc.fiscalYear, doc.docKey), p_doc_date: doc.docDate || null,
     p_created_at: doc.createdAt || null, p_migrated: doc.migrated === false ? false : null,
     p_token: token, p_fingerprint: doc.fingerprint || null,
   };
