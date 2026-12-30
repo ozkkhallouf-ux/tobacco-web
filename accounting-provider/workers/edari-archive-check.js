@@ -10,7 +10,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { money2, unitPrice2, qtyText, cartonTotalText, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
+const { money2, unitPrice2, qtyText, unitTotals, balanceSide, customerUsdMoney } = require(path.join(__dirname, "..", "..", "tools", "ameen-autoprint", "invoice-html"));
 
 const TOL = 0.01;
 const close = (a, b, tol = TOL) => Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) <= tol;
@@ -33,8 +33,8 @@ function invoiceExpectations(model, canonical) {
   if (!close(sum, canonical.total)) throw fail("lines_vs_total");
   // كل سطر مقابل سطره في الإداري بالترتيب نفسه: الكمية والسعر كما خُزّنا (لا أسعار الموقع ولا أسعار اليوم).
   canonical.lines.forEach((l, i) => {
-    // الكرتونة الكسرية (2026-12-30): تُعاد إلى وحدة الإداري بمعامل البطاقة نفسه ثم تُطابق كغيرها.
-    const f = l.displayCarton && items[i].unit === l.displayCarton.unit ? l.displayCarton.factor : 1;
+    // الوحدة الثانية (2026-12-30): تُعاد إلى وحدة الإداري بمعامل البطاقة نفسه ثم تُطابق كغيرها.
+    const f = l.displayUnit && items[i].unit === l.displayUnit.unit ? l.displayUnit.factor : 1;
     if (!close(items[i].qty * f, l.qty, 0.0005) || !close(items[i].unitPrice, l.price * f, 1e-6)) throw fail("line_vs_source", String(i + 1));
     // سطر الهدية (مشتريات): بلا قيمة، واسمه يحمل «(هدية)» فلا يُقرأ كبضاعة مسعّرة بصفر.
     if (l.bonus && (Number(l.price) !== 0 || !String(items[i].name).endsWith("(هدية)"))) throw fail("bonus_line", String(i + 1));
@@ -61,8 +61,8 @@ function invoiceExpectations(model, canonical) {
   const expect = [String(model.number)];
   if (flat(model.customer)) expect.push(flat(model.customer));
   for (const it of items) expect.push(flat(it.name), qtyText(it), unitPrice2(it.unitPrice), money2(it.lineTotal));
-  const cartons = cartonTotalText(items); // «إجمالي الكمية بالكرتونة» لفاتورة الجملة
-  if (cartons) expect.push(cartons);
+  const totals = unitTotals(items); // إجمالي كمية فاتورة الجملة
+  if (totals) expect.push(totals.text);
   // فاتورة الدولار: إجمالياتها وأرصدتها بلا كسور كما يطبعها القالب (invoice-html.js، طلب عمر 2026-12-19)، بالدالة نفسها.
   // فاتورة المشتريات خارج قاعدة «بلا كسور» (كما في القالب): بسنتين.
   const whole = !purchase && String(model.currencyIso || "").trim().toUpperCase() === "USD" ? customerUsdMoney() : null;

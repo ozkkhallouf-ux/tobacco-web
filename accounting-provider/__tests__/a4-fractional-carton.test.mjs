@@ -8,12 +8,12 @@ const { fingerprint } = require("../lib/canonical-invoice.js");
 const { toPrintModel } = require("../lib/print-model.js");
 const { toReceiptModel } = require("../lib/receipt-model.js");
 const { invoiceExpectations, checkRenderedText } = require("../workers/edari-archive-check.js");
-const { buildInvoiceHtml, quantityTotals, qtyText, cartonTotalText } = require("../../tools/ameen-autoprint/invoice-html.js");
+const { buildInvoiceHtml, quantityTotals, qtyText, unitTotals } = require("../../tools/ameen-autoprint/invoice-html.js");
 const { sypFromPricedItems } = require("../../tools/manual-a4-print/lib/syp-view.js");
 const mapping = require("../config/edari-odbc.mapping.json");
 
 const PRINT = { unitByOUnt: { 0: "unit1", 1: "unit2" }, qtyIn: "entry", partyKey: "Seq", currencyByCurr: { 1: "USD" }, amountsIn: "invoice", paidField: "none", extraField: "none", retailSypRate: false, displayCarton: true };
-const CARDS = { 50: ["كروز", "كرتونة", 50], 70: ["كروز", "كرتونة", 70], 12: ["كروز", "كرتونة", 12], 120: ["علبة", "كرتونة", 120], 25: ["كروز", "شرحة", 25], 20: ["علبة", "طرد", 20], 0: ["كروز", "", 0], 1: ["كروز", "كرتونة", 1] };
+const CARDS = { 50: ["كروز", "كرتونة", 50], 70: ["كروز", "كرتونة", 70], 12: ["كروز", "كرتونة", 12], 120: ["علبة", "كرتونة", 120], 25: ["كروز", "شرحة", 25], 20: ["علبة", "طرد", 20], 6: ["قطعة ", "كرتونة", 6], 40: ["كف", "شرحة", 40], 24: ["دزينة", "طرد", 24], 9: ["علبة", "", 0], 8: ["أجندة", "صندوق خشبي", 8], 0: ["كروز", "", 0], 1: ["كروز", "كرتونة", 1] };
 const REF = {
   items_raw: Object.entries(CARDS).map(([k, [Unt1, Unt2, UFactor2]]) => ({ Seq: 1000 + Number(k), Name1: `مادة ${k}`, Unt1, Unt2, UFactor2 })),
   accounts_raw: [{ Seq: 700, Name1: "زبون تجريبي", SubCount: 0, Acur: 0, Tot1: 0, Tot2: 0, Address: "0900000000" }],
@@ -42,9 +42,9 @@ test("factor 50: 50/75/125/150 → 1, 1.5, 2.5, 3 cartons at the carton price", 
   assert.equal(p.canonical.lines[1].price, 6);
 });
 
-test("each item uses its own card factor; no approved carton keeps the stored unit", () => {
-  const { m } = model([[70, 105, 2], [12, 18, 10], [120, 30, 1.5], [25, 30, 4], [20, 7, 3], [0, 9, 5], [1, 9, 5]]);
-  assert.deepEqual(shown(m), ["1.5 كرتونة @140", "1.5 كرتونة @120", "0.25 كرتونة @180", "30 كروز @4", "7 علبة @3", "9 كروز @5", "9 كروز @5"]);
+test("each item uses its own card factor; any second unit name is used, none keeps the stored unit", () => {
+  const { m } = model([[70, 105, 2], [12, 18, 10], [120, 30, 1.5], [25, 30, 4], [20, 7, 3], [6, 9, 2], [40, 60, 1], [24, 36, 1], [8, 4, 1], [9, 5, 1], [0, 9, 5], [1, 9, 5]]);
+  assert.deepEqual(shown(m), ["1.5 كرتونة @140", "1.5 كرتونة @120", "0.25 كرتونة @180", "1.2 شرحة @100", "0.35 طرد @60", "1.5 كرتونة @12", "1.5 شرحة @40", "1.5 طرد @24", "0.5 صندوق خشبي @8", "5 علبة @1", "9 كروز @5", "9 كروز @5"]);
 });
 
 test("a repeating fraction prints enough digits to reproduce the line total, and sums exactly", () => {
@@ -55,7 +55,7 @@ test("a repeating fraction prints enough digits to reproduce the line total, and
 });
 
 test("property: every factor and quantity keeps line totals, invoice total and archive check", () => {
-  for (const f of [12, 50, 70, 120]) for (let q = 1; q <= f * 3; q++) {
+  for (const f of [6, 8, 12, 20, 24, 25, 40, 50, 70, 120]) for (let q = 1; q <= f * 3; q++) {
     const price = 1 + (q % 17) * 0.37;
     const { p, m } = model([[f, q, price], [50, 75, 6]]);
     assert.equal(m.items[0].lineTotal, Math.round(q * price * 1e6) / 1e6);
@@ -69,45 +69,40 @@ test("rendered A4 (priced and unpriced), archive text check and the lira copy sh
   const html = buildInvoiceHtml(m, { linePrices: true });
   assert.match(html, /<td>1\.5 كرتونة<\/td>/);
   assert.match(html, /<td>0\.5833 كرتونة<\/td>/);
-  assert.match(html, /<td>30 كروز<\/td>/);
+  assert.match(html, /<td>1\.2 شرحة<\/td>/);
   assert.match(buildInvoiceHtml(m, {}), /1\.5 كرتونة/);
   checkRenderedText(textOf(html).replace(/\s+/g, " "), [qtyText(m.items[0]), qtyText(m.items[1])]);
   assert.throws(() => invoiceExpectations({ ...m, items: m.items.map((it, i) => (i ? it : { ...it, qty: 1.6 })) }, p.canonical), /line_vs_source/);
   const syp = sypFromPricedItems({ number: 1, total: m.total, discount: 0, extra: 0 }, m.items, 150, null);
-  assert.deepEqual(syp.items.map((i) => [qtyText(i), i.unit, i.unitPrice, i.lineTotal]), [["1.5", "كرتونة", 45000, 67500], ["0.5833", "كرتونة", 18000, 10500], ["30", "كروز", 600, 18000]]);
+  assert.deepEqual(syp.items.map((i) => [qtyText(i), i.unit, i.unitPrice, i.lineTotal]), [["1.5", "كرتونة", 45000, 67500], ["0.5833", "كرتونة", 18000, 10500], ["1.2", "شرحة", 15000, 18000]]);
 });
 
-test("one carton total: leftover كروز on the standard 50, item factors stay in the lines, full precision then 4 digits", () => {
-  // نموذج عمر: 11.8333… + 39 ÷ 50 = 12.6133
-  const { m } = model([[50, 50, 6], [50, 75, 6], [50, 125, 6], [50, 150, 6], [12, 18, 10], [12, 7, 10], [70, 105, 2], [120, 30, 1.5], [25, 30, 4], [0, 9, 5]]);
-  assert.equal(cartonTotalText(m.items), "12.6133 كرتونة");
-  for (const o of [{ usdDetail: true, flowPages: true }, {}]) {
-    const t = textOf(buildInvoiceHtml(m, o)).replace(/\s+/g, " ");
-    assert.match(t, /إجمالي الكمية بالكرتونة: 12\.6133 كرتونة/);
-    assert.doesNotMatch(t, /39 كروز/);
-  }
-  assert.equal(cartonTotalText(model([[25, 50, 4]]).m.items), "1 كرتونة", "شرحتان من 25 كروز = 50 كروز");
-  assert.equal(cartonTotalText(model([[12, 4, 1], [12, 4, 1], [12, 4, 1]]).m.items), "1 كرتونة");
-  assert.equal(cartonTotalText(model([[50, 75, 6], [20, 7, 3]]).m.items), "1.5 كرتونة + 7 علبة", "علبة بلا معامل معتمد لا تُسقط");
-  assert.equal(cartonTotalText(model([[20, 7, 3]]).m.items), null);
-  const syp = sypFromPricedItems({ number: 1, total: m.total, discount: 0, extra: 0 }, m.items, 150, null);
-  assert.equal(cartonTotalText(syp.items), "12.6133 كرتونة");
+test("quantity total: per second unit, leftover كروز on the standard 50, never mixing units", () => {
+  const tot = (rows) => unitTotals(model(rows).m.items);
+  const cartons = [[50, 50, 6], [50, 75, 6], [50, 125, 6], [50, 150, 6], [12, 18, 10], [12, 7, 10], [70, 105, 2], [120, 30, 1.5]];
+  assert.deepEqual(tot([...cartons, [0, 39, 5]]), { label: "إجمالي الكمية بالكرتونة", text: "12.6133 كرتونة" }); // مثال عمر
+  assert.deepEqual(tot([[20, 30, 3], ...cartons, [0, 39, 5], [6, 9, 2], [25, 30, 4], [9, 5, 1], [24, 12, 1]]),
+    { label: "إجمالي الكمية", text: "14.1133 كرتونة + 2 طرد + 1.2 شرحة + 5 علبة" });
+  assert.deepEqual(tot([[20, 40, 3], [20, 7, 3]]), { label: "إجمالي الكمية", text: "2.35 طرد" });
+  assert.equal(tot([[12, 4, 1], [12, 4, 1], [12, 4, 1]]).text, "1 كرتونة");
+  const { m } = model([[50, 75, 6], [20, 30, 3]]);
+  for (const o of [{ usdDetail: true, flowPages: true }, {}]) assert.match(textOf(buildInvoiceHtml(m, o)).replace(/\s+/g, " "), /إجمالي الكمية: 1\.5 كرتونة \+ 1\.5 طرد/);
+  assert.equal(unitTotals(sypFromPricedItems({ number: 1, total: m.total, discount: 0, extra: 0 }, m.items, 150, null).items).text, "1.5 كرتونة + 1.5 طرد");
 });
 
 test("the accounting fingerprint does not change, so archived invoices are not re-issued as modified", () => {
   const { canonical } = build([[50, 75, 6]]);
-  const before = { ...canonical, lines: canonical.lines.map(({ displayCarton, baseUnit, ...l }) => l) };
-  assert.ok(canonical.lines[0].displayCarton);
+  const before = { ...canonical, lines: canonical.lines.map(({ displayUnit, ...l }) => l) };
+  assert.ok(canonical.lines[0].displayUnit);
   assert.equal(fingerprint(canonical), fingerprint(before));
 });
 
 test("retail and the 80mm receipt are untouched", () => {
   const retail = build([[50, 75, 6]], { book: 0 });
-  assert.equal(retail.canonical.lines[0].displayCarton, undefined);
-  assert.equal(retail.canonical.lines[0].baseUnit, undefined);
-  assert.equal(cartonTotalText(toPrintModel(retail.canonical, { itemName }).items), null);
+  assert.equal(retail.canonical.lines[0].displayUnit, undefined);
+  assert.equal(unitTotals(toPrintModel(retail.canonical, { itemName }).items), null);
   const r = toReceiptModel(retail.canonical, { itemName });
   assert.equal(r.Lines[0].Name, "مادة 50");
   assert.equal(r.Lines[0].Quantity ?? r.Lines[0].Qty, 75);
-  assert.equal(build([[50, 75, 6]], { print: { ...PRINT, displayCarton: false } }).canonical.lines[0].displayCarton, undefined);
+  assert.equal(build([[50, 75, 6]], { print: { ...PRINT, displayCarton: false } }).canonical.lines[0].displayUnit, undefined);
 });

@@ -70,7 +70,7 @@ function sypFromPricedItems(head, pricedItems, k, customerPhone) {
   // وإجمالي البضاعة = مجموع أسطر الليرة المطبوعة لا «إجمالي الرأس × السعر»: الرأس مقرّب لخانتين بالدولار،
   // وضربه بالسعر يُظهر فرقاً عن مجموع الأسطر (36 ل.س على فاتورة حقيقية) فلا تتطابق الفاتورة مع نفسها.
   const conv = k === 1 ? (x) => round2(Number(x)) : (x) => Math.round(Number(x) * k);
-  const items = pricedItems.map((it) => ({ name: it.name, unit: it.unit, qty: it.qty, ...(it.qtyDigits ? { qtyDigits: it.qtyDigits } : {}), ...(Number.isFinite(it.cartonQty) ? { cartonQty: it.cartonQty } : {}), unitPrice: conv(it.unitPrice), lineTotal: conv(it.lineTotal) }));
+  const items = pricedItems.map((it) => ({ name: it.name, unit: it.unit, qty: it.qty, ...(it.qtyDigits ? { qtyDigits: it.qtyDigits } : {}), ...(it.total ? { total: it.total } : {}), unitPrice: conv(it.unitPrice), lineTotal: conv(it.lineTotal) }));
   const total = k === 1 ? conv(head.total) : items.reduce((sum, it) => sum + it.lineTotal, 0);
   return {
     guid: head.guid,

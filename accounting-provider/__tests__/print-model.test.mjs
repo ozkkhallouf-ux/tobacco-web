@@ -11,7 +11,7 @@ const { buildInvoiceHtml } = require("../../tools/ameen-autoprint/invoice-html.j
 const NAMES = { "item-a": "مالبورو أحمر", "item-b": "<b>ونستون</b> & سلفر" };
 const itemName = (id) => NAMES[id];
 // «إجمالي الكمية بالكرتونة» (طلب عمر 2026-12-30) هو الفرق الوحيد المقصود عن ورقة الأمين؛ بدونه تبقى مطابقة حرفياً.
-const plain = (m) => ({ ...m, items: m.items.map(({ cartonQty, ...it }) => it) });
+const plain = (m) => ({ ...m, items: m.items.map(({ total, ...it }) => it) });
 
 // فاتورة جملة بالليرة مع تدوير (extra) ودفعة أولى ووحدتين مختلفتين، كما يبنيها groupIntoInvoices.
 const ameenObject = {

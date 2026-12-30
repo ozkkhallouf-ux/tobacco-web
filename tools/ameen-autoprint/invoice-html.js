@@ -137,7 +137,7 @@ function pricedItems(items) {
   return items.length > 0 && items.every((it) => Number.isFinite(it.unitPrice) && Number.isFinite(it.lineTotal));
 }
 
-// كمية السطر كما تُطبع: ثلاث منازل كحد أقصى كما كانت، وأكثر (حتى ست) لكرتونة كسرية تحمل qtyDigits من نموذج الطباعة
+// كمية السطر كما تُطبع: ثلاث منازل كحد أقصى كما كانت، وأكثر (حتى ست) لوحدة ثانية كسرية تحمل qtyDigits من نموذج الطباعة
 // (print-model.js، طلب عمر 2026-12-30). بلا أصفار زائدة. يستعملها فحص الأرشيف أيضاً.
 function qtyDigits(it) {
   const d = Number(it && it.qtyDigits);
@@ -169,16 +169,18 @@ function quantityTotalHtml(items) {
   return quantityTotals(items).map((t) => `${qtyText(t)} ${esc(t.unit)}`.trim()).join(" + ");
 }
 
-// فاتورة الجملة A4 (طلب عمر 2026-12-30): رقم واحد «إجمالي الكمية بالكرتونة»، أربع منازل كحد أقصى بلا أصفار زائدة. كل سطر
-// يحمل cartonQty بكامل الدقة من نموذج الطباعة؛ سطر بلا cartonQty (علبة، كف...) يُذكر بوحدته بعده. فاتورة لا يحمله أي
-// سطر فيها (مسار الأمين، المشتريات، المفرق) ⇒ null، فيبقى السطر القديم كما هو.
-const CARTON_TOTAL_LABEL = "إجمالي الكمية بالكرتونة";
-function cartonTotalText(items) {
-  const has = items.filter((it) => Number.isFinite(it.cartonQty));
-  if (!has.length) return null;
-  const sum = has.reduce((a, it) => a + it.cartonQty, 0);
-  const rest = quantityTotals(items.filter((it) => !Number.isFinite(it.cartonQty)));
-  return [`${(Math.round((sum + Number.EPSILON) * 1e4) / 1e4).toLocaleString("en-US", { maximumFractionDigits: 4 })} كرتونة`, ...rest.map((t) => `${qtyText(t)} ${t.unit}`.trim())].join(" + ");
+// إجمالي كمية فاتورة الجملة A4 (طلب عمر 2026-12-30): كل سطر يحمل total {unit, qty} بكامل الدقة من نموذج الطباعة، ولكل وحدة
+// مجموعها بترتيب أول ظهور والكرتونة أولاً، بأربع منازل كحد أقصى بلا أصفار زائدة. كرتونة وحدها ⇒ «إجمالي الكمية
+// بالكرتونة»، ومعها أو بدلها وحدات أخرى ⇒ «إجمالي الكمية». سطر بلا total (الأمين، المشتريات، المفرق) ⇒ null، فالسطر القديم.
+function unitTotals(items) {
+  if (!items.length || !items.every((it) => it.total && Number.isFinite(it.total.qty))) return null;
+  const m = new Map();
+  for (const { total } of items) m.set(total.unit, (m.get(total.unit) || 0) + total.qty);
+  const list = [...m].sort((x, y) => (y[0] === "كرتونة") - (x[0] === "كرتونة"));
+  return {
+    label: list.length === 1 && list[0][0] === "كرتونة" ? "إجمالي الكمية بالكرتونة" : "إجمالي الكمية",
+    text: list.map(([unit, qty]) => `${(Math.round((qty + Number.EPSILON) * 1e4) / 1e4).toLocaleString("en-US", { maximumFractionDigits: 4 })} ${unit}`.trim()).join(" + "),
+  };
 }
 
 // فاصل tbody الذيل: ما بعده (آخر سطر من الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
@@ -276,8 +278,8 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   const priced = (linePrices === true || detail) && pricedItems(items);
   // بلا أعمدة أسعار (الطباعة اليدوية والتلقائية): مبلغ الفاتورة في آخر خانة كما كان قبل #455،
   // ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» (طلب المالك 2026-11-30، فاتورة 1400).
-  const cartonTotal = cartonTotalText(items);
-  const qtyTotal = cartonTotal ? `${CARTON_TOTAL_LABEL}: ${esc(cartonTotal)}` : quantityTotalHtml(items);
+  const totals = unitTotals(items);
+  const qtyTotal = totals ? `${totals.label}: ${esc(totals.text)}` : quantityTotalHtml(items);
   const brand = brandImages();
   const phone = customerPhoneText(inv.customerPhone);
 
@@ -515,7 +517,7 @@ ${priced ? PRICE_CSS : ""}</head>
       <tr class="totrow${totZ}">${priced
         ? `
         <td colspan="2">إجمالي الفاتورة</td>
-        ${cartonTotal ? `<td colspan="2">${qtyTotal}</td>` : `<td>${qtyTotal}</td>
+        ${totals ? `<td colspan="2">${qtyTotal}</td>` : `<td>${qtyTotal}</td>
         <td class="num"></td>`}
         <td class="num">${T(inv.total)}</td>`
         : `
@@ -535,4 +537,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, cartonTotalText, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };
+module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, unitTotals, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };

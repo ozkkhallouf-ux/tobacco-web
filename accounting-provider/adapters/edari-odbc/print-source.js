@@ -63,8 +63,6 @@ function assertPrintMapping(mapping) {
 }
 
 const str = (v) => (v == null ? "" : String(v).trim());
-// اسم الوحدة الثانية في بطاقة المادة كرتونة فعلاً («شرحة» و«طرد» ليستا كرتونة).
-const isCartonUnit = (v) => /^كرتون[ةه]?$/.test(str(v));
 // رموز عملة الليرة في الإداري كما يعرّفها الـmapping (currencyByCurr)، لا رمز مكتوب هنا.
 const sypCurrCodes = (p) => Object.entries(p.currencyByCurr || {}).filter(([, c]) => String(c).toUpperCase() === "SYP").map(([k]) => k);
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -224,18 +222,16 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         // (OUnt=0 في 65,575 سطراً، phase N)، فتُعرض بالكرتونة حين تكون الكمية عدداً صحيحاً من الكراتين
         // حسب عامل المادة نفسها، وإلا بالوحدة الأولى. إجمالي السطر لا يتغيّر (كمية/عامل × سعر×عامل).
         const cartonF = num(item.UFactor2);
-        // وحدة البطاقة الأولى لسطر جملة معروض بوحدته الثانية (شرحة من كروز): لإجمالي الكمية بالكرتونة وحده (print-model.js).
-        const base = book.channel === "wholesale" ? { baseUnit: str(item.Unt1) } : {};
         const cartons = qtyEntry / cartonF;
         if (p.displayCarton === true && which === "unit1" && cartonF > 1 && str(item.Unt2) && qtyEntry > 0 && Math.abs(cartons - Math.round(cartons)) < 1e-9) {
-          return withBonus({ itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost, ...base });
+          return withBonus({ itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost });
         }
-        // كرتونة كسرية في فاتورة الجملة A4 وحدها (طلب عمر 2026-12-30: 75 كروز ⇒ 1.5 كرتونة): السطر المحاسبي يبقى بوحدته
-        // وكميته وسعره، وتُرفق وحدة العرض من بطاقة المادة نفسها خارج البصمة (canonical-invoice.js)، فيحوّلها print-model
-        // عند الرسم. مادة وحدتها الثانية ليست كرتونة (شرحة، طرد) أو بلا معامل ⇒ لا شيء، فتبقى بوحدتها الأصلية.
-        const carton = p.displayCarton === true && book.channel === "wholesale" && which === "unit1" && cartonF > 1 && qtyEntry > 0 && isCartonUnit(item.Unt2)
-          ? { displayCarton: { unit: str(item.Unt2), factor: cartonF } } : {};
-        return withBonus({ itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost, ...base, ...carton });
+        // الوحدة الثانية ولو كسرية في فاتورة الجملة A4 وحدها (طلب عمر 2026-12-30: 75 كروز ⇒ 1.5 كرتونة، 30 علبة ⇒ 1.5 طرد):
+        // السطر المحاسبي يبقى بوحدته وكميته وسعره، وتُرفق وحدة العرض ومعاملها من بطاقة المادة نفسها، أياً كان اسمها، خارج
+        // البصمة (canonical-invoice.js)، فيحوّلها print-model عند الرسم. بطاقة بلا وحدة ثانية أو بلا معامل ⇒ وحدتها الأصلية.
+        const display = p.displayCarton === true && book.channel === "wholesale" && which === "unit1" && cartonF > 1 && qtyEntry > 0 && str(item.Unt2)
+          ? { displayUnit: { unit: str(item.Unt2), factor: cartonF } } : {};
+        return withBonus({ itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost, ...display });
       });
       const canonical = toCanonical("edari", {
         docId: h.doc_id, number: h.number, kind: book.kind, channel: book.channel,

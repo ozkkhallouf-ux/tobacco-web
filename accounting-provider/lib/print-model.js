@@ -23,12 +23,12 @@ const round3 = (x) => Math.round(x * 1000) / 1000;
 // تبقى كما هي (أرشيف الأمين يطبع 12.083 و144.996).
 const round2 = (x) => Math.round((Number(x) + Number.EPSILON) * 100) / 100;
 
-// الكمية المعروضة لسطر A4 (طلب عمر 2026-12-30): بالكرتونة ولو كسرية حين تحمل البطاقة كرتونة (displayCarton)، ومعها
-// سعر الكرتونة. إجمالي السطر لا يُحسب من هذه القيم إطلاقاً بل من السطر المحاسبي، فلا يتغيّر أي مبلغ.
-// qtyDigits: أقل عدد منازل (3 إلى 6) يعيد فيه «الكمية المطبوعة × سعر الكرتونة» إجمالي السطر نفسه، فلا يقرأ الزبون
+// الكمية المعروضة لسطر A4 (طلب عمر 2026-12-30): بالوحدة الثانية ولو كسرية حين تحملها البطاقة (displayUnit)، ومعها
+// سعر الوحدة الثانية. إجمالي السطر لا يُحسب من هذه القيم إطلاقاً بل من السطر المحاسبي، فلا يتغيّر أي مبلغ.
+// qtyDigits: أقل عدد منازل (3 إلى 6) يعيد فيه «الكمية المطبوعة × سعر الوحدة الثانية» إجمالي السطر نفسه، فلا يقرأ الزبون
 // ضرباً لا يطابق (7 من 12 = 0.58333 لا 0.583). الأصفار الزائدة لا تُطبع أصلاً. الكمية نفسها بلا تقريب مؤثر كي يصحّ المجموع.
 function displayLine(l, currency) {
-  const c = l.displayCarton;
+  const c = l.displayUnit;
   if (!c || l.bonus) return { unit: l.unit, qty: round3(l.qty), unitPrice: l.price };
   const qty = Math.round((l.qty / c.factor) * 1e9) / 1e9;
   const unitPrice = Math.round(l.price * c.factor * 1e6) / 1e6;
@@ -38,16 +38,14 @@ function displayLine(l, currency) {
   return { unit: c.unit, qty, unitPrice, qtyDigits };
 }
 
-// «إجمالي الكمية بالكرتونة» أسفل فاتورة الجملة (طلب عمر 2026-12-30): سطر الكرتونة بعدد كراتينه (بمعامل بطاقته)، وكل
-// كروز متبقٍّ على الكرتونة المعيارية 50 كروز. بكامل الدقة؛ التقريب مرة واحدة عند الرسم (invoice-html.js).
-// وحدة لا كروز فيها ولا كرتونة (علبة، كف، قطعة) لا معامل معتمد لها ⇒ null، فتُذكر بوحدتها بدل إسقاطها أو تخمينها.
-const STANDARD_CARTON = 50;
-const isCarton = (u) => /^كرتون[ةه]?$/.test(String(u || "").trim());
-function cartonQty(l) {
-  if (l.displayCarton) return l.qty / l.displayCarton.factor;
-  if (isCarton(l.unit)) return l.qty;
-  if (String(l.unitFactor > 1 ? l.baseUnit || "" : l.unit).trim() === "كروز") return (l.qty * l.unitFactor) / STANDARD_CARTON;
-  return null;
+// إجمالي الكمية أسفل فاتورة الجملة (طلب عمر 2026-12-30): مجموع مستقل لكل وحدة ثانية كما في البطاقات، ولا تُجمع وحدتان
+// مختلفتان. الكروز المتبقي (مادة بلا وحدة ثانية) وحده يُضاف إلى الكرتونة بالمعيار الذي اعتمده عمر (50). ما عداه بلا وحدة
+// ثانية يبقى بوحدته. بكامل الدقة؛ التقريب مرة واحدة عند الرسم (unitTotals في invoice-html.js).
+const STANDARD_CARTON = Object.freeze({ base: "كروز", unit: "كرتونة", factor: 50 });
+function totalOf(l) {
+  if (l.displayUnit) return { unit: l.displayUnit.unit, qty: l.qty / l.displayUnit.factor };
+  const unit = String(l.unit || "").trim();
+  return unit === STANDARD_CARTON.base ? { unit: STANDARD_CARTON.unit, qty: l.qty / STANDARD_CARTON.factor } : { unit, qty: l.qty };
 }
 
 // canonical: ناتج toCanonical. opts: { itemName(itemId) → string, partyName?, partyPhone?, balance? {found, value} }
@@ -61,11 +59,11 @@ function toPrintModel(canonical, { itemName, partyName = null, partyPhone = null
   const items = canonical.lines.map((l) => {
     const name = String(itemName(l.itemId) || "").trim();
     if (!name) throw printError(`no name for item ${l.itemId} (line ${l.lineNo})`);
-    const cartons = canonical.channel === "wholesale" && (canonical.kind === "sale" || canonical.kind === "sale_return") ? cartonQty(l) : null;
+    const wholesale = canonical.channel === "wholesale" && (canonical.kind === "sale" || canonical.kind === "sale_return");
     // سعر الوحدة وإجمالي السطر لنسخة الأرشيف ذات أعمدة الأسعار (buildInvoiceHtml بـlinePrices)؛
     // القالب العادي لا يطبعهما، فالورقة الحالية لا تتغيّر.
     // سطر الهدية (مشتريات): اسم المادة مع «(هدية)»، سعره وإجماليه صفر.
-    return { name: l.bonus ? `${name} (هدية)` : name, ...displayLine(l, canonical.currency), ...(cartons === null ? {} : { cartonQty: cartons }), lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
+    return { name: l.bonus ? `${name} (هدية)` : name, ...displayLine(l, canonical.currency), ...(wholesale ? { total: totalOf(l) } : {}), lineTotal: Math.round((l.qty * l.price - l.discount + l.extra) * 1e6) / 1e6 };
   });
   const model = {
     guid: canonical.key,
