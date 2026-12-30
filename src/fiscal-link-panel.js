@@ -192,7 +192,7 @@
     const user = s && s.session && s.session.user;
     // الخادم هو الحكم؛ هذا يوفّر الطلب على غير المالك وحده.
     if (!user || String((user.app_metadata || {}).role || "").toLowerCase() !== "owner") return null;
-    const res = await c.rpc("fiscal_links_read", { p_from: FROM_YEAR, p_to: TO_YEAR });
+    const res = await c.rpc("fiscal_links_read", { p_from: FROM_YEAR, p_to: TO_YEAR }, { get: true });
     if (res.error || !res.data) return null;
     const has = (y) => (res.data.cards || []).some((x) => x.year === y);
     return has(FROM_YEAR) && has(TO_YEAR) ? res.data : null;
