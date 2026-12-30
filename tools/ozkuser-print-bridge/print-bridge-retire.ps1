@@ -136,9 +136,22 @@ if ($Mode -eq 'Audit') {
   Say '== services (not Windows own) running or automatic'
   Get-CimInstance Win32_Service | Where-Object { ($_.State -eq 'Running' -or $_.StartMode -eq 'Auto') -and ($_.PathName -notmatch '\\Windows\\' -or $_.Name -match 'Amn|Ameen|HASP|hasplms|Sentinel|sshd|SQL') } | ForEach-Object { Say ("  {0} | {1} | {2} | {3}" -f $_.Name, $_.State, $_.StartMode, (Safe ([string]$_.PathName))) }
   Say '== Ameen program: running now, and last times it was started'
-  Get-CimInstance Win32_Process | Where-Object { ([string]$_.ExecutablePath) -match 'Ameen|\\Amn|Al-?Amee?n' -or $_.Name -match '^(Ameen|Amn|Amine)' } | ForEach-Object { Say ("  running pid={0} {1} started={2}" -f $_.ProcessId, $_.ExecutablePath, $_.CreationDate) }
-  $pf = @(Get-ChildItem 'C:\Windows\Prefetch\*.pf' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(AMEEN|AMN|AMINE)' }); if (-not $pf.Count) { Say '  no prefetch record' }
+  Get-CimInstance Win32_Process | Where-Object { ([string]$_.ExecutablePath) -match 'Ameen|\\Amn|Al-?Amee?n' -or $_.Name -match 'Ameen|^Amn|^Amine' } | ForEach-Object { Say ("  running pid={0} {1} started={2}" -f $_.ProcessId, $_.ExecutablePath, $_.CreationDate) }
+  $pf = @(Get-ChildItem 'C:\Windows\Prefetch\*.pf' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'AMEEN|^AMN|^AMINE' }); if (-not $pf.Count) { Say '  no prefetch record' }
   $pf | ForEach-Object { Say ("  {0} last={1:o}" -f $_.Name, $_.LastWriteTime) }
+  # UserAssist = programs a person started from the desktop, Start menu or taskbar. An automatic start is not counted there.
+  foreach ($u in @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'S-1-5-21-[\d-]+$' })) {
+    foreach ($k in @(Get-ChildItem "Registry::$($u.Name)\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\*\Count" -ErrorAction SilentlyContinue)) {
+      foreach ($v in $k.GetValueNames()) {
+        $plain = -join ($v.ToCharArray() | ForEach-Object { $c = [int]$_; if ($c -ge 65 -and $c -le 90) { [char](65 + ($c - 52) % 26) } elseif ($c -ge 97 -and $c -le 122) { [char](97 + ($c - 84) % 26) } else { $_ } })
+        if ($plain -notmatch 'Ameen|\\Amn|\u0627\u0644\u0623?\u0627?\u0645\u064A\u0646') { continue }
+        $b = $k.GetValue($v); $when = ''; if ($b -is [byte[]] -and $b.Length -ge 68) { $ft = [BitConverter]::ToInt64($b, 60); if ($ft -gt 0) { $when = [DateTime]::FromFileTime($ft).ToString('o') }; $cnt = [BitConverter]::ToInt32($b, 4) } else { $cnt = '?' }
+        Say ("  started by hand: {0} | times={1} | last={2}" -f $plain, $cnt, $when)
+      }
+    }
+    $bam = Get-Item "HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings\$($u.PSChildName)" -ErrorAction SilentlyContinue
+    if ($bam) { foreach ($v in $bam.GetValueNames()) { if ($v -match 'Ameen|\\Amn') { $b = $bam.GetValue($v); if ($b -is [byte[]] -and $b.Length -ge 8) { Say ("  last run (bam): {0} | {1:o}" -f $v, [DateTime]::FromFileTime([BitConverter]::ToInt64($b, 0))) } } } }
+  }
   Say '== boot / logon / wake since 2026-12-18'
   Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 6005, 6006, 7001, 7002, 107; StartTime = [datetime]'2026-12-18' } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'EventLog|Winlogon|Kernel-Power' } | Sort-Object TimeCreated | ForEach-Object { Say ("  {0:yyyy-MM-dd HH:mm:ss} {1}" -f $_.TimeCreated, @{ 6005 = 'boot'; 6006 = 'shutdown'; 7001 = 'logon'; 7002 = 'logoff'; 107 = 'wake' }[[int]$_.Id]) }
   Say '== Ameen references left in the tools (file names and counts only)'
