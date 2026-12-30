@@ -1,11 +1,12 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # ============================================================
-# update-app.ps1  (ASCII only: Windows PowerShell 5.1)
+# update-app.ps1  (Windows PowerShell 5.1)
 #
 # Updates an installed cashier reprint tool that reads Edari through the OZK2026 listener (config edari.remoteUrl):
-# the app scripts, and the node files listed in edari-worker-files.json. Prints nothing and restarts nothing by default.
+# the app scripts, and the node files listed in edari-worker-files.json. Prints nothing and restarts nothing: the resident agent keeps
+# the old code in memory until its task is restarted by hand (docs/ai/topics/fiscal-year-activation.md).
 #   powershell -ExecutionPolicy Bypass -File update-app.ps1 -DryRun         plan only
-#   powershell -ExecutionPolicy Bypass -File update-app.ps1 -RestartAgent   update, then restart the resident agent
+#   powershell -ExecutionPolicy Bypass -File update-app.ps1                 update
 #   powershell -ExecutionPolicy Bypass -File update-app.ps1 -Rollback app-20261231-100000
 # Every replaced file is backed up first, every copy is verified by SHA256, and any failure restores the backup.
 # config.json: only edari.alias is removed (the year comes from fiscal-years.json). Secrets, logs and requests are not touched.
@@ -15,9 +16,7 @@ param(
     [string]$Root = (Join-Path $env:ProgramData 'OZK\CashierReprint'),
     [string]$SourceRoot = '',
     [switch]$DryRun,
-    [switch]$RestartAgent,
-    [string]$Rollback = '',
-    [string]$AgentTask = 'OZK Cashier Reprint Agent'
+    [string]$Rollback = ''
 )
 $ErrorActionPreference = 'Stop'
 if (-not $SourceRoot) { $SourceRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
@@ -41,21 +40,12 @@ function Restore-Backup([string]$Dir) {
         if ($e.backup) { Copy-Checked (Join-Path $Dir $e.backup) $e.target } elseif (Test-Path -LiteralPath $e.target) { Remove-Item -LiteralPath $e.target -Force }
     }
 }
-function Restart-Agent {
-    Assert-AgentIdle
-    Stop-ScheduledTask -TaskName $AgentTask
-    Start-Sleep -Seconds 2
-    Start-ScheduledTask -TaskName $AgentTask
-    Start-Sleep -Seconds 5
-    'AGENT: ' + (Get-ScheduledTask -TaskName $AgentTask).State
-}
 
 Assert-AgentIdle
 if ($Rollback) {
     if ($Rollback -notmatch '^app-\d{8}-\d{6}$') { throw 'rollback name must look like app-20261231-100000' }
     Restore-Backup ([IO.Path]::Combine($Root, 'backup', $Rollback))
     "ROLLBACK_OK: $Rollback"
-    if ($RestartAgent) { Restart-Agent }
     return
 }
 
@@ -106,4 +96,4 @@ if ($todo.Count -or $dropAlias) {
     }
     "UPDATE_OK: changed=$($todo.Count) backup=$name"
 }
-if ($RestartAgent) { Restart-Agent } else { 'AGENT: not restarted, it keeps the old code until its task restarts' }
+'AGENT: not restarted, it keeps the old code until its task restarts'
