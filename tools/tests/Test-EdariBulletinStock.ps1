@@ -30,6 +30,7 @@ try {
   $cache = Join-Path $temp 'tools\logs\accounting-domain-gate-cache.json'
 
   $script:mode = 'edari'; $script:provider = 'edari'; $script:failPatch = $false
+  $script:reportAge = 0; $script:syncAge = 0; $script:connection = 'ok'
   function Invoke-RestMethod {
     param($Method, $Uri, $Headers, $ContentType, $Body, $TimeoutSec, [switch]$DisableKeepAlive)
     $script:http += ("$Method $Uri" -replace 'https://db\.test', '')
@@ -37,11 +38,12 @@ try {
     if ($Uri -match '/logout') { return }
     if ($Uri -match 'accounting_provider_modes') { return @([pscustomobject]@{ domain = 'stock'; primary_provider = $script:mode }) }
     if ($Uri -match 'inventory_reports') {
-      return @([pscustomobject]@{ created_at = (Get-Date).ToUniversalTime().ToString('o'); summary = [pscustomobject]@{ provider = $script:provider }
+      return @([pscustomobject]@{ created_at = (Get-Date).ToUniversalTime().AddMinutes(-$script:reportAge).ToString('o'); summary = [pscustomobject]@{ provider = $script:provider }
         items = @(
           [pscustomobject]@{ name = 'item a'; stockQty = 100; unit2Factor = 50; status = 'active'; unit1Name = 'k'; unit2Name = 'c' },
           [pscustomobject]@{ name = 'item b'; stockQty = 60; unit2Factor = 50; status = 'active'; unit1Name = 'k'; unit2Name = 'c' }) })
     }
+    if ($Uri -match 'accounting_provider_status') { return @([pscustomobject]@{ connection = $script:connection; last_sync_at = (Get-Date).ToUniversalTime().AddMinutes(-$script:syncAge).ToString('o') }) }
     if ($Method -eq 'Patch') { if ($script:failPatch) { throw 'patch refused' }; $script:patched += "$Uri $Body"; return }
     return @([pscustomobject]@{ item_key = 'item a'; item_name = 'item a'; stock_qty = 0; unit2_factor = 50 }, [pscustomobject]@{ item_key = 'item b'; item_name = 'item b'; stock_qty = 70; unit2_factor = 50 })
   }
@@ -57,6 +59,26 @@ try {
   Cycle
   Assert 'DryRun: لا كتابة، والعدد في السجل' ($script:patched.Count -eq 0 -and (Get-Content -Raw -LiteralPath $log) -match '1 rows would change')
   $DryRun = [switch]$false
+
+  # تقرير لم يتغيّر منذ 97 دقيقة (قيس حياً 30/12): يُقبل إن أكده الناشر حديثاً، ومرة كل ربع ساعة.
+  $script:reportAge = 97; $session = [pscustomobject]@{ access_token = 't' }
+  $quarter = [datetime]::SpecifyKind([datetime]'2026-12-30T19:15:00', 'Utc')
+  function Latest([datetime]$At, [switch]$CatchUp) {
+    $script:reportAge = ((Get-Date).ToUniversalTime() - $At).TotalMinutes + 97; $script:syncAge = ((Get-Date).ToUniversalTime() - $At).TotalMinutes + $script:lag
+    $script:http = @(); return (Get-LatestEdariStockReport -SupabaseUrl 'https://db.test' -ApiKey 'k' -Session $session -NowUtc $At -CatchUp:$CatchUp)
+  }
+  $script:lag = 1
+  Assert 'تقرير قديم أكده الناشر: يُقبل عند ربع الساعة' ($null -ne (Latest $quarter).Report)
+  $r = Latest $quarter.AddMinutes(1)
+  Assert 'خارج ربع الساعة: تخطٍّ بلا قراءة الحالة' ($null -eq $r.Report -and $r.Reason -match '97 min old' -and (Count-Http '*accounting_provider_status*') -eq 0)
+  Assert 'CatchUp يتجاوز موعد ربع الساعة' ($null -ne (Latest $quarter.AddMinutes(1) -CatchUp).Report)
+  $script:lag = 45
+  Assert 'الناشر نفسه متأخر: يبقى مرفوضاً' ($null -eq (Latest $quarter).Report)
+  $script:lag = 1; $script:connection = 'error'
+  Assert 'الناشر في حالة خطأ: يبقى مرفوضاً' ($null -eq (Latest $quarter).Report)
+  $script:connection = 'ok'; $script:lag = 200
+  Assert 'تأكيد أقدم من التقرير لا يُحسب له' ($null -eq (Latest $quarter).Report)
+  $script:reportAge = 0; $script:syncAge = 0
 
   $script:mode = 'off'; Cycle
   Assert 'المجال ليس على الإداري: لا قراءة تقرير ولا كتابة' ($script:patched.Count -eq 0 -and (Count-Http '*inventory_reports*') -eq 0)

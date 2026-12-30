@@ -6,8 +6,8 @@
 # approved_price_items.stock_qty, which the price bulletin, the site and the shortage alerts read. This is the live
 # half of the old "TOBACCO Ameen Sync" task, with nothing of Al-Ameen in it: no SQL connection, no query file.
 #
-# The matching rule, the full-unit rule and the 30 minute age limit are the same functions as before
-# (tools/lib/bulletin-stock.ps1). It only writes rows whose full units or availability changed, so running next to the
+# The matching rule and the full-unit rule are the same functions as before (tools/lib/bulletin-stock.ps1). The report
+# must be under 30 minutes old, or confirmed by the publisher in the last 30 minutes as still current. It only writes rows whose full units or availability changed, so running next to the
 # old task during the changeover gives the same result and never two different values.
 #
 # Safety: works only while the stock domain is on Edari (fail closed); one Supabase session per cycle, always closed;
@@ -52,7 +52,7 @@ function Invoke-BulletinStockCycle {
             Write-AgentLog 'Bulletin stock: idle, the stock domain is not on Edari (or could not be read).'
             return
         }
-        $edari = Get-LatestEdariStockReport -SupabaseUrl $url -ApiKey $key -Session $session
+        $edari = Get-LatestEdariStockReport -SupabaseUrl $url -ApiKey $key -Session $session -CatchUp:$DryRun
         if (-not $edari.Report) {
             Write-AgentLog ('Bulletin stock: skipped - ' + $edari.Reason)
             return

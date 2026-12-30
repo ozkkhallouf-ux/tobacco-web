@@ -193,7 +193,11 @@ function Sync-PriceListStockOnFullUnitChange($SupabaseUrl, $ApiKey, $Session, $R
 # تفرضه الدالة على الخادم، فلا يكتبه غير عامل المحاسبة)، لكنه لا يحدّث مخزون النشرة approved_price_items.stock_qty.
 # فتأخذ الدالة أحدث تقرير إداري حديث ويُمرَّر إلى Sync-PriceListStockOnFullUnitChange نفسها، فتبقى قاعدة النشرة
 # (المطابقة بالاسم المطبّع، حدود الوحدة الكاملة، التوافر) واحدة للمزوّدين. تقرير غائب أو قديم أو ليس من الإداري ⇒ لا شيء.
-function Get-LatestEdariStockReport($SupabaseUrl, $ApiKey, $Session, [int]$MaxAgeMinutes = 30) {
+#
+# الحداثة: الناشر لا يضيف صفاً حين لا يتغيّر المخزون، ويحدّث «آخر مزامنة ناجحة» وحدها في accounting_provider_status.
+# فتقرير أقدم من الحد يُقبل إن أكد الناشر حديثاً أنه ما زال المخزون الحالي؛ وإلا لو فاتت الدورة تغييراً (جهاز مطفأ مثلاً)
+# لبقيت النشرة عليه حتى التغيير التالي. هذا اللحاق مرة كل ربع ساعة لا كل دقيقة، كي لا تُقرأ اللائحة كاملة بلا داعٍ.
+function Get-LatestEdariStockReport($SupabaseUrl, $ApiKey, $Session, [int]$MaxAgeMinutes = 30, [switch]$CatchUp, [datetime]$NowUtc = (Get-Date).ToUniversalTime()) {
   $headers = @{
     apikey = $ApiKey
     Authorization = "Bearer $($Session.access_token)"
@@ -202,23 +206,36 @@ function Get-LatestEdariStockReport($SupabaseUrl, $ApiKey, $Session, [int]$MaxAg
   }
   $uri = "$SupabaseUrl/rest/v1/inventory_reports?source=eq.ameen_sql_agent&select=created_at,summary,items&order=created_at.desc&limit=1"
   $rows = @(Invoke-RestMethodWithRetry -Method Get -Uri $uri -Headers $headers)
-  return (Select-EdariStockReport -Rows $rows -MaxAgeMinutes $MaxAgeMinutes)
+  $result = Select-EdariStockReport -Rows $rows -MaxAgeMinutes $MaxAgeMinutes -NowUtc $NowUtc
+  if (-not $result.Old -or -not ($CatchUp -or ($NowUtc.Minute % 15) -eq 0)) { return $result }
+  $statusUri = "$SupabaseUrl/rest/v1/accounting_provider_status?domain=eq.stock&provider=eq.edari&select=connection,last_sync_at&limit=1"
+  $status = @(Invoke-RestMethodWithRetry -Method Get -Uri $statusUri -Headers $headers | Where-Object { $null -ne $_ }) | Select-Object -First 1
+  if ($null -eq $status -or [string]$status.connection -ne "ok") { return $result }
+  return (Select-EdariStockReport -Rows $rows -MaxAgeMinutes $MaxAgeMinutes -NowUtc $NowUtc -ConfirmedAt ([string]$status.last_sync_at))
 }
 
-# الحكم وحده (بلا شبكة، يختبره Test-EdariBulletinStock.ps1): أحدث صف فقط، ومن الإداري، وحديث، وبأصناف.
-function Select-EdariStockReport($Rows, [int]$MaxAgeMinutes = 30, [datetime]$NowUtc = (Get-Date).ToUniversalTime()) {
+function ConvertTo-UtcOrNull([string]$Text) {
+  $value = [datetime]::MinValue
+  $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+  if ([datetime]::TryParse($Text, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$value)) { return $value }
+  return $null
+}
+
+# الحكم وحده (بلا شبكة، يختبره Test-EdariBulletinStock.ps1): أحدث صف فقط، ومن الإداري، وحديث أو مؤكَّد حديثاً، وبأصناف.
+function Select-EdariStockReport($Rows, [int]$MaxAgeMinutes = 30, [datetime]$NowUtc = (Get-Date).ToUniversalTime(), [string]$ConfirmedAt = "") {
   $row = @($Rows | Where-Object { $null -ne $_ }) | Select-Object -First 1
-  if ($null -eq $row) { return @{ Report = $null; Reason = "no stock report" } }
+  if ($null -eq $row) { return @{ Report = $null; Reason = "no stock report"; Old = $false } }
   $provider = ""
   if ($row.summary -and ($row.summary.PSObject.Properties.Name -contains "provider")) { $provider = [string]$row.summary.provider }
-  if ($provider -ne "edari") { return @{ Report = $null; Reason = "latest stock report is not from Edari" } }
-  $created = [datetime]::MinValue
-  if (-not [datetime]::TryParse([string]$row.created_at, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$created)) {
-    return @{ Report = $null; Reason = "bad created_at" }
-  }
+  if ($provider -ne "edari") { return @{ Report = $null; Reason = "latest stock report is not from Edari"; Old = $false } }
+  $created = ConvertTo-UtcOrNull ([string]$row.created_at)
+  if ($null -eq $created) { return @{ Report = $null; Reason = "bad created_at"; Old = $false } }
   $ageMin = ($NowUtc - $created).TotalMinutes
-  if ($ageMin -gt $MaxAgeMinutes -or $ageMin -lt -5) { return @{ Report = $null; Reason = ("Edari stock report is {0:N0} min old" -f $ageMin) } }
+  $confirmed = ConvertTo-UtcOrNull $ConfirmedAt
+  # التأكيد يخص هذا الصف فقط إن جاء بعده.
+  if ($null -ne $confirmed -and $confirmed -ge $created) { $ageMin = ($NowUtc - $confirmed).TotalMinutes }
+  if ($ageMin -gt $MaxAgeMinutes -or $ageMin -lt -5) { return @{ Report = $null; Reason = ("Edari stock report is {0:N0} min old" -f $ageMin); Old = ($ageMin -gt $MaxAgeMinutes) } }
   $items = @($row.items | Where-Object { $null -ne $_ })
-  if (-not $items.Count) { return @{ Report = $null; Reason = "Edari stock report has no items" } }
-  return @{ Report = @{ Summary = $row.summary; Items = $items }; Reason = "" }
+  if (-not $items.Count) { return @{ Report = $null; Reason = "Edari stock report has no items"; Old = $false } }
+  return @{ Report = @{ Summary = $row.summary; Items = $items }; Reason = ""; Old = $false }
 }
