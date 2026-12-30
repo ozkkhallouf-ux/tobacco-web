@@ -244,8 +244,10 @@ try {
 
     Write-Host '8. company year: only the active one'
     Set-Mode 'ok'
-    $r = Invoke-Wrapper $s4 @('-Alias', 'edari2099')
-    Assert-True ($r.Code -ne 0 -and $r.Out -match 'edari fiscal year' -and @(Read-Calls).Count -eq 0) 'an alias of another year is refused before any read'
+    . (Join-Path $repoRoot 'tools\edari-read\edari-fiscal-year.ps1')
+    $otherYear = @(Get-EdariFiscalYears | Where-Object { $_.alias -ne (Resolve-EdariActiveAlias '') })[0].alias
+    $r = Invoke-Wrapper $s4 @('-Alias', $otherYear)
+    Assert-True ($r.Code -ne 0 -and ($r.Out -replace '\s', '') -match 'nottheactivecompanyyear' -and @(Read-Calls).Count -eq 0) "an alias of another year is refused before any read (got $($r.Code)) $($r.Out)"
 } finally {
     Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
 }

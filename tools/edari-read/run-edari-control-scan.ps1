@@ -68,10 +68,6 @@ $snapScript = $(if ($SnapshotScript) { $SnapshotScript } else { Join-Path $PSScr
 foreach ($f in @($scanner, $snapScript)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari control scan: missing ' + (Split-Path -Leaf $f)) }
 }
-# Company year: the active one of fiscal-years.json; an alias of another year is refused.
-. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
-$Alias = Resolve-EdariActiveAlias $Alias
-if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari control scan: invalid alias' }
 if ($Domains -notmatch '^[a-z]+(,[a-z]+)*$') { throw 'edari control scan: invalid domain list' }
 if ($FloorDay -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'edari control scan: FloorDay must be YYYY-MM-DD' }
 if ($SalesFromDay -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'edari control scan: SalesFromDay must be YYYY-MM-DD' }
@@ -168,6 +164,11 @@ trap {
     try { Write-Status $s } catch { Write-ScanLog ('WARN status not written: ' + (Limit $_.Exception.Message 200)) }
     break
 }
+
+# Company year: the active one of fiscal-years.json; an alias of another year is refused (after the trap: logged and counted).
+. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
+if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari control scan: invalid alias' }
 
 $floor = [datetime]::ParseExact($FloorDay, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
 $rolling = (Get-Date).Date.AddDays(-$WindowDays)

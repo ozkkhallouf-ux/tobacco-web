@@ -29,7 +29,7 @@ before(() => {
 });
 after(() => { fs.readFileSync = realRead; });
 
-const text = (html) => html.replace(/<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const text = (html) => html.split("</style>").pop().replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const ITEMS = [{ Seq: 10, Num: "0005", Name1: "صنف تجريبي", Unt1: "كروز", Unt2: "كرتونة", UFactor2: 50 }];
 // كل سنة بحساب الزبون ورمز عملتها وتاريخها: 700 زبون في 2026، والرقم نفسه زبون آخر في 2027.
 const YEAR = {

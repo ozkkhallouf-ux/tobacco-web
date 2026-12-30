@@ -87,10 +87,6 @@ $ameenAgent = Join-Path $repoRoot 'tools\ameen-sync-agent.ps1'
 foreach ($f in @($producer, $publisher, $snapshotScript, $ameenAgent)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari report publisher: missing ' + (Split-Path -Leaf $f)) }
 }
-# Company year: the active one of fiscal-years.json; an alias of another year is refused.
-. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
-$Alias = Resolve-EdariActiveAlias $Alias
-if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari report publisher: invalid alias' }
 if ($MaxAgeMinutes -lt 1 -or $MaxAgeMinutes -gt 120) { throw 'edari report publisher: MaxAgeMinutes must be 1..120' }
 if ($KeepRuns -lt 1) { $KeepRuns = 1 }
 if (-not $ReferenceDir) { $ReferenceDir = Join-Path $StateDir 'reference' }
@@ -171,6 +167,11 @@ trap {
     Send-CycleFailure $_.Exception.Message
     break
 }
+
+# Company year: the active one of fiscal-years.json; an alias of another year is refused (after the trap: a failure here is reported).
+. (Join-Path $PSScriptRoot 'edari-fiscal-year.ps1')
+$Alias = Resolve-EdariActiveAlias $Alias
+if ($Alias -notmatch '^[A-Za-z0-9_]+$') { throw 'edari report publisher: invalid alias' }
 
 # ---- 0. modes (local file only) ----
 $modeArgs = @($publisher, '--check-modes')
