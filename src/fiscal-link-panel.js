@@ -1,0 +1,295 @@
+// ============================================================================
+// ربط بطاقات سنتين ماليتين (مواد، زبائن وحسابات، صناديق، مستودعات) — للمالك فقط.
+//
+// كل قراءة وكتابة عبر دوال المالك في الهجرة 75، وهي ترفض غير المالك وكل ربط غير سليم في الخادم. غير المالك، أو غياب
+// الهجرة، أو غياب بطاقات السنتين ⇒ لا يظهر الزر أصلاً. الاقتراح يُحسب للعرض وحده ولا يُحفظ ولا يُستعمل قبل الاعتماد.
+// التوثيق: docs/ai/topics/fiscal-year-links.md
+// ============================================================================
+(function () {
+  "use strict";
+
+  const FROM_YEAR = 2026, TO_YEAR = 2027;
+  const TABS = [["item", "المواد"], ["party", "الزبائن والحسابات"], ["cashbox", "الصناديق"], ["store", "المستودعات"], ["log", "سجل التغييرات"]];
+  const RELATIONS = { one_to_one: "واحد لواحد", merge: "دمج", split: "تقسيم", new: "جديدة", retired: "أُوقفت" };
+  const MANY = new Set(["cashbox", "store"]);
+  const ERRORS = {
+    base_unit_differs: "الوحدة الأولى مختلفة بين البطاقتين، فلا يصح ربط الكميات.", factor_needs_review: "عامل التحويل مختلف. راجعه ثم أكّد.",
+    currency_mismatch: "عملة الصناديق مختلفة. لا يُربط صندوق دولار بصندوق ليرة.", currency_required: "عملة أحد الصناديق غير معروفة.",
+    balance_unknown: "رصيد أحد الصناديق غير معروف بعد.", balance_difference: "الإقفال لا يطابق الافتتاحي. حُلّ الفرق أولاً.",
+    already_linked: "إحدى البطاقات مرتبطة من قبل. فكّ ربطها أولاً.", card_not_found: "إحدى البطاقات لم تعد موجودة. حدّث الصفحة.",
+    merge_split_not_allowed: "الدمج والتقسيم للصناديق والمستودعات فقط.", sides_do_not_match_relation: "اختر بطاقة واحدة على الأقل، ولا تجمع عدة بطاقات في الجهتين معاً.",
+  };
+
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]));
+  const num = (v) => Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const known = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+  const key = (c) => `${c.year}|${c.entity}|${c.seq}`;
+  const unitOf = (c) => String(c.unit || "").trim();
+  const factorOf = (c) => (Number(c.factor) > 0 ? Number(c.factor) : null);
+  const norm = (v) => String(v || "").replace(/[\u064b-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/\s+/g, " ").trim().toLowerCase();
+  const errorText = (e) => {
+    const code = Object.keys(ERRORS).find((k) => String((e && e.message) || "").includes(k));
+    return code ? ERRORS[code] : "تعذّر الحفظ. لم يتغيّر شيء.";
+  };
+
+  // فحص الصندوق للعرض: الإقفال مقابل الافتتاحي بالعملة نفسها. الخادم يعيده قبل الحفظ.
+  function boxCheck(from, to, sypDivisor) {
+    const all = [...from, ...to];
+    if (new Set(all.map((c) => c.currency || "?")).size !== 1 || !all[0].currency) return { problem: "currency_mismatch" };
+    if (all.some((c) => !known(c.balance))) return { problem: "balance_unknown" };
+    const div = all[0].currency === "SYP" ? Number(sypDivisor) || 1 : 1;
+    const sum = (list) => list.reduce((a, c) => a + Number(c.balance), 0);
+    const difference = Math.round((sum(to) - sum(from) / div) * 100) / 100;
+    return { closing: sum(from), converted: sum(from) / div, opening: sum(to), difference, problem: difference === 0 ? null : "balance_difference" };
+  }
+
+  function problemOf(entity, from, to, sypDivisor) {
+    if (entity === "item" && from.length === 1 && to.length === 1) {
+      if (!unitOf(from[0]) || unitOf(from[0]) !== unitOf(to[0])) return "base_unit_differs";
+      if (factorOf(from[0]) !== factorOf(to[0])) return "factor_needs_review";
+    }
+    return entity === "cashbox" ? boxCheck(from, to, sypDivisor).problem : null;
+  }
+
+  // نموذج العرض لتبويب واحد: نقي، يُختبر بلا DOM.
+  // الاقتراح: الاسم المطبّع نفسه، فريداً في السنتين معاً. اسم مكرر ⇒ لا اقتراح، والاختيار للمالك.
+  function buildTab(data, entity) {
+    const cards = (data.cards || []).filter((c) => c.entity === entity);
+    const byKey = new Map(cards.map((c) => [key(c), c]));
+    const old = cards.filter((c) => c.year === data.from_year), fresh = cards.filter((c) => c.year === data.to_year);
+    const links = (data.links || []).filter((l) => l.entity === entity);
+    const used = new Set(links.flatMap((l) => [...l.from_cards, ...l.to_cards].map(key)));
+    const rows = links.map((l) => {
+      // بطاقة تغيّرت وحدتها أو عاملها أو عملتها بعد الاعتماد ⇒ تنبيه، ولا يُغيَّر الربط تلقائياً.
+      const drift = [...l.from_cards, ...l.to_cards].some((s) => {
+        const now = byKey.get(key(s));
+        return !now || unitOf(now) !== unitOf(s) || factorOf(now) !== factorOf(s) || (now.currency || null) !== (s.currency || null);
+      });
+      return { kind: drift ? "drift" : "approved", id: l.id, relation: l.relation, from: l.from_cards, to: l.to_cards, at: l.approved_at };
+    });
+    const freeOld = old.filter((c) => !used.has(key(c))), freeNew = fresh.filter((c) => !used.has(key(c)));
+    const group = (list) => list.reduce((m, c) => m.set(norm(c.name), [...(m.get(norm(c.name)) || []), c]), new Map());
+    const allOld = group(old), allNew = group(fresh), taken = new Set();
+    for (const c of freeOld) {
+      const n = norm(c.name), hit = (allNew.get(n) || [])[0];
+      const unique = n && (allOld.get(n) || []).length === 1 && (allNew.get(n) || []).length === 1 && !used.has(key(hit));
+      if (unique) taken.add(key(hit));
+      rows.push(unique
+        ? { kind: "proposal", from: [c], to: [hit], problem: problemOf(entity, [c], [hit], data.syp_divisor) }
+        : { kind: "unmatched", from: [c], to: [] });
+    }
+    for (const c of freeNew) if (!taken.has(key(c))) rows.push({ kind: "new", from: [], to: [c] });
+    const count = (f) => rows.filter(f).length;
+    return {
+      entity, rows, freeOld, freeNew, total: cards.length, linked: cards.filter((c) => used.has(key(c))).length,
+      proposals: count((r) => r.kind === "proposal" && !r.problem), unmatched: count((r) => r.kind === "unmatched" || r.kind === "new"),
+      conflicts: count((r) => r.kind === "drift" || (r.kind === "proposal" && r.problem)),
+    };
+  }
+
+  const side = (list, none) => (list.length ? list.map((c) => `<div>${esc(c.name)}<small>${c.code ? `رمز <bdi>${esc(c.code)}</bdi>` : ""}</small></div>`).join("") : `<span class="fl-m">${none}</span>`);
+  const curText = (c) => (c === "USD" ? "دولار" : c === "SYP" ? "ليرة" : "غير معروفة");
+  const button = (act, text, i, primary) => `<button type="button" data-act="${act}" data-i="${i}"${primary ? ' class="p"' : ""}>${text}</button>`;
+
+  function detail(entity, r, div) {
+    const a = r.from[0], b = r.to[0];
+    if (entity === "item") {
+      const card = (c) => `${esc(unitOf(c) || "بلا وحدة")}${factorOf(c) ? `، ${esc(c.unit2)} ${num(c.factor)}` : ""}`;
+      if (!a || !b) return card(a || b);
+      if (unitOf(a) !== unitOf(b)) return `<b>${esc(unitOf(a) || "؟")} ← ${esc(unitOf(b) || "؟")}</b>`;
+      if (factorOf(a) !== factorOf(b)) return `<b>${esc(b.unit2 || a.unit2 || "")} ${factorOf(a) ?? "بلا"} ← ${factorOf(b) ?? "بلا"}</b><small>الكمية تُحوَّل، والقيمة ثابتة</small>`;
+      return card(b);
+    }
+    if (entity !== "cashbox") return "";
+    const c = boxCheck(r.from, r.to, div), cur = curText((a || b).currency);
+    if (c.problem === "currency_mismatch") return `<b>${r.from.map((x) => curText(x.currency)).join("، ")} ← ${r.to.map((x) => curText(x.currency)).join("، ")}</b>`;
+    if (c.problem === "balance_unknown") return `${cur}<small>الرصيد غير معروف بعد</small>`;
+    const closing = (a && a.currency === "SYP" && Number(div) > 1) ? `${num(c.closing)} قديمة = ${num(c.converted)} جديدة` : num(c.closing);
+    return `${cur}<small>إقفال ${closing} · افتتاحي ${num(c.opening)} · الفرق <b>${num(c.difference)}</b></small>`;
+  }
+
+  function rowHtml(entity, r, i, div) {
+    let badge, note = "", acts = "";
+    const pick = button("pick", "اختيار آخر", i);
+    if (r.kind === "approved") { badge = ["g", "معتمد"]; note = `${RELATIONS[r.relation]} · <bdi>${esc(String(r.at || "").slice(0, 10))}</bdi>`; acts = button("unlink", "فك الربط", i); }
+    else if (r.kind === "drift") { badge = ["r", "تغيّرت البطاقة"]; note = "تغيّرت الوحدة أو العامل أو العملة بعد اعتمادك"; acts = button("unlink", "فك الربط", i); }
+    else if (r.kind === "proposal" && !r.problem) { badge = ["y", "اقتراح"]; note = "الاسم نفسه في السنتين"; acts = button("approve", "اعتماد", i, true) + pick; }
+    else if (r.kind === "proposal") {
+      badge = ["r", r.problem === "factor_needs_review" ? "العامل مختلف" : "تعارض"]; note = esc(ERRORS[r.problem]);
+      acts = (r.problem === "factor_needs_review" ? button("factor", "مراجعة", i, true) : "") + pick;
+    } else if (r.kind === "unmatched") {
+      const bal = entity === "cashbox" ? boxCheck(r.from, [], div).problem : null;
+      badge = ["r", "بلا مقابل"]; note = bal ? "لا يُوقف قبل أن يُقفل صفراً" : ""; acts = button("pick", "بحث", i) + (bal ? "" : button("approve", "أُوقفت", i));
+    } else {
+      const bal = entity === "cashbox" ? boxCheck([], r.to, div).problem : null;
+      badge = ["n", "جديدة"]; note = bal ? "افتتاحيها ليس صفراً، فاختر مصدره" : ""; acts = (bal ? "" : button("approve", "تأكيد أنها جديدة", i, true)) + button("pick", "بحث", i);
+    }
+    return `<tr><td data-l="بطاقة ${FROM_YEAR}">${side(r.from, "لا يوجد")}</td><td data-l="بطاقة ${TO_YEAR}">${side(r.to, "لا يوجد مقابل")}</td><td data-l="التفاصيل">${detail(entity, r, div)}</td>`
+      + `<td data-l="الحالة"><span class="fl-b ${badge[0]}">${badge[1]}</span><small>${note}</small></td><td>${acts}</td></tr>`;
+  }
+
+  function pickerHtml(t, picked) {
+    const type = MANY.has(t.entity) ? "checkbox" : "radio";
+    const list = (cards, name) => `<div class="fl-list">${cards.map((c) => `<label data-n="${esc(norm(`${c.name} ${c.code || ""}`))}"><input type="${type}" name="${name}" value="${esc(c.seq)}"${picked && picked[name].includes(c.seq) ? " checked" : ""}> ${esc(c.name)} <small><bdi>${esc(c.code || "")}</bdi>${c.currency ? ` ${curText(c.currency)}` : ""}</small></label>`).join("") || "<small>لا بطاقات غير مرتبطة</small>"}</div>`;
+    return `<form class="fl-box" data-picker><b>ربط يدوي</b><small>${MANY.has(t.entity) ? "عدة بطاقات قديمة مع واحدة جديدة = دمج. واحدة قديمة مع عدة جديدة = تقسيم." : "اختر بطاقة من كل سنة."}</small>`
+      + `<input type="search" data-search placeholder="بحث بالاسم أو الرمز" aria-label="بحث"><div class="fl-two"><fieldset><legend>${FROM_YEAR}</legend>${list(t.freeOld, "from")}</fieldset><fieldset><legend>${TO_YEAR}</legend>${list(t.freeNew, "to")}</fieldset></div>`
+      + `<button class="p">اعتماد الربط</button></form>`;
+  }
+
+  function logHtml(log) {
+    const names = (l) => (l || []).map((c) => esc(c.name)).join(" + ") || "—";
+    const time = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString("en-GB", { timeZone: "Asia/Damascus", dateStyle: "short", timeStyle: "short" }); };
+    if (!(log || []).length) return `<p class="fl-m">لا تغييرات بعد.</p>`;
+    return `<table><thead><tr><th>الوقت</th><th>الإجراء</th><th>النوع</th><th>الربط</th></tr></thead><tbody>${log.map((x) => `<tr><td data-l="الوقت"><bdi>${esc(time(x.at))}</bdi></td><td data-l="الإجراء">${x.action === "approve" ? "اعتماد" : "فك ربط"}</td>`
+      + `<td data-l="النوع">${esc((TABS.find((t) => t[0] === x.link.entity) || [])[1])} · ${esc(RELATIONS[x.link.relation])}</td><td data-l="الربط">${names(x.link.from_cards)} ← ${names(x.link.to_cards)}</td></tr>`).join("")}</tbody></table>`;
+  }
+
+  function bodyHtml(data, tab, picked) {
+    if (tab === "log") return logHtml(data.log);
+    const t = buildTab(data, tab);
+    const card = (label, value) => `<div class="fl-k">${label}<b><bdi>${value}</bdi></b></div>`;
+    return `<div class="fl-cards">${card("بطاقات مربوطة", `${t.linked} / ${t.total}`)}${card("اقتراح ينتظرك", t.proposals)}${card("بلا مقابل", t.unmatched)}${card("تعارض", t.conflicts)}</div>`
+      + (t.rows.length ? `<table><thead><tr><th>بطاقة ${FROM_YEAR}</th><th>بطاقة ${TO_YEAR}</th><th>${tab === "cashbox" ? "العملة والمطابقة" : tab === "item" ? "الوحدة والعامل" : ""}</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody>${t.rows.map((r, i) => rowHtml(tab, r, i, data.syp_divisor)).join("")}</tbody></table>` : `<p class="fl-m">لا بطاقات بعد.</p>`)
+      + pickerHtml(t, picked);
+  }
+
+  const CSS = `.fl{position:fixed;inset:0;z-index:100001;overflow:auto;background:#f6f2e8;color:#2a2115;font:15px/1.7 Cairo,Tahoma,Arial,sans-serif;padding:max(20px,env(safe-area-inset-top)) 16px 90px}.fl *{box-sizing:border-box}.fl main{max-width:1240px;margin:auto}
+.fl h1{font-size:23px;margin:0;color:inherit}.fl small{display:block;color:#7a6a4d;font-size:13px}.fl-m{color:#7a6a4d}.fl-head{display:flex;justify-content:space-between;gap:12px;align-items:start}.fl-tabs,.fl-cards{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}
+.fl button{font:inherit;cursor:pointer;border:1px solid #8a6414;color:#8a6414;background:#fff;border-radius:8px;padding:5px 13px;margin:2px;min-height:40px}.fl button.p,.fl button[aria-selected=true]{background:#8a6414;color:#fff}.fl button:disabled{opacity:.5}
+.fl-k{flex:1 1 140px;background:#fff;border:1px solid #dccfae;border-radius:10px;padding:10px 15px}.fl-k b{display:block;font-size:22px}.fl table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #dccfae;color:inherit}.fl th,.fl td{padding:10px 12px;text-align:right;border-bottom:1px solid #eadfc4;vertical-align:middle;color:inherit;background:none}.fl th{background:#ece5d2}
+.fl-b{padding:2px 11px;border-radius:20px;font-size:13px;white-space:nowrap}.fl-b.g{background:#dcefdc;color:#1c5c26}.fl-b.y{background:#fdeebf;color:#6d4c00}.fl-b.r{background:#f8d8d3;color:#8c1f12}.fl-b.n{background:#dde6f5;color:#1e3f77}
+.fl-box{background:#fff;border:1px solid #dccfae;border-radius:10px;padding:14px 16px;margin-top:18px}.fl-two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0}.fl fieldset{border:1px solid #dccfae;border-radius:8px;min-width:0}.fl-list{max-height:260px;overflow:auto}.fl-list label{display:block;padding:5px 0}.fl-list small{display:inline}.fl input[type=search]{font:inherit;width:100%;padding:8px 12px;border:1px solid #dccfae;border-radius:8px;background:#fff;color:inherit;margin-top:8px}
+.fl-msg{position:sticky;top:0;z-index:1;background:#2a2115;color:#fff;border-radius:8px;padding:8px 14px}.fl-msg:empty{display:none}
+@media(max-width:720px){.fl thead{display:none}.fl table,.fl tbody,.fl tr,.fl td{display:block;width:100%}.fl tr{border-bottom:3px solid #dccfae;padding:6px 0}.fl td{border:0;padding:5px 12px}.fl td[data-l]:not(:empty)::before{content:attr(data-l);display:block;font-size:12px;color:#7a6a4d}.fl-two{grid-template-columns:1fr}}`;
+
+  let chip = null, panel = null, data = null, tab = "item", picked = null, generation = 0, userId = null, watched = false, busy = false;
+  const client = () => window.ozkSupabaseClient || null;
+
+  async function load(c) {
+    if (!c || typeof c.rpc !== "function") return null;
+    const { data: s } = await c.auth.getSession();
+    const user = s && s.session && s.session.user;
+    // الخادم هو الحكم؛ هذا يوفّر الطلب على غير المالك وحده.
+    if (!user || String((user.app_metadata || {}).role || "").toLowerCase() !== "owner") return null;
+    const res = await c.rpc("fiscal_links_read", { p_from: FROM_YEAR, p_to: TO_YEAR });
+    if (res.error || !res.data) return null;
+    const has = (y) => (res.data.cards || []).some((x) => x.year === y);
+    return has(FROM_YEAR) && has(TO_YEAR) ? res.data : null;
+  }
+
+  function close() { if (panel) { panel.remove(); panel = null; picked = null; } }
+  function reset() { generation++; data = null; close(); if (chip) { chip.remove(); chip = null; } }
+
+  function watchAuth(c) {
+    if (watched || !c || !c.auth || typeof c.auth.onAuthStateChange !== "function") return;
+    watched = true;
+    c.auth.onAuthStateChange((event, session) => {
+      const id = (session && session.user && session.user.id) || null;
+      if (event !== "SIGNED_OUT" && id === userId) return;
+      userId = id;
+      reset();
+      if (id) refresh();
+    });
+  }
+
+  function renderChip() {
+    if (chip) return;
+    chip = document.createElement("button");
+    chip.type = "button"; chip.dir = "rtl"; chip.setAttribute("data-ozk-fiscal-link", ""); chip.textContent = `ربط ${FROM_YEAR} و${TO_YEAR}`;
+    chip.style.cssText = "position:fixed;inset-inline-end:16px;bottom:78px;z-index:99997;padding:4px 11px;border-radius:999px;font:600 11px/1.6 Tahoma,Arial,sans-serif;cursor:pointer;opacity:.85;background:rgba(20,16,10,.78);color:#efe7d8;border:1px solid rgba(255,255,255,.12)";
+    chip.addEventListener("click", open);
+    document.body.appendChild(chip);
+  }
+
+  function draw() {
+    if (!panel || !data) return;
+    panel.querySelector("[data-tabs]").innerHTML = TABS.map(([k, label]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${label}</button>`).join("");
+    panel.querySelector("[data-body]").innerHTML = bodyHtml(data, tab, picked);
+  }
+  function message(text) { const el = panel && panel.querySelector("[data-msg]"); if (el) el.textContent = text; }
+
+  function open() {
+    if (panel || !data) return;
+    panel = document.createElement("div");
+    panel.className = "fl"; panel.dir = "rtl"; panel.setAttribute("role", "dialog"); panel.setAttribute("aria-label", "ربط بطاقات السنتين");
+    panel.innerHTML = `<style>${CSS}</style><main><div class="fl-msg" role="status" data-msg></div><div class="fl-head"><div><h1>ربط بطاقات ${FROM_YEAR} مع ${TO_YEAR}</h1><small>للمالك وحده. لا يُستعمل أي ربط في الحسابات أو الطباعة قبل اعتمادك، ولا يُكتب شيء في الإداري.</small></div><button type="button" data-close>إغلاق</button></div><div class="fl-tabs" role="tablist" data-tabs></div><div data-body></div></main>`;
+    panel.addEventListener("click", onClick);
+    panel.addEventListener("submit", onSubmit);
+    panel.addEventListener("input", onSearch);
+    document.body.appendChild(panel);
+    draw();
+  }
+
+  async function call(fn, args, done) {
+    if (busy) return;
+    busy = true;
+    message("جاري الحفظ…");
+    try {
+      const { error } = await client().rpc(fn, args);
+      if (error) message(errorText(error));
+      else { picked = null; await refresh(); message(done); }
+    } catch { message("تعذّر الحفظ. تحقق من الاتصال."); }
+    busy = false;
+  }
+  const approve = (from, to, factorOk) => call("fiscal_link_approve", { p_entity: tab, p_from_year: FROM_YEAR, p_to_year: TO_YEAR, p_from: from, p_to: to, p_factor_ok: factorOk === true }, "تم الاعتماد.");
+
+  // ضغطة ثانية للتأكيد على الزر نفسه (بلا نافذة confirm).
+  function armed(btn, text, note) {
+    if (btn.dataset.armed) return true;
+    btn.dataset.armed = "1"; btn.textContent = text; message(note);
+    return false;
+  }
+
+  function onClick(event) {
+    if (event.target.closest("[data-close]")) { close(); return; }
+    const t = event.target.closest("[data-tab]");
+    if (t) { tab = t.dataset.tab; picked = null; message(""); draw(); return; }
+    const btn = event.target.closest("[data-act]");
+    if (!btn) return;
+    const row = buildTab(data, tab).rows[Number(btn.dataset.i)];
+    if (!row) return;
+    const from = row.from.map((c) => c.seq), to = row.to.map((c) => c.seq);
+    if (btn.dataset.act === "approve") approve(from, to);
+    if (btn.dataset.act === "factor" && armed(btn, "أكّد: العامل الجديد صحيح", `عدد ${row.to[0].unit} في ${row.to[0].unit2 || row.from[0].unit2}: كان ${factorOf(row.from[0]) ?? "غير محدد"} وصار ${factorOf(row.to[0]) ?? "غير محدد"}.`)) approve(from, to, true);
+    if (btn.dataset.act === "unlink" && armed(btn, "أكّد فك الربط", "بعد الفك لا يظهر تاريخ البطاقة القديمة تحت الجديدة حتى تعتمد ربطاً آخر. الربط الحالي يبقى في السجل.")) call("fiscal_link_remove", { p_id: row.id }, "فُكّ الربط.");
+    if (btn.dataset.act === "pick") { picked = { from, to: row.kind === "proposal" ? [] : to }; draw(); panel.querySelector("[data-picker]").scrollIntoView({ block: "center" }); }
+  }
+
+  function onSubmit(event) {
+    event.preventDefault();
+    const all = (name) => [...event.target.querySelectorAll(`input[name="${name}"]:checked`)].map((x) => x.value);
+    const from = all("from"), to = all("to");
+    if (!from.length || !to.length) { message("اختر بطاقة من كل سنة. للموقوفة أو الجديدة استعمل زرّها في الجدول."); return; }
+    const cards = (year, seqs) => data.cards.filter((c) => c.year === year && c.entity === tab && seqs.includes(c.seq));
+    const problem = problemOf(tab, cards(FROM_YEAR, from), cards(TO_YEAR, to), data.syp_divisor);
+    const btn = event.target.querySelector("button");
+    if (problem && problem !== "factor_needs_review") { message(ERRORS[problem]); return; }
+    // التأكيد يخص هذا الاختيار وحده: تبديل البطاقة بعد التنبيه يطلب تأكيداً جديداً.
+    const pair = `${from}|${to}`;
+    if (problem && btn.dataset.pair !== pair) { btn.dataset.pair = pair; btn.textContent = "أكّد: العامل الجديد صحيح"; message(ERRORS[problem]); return; }
+    approve(from, to, Boolean(problem));
+  }
+
+  function onSearch(event) {
+    if (!event.target.matches("[data-search]")) return;
+    const q = norm(event.target.value);
+    for (const l of panel.querySelectorAll("[data-n]")) l.style.display = !q || l.dataset.n.includes(q) || l.querySelector("input").checked ? "" : "none";
+  }
+
+  async function refresh() {
+    const c = client();
+    watchAuth(c);
+    const started = generation;
+    let next = null;
+    try { next = await load(c); } catch { next = null; }
+    if (started !== generation) return;
+    if (!next) { if (!panel) reset(); return; } // انقطاع أثناء العمل لا يغلق الصفحة
+    data = next;
+    renderChip();
+    draw();
+  }
+
+  window.ozkFiscalLinkPanel = Object.freeze({ buildTab, boxCheck, bodyHtml, refresh });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", refresh);
+  else refresh();
+})();

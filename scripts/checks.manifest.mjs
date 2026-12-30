@@ -183,6 +183,7 @@ export const CHECKS = [
   'check-site-reads-edari-sql.mjs',
   'check-smart-inventory-bulk-recount.mjs',
   'check-smart-inventory.mjs',
+  'check-fiscal-link-ui.mjs',
   'check-staff-bot-ui.mjs',
   'check-staff-bot.mjs',
   'check-startup-connection-notice.mjs',
