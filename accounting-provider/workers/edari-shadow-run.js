@@ -273,7 +273,7 @@ async function main(argv, { getRpc } = {}) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((summary) => {
+  require("./worker-rpc").thenEndSessions(main(process.argv.slice(2))).then((summary) => {
     console.log(JSON.stringify(summary));
     process.exit(summary.status === "ok" ? 0 : 2);
   }, (e) => { console.error(e.message); process.exit(2); });

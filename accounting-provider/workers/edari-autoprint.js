@@ -806,10 +806,14 @@ function createResidentRpc({ env = process.env, signIn = (e) => require("./edari
     identity = { SUPABASE_URL: env.SUPABASE_URL, TOBACCO_SUPABASE_PUBLIC_KEY: env.TOBACCO_SUPABASE_PUBLIC_KEY, ACCOUNTING_WORKER_EMAIL: env.ACCOUNTING_WORKER_EMAIL, ACCOUNTING_WORKER_PASSWORD: env.ACCOUNTING_WORKER_PASSWORD };
     for (const k of ["TOBACCO_SUPABASE_PUBLIC_KEY", "ACCOUNTING_WORKER_EMAIL", "ACCOUNTING_WORKER_PASSWORD"]) delete env[k];
   }
-  let inner = null, signedAt = 0, pending = null;
+  let inner = null, last = null, signedAt = 0, pending = null;
   const fresh = async () => {
     if (!identity) throw new Error("resident worker has no identity");
-    if (!pending) pending = (async () => { inner = await signIn(identity); signedAt = now(); })().finally(() => { pending = null; });
+    if (!pending) pending = (async () => {
+      const old = last;
+      inner = last = await signIn(identity); signedAt = now();
+      if (old && old.signOut) old.signOut(); // الجلسة المستبدلة لا تبقى مفتوحة
+    })().finally(() => { pending = null; });
     await pending;
   };
   const ensure = async () => { if (!inner || now() - signedAt > maxAgeMs) await fresh(); };
@@ -945,9 +949,10 @@ if (require.main === module && process.argv.includes("--serve")) {
     const file = process.argv[sf + 1];
     console.error = (...m) => { try { fs.appendFileSync(file, m.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ") + "\n"); } catch {} };
   }
-  serve().then(() => process.exit(0), (e) => { console.error(e.message); process.exit(2); });
+  require("./worker-rpc").thenEndSessions(serve()).then(() => process.exit(0), (e) => { console.error(e.message); process.exit(2); });
 } else if (require.main === module) {
-  main(process.argv.slice(2)).then((r) => {
+  // بعد main: القفل محرَّر والطباعة انتهت، فإنهاء الجلسة لا يؤخّر إيصالاً.
+  require("./worker-rpc").thenEndSessions(main(process.argv.slice(2))).then((r) => {
     console.log(JSON.stringify(summary(r)));
     process.exit(r.status === "refused_print_unmapped" ? 3 : 0);
   }, (e) => { console.error(e.message); process.exit(e.code === "LOCK_HELD" ? 4 : 2); });

@@ -29,6 +29,7 @@ const { activeMappingFile, requireActiveAlias, loadFiscalYears, BARE_ID_YEAR } =
 const { createYearIdentity, yearPriceScope } = require("../lib/year-identity");
 const { loadEdariAccess } = require("../lib/worker-gate");
 const { workerRole } = require("../lib/domain-modes");
+const workerRpc = require("./worker-rpc");
 const { createSupabaseWriteLease } = require("../lib/supabase-write-lease");
 const { createEdariPriceTarget, screenEntry } = require("../adapters/edari-odbc/price-target");
 const { planPriceBatch, diffAgainstCurrent } = require("../lib/price-write-plan");
@@ -362,19 +363,9 @@ async function watchLoop({ getRpc, makeIo, loadModesNow, applyAllowed, log = () 
   return { status: "watch_ended", cycles, last: lastSummary };
 }
 
-async function supabaseRpcFromEnv(env = process.env) {
-  const url = String(env.SUPABASE_URL || "https://dyxbirfpxeocqffnfdeb.supabase.co").replace(/\/$/, "");
-  const key = env.TOBACCO_SUPABASE_PUBLIC_KEY, email = env.ACCOUNTING_WORKER_EMAIL, password = env.ACCOUNTING_WORKER_PASSWORD;
-  if (!key || !email || !password) throw new Error("missing worker identity (TOBACCO_SUPABASE_PUBLIC_KEY / ACCOUNTING_WORKER_EMAIL / ACCOUNTING_WORKER_PASSWORD)");
-  const auth = await fetch(`${url}/auth/v1/token?grant_type=password`, { method: "POST", headers: { apikey: key, "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
-  if (!auth.ok) throw new Error(`worker sign-in failed: HTTP ${auth.status}`);
-  const { access_token: jwt } = await auth.json();
-  return async (name, args) => {
-    const r = await fetch(`${url}/rest/v1/rpc/${name}`, { method: "POST", headers: { apikey: key, authorization: `Bearer ${jwt}`, "content-type": "application/json", "content-profile": "public", "accept-profile": "public" }, body: JSON.stringify(args || {}) });
-    const text = await r.text();
-    if (!r.ok) throw new Error(`${name}: HTTP ${r.status} ${text.slice(0, 300)}`);
-    return text ? JSON.parse(text) : null;
-  };
+// نفس عميل worker-rpc.js، بلا إعادة محاولة الشبكة: لهذا العامل دورته التالية القريبة، والانتظار داخل الدورة يؤخّرها.
+function supabaseRpcFromEnv(env = process.env, fetchImpl = globalThis.fetch) {
+  return workerRpc.supabaseRpcFromEnv(env, fetchImpl, 0, { delays: [] });
 }
 
 // جلسة Supabase مقيمة: تسجيل دخول واحد، يُعاد عند 40 دقيقة أو عند رفض 401 (الطلب المرفوض لم يُنفَّذ فإعادته آمنة).
@@ -384,7 +375,12 @@ function createResidentRpc({ env = process.env, signIn = supabaseRpcFromEnv, now
   const identity = { SUPABASE_URL: env.SUPABASE_URL };
   for (const k of keys) { identity[k] = env[k]; delete env[k]; }
   let inner = null, signedAt = 0;
-  const fresh = async () => { inner = await signIn(identity); signedAt = now(); };
+  // الجلسة المستبدلة تُنهى بعد نجاح الجديدة؛ طلب جارٍ بالرمز القديم يكمل (الرمز صالح حتى انتهاء مدته).
+  const fresh = async () => {
+    const old = inner;
+    inner = await signIn(identity); signedAt = now();
+    if (old && old.signOut) old.signOut();
+  };
   return async () => {
     if (!inner || now() - signedAt > maxAgeMs) await fresh();
     return async (name, a) => {
@@ -505,6 +501,6 @@ async function main(argv) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((s) => console.log(JSON.stringify(s)), (e) => { console.error(e.message); process.exit(2); });
+  workerRpc.thenEndSessions(main(process.argv.slice(2))).then((s) => console.log(JSON.stringify(s)), (e) => { console.error(e.message); process.exit(2); });
 }
 module.exports = { PS_READ_TIMEOUT_MS, PS_WRITE_TIMEOUT_MS, CHUNK_ITEMS, createLivePsIo, prepareRows, runCycle, shadowEvidenceCycle, primedIo, itemOutcomes, syncQueueCycle, watchLoop, createResidentRpc, acquireWatchLock, parentGone, parsePids, main, supabaseRpcFromEnv };

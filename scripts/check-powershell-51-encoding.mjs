@@ -77,6 +77,7 @@ const EXECUTED_UNDER_PS51 = [
   "tools/drive-invoice-archive/__tests__/Test-TaskTemplate.ps1",
   // بوابة مجالات المحاسبة لسكربتات رفع الأمين وناشر تقارير الإداري (2026-12-05، المرحلة A)
   "tools/lib/accounting-domain-gate.ps1",
+  "tools/lib/supabase-session.ps1",
   "tools/tests/Test-AccountingDomainGate.ps1",
   "tools/push-daily-profit.ps1",
   "tools/push-customer-invoices.ps1",

@@ -61,7 +61,7 @@ async function main(argv, env = process.env) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then(
+  require("./worker-rpc").thenEndSessions(main(process.argv.slice(2))).then(
     (r) => { console.log(JSON.stringify(r)); },
     (e) => { console.error(String(e && e.message).slice(0, 300)); process.exitCode = 1; },
   );

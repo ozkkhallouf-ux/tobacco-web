@@ -201,7 +201,7 @@ function effectiveMode(cfgMode, flagPresent) {
   return flagPresent && MODES[cfgMode] ? cfgMode : "dry-run";
 }
 
-function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null, edge = null, rpc = null, log = () => {}, now = () => Date.now(),
+function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null, edge = null, rpc = null, connectLedger = null, log = () => {}, now = () => Date.now(),
   loadModesFile = () => loadModes(cfg.modesPath, loadEdariAccess()), flagPresent = () => fs.existsSync(FLAG_FILE), mapping, noBalance = null,
   fiscalYear = BARE_ID_YEAR, syncFile = path.join(yearStateDir(cfg.dataDir, fiscalYear), "edari-sync-state.json") }) {
   const yearGuid = (kind, id) => derivedGuid(kind, id, fiscalYear);
@@ -789,8 +789,18 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     }
   }
 
+  // هل في الصندوق مهمة قد تُطالَب أو تُؤكَّد في هذه الدورة؟ أوسع من اللازم عمداً: الزيادة دخول واحد، والنقص مطالبة بلا جلسة مؤكدة.
+  function ledgerWork() {
+    return store.jobs().some((j) => j.provider === "edari" && (
+      (!j.ownerRetryOnly && !j.catchUp && (j.status === STATUS.RENDERED || (j.status === STATUS.UPLOADED && !(j.ledger && j.ledger.telegram))))
+      || Object.values(j.ledger || {}).some((l) => l && l.token && !l.finished)));
+  }
+
   // المراحل الخارجية (رفع، إرسال، تقرير) بعد الرصد، مشتركة بين الدورة واللحاق.
   async function effects(out, { mode, telegramOn, archiver, host, version }) {
+    // دورة بلا مستند ينتظر الدفتر لا تسجّل الدخول (كانت دخولاً كل دقيقة بلا أي استدعاء). ومتى وُجد عمل فالدخول هنا قبل
+    // أول مطالبة: فشله يوقف الدورة قبل الرفع والإرسال، ولا يُعامل كدفتر غير متاح (وإلا رُفع المستند بلا مطالبة).
+    if (connectLedger && MODES[mode].upload && ledgerWork()) await connectLedger();
     if (MODES[mode].upload) {
       out.ledgerBlocked = await claimStage("archive", STATUS.RENDERED);
       out.upload = await archiver.uploadStage();
@@ -1208,8 +1218,11 @@ async function main(argv) {
         deps.edge = require(path.join(DA, "edge")).createEdge({ url: cfg.edgeUrl, secret, host });
       }
       if (cfg.ledgerMode !== "off") {
-        const { supabaseRpcFromEnv, RPC_TIMEOUT_MS } = require("./worker-rpc");
-        deps.rpc = await supabaseRpcFromEnv(process.env, globalThis.fetch, RPC_TIMEOUT_MS);
+        const { supabaseRpcFromEnv, workerIdentity, RPC_TIMEOUT_MS } = require("./worker-rpc");
+        workerIdentity(); // هوية ناقصة تُفشل الدورة من أولها كما كانت، لا عند أول مستند
+        let session = null;
+        deps.connectLedger = () => (session ||= supabaseRpcFromEnv(process.env, globalThis.fetch, RPC_TIMEOUT_MS));
+        deps.rpc = async (name, args) => (await deps.connectLedger())(name, args);
       }
     } else if (cfg.ledgerMode !== "off") {
       // تجربة جافة (بلا الملف المفعِّل) مع إعداد enforce: لا تسجيل دخول ولا اتصال. عميل الدفتر يرفض البدء بلا rpc
@@ -1251,7 +1264,7 @@ if (require.main === module) {
     console.error("edari-archive: main never settled (nothing left to wait for)");
     process.exit(EXIT_UNSETTLED);
   });
-  main(process.argv.slice(2)).then((r) => { settled = true; console.log(JSON.stringify(r)); process.exit(0); }, (e) => { settled = true; console.error(e && e.message); process.exit(1); });
+  require("./worker-rpc").thenEndSessions(main(process.argv.slice(2))).then((r) => { settled = true; console.log(JSON.stringify(r)); process.exit(0); }, (e) => { settled = true; console.error(e && e.message); process.exit(1); });
 }
 
 module.exports = { DOC_TYPE, PURCHASE_DOC_TYPE, PURCHASE_RETURN_DOC_TYPE, SALE_RETURN_DOC_TYPE, PURCHASE_HTML_OPTIONS, SALE_RETURN_HTML_OPTIONS, FLAG_FILE, CONFIG_FILE, EDARI_DEFAULTS, CATCH_UP_SCHEMA, HOST_SUFFIX, INVOICE_HTML_OPTIONS, EXIT_CYCLE_TIMEOUT, EXIT_UNSETTLED, derivedGuid, voucherVersionHashes, edariConfig, effectiveMode, createEdariArchive, armWatchdog, canonicalOptions, readUserConfig, main };

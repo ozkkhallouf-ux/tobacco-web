@@ -81,9 +81,19 @@ try {
         Prefer            = "return=minimal"
     }
 
-    Invoke-RestMethod -Method Post -Uri "$supabaseUrl/rest/v1/rpc/notify_telegram" `
-        -Headers $headers -ContentType "application/json; charset=utf-8" `
-        -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 20 | Out-Null
+    try {
+        Invoke-RestMethod -Method Post -Uri "$supabaseUrl/rest/v1/rpc/notify_telegram" `
+            -Headers $headers -ContentType "application/json; charset=utf-8" `
+            -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 20 | Out-Null
+    } finally {
+        # دخول المزامنة ينهي جلسته هذه وحدها (أفضل جهد). مضمّن هنا لأن السكربت يُنسخ وحده خارج المستودع.
+        if ($token -ne $apiKey) {
+            try {
+                Invoke-RestMethod -Method Post -Uri "$supabaseUrl/auth/v1/logout?scope=local" `
+                    -Headers @{ apikey = $apiKey; Authorization = "Bearer $token" } -TimeoutSec 5 | Out-Null
+            } catch { }
+        }
+    }
 
     Write-Host "TELEGRAM-NOTIFY OK ($EventType)" -ForegroundColor Green
     exit 0

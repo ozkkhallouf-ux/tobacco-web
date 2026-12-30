@@ -184,7 +184,7 @@ async function main(argv, { getRpc } = {}) {
 }
 
 if (require.main === module) {
-  main(process.argv.slice(2)).then((r) => {
+  require("./worker-rpc").thenEndSessions(main(process.argv.slice(2))).then((r) => {
     const brief = Object.fromEntries(Object.entries(r.domains).map(([d, e]) => [d, { total: e.total, status: e.status }]));
     console.log(JSON.stringify({ status: r.status, clean: r.clean, domains: brief }));
     process.exit(r.status === "ok" && r.clean ? 0 : 2);

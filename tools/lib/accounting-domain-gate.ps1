@@ -17,6 +17,7 @@
 
 $script:OzkDomainGateRoot = $PSScriptRoot
 . (Join-Path $PSScriptRoot 'ameen-retired.ps1')
+. (Join-Path $PSScriptRoot 'supabase-session.ps1')
 $script:OzkDomainGateDomains = @('items_prices_read', 'prices_write', 'invoices', 'print_auto', 'print_manual', 'reprint',
     'archive', 'stock', 'receivables', 'supabase_sync', 'reports_profit', 'telegram', 'site')
 
@@ -30,8 +31,9 @@ function Get-OzkDomainGateDefaultCachePath {
     return (Join-Path (Join-Path (Split-Path -Parent $script:OzkDomainGateRoot) 'logs') 'accounting-domain-gate-cache.json')
 }
 
-# قراءة حيّة: يعيد hashtable (domain ⇒ primary_provider) أو يرمي.
-function Read-OzkAccountingModesLive([int]$TimeoutSec = 15) {
+# قراءة حيّة: يعيد hashtable (domain ⇒ primary_provider) أو يرمي. -AccessToken: رمز جلسة مفتوحة عند المتصل (نفس هوية
+# المزامنة) فلا يُفتح دخول ثانٍ؛ بلاه تفتح جلسة وتنهيها بنفسها.
+function Read-OzkAccountingModesLive([int]$TimeoutSec = 15, [string]$AccessToken = '') {
     $url = Get-OzkDomainGateSetting 'TOBACCO_SUPABASE_URL'
     if (-not $url) { $url = Get-OzkDomainGateSetting 'SUPABASE_URL' }
     if (-not $url) { $url = 'https://dyxbirfpxeocqffnfdeb.supabase.co' }
@@ -40,17 +42,25 @@ function Read-OzkAccountingModesLive([int]$TimeoutSec = 15) {
     if (-not $key) { $key = Get-OzkDomainGateSetting 'SUPABASE_PUBLIC_KEY' }
     $email = Get-OzkDomainGateSetting 'TOBACCO_SYNC_EMAIL'
     $password = Get-OzkDomainGateSetting 'TOBACCO_SYNC_PASSWORD'
-    if (-not ($key -and $email -and $password)) { throw 'no_sync_identity' }
+    if (-not ($key -and ($AccessToken -or ($email -and $password)))) { throw 'no_sync_identity' }
 
-    $authBody = @{ email = $email; password = $password } | ConvertTo-Json -Compress
-    $auth = Invoke-RestMethod -Method Post -Uri "$url/auth/v1/token?grant_type=password" -Headers @{ apikey = $key } `
-        -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($authBody)) -TimeoutSec $TimeoutSec
-    if (-not $auth.access_token) { throw 'authentication_failed' }
-    $rows = Invoke-RestMethod -Method Get -Uri "$url/rest/v1/accounting_provider_modes?select=domain,primary_provider" -Headers @{
-        apikey = $key
-        Authorization = "Bearer $($auth.access_token)"
-        'Accept-Profile' = 'public'
-    } -TimeoutSec $TimeoutSec
+    $token = $AccessToken
+    if (-not $token) {
+        $authBody = @{ email = $email; password = $password } | ConvertTo-Json -Compress
+        $auth = Invoke-RestMethod -Method Post -Uri "$url/auth/v1/token?grant_type=password" -Headers @{ apikey = $key } `
+            -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($authBody)) -TimeoutSec $TimeoutSec
+        $token = [string]$auth.access_token
+        if (-not $token) { throw 'authentication_failed' }
+    }
+    try {
+        $rows = Invoke-RestMethod -Method Get -Uri "$url/rest/v1/accounting_provider_modes?select=domain,primary_provider" -Headers @{
+            apikey = $key
+            Authorization = "Bearer $token"
+            'Accept-Profile' = 'public'
+        } -TimeoutSec $TimeoutSec
+    } finally {
+        if (-not $AccessToken) { Close-OzkSupabaseSession -Url $url -ApiKey $key -AccessToken $token }
+    }
     $modes = @{}
     foreach ($r in @($rows)) {
         if ($null -ne $r -and $r.domain) { $modes[[string]$r.domain] = [string]$r.primary_provider }
