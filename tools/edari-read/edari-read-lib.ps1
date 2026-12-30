@@ -69,7 +69,8 @@ function New-EdariConnectionString {
     [string]$Driver = 'Devart ODBC Driver for NexusDB',
     [string]$ServerHost = '127.0.0.1',
     [int]$Port = 16000,
-    [Parameter(Mandatory)][string]$Alias
+    [Parameter(Mandatory)][string]$Alias,
+    [switch]$CardsRead
   )
   if ($ServerHost -notin @('127.0.0.1', 'localhost')) { throw "edari read: server must be loopback" }
   if ($Port -lt 1 -or $Port -gt 65535) { throw "edari read: bad port" }
@@ -78,12 +79,12 @@ function New-EdariConnectionString {
   # Driver lab (OZK_EDARI_LAB=1 only): sandbox ports/aliases only; a no-op otherwise (edari-connection.ps1).
   Assert-EdariLabTarget -Port $Port -Alias $Alias
   if ((Get-EdariConnectionConfig).provider -eq 'odbc') { return "DRIVER={$Driver};Server=$ServerHost;Port=$Port;Database=$Alias" }
-  return New-EdariConnString -ServerHost $ServerHost -Port $Port -Alias $Alias
+  return New-EdariConnString -ServerHost $ServerHost -Port $Port -Alias $Alias -CardsRead:$CardsRead
 }
 
 function Open-EdariConnection {
-  param([Parameter(Mandatory)][string]$Alias, [int]$Port = 16000)
-  $cs = New-EdariConnectionString -Alias $Alias -Port $Port
+  param([Parameter(Mandatory)][string]$Alias, [int]$Port = 16000, [switch]$CardsRead)
+  $cs = New-EdariConnectionString -Alias $Alias -Port $Port -CardsRead:$CardsRead
   return New-EdariDbConnection -ConnectionString $cs -TimeoutSeconds 15
 }
 

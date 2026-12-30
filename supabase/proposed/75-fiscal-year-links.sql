@@ -4,7 +4,7 @@
 -- طلب المالك 2026-12-30. الهوية (السنة + النوع + المعرّف الداخلي في الإداري) لا الاسم ولا الرمز: الإداري يعيد استعمال
 -- الاثنين لكيانات أخرى كل سنة. كل شيء هنا جديد: لا يُقرأ ولا يُعدَّل جدول قائم، ولا يُكتب شيء في الإداري.
 --   fiscal_years            السنوات ومعامل حذف الأصفار لليرة عن السنة السابقة (2027 = 100).
---   fiscal_year_cards       نسخة قراءة من بطاقات كل سنة، يكتبها ناشر الجهاز (service_role) وحده.
+--   fiscal_year_cards       نسخة قراءة من بطاقات كل سنة، يكتبها عامل المحاسبة عبر accounting_fiscal_cards_publish وحدها.
 --   fiscal_year_links       القرارات المعتمدة وحدها. الاقتراح يُحسب للعرض ولا يُحفظ، فلا يُستعمل بالخطأ.
 --   fiscal_year_link_sides  طرف واحد لكل بطاقة في كل اتجاه، يفرضه مفتاح فريد (لا بطاقة في ربطين).
 --   fiscal_year_link_log    سجل دائم: من ومتى وماذا، ولا يُحذف عند فك الربط.
@@ -15,6 +15,7 @@ begin;
 do $$
 begin
   if to_regclass('public.fiscal_years') is not null then raise exception 'migration 75 guard: already applied'; end if;
+  if to_regprocedure('public.accounting_provider_assert_worker()') is null or to_regprocedure('public.accounting_worker_request_guard()') is null then raise exception 'migration 75 guard: accounting worker functions missing'; end if;
   if to_regprocedure('public.is_owner()') is null then raise exception 'migration 75 guard: public.is_owner() missing'; end if;
 end $$;
 
@@ -33,6 +34,8 @@ create table public.fiscal_year_cards (
   currency text check (currency in ('USD', 'SYP')),
   -- إقفال السنة الأقدم أو افتتاحي الأحدث بعملة البطاقة نفسها. NULL = غير معروف، ولا يُعامل كصفر.
   balance numeric,
+  -- مرتبطة ثم حُذفت من شركة السنة: تبقى للسجل وتظهر للمالك، ولا تُربط من جديد.
+  missing boolean not null default false,
   updated_at timestamptz not null default now(),
   primary key (year, entity, seq)
 );
@@ -73,7 +76,6 @@ alter table public.fiscal_year_link_log enable row level security;
 -- بلا سياسات: القراءة والكتابة عبر دوال المالك أدناه وحدها (أرصدة الصناديق لا تتسرب لأي حساب آخر).
 revoke all on public.fiscal_years, public.fiscal_year_cards, public.fiscal_year_links, public.fiscal_year_link_sides, public.fiscal_year_link_log from public, anon, authenticated;
 grant select on public.fiscal_years, public.fiscal_year_links to service_role;
-grant select, insert, update on public.fiscal_year_cards to service_role;
 
 create function public.fiscal_links_read(p_from int, p_to int) returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
@@ -105,8 +107,8 @@ begin
 
   -- قفل بطاقات الطرفين: ناشر متزامن لا يغيّر العامل أو الرصيد بين الفحص والحفظ.
   perform 1 from fiscal_year_cards c where c.entity = p_entity and ((c.year = p_from_year and c.seq = any (f)) or (c.year = p_to_year and c.seq = any (t))) order by year, seq for update;
-  select coalesce(jsonb_agg(to_jsonb(c) - 'updated_at' order by c.seq), '[]') into fc from fiscal_year_cards c where c.year = p_from_year and c.entity = p_entity and c.seq = any (f);
-  select coalesce(jsonb_agg(to_jsonb(c) - 'updated_at' order by c.seq), '[]') into tc from fiscal_year_cards c where c.year = p_to_year and c.entity = p_entity and c.seq = any (t);
+  select coalesce(jsonb_agg(to_jsonb(c) - 'updated_at' order by c.seq), '[]') into fc from fiscal_year_cards c where c.year = p_from_year and c.entity = p_entity and c.seq = any (f) and not c.missing;
+  select coalesce(jsonb_agg(to_jsonb(c) - 'updated_at' order by c.seq), '[]') into tc from fiscal_year_cards c where c.year = p_to_year and c.entity = p_entity and c.seq = any (t) and not c.missing;
   if jsonb_array_length(fc) <> nf or jsonb_array_length(tc) <> nt then raise exception 'card_not_found'; end if;
 
   if p_entity = 'item' and rel = 'one_to_one' then
@@ -146,6 +148,55 @@ begin
   if v is null then return false; end if;
   insert into fiscal_year_link_log (actor, action, link) values (auth.uid(), 'unlink', v);
   return true;
+end $$;
+
+-- ينشر بطاقات سنة كاملة. يحدّث بطاقات القراءة وحدها: لا ينشئ ربطاً ولا يغيّره.
+-- بطاقة بلا مفتاح balance (السنة بدأت حركاتها) تُبقي الرصيد المحفوظ. نوع كان له بطاقات وغاب كله ⇒ رفض: لقطة ناقصة.
+create function public.accounting_fiscal_cards_publish(p_year int, p_cards jsonb) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_gone text; v_changed int; v_deleted int; v_missing int;
+begin
+  perform public.accounting_provider_assert_worker();
+  if not exists (select 1 from fiscal_years where year = p_year) then raise exception 'unknown_year'; end if;
+  if p_cards is null or jsonb_typeof(p_cards) <> 'array' or jsonb_array_length(p_cards) not between 1 and 20000 then raise exception 'bad_cards'; end if;
+  perform pg_advisory_xact_lock(hashtext('fiscal_year_cards'), p_year);
+  select string_agg(distinct c.entity, ',') into v_gone from fiscal_year_cards c
+    where c.year = p_year and not c.missing and not exists (select 1 from jsonb_array_elements(p_cards) x where x->>'entity' = c.entity);
+  if v_gone is not null then raise exception 'entity_vanished: %', v_gone; end if;
+
+  insert into fiscal_year_cards as c (year, entity, seq, code, name, grp, unit, unit2, factor, currency, balance)
+    select p_year, x->>'entity', x->>'seq', x->>'code', x->>'name', x->>'grp', x->>'unit', x->>'unit2', (x->>'factor')::numeric, x->>'currency',
+      case when x ? 'balance' then (x->>'balance')::numeric else (select o.balance from fiscal_year_cards o where o.year = p_year and o.entity = x->>'entity' and o.seq = x->>'seq') end
+    from jsonb_array_elements(p_cards) x
+  on conflict (year, entity, seq) do update set code = excluded.code, name = excluded.name, grp = excluded.grp, unit = excluded.unit, unit2 = excluded.unit2,
+    factor = excluded.factor, currency = excluded.currency, balance = excluded.balance, missing = false, updated_at = now()
+    where (c.code, c.name, c.grp, c.unit, c.unit2, c.factor, c.currency, c.balance, c.missing)
+      is distinct from (excluded.code, excluded.name, excluded.grp, excluded.unit, excluded.unit2, excluded.factor, excluded.currency, excluded.balance, false);
+  get diagnostics v_changed = row_count;
+
+  create temp table if not exists pg_temp.fiscal_seen (entity text, seq text) on commit drop;
+  truncate pg_temp.fiscal_seen;
+  insert into pg_temp.fiscal_seen select x->>'entity', x->>'seq' from jsonb_array_elements(p_cards) x;
+  delete from fiscal_year_cards c where c.year = p_year
+    and not exists (select 1 from pg_temp.fiscal_seen s where s.entity = c.entity and s.seq = c.seq)
+    and not exists (select 1 from fiscal_year_link_sides l where l.year = c.year and l.entity = c.entity and l.seq = c.seq);
+  get diagnostics v_deleted = row_count;
+  update fiscal_year_cards c set missing = true, updated_at = now() where c.year = p_year and not c.missing
+    and not exists (select 1 from pg_temp.fiscal_seen s where s.entity = c.entity and s.seq = c.seq);
+  select count(*) into v_missing from fiscal_year_cards c where c.year = p_year and c.missing;
+  return jsonb_build_object('changed', v_changed, 'deleted', v_deleted, 'linked_missing', v_missing);
+end $$;
+revoke all on function public.accounting_fiscal_cards_publish(int, jsonb) from public, anon;
+grant execute on function public.accounting_fiscal_cards_publish(int, jsonb) to authenticated;
+
+-- حارس طلبات العامل: الجسم الحي نفسه بإضافة مسار النشر هذا وحده (طريقة الهجرة 52).
+do $$
+declare v_src text;
+begin
+  select p.prosrc into v_src from pg_proc p where p.oid = 'public.accounting_worker_request_guard()'::regprocedure;
+  if position('/rpc/accounting_edari_publish_report' in v_src) = 0 then raise exception 'migration 75 guard: unexpected worker guard'; end if;
+  v_src := replace(v_src, '''/rpc/accounting_edari_publish_report''', '''/rpc/accounting_edari_publish_report'',' || chr(10) || '      ''/rpc/accounting_fiscal_cards_publish''');
+  execute format('create or replace function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '''' as %L', v_src);
 end $$;
 
 revoke all on function public.fiscal_links_read(int, int), public.fiscal_link_approve(text, int, int, text[], text[], boolean), public.fiscal_link_remove(uuid) from public, anon;

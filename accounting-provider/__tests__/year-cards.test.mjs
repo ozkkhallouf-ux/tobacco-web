@@ -1,0 +1,89 @@
+// بطاقات السنتين لصفحة الربط: مجموعات كل سنة من إعدادها، لا أرقام ثابتة. بيانات وهمية.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+const require = createRequire(import.meta.url);
+const { yearCards } = require("../adapters/edari-odbc/year-cards");
+const { loadFiscalYears } = require("../lib/fiscal-year");
+const { run } = require("../workers/edari-year-cards");
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const CFG = loadFiscalYears();
+
+const acc = (Seq, Num, Name1, Master, SubCount, Acur = 0, m = {}) => ({ Seq, Num, Name1, Master, SubCount, Acur, Tot1: 0, Tot2: 0, CTot1: 0, CTot2: 0, ...m });
+const common = {
+  item_groups_raw: [{ G_seq: 1, G_name: "مجموعة" }],
+  items_raw: [{ Seq: 1, Num: "0001", Name1: " مادة ", Group1: 1, Unt1: "كروز ", Unt2: "كرتونة", UFactor2: 50, SellPr1: 9 }, { Seq: 2, Num: "0002", Name1: "مادة ب", Group1: 9, Unt1: "علبة", Unt2: "", UFactor2: 0 }],
+};
+const R26 = { ...common, masters_raw: [{ Seq: 471, Type: 2, Num: 1, Name: "مركز" }, { Seq: 5, Type: 4, Num: 1, Name: "دفتر" }], accounts_raw: [
+  acc(7, "13", "الأموال", 1, 1), acc(82, "1211", "زبائن $", 13, 1), acc(83, "1212", "زبائن ل", 13, 1), acc(31, "221", "موردون", 24, 0), acc(16, "124", "شركاء", 12, 0), acc(424, "130", "موظفون", 12, 0),
+  acc(20, "132", "صندوق دولار", 7, 0, 0, { Tot1: 700, Tot2: 200 }), acc(90, "134", "صندوق ليرة", 7, 0, 2, { Tot1: 10, Tot2: 0, CTot1: 150000, CTot2: 0 }), acc(100, "1211001", "زبون أ", 82, 0, 0, { Tot1: 5 }), acc(300, "41", "مصروف", 4, 0),
+] };
+const R27 = { ...common, masters_raw: [{ Seq: 432, Type: 2, Num: 1, Name: "المركز" }], accounts_raw: [
+  acc(7, "13", "الأموال", 1, 2), acc(83, "1331", "صناديق الدولار", 7, 1), acc(84, "1332", "صناديق الليرة", 7, 1), acc(94, "12104", "زبائن $", 13, 1), acc(93, "12103", "زبائن ل", 13, 1), acc(31, "221", "موردون", 24, 0), acc(16, "124", "شركاء", 12, 0), acc(15, "123", "موظفون", 12, 0), acc(133, "125", "شخصية", 12, 0),
+  acc(20, "131", "صندوق دولار", 83, 0, 0, { Tot1: 500 }), acc(87, "134", "صندوق ليرة", 84, 0, 1, { Tot1: 10, CTot1: 1500 }), acc(100, "12104001", "زبون أ", 94, 0),
+] };
+const pick = (cards, entity) => cards.filter((c) => c.entity === entity).map((c) => [c.seq, c.currency, c.balance]);
+
+test("each year uses its own chart: account 83 is SYP customers in 2026 and USD cash boxes in 2027", () => {
+  const a = yearCards(R26, 2026, CFG.years[2026].chart), b = yearCards(R27, 2027, CFG.years[2027].chart);
+  assert.deepEqual(pick(a, "cashbox"), [["20", "USD", 500], ["90", "SYP", 150000]]);
+  assert.deepEqual(pick(b, "cashbox"), [["20", "USD", 500], ["87", "SYP", 1500]]);
+  assert.ok(pick(b, "party").some(([s]) => s === "100") && !pick(b, "party").some(([s]) => s === "20"));
+  assert.ok(!a.some((c) => c.name === "مصروف"));
+  assert.deepEqual(a[0], { entity: "item", seq: "1", code: "0001", name: "مادة", grp: "مجموعة", unit: "كروز", unit2: "كرتونة", factor: 50 });
+  assert.equal(a[1].factor, null);
+  assert.deepEqual(pick(a, "store").map((x) => x[0]), ["1"]); // رقم المستودع في الأسطر، لا معرّف السجل 471
+  assert.ok(!JSON.stringify(a).includes("SellPr"));
+});
+
+test("a changed chart, a duplicate or an incomplete snapshot stops the year", () => {
+  const chart = CFG.years[2027].chart;
+  assert.throws(() => yearCards(R26, 2027, chart), { code: "CHART_CHANGED" });
+  assert.throws(() => yearCards({ ...R27, items_raw: [...R27.items_raw, R27.items_raw[0]] }, 2027, chart), { code: "CARD_DUPLICATE" });
+  assert.throws(() => yearCards({ ...R27, items_raw: [] }, 2027, chart), { code: "CARDS_EMPTY" });
+  assert.throws(() => yearCards({ ...R27, masters_raw: undefined }, 2027, chart), { code: "SNAPSHOT_INCOMPLETE" });
+  assert.throws(() => yearCards(R27, 2027, undefined), { code: "CHART_MISSING" });
+});
+
+test("a SYP box without a SYP balance is unknown, and an opening is locked once the year has started", () => {
+  const raw = structuredClone(R27);
+  delete raw.accounts_raw.find((r) => r.Seq === 87).CTot1; delete raw.accounts_raw.find((r) => r.Seq === 87).CTot2;
+  assert.equal(yearCards(raw, 2027, CFG.years[2027].chart).find((c) => c.entity === "cashbox" && c.seq === "87").balance, null);
+  assert.ok(yearCards(R27, 2027, CFG.years[2027].chart, { openingLocked: true }).every((c) => !("balance" in c)));
+});
+
+function snap(alias, raw, finishedAt = new Date().toISOString()) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cards-"));
+  const queries = {};
+  for (const [k, v] of Object.entries(raw)) { fs.writeFileSync(path.join(dir, `${k}.json`), JSON.stringify(v)); queries[k] = { rows: v.length }; }
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ alias, finishedAt, queries }));
+  return dir;
+}
+
+test("worker: dry run touches no network; apply sends both years, or none when one is bad", async () => {
+  const dirs = [snap("edari2027", R27), snap("edari2026", R26)], sent = [];
+  const getRpc = async () => async (name, args) => { sent.push([name, args.p_year]); return { changed: 1 }; };
+  const dry = await run({ dirs, getRpc: () => assert.fail("network in dry run") });
+  assert.equal(dry.years[2027].cashbox, 2);
+  assert.ok(!JSON.stringify(dry).includes("صندوق"));
+  await run({ dirs, apply: true, getRpc });
+  assert.deepEqual(sent, [["accounting_fiscal_cards_publish", 2026], ["accounting_fiscal_cards_publish", 2027]]);
+  sent.length = 0;
+  for (const bad of [[dirs[1], dirs[1]], [dirs[1], snap("edari2027", { ...R27, items_raw: [] })], [dirs[1], snap("edari2027", R27, "2020-01-01T00:00:00Z")], [dirs[1], snap("other", R27)]]) await assert.rejects(run({ dirs: bad, apply: true, getRpc }));
+  assert.equal(sent.length, 0);
+});
+
+test("only the cards snapshot may open the company being built, and nothing that writes asks for it", () => {
+  const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
+  const conn = read("tools/edari-read/edari-connection.ps1"), shot = read("tools/edari-read/edari-snapshot.ps1");
+  assert.match(conn, /EdariLiveAliases = @\('edari2026'\)/);
+  assert.ok(conn.indexOf("training company refused") < conn.indexOf("if ($CardsRead -and"));
+  assert.match(shot, /-CardsRead:\(\$Profile -eq 'cards'\)/);
+  assert.match(shot, /-Query is not allowed with the cards profile/);
+  assert.match(shot, /cards {7}= @\('items_raw', 'item_groups_raw', 'accounts_raw', 'masters_raw'\)/);
+  for (const dir of ["tools/edari-write", "tools/edari-read"]) for (const f of fs.readdirSync(path.join(root, dir)).filter((x) => x.endsWith(".ps1") && !["edari-connection.ps1", "edari-read-lib.ps1", "edari-snapshot.ps1"].includes(x))) assert.doesNotMatch(read(`${dir}/${f}`), /CardsRead/, f);
+});

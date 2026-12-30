@@ -1,9 +1,31 @@
 {
   "schema": "ozk.fiscal-years.v1",
-  "_comment": "One entry per Edari company year. Exactly one year is active (sync, automatic printing, archive, price writes). Closed years stay readable for reprint. A new year is added here with its own mapping; no code change. Owner approval is required to change 'active'.",
+  "_comment": "One entry per Edari company year. Exactly one year is active (sync, automatic printing, archive, price writes). Closed years stay readable for reprint. A new year is added here with its own mapping; no code change. Owner approval is required to change 'active'. chart = how that company's own chart of accounts is laid out: group = internal account id (Seq) plus its code (Num), both must match the company or the year is refused, because Edari reuses the same internal id for another account every year (id 83 = SYP customers in 2026, USD cash boxes in 2027). currency = account currency code (File11n.Acur).",
   "active": 2026,
   "years": {
-    "2026": { "alias": "edari2026", "status": "active", "mapping": "edari-odbc.mapping.json" },
-    "2027": { "alias": "edari2027", "status": "founding", "mapping": null }
+    "2026": {
+      "alias": "edari2026", "status": "active", "mapping": "edari-odbc.mapping.json",
+      "chart": {
+        "evidence": "Edari accounts read on OZK2026 2026-12-30",
+        "currency": { "0": "USD", "2": "SYP" },
+        "cash": [{ "seq": "7", "code": "13" }],
+        "parties": [
+          { "seq": "82", "code": "1211", "kind": "customer" }, { "seq": "83", "code": "1212", "kind": "customer" },
+          { "seq": "31", "code": "221", "kind": "supplier" }, { "seq": "16", "code": "124", "kind": "partner" }, { "seq": "424", "code": "130", "kind": "staff" }
+        ]
+      }
+    },
+    "2027": {
+      "alias": "edari2027", "status": "founding", "mapping": null,
+      "chart": {
+        "evidence": "Edari accounts read on OZK2026 2026-12-30, while the owner is still building the company",
+        "currency": { "0": "USD", "1": "SYP" },
+        "cash": [{ "seq": "7", "code": "13" }],
+        "parties": [
+          { "seq": "94", "code": "12104", "kind": "customer" }, { "seq": "93", "code": "12103", "kind": "customer" },
+          { "seq": "31", "code": "221", "kind": "supplier" }, { "seq": "16", "code": "124", "kind": "partner" }, { "seq": "15", "code": "123", "kind": "staff" }, { "seq": "133", "code": "125", "kind": "personal" }
+        ]
+      }
+    }
   }
 }

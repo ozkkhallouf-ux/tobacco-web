@@ -96,7 +96,8 @@ const ACCOUNT_CURRENCY = Object.freeze({ 0: "USD", 2: "SYP" });
 const PARTY_MASTER = Object.freeze({ 82: "customer", 83: "customer", 31: "supplier" });
 // ancestors: سلسلة الآباء كاملة (Master → Master الأب ...)، لأن الصندوق أو الزبون قد يقع تحت حساب
 // فرعي من الأب المعرّف (7 أو 82 ...) لا تحته مباشرة؛ الأب المباشر وحده أسقط صناديق من الحركة.
-function accounts(raw) {
+// currencyCodes: رموز عملة الحساب في شركة تلك السنة (2026: 2 = ليرة، 2027: 1 = ليرة)؛ fiscal-years.json.
+function accounts(raw, currencyCodes = ACCOUNT_CURRENCY) {
   const all = need(raw, "accounts_raw");
   const parentOf = new Map(all.map((r) => [str(r.Seq), str(r.Master)]));
   const chain = (seq) => {
@@ -108,7 +109,7 @@ function accounts(raw) {
   const has = (r, f) => r[f] !== undefined && r[f] !== null && r[f] !== "";
   return all.filter((r) => Number(r.SubCount) === 0).map((r) => ({
     account_id: str(r.Seq), code: str(r.Num), name: str(r.Name1), master: str(r.Master), ancestors: chain(str(r.Seq)),
-    currency: ACCOUNT_CURRENCY[numOr(r.Acur, -1)] || null,
+    currency: currencyCodes[numOr(r.Acur, -1)] || null,
     // الرصيد الافتتاحي في بطاقة الحساب (Bal، وCBal بعملة الحساب) ليس قيداً في File12n، ورصيد الإداري الرسمي
     // Tot1 − Tot2 = مجموع كل أسطر File12n (المؤرَّخة وغير المؤرَّخة) − Bal: مثبت على OZK2026 2026-12-13 في 394/394
     // حساباً، و51/51 بعملة الحساب (CTot1 − CTot2 = أسطر العملة − CBal). فالسالب مدين: الافتتاحي = −Bal.

@@ -63,11 +63,12 @@
       // بطاقة تغيّرت وحدتها أو عاملها أو عملتها بعد الاعتماد ⇒ تنبيه، ولا يُغيَّر الربط تلقائياً.
       const drift = [...l.from_cards, ...l.to_cards].some((s) => {
         const now = byKey.get(key(s));
-        return !now || unitOf(now) !== unitOf(s) || factorOf(now) !== factorOf(s) || (now.currency || null) !== (s.currency || null);
+        return !now || now.missing || unitOf(now) !== unitOf(s) || factorOf(now) !== factorOf(s) || (now.currency || null) !== (s.currency || null);
       });
       return { kind: drift ? "drift" : "approved", id: l.id, relation: l.relation, from: l.from_cards, to: l.to_cards, at: l.approved_at };
     });
-    const freeOld = old.filter((c) => !used.has(key(c))), freeNew = fresh.filter((c) => !used.has(key(c)));
+    const free = (c) => !c.missing && !used.has(key(c));
+    const freeOld = old.filter(free), freeNew = fresh.filter(free);
     const group = (list) => list.reduce((m, c) => m.set(norm(c.name), [...(m.get(norm(c.name)) || []), c]), new Map());
     const allOld = group(old), allNew = group(fresh), taken = new Set();
     for (const c of freeOld) {
@@ -112,7 +113,7 @@
     let badge, note = "", acts = "";
     const pick = button("pick", "اختيار آخر", i);
     if (r.kind === "approved") { badge = ["g", "معتمد"]; note = `${RELATIONS[r.relation]} · <bdi>${esc(String(r.at || "").slice(0, 10))}</bdi>`; acts = button("unlink", "فك الربط", i); }
-    else if (r.kind === "drift") { badge = ["r", "تغيّرت البطاقة"]; note = "تغيّرت الوحدة أو العامل أو العملة بعد اعتمادك"; acts = button("unlink", "فك الربط", i); }
+    else if (r.kind === "drift") { badge = ["r", "تغيّرت البطاقة"]; note = "حُذفت، أو تغيّرت وحدتها أو عاملها أو عملتها بعد اعتمادك"; acts = button("unlink", "فك الربط", i); }
     else if (r.kind === "proposal" && !r.problem) { badge = ["y", "اقتراح"]; note = "الاسم نفسه في السنتين"; acts = button("approve", "اعتماد", i, true) + pick; }
     else if (r.kind === "proposal") {
       badge = ["r", r.problem === "factor_needs_review" ? "العامل مختلف" : "تعارض"]; note = esc(ERRORS[r.problem]);

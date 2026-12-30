@@ -3,6 +3,9 @@ create role anon; create role authenticated; create role service_role;
 create schema auth; create function auth.uid() returns uuid language sql as $$ select '00000000-0000-0000-0000-000000000001'::uuid $$;
 create function public.is_owner() returns boolean language sql stable as $$ select coalesce(current_setting('t.owner', true), '') = '1' $$;
 grant usage on schema auth to authenticated;
+create function public.accounting_provider_assert_worker() returns void language plpgsql as $$ begin if coalesce(current_setting('t.worker', true), '') <> '1' then raise exception 'worker only'; end if; end $$;
+create function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '' as $$ begin perform array['/rpc/accounting_edari_publish_report', '/rpc/control_ingest_batch']; end $$;
+create table public.guard_before as select prosrc from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure;
 \i supabase/proposed/75-fiscal-year-links.sql
 insert into fiscal_year_cards (year,entity,seq,name,unit,unit2,factor,currency,balance) values
 (2026,'item','1','أ','كروز','كرتونة',50,null,null),(2027,'item','1','أ','كروز','كرتونة',50,null,null),
@@ -49,7 +52,29 @@ do $$ declare j jsonb := public.fiscal_links_read(2026,2027); i uuid; begin
 end $$;
 reset role;
 select pg_temp.fails('do $d$ begin if exists (select 1 from public.fiscal_year_links) then raise exception ''rollback 75 guard''; end if; end $d$', 'rollback 75 guard');
+select set_config('t.cards', (select jsonb_agg(to_jsonb(c) - 'year' - 'updated_at' - 'missing') from fiscal_year_cards c where year = 2027)::text, false) is not null as saved;
+set role authenticated;
+select pg_temp.fails($q$select public.accounting_fiscal_cards_publish(2027, current_setting('t.cards')::jsonb)$q$, 'worker only');
+set t.worker = '1';
+select pg_temp.fails($q$select public.accounting_fiscal_cards_publish(2099, current_setting('t.cards')::jsonb)$q$, 'unknown_year');
+select pg_temp.fails($q$select public.accounting_fiscal_cards_publish(2027, '[]')$q$, 'bad_cards');
+select pg_temp.fails($q$select public.accounting_fiscal_cards_publish(2027, '[{"entity":"item","seq":"1","name":"x"}]')$q$, 'entity_vanished: cashbox');
+do $$ declare r jsonb; c jsonb := current_setting('t.cards')::jsonb; begin
+  r := public.accounting_fiscal_cards_publish(2027, c);
+  if r <> '{"changed":0,"deleted":0,"linked_missing":0}' then raise exception 'idempotent %', r; end if;
+  -- الصندوق 8 مرتبط وغاب، و7 غير مرتبط وغاب، والمادة 1 تغيّر اسمها، والصندوق 9 بلا مفتاح رصيد يحتفظ برصيده.
+  select jsonb_agg(case when x->>'entity' = 'item' and x->>'seq' = '1' then x || '{"name":"أ2"}' when x->>'seq' = '9' then x - 'balance' else x end) into c
+    from jsonb_array_elements(c) x where not (x->>'entity' = 'cashbox' and x->>'seq' in ('7', '8'));
+  r := public.accounting_fiscal_cards_publish(2027, c || '[{"entity":"store","seq":"1","name":"م"}]');
+  if r <> '{"changed":2,"deleted":1,"linked_missing":1}' then raise exception 'publish %', r; end if;
+end $$;
+reset role;
+do $$ begin
+  if (select balance from fiscal_year_cards where year = 2027 and entity = 'cashbox' and seq = '9') <> 1500 or not (select missing from fiscal_year_cards where year = 2027 and entity = 'cashbox' and seq = '8') then raise exception 'cards state'; end if;
+  if (select prosrc from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure) not like '%/rpc/accounting_fiscal_cards_publish%' then raise exception 'guard path'; end if;
+end $$;
 delete from fiscal_year_links;
 \i supabase/proposed/75-fiscal-year-links-rollback.sql
 select to_regclass('public.fiscal_years') is null as rolled_back;
+select prosrc = (select prosrc from guard_before) as guard_restored from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure;
 \echo SQL_OK
