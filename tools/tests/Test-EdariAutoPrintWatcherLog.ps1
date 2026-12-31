@@ -50,6 +50,35 @@ try {
   $lines = @(Read-Log)
   Assert 'waiting line goes out first, nothing lost' ($lines.Count -eq 4 -and $lines[2].EndsWith(' three') -and $lines[3].EndsWith(' four') -and $script:logPending.Count -eq 0)
 
+  # owner alert while cycles keep failing (functions from the script; the sender and the clock are replaced)
+  $health = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Watch-CycleHealth' }, $true))
+  Assert 'the health function exists' ($health.Count -eq 1)
+  . ([scriptblock]::Create($health[0].Extent.Text))
+  $script:sent = New-Object System.Collections.Generic.List[int]
+  $script:clockNow = [datetime]'2026-12-31 12:00'
+  function Send-FailAlert([int]$Minutes) { $script:sent.Add($Minutes) }
+  function Get-AutoPrintNow { return $script:clockNow }
+  $FailAlertMinutes = 3; $script:failSince = $null; $script:failAlertNext = [datetime]::MinValue
+  $Print = $true; $flag = Join-Path $dir 'print-enabled.flag'
+  function Step([int]$Code, [double]$AddMinutes) { $script:clockNow = $script:clockNow.AddMinutes($AddMinutes); Watch-CycleHealth $Code }
+  Step 2 0; Step 2 5
+  Assert 'printing off: no alert' ($script:sent.Count -eq 0)
+  [IO.File]::WriteAllText($flag, '')
+  Step 2 0; Step 2 2
+  Assert 'a short failure: no alert' ($script:sent.Count -eq 0)
+  Step 0 0.5; Step 2 0.5; Step 2 2
+  Assert 'a good cycle restarts the count' ($script:sent.Count -eq 0)
+  Step 2 1
+  Assert 'three minutes of failures: one alert' ($script:sent.Count -eq 1 -and $script:sent[0] -eq 3)
+  Step 2 0.5; Step 2 5
+  Assert 'no repeat inside 15 minutes' ($script:sent.Count -eq 1)
+  Step 2 15
+  Assert 'still failing later: asked again (the server dedupes)' ($script:sent.Count -eq 2)
+  function Send-FailAlert([int]$Minutes) { throw 'no network' }
+  $threw = $false
+  try { Step 2 16 } catch { $threw = $true }
+  Assert 'a failed alert never stops the watcher' (-not $threw)
+
   # still blocked at exit: side file
   $lock = [IO.File]::Open($logFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
   try {
