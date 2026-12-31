@@ -486,6 +486,18 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-EdariAutoPrintResident.ps1
 
+      # المسار السريع للمراقب (fastPath): الخطة من العامل المقيم، والقراءة تُعاد إن كبرت الفاتورة أثناءها. قارئ وعامل وهميان.
+      - name: Edari autoprint - fast path (resident plan, read repeated while the invoice grows)
+        shell: powershell
+        run: .\tools\tests\Test-EdariAutoPrintFastPath.ps1
+
+      # القناة الدائمة إلى عامل الطباعة على 5.1: السرعة، قطع الشبكة، انطفاء جهاز المحاسب، عدم التكرار. طابعة وهمية.
+      - name: Cashier receipt link - isolated print simulation (speed, cuts, power loss, no duplicates)
+        shell: bash
+        env:
+          OZK_PS: powershell.exe
+        run: node --test --test-reporter=spec accounting-provider/__tests__/receipt-link.test.mjs
+
       # سجل المراقب لا يُسقطه ولا يُضيّع سطراً: قارئ يحجز الملف (نافذة 2026-12-10 19:01Z) ⇒ السطر ينتظر ثم يُكتب.
       - name: Edari autoprint - watcher log never stops the watcher
         shell: powershell

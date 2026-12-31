@@ -2,6 +2,8 @@
   "_comment": "Example only. Copy to C:\\ProgramData\\OZK-TOBACCO\\EdariAutoPrint\\config.json on OZK2026 after the owner's approval. targets: channel -> a4 | receipt | none. ledgerMode must be 'enforce' before any paper prints (the Supabase emitter ledger checks the Supabase modes and duplicates). retailSypRateFallback must stay null: the owner decided (2026-12-07) that the retail SYP rate comes only from the invoice itself (SYP currency with its rate in the head, or the remarks); the worker refuses to start when it is set.",
   "alias": "edari2026",
   "ledgerMode": "off",
+  "_fastPath": "Optional (default off; needs residentWorker): faster detection and read of a new invoice (run-edari-autoprint.ps1).",
+  "fastPath": false,
   "targets": { "wholesale": "a4", "retail": "receipt" },
   "fullPassMinutes": 10,
   "a4": {
@@ -16,7 +18,9 @@
     "timeoutSeconds": 240,
     "printerName": "XPRINTER XP-T80Q 80MM",
     "_directSsh": "Optional (default off): true sends each receipt from node with ssh directly (file-redirected stdin/stdout) instead of a PowerShell SendReceipt process, saving ~1.5 s per receipt. Same command, payload, checks, status probe and log as SendReceipt; any failure before the connection falls back to SendReceipt. Rollback: remove it and restart the worker.",
-    "directSsh": false
+    "directSsh": false,
+    "_link": "Optional (default off; needs residentWorker): one permanent TLS connection from the print agent on OZKUSER, used instead of a new ssh + PowerShell per receipt (~3 s). Written by tools/cashier-reprint/receipt-link-setup.ps1, never by hand. Link down before the print permission => ssh as before; after it => never resent (in_doubt unless OZKUSER has a final result). Rollback: receipt-link-setup.ps1 -Role Rollback, restart the watcher.",
+    "link": null
   },
   "_noBalancePartiesFile": "Required for real printing (the worker refuses --print without it): JSON {schema, parties:[Edari account Seq]} listing every cash account whose receipts must show no balance line (owner decision).",
   "noBalancePartiesFile": "C:\\ProgramData\\OZK-TOBACCO\\EdariAutoPrint\\no-balance-parties.json",

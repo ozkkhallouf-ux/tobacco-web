@@ -548,7 +548,7 @@ test("autoprint: launchers and print helper never print by themselves and stay P
   assert.match(run, /\} finally \{\s*\$ErrorActionPreference = 'Stop'\s*foreach \(\$k in \$allowed\) \{ \[Environment\]::SetEnvironmentVariable\(\$k, \$null, 'Process'\) \}/);
   assert.match(run, /-not \(\$_ -is \[System\.Management\.Automation\.ErrorRecord\]\)/);
   // حلقة سريعة (قرار المالك 11:06Z): العلم يُقرأ داخل كل دورة، والفشل ينهي الحلقة بالرمز نفسه، والافتراضي دورة واحدة.
-  assert.match(run, /function Invoke-AutoPrintCycle \{\s*param\(\[string\]\$SnapshotDir = '', \[string\]\$DetectedAt = ''\)\s*\$doPrint = \[bool\]/);
+  assert.match(run, /function Invoke-AutoPrintCycle \{\s*param\(\[string\]\$SnapshotDir = '', \[string\]\$DetectedAt = '', \[switch\]\$NewInvoice\)\s*\$doPrint = \[bool\]/);
   assert.match(run, /\[ValidateRange\(0, 60\)\]\[int\]\$LoopSeconds = 0/);
   assert.match(run, /if \(\$LoopSeconds -le 0 -or \$code -ne 0\) \{ break \}/);
   assert.match(read("tools/register-edari-autoprint-task.ps1"), /-LoopSeconds \$LoopSeconds -LoopBudgetSeconds 50/);
@@ -637,7 +637,11 @@ test("autoprint watch: resident, read-only probe, settles before the cycle, yiel
   assert.match(run, /if \(-not \$mutex\.WaitOne\(0\)\) \{ Write-Output 'WATCH already running'; exit 0 \}/);
   assert.match(run, /if \(\$DeployFlagPath -and \(Test-Path -LiteralPath \$DeployFlagPath\)\) \{[^}]*break \}/);
   assert.match(run, /\} while \(\$value -ne \$before -and \$settle\.Elapsed\.TotalSeconds -lt 5\)/);
-  assert.match(run, /\$results = @\(Invoke-AutoPrintCycle -SnapshotDir \$snapDir -DetectedAt \$detectedAt\) \}[\s\S]{0,900}\$lastCycle\.Restart\(\)/);
+  assert.match(run, /\$results = @\(Invoke-AutoPrintCycle -SnapshotDir \$snapDir -DetectedAt \$detectedAt -NewInvoice:\$fast\)\s*\} finally \{[\s\S]{0,900}\$lastCycle\.Restart\(\)/);
+  // fastPath لا يختصر مهلة الاستقرار: لا قراءة قبل أن يثبت الفحص (حفظ الإداري لم يثبت أنه ذرّي).
+  assert.match(run, /if \(\$changed -and \$SettleMilliseconds -gt 0\) \{/);
+  assert.match(run, /if \(-not \$first\) \{ \$snapDir = Read-WatchSnapshot -NewInvoice:\$fast \}/);
+  assert.match(run, /\$script:fastPath = \$false/);
   assert.match(run, /\[ValidateRange\(250, 10000\)\]\[int\]\$PollMilliseconds = 300/);
   assert.match(run, /\$backoff = \[Math\]::Min\(30, \[Math\]::Max\(1, \$backoff \* 2\)\)/);
   const reg = read("tools/register-edari-autoprint-task.ps1");
@@ -1264,4 +1268,31 @@ test("m1: --serve answers one JSON line per request with main's own result, surv
   assert.equal(lines[2].id, "1");
   assert.equal(lines[2].summary.status, "refused_retail_syp_fallback_forbidden", "same protections as the one-shot process");
   assert.equal(lines[3].warm, false);
+});
+
+test("resident: a plan request wakes the ledger connection, and never fails because of it", async () => {
+  const env = { TOBACCO_SUPABASE_PUBLIC_KEY: "k", ACCOUNTING_WORKER_EMAIL: "e", ACCOUNTING_WORKER_PASSWORD: "p", SUPABASE_URL: "https://x.test/" };
+  const { createResidentRpc } = require("../workers/edari-autoprint.js");
+  const p = createResidentRpc({ env, signIn: async () => assert.fail("no sign-in") });
+  const urls = [];
+  await p.touch(async (u, o) => { urls.push(u); assert.equal(o.headers.apikey, "k"); return { text: async () => "" }; });
+  await p.touch(async () => { throw new Error("offline"); });
+  assert.deepEqual(urls, ["https://x.test/auth/v1/health"]);
+});
+
+test("--new-invoice: the 10-minute deletion pass waits for an idle cycle, at most twice the period", async () => {
+  const { main, LOG_SCHEMA: PLOG } = require("../workers/edari-autoprint.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ozk-np-"));
+  const write = (n, o) => fs.writeFileSync(path.join(dir, n), JSON.stringify(o));
+  write("modes.json", modes().modes);
+  write("sync-state.json", { version: 1, baselinedAt: "2026-12-01T00:00:00Z", cursor: "2026-12-05T10:00:00+03:00", fingerprints: {} });
+  write("c.json", { alias: "edari2026" });
+  const plan = async (minutesAgo, ...extra) => {
+    write("print-log.json", { schema: PLOG, entries: {}, lastFullPassAt: new Date(Date.now() - minutesAgo * 60000).toISOString() });
+    return (await main(["--plan", "--config", path.join(dir, "c.json"), "--state-dir", dir, "--modes", path.join(dir, "modes.json"), ...extra])).plan;
+  };
+  assert.equal((await plan(12)).fullPass, true);
+  assert.equal((await plan(12, "--new-invoice")).fullPass, false);
+  assert.equal((await plan(21, "--new-invoice")).fullPass, true);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

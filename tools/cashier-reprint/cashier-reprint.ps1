@@ -32,6 +32,7 @@ param(
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "cashier-reprint-lib.ps1")
 . (Join-Path $PSScriptRoot "cashier-reprint-edari.ps1")
+if ($Mode -eq "Agent" -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "cashier-receipt-link.ps1"))) { . (Join-Path $PSScriptRoot "cashier-receipt-link.ps1") }
 
 function Out-Result($Object, [int]$Code = 0) {
     $Object | Add-Member -NotePropertyName Host -NotePropertyValue $env:COMPUTERNAME -Force
@@ -212,6 +213,14 @@ try {
             # الرسّام المقيم: يُسخَّن هنا مرة، ويُعاد بناؤه تلقائياً عند أي شك (cashier-reprint-edari.ps1).
             [void](Initialize-CashierEdariRendererHost $Root)
             $printReceipt = { param($ticket) Invoke-CashierEdariReceiptTicket -Config $config -Root $Root -Ticket $ticket -Runner { param($c, $e, $p) Invoke-CashierEdariAgentRunner $c $e $p } }
+            # القناة الدائمة إلى OZK2026 (cashier-receipt-link.ps1): بلا link.json لا قناة، والحلقة كما كانت.
+            $link = $null
+            if (-not $Once -and (Get-Command New-CashierLink -ErrorAction SilentlyContinue)) { $link = New-CashierLink $Root }
+            $printLinkReceipt = { param($ticket, $onSpooled)
+                $script:linkOnSpooled = $onSpooled
+                Invoke-CashierEdariReceiptTicket -Config $config -Root $Root -Ticket $ticket -Runner { param($c, $e, $p) Invoke-CashierEdariAgentRunner $c $e $p } `
+                    -JobWatcher { param($c, $j) & $script:linkOnSpooled $j; Watch-CashierPrintJob $c $j }
+            }
             $handled = 0
             $beat = [Diagnostics.Stopwatch]::StartNew()
             Write-CashierAgentHeartbeat $Root
@@ -220,10 +229,11 @@ try {
                 $handled += @(Invoke-CashierAgentPass -Config $config -Root $Root -Print $print -PrintReceipt $printReceipt).Count
                 if ($Once) { break }
                 # 200 ms (كان 1000): التقاط التذكرة أسرع (قراءة قائمة inbox فقط)؛ النبضة تبقى مرة في الثانية تقريباً.
-                Start-Sleep -Milliseconds 200
+                if ($null -ne $link) { $handled += Step-CashierLink $config $link $printLinkReceipt 200 } else { Start-Sleep -Milliseconds 200 }
             }
             Out-Result ([pscustomobject]@{ Status = "ok"; Handled = $handled; Recovered = $recovered.Count; Inbox = $paths.Inbox }) 0
         } finally {
+            if ($null -ne $link) { Close-CashierLink $link }
             Stop-CashierEdariRendererHost
             $agentLock.Dispose()
         }
