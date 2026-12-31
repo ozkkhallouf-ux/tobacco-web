@@ -124,7 +124,7 @@ try {
   Assert 'library ASCII only' (-not ($lib -match '[^\x00-\x7F]'))
   $run = [IO.File]::ReadAllText((Join-Path $repoRoot 'tools\edari-read\run-edari-autoprint.ps1'))
   Assert 'watcher uses its open connection' ($run -match 'Save-EdariAutoPrintSnapshot -Connection \$script:conn')
-  Assert 'watcher removes an unused snapshot' ($run -match 'Remove-Item -LiteralPath \$snapDir -Recurse -Force')
+  Assert 'watcher removes an unused snapshot' ($run -match 'Remove-Item -LiteralPath \$Dir -Recurse -Force' -and $run -match '(?s)finally \{[^}]*Remove-WatchSnapshot \$snapDir')
 } finally {
   Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
