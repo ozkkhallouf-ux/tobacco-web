@@ -989,6 +989,35 @@ test("state files: a reader holding print-log.json (EPERM/EBUSY on Windows) dela
   assert.throws(() => renameWithRetry("a", "b", { renameSync: always, waitMs: 1, tries: 4 }), /held/, "gives up and fails the cycle as before");
 });
 
+test("state files are flushed to disk before they replace the good copy (power cut 2026-12-31 left them zero-filled)", () => {
+  const { saveState, writeFileDurable } = require("../workers/edari-sync-state.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ozk-durable-"));
+  const file = path.join(dir, "sub", "print-log.json");
+  const nodeFs = require("node:fs");
+  const real = { fsyncSync: nodeFs.fsyncSync, renameSync: nodeFs.renameSync };
+  const calls = [];
+  nodeFs.fsyncSync = (fd) => { calls.push(`fsync:${nodeFs.fstatSync(fd).size}`); return real.fsyncSync(fd); };
+  nodeFs.renameSync = (...a) => { calls.push("rename"); return real.renameSync(...a); };
+  try {
+    saveState(file, { v: 1 });
+    assert.deepEqual(calls, ["fsync:7", "rename"], "content reaches the disk before the rename");
+    nodeFs.fsyncSync = () => { throw new Error("disk"); };
+    assert.throws(() => writeFileDurable(file, "{}"), /disk/);
+    assert.equal(calls.length, 2, "no rename after a failed flush");
+  } finally { Object.assign(nodeFs, real); }
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { v: 1 }, "the previous good copy stays");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a zero-filled print log still prints nothing (fail closed)", () => {
+  const { loadPrintLog } = require("../workers/edari-autoprint.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ozk-zero-"));
+  const file = path.join(dir, "print-log.json");
+  fs.writeFileSync(file, Buffer.alloc(64));
+  assert.throws(() => loadPrintLog(file));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("watcher log: shared append, retried, kept in memory on failure and flushed later or to a side file; window start passed to plan and cycle", () => {
   const ps = fs.readFileSync(new URL("../../tools/edari-read/run-edari-autoprint.ps1", import.meta.url), "utf8");
   assert.doesNotMatch(ps, /Add-Content -LiteralPath \$logFile/);

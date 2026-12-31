@@ -19,6 +19,7 @@ const path = require("path");
 const normalize = require("../adapters/edari-odbc/normalize");
 const { parseAmeenMigrationTag } = require("../lib/ameen-migration-tag");
 const { isVoucherLine } = require("../lib/edari-voucher-unit");
+const { writeFileDurable } = require("./edari-sync-state");
 
 const STATE_DIR = path.join(process.env.ProgramData || process.env.PROGRAMDATA || path.join(os.homedir(), ".ozk"), "OZK-TOBACCO", "EdariArchive");
 const CONFIRM_MS = 45_000;
@@ -124,9 +125,7 @@ function run({ snap, mapping, stateFile, now = Date.now() }) {
   // ملف تالف يرمي: خط أساس صامت جديد كان سيُضيع مصاريف بلا تبليغ.
   if (fs.existsSync(stateFile)) state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
   const next = advance(state, expenseEntries(snap, mapping), { rowOrder: state.order === 2 ? null : expenseEntries(snap, mapping, { rowOrder: true }), now, years: new Set(snap.ledger_raw.map((r) => String(r.Date || "").slice(0, 4))) });
-  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-  fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(next));
-  fs.renameSync(`${stateFile}.tmp`, stateFile);
+  writeFileDurable(stateFile, JSON.stringify(next));
   return { status: state.baselinedAt ? "ok" : "baseline", known: Object.keys(next.known).length, notices: next.notices.map(({ key, text }) => ({ key, text })) };
 }
 

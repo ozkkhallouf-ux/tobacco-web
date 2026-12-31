@@ -34,11 +34,23 @@ function renameWithRetry(from, to, { tries = 20, waitMs = 50, renameSync = fs.re
   }
 }
 
-function saveState(file, state) {
+// fsync قبل rename (حادثة 2026-12-31: انطفأ OZK2026 بعد rename وقبل وصول المحتوى إلى القرص، فبقيت print-log.json
+// وsync-state.json بحجمهما الصحيح مملوءتين بأصفار، وتوقفت الطباعة). rename وحده يحمي من انقطاع العملية لا الكهرباء.
+function writeFileDurable(file, text) {
   const tmp = `${file}.tmp-${process.pid}`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify(state));
+  const fd = fs.openSync(tmp, "w");
+  try {
+    fs.writeFileSync(fd, text);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   renameWithRetry(tmp, file);
+}
+
+function saveState(file, state) {
+  writeFileDurable(file, JSON.stringify(state));
 }
 
 // raw = لقطة خام. نوعان:
@@ -70,4 +82,4 @@ function advance(state, raw, { now = new Date().toISOString() } = {}) {
   return { baseline: false, full, ...diff, historical: 0, state: { version: 1, baselinedAt: state.baselinedAt, cursor: mark, fingerprints: Object.fromEntries(merged) } };
 }
 
-module.exports = { EMPTY, loadState, saveState, renameWithRetry, advance };
+module.exports = { EMPTY, loadState, saveState, writeFileDurable, renameWithRetry, advance };

@@ -22,6 +22,7 @@ const os = require("os");
 const path = require("path");
 
 const vouchers = require("./edari-archive-vouchers");
+const { writeFileDurable } = require("./edari-sync-state");
 const { voucherExpectations, renderAndCheck } = require("./edari-archive-check");
 const { edariConfig, canonicalOptions, readUserConfig, armWatchdog } = require("./edari-archive");
 const { buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
@@ -164,8 +165,7 @@ function createStaffWorker({ cfg, archiveDir, client, check, renderer = null, pa
   let state = { items: {}, pending: [], held: null };
   try { state = { ...state, ...JSON.parse(fs.readFileSync(stateFile, "utf8")) }; } catch { /* أول تشغيل أو حالة تالفة: الخادم يمنع التكرار */ }
   function save() {
-    fs.writeFileSync(`${stateFile}.tmp`, JSON.stringify(state));
-    fs.renameSync(`${stateFile}.tmp`, stateFile);
+    writeFileDurable(stateFile, JSON.stringify(state));
   }
   const emit = (event, job, data = {}) => log({ at: new Date(now()).toISOString(), event, ...(job ? { docType: job.docType, number: job.number, version: job.version } : {}), ...data });
 
