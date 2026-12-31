@@ -48,7 +48,7 @@ async function open(fake, viewport = { width: 1280, height: 900 }) {
     const session = f.role ? { user: { id: "u1", app_metadata: { role: f.role } } } : null;
     window.ozkSupabaseClient = {
       auth: { getSession: async () => ({ data: { session } }), onAuthStateChange: (cb) => { window.__signOut = () => cb("SIGNED_OUT", null); } },
-      rpc: async (name, args) => { window.__rpc.push([name, args]); return name === "fiscal_links_read" ? (f.data ? { data: f.data, error: null } : { data: null, error: { code: "PGRST202" } }) : { data: "id", error: f.error ? { message: f.error } : null }; },
+      rpc: async (name, args) => { window.__rpc.push([name, args]); if (name === "fiscal_match_read") return f.matches ? { data: f.matches, error: null } : { data: null, error: { code: "PGRST202" } }; return name === "fiscal_links_read" ? (f.data ? { data: f.data, error: null } : { data: null, error: { code: "PGRST202" } }) : { data: "id", error: f.error ? { message: f.error } : null }; },
     };
   }, fake);
   const page = await context.newPage();
@@ -165,6 +165,37 @@ await test("الزبائن والحسابات: عملة مختلفة بضغطت�
   await o.page.click("[data-tab=account]");
   await row(o.page, "مصروف نقل").locator("[data-act=approve]").click(); await o.page.waitForTimeout(80);
   assert.equal((await o.writes())[2][1].p_entity, "account");
+  await o.close();
+});
+
+await test("المطابقة الذكية: فئات، واعتماد جماعي لعالية الثقة وحدها بتأكيد، والتعارض والمراجعة وتغيّر الاسم خارج الدفعة", async () => {
+  const d = DATA();
+  const m = (from, to, cls, confidence, reason, names) => { const n = (y, s) => (s ? d.cards.find((c) => c.year === y && c.entity === "item" && c.seq === s).name : null); return { entity: "item", from_seq: from, to_seq: to, from_name: n(2026, from), to_name: n(2027, to), class: cls, confidence, reason, ...names }; };
+  d.links = [];
+  d.cards.push(item(2026, "8", "سيغار تجريبي", 20, "علبة"), item(2027, "18", "سيغار تجريبي", 20), item(2026, "9", "قديم وحيد"), item(2026, "10", "اسم سابق"), item(2027, "20", "اسم معدّل"));
+  const matches = [m("1", "11", "high", 95, "أُضيف وصف"), m("2", "12", "high", 98, "إملاء"), m("3", "13", "high", 99, "الاسم نفسه"), m("7", "17", "high", 99, "الاسم نفسه"), m("8", "18", "high", 99, "الاسم نفسه", { from_name: "سيغار تجريبي", to_name: "سيغار تجريبي" }), m("4", "14", "review", 60, "لون غير مؤكد"),
+    m("5", "15", "conflict", 50, "بطاقتان بالاسم نفسه"), { entity: "item", from_seq: "9", to_seq: null, from_name: "قديم وحيد", to_name: null, class: "old_only", confidence: null, reason: "رصيدها الدفتري 40" }, { entity: "item", from_seq: "10", to_seq: "20", from_name: "اسم سابق", to_name: "اسم قبل التعديل", class: "high", confidence: 97, reason: "س" }];
+  const o = await openPanel({ role: "owner", data: d, matches }, { width: 1280, height: 1400 });
+  if (process.env.SHOT) await o.page.screenshot({ path: `${process.env.SHOT}-smart.png` });
+  const cats = (await o.page.locator("[data-catbtn]").allInnerTexts()).join("|");
+  assert.match(cats, /عالية الثقة 2\|تحتاج مراجعة 1\|تعارض أو تكرار 5\|2026 بلا مقابل 2\|2027 بلا مقابل 0\|معتمدة 0/);
+  assert.match(await row(o.page, "أزرق").innerText(), /ثقة 98%/);
+  assert.match(await row(o.page, "قديم وحيد").innerText(), /رصيدها الدفتري 40/);
+  assert.match(await row(o.page, "اسم معدّل").innerText(), /تغيّر اسم البطاقة بعد التحليل/);
+  assert.equal(await o.page.locator("[data-high]").count(), 2);
+  await o.page.click('[data-catbtn="conflict"]');
+  assert.equal(await o.page.locator(".fl tbody tr:visible").count(), 5);
+  assert.equal(await row(o.page, "بطاقتان بالاسم نفسه").locator("[data-act=approve], [data-act=factor]").count(), 0);
+  await row(o.page, "سيغار").locator("[data-act=factor]").click();
+  assert.match(await o.page.locator("[data-msg]").innerText(), /كانت علبة وصارت كروز/);
+  assert.equal(await row(o.page, "مادة علب").locator("[data-act=factor]").count(), 1);
+  await o.page.click('[data-catbtn="high"]');
+  await row(o.page, "أحمر").locator("[data-high]").uncheck();
+  assert.equal(await o.page.locator("[data-bulkn]").innerText(), "1");
+  await o.page.click("[data-bulk]");
+  assert.deepEqual(await o.writes(), []);
+  await o.page.click("[data-bulk]"); await o.page.waitForTimeout(80);
+  assert.deepEqual(await o.writes(), [["fiscal_links_approve_high", { p_entity: "item", p_from_year: 2026, p_to_year: 2027, p_pairs: [{ from: "2", to: "12" }], p_expected: 1 }]]);
   await o.close();
 });
 
