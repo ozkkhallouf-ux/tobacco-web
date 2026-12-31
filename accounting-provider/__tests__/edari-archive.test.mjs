@@ -939,7 +939,8 @@ test("B1 2026-12-13: CLI baseline without the flag works with config ledgerMode=
   fs.mkdirSync(dir, { recursive: true });
   const noBal = path.join(pd, "no-balance.json");
   fs.writeFileSync(noBal, JSON.stringify({ schema: "ozk.no-balance-parties.v1", parties: [] }));
-  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ mode: "live", ledgerMode: "enforce", stableSeconds: 90, expectedAccountEmail: "ozkkhallouf@gmail.com", edgeUrl: "https://example.invalid/notify", noBalancePartiesPath: noBal, lockPort: 47990 + Math.floor(Math.random() * 9) }));
+  // منفذ القفل تحت نطاق المنافذ المؤقتة (Linux 32768+): داخله قد يشغله اتصال اختبار آخر يعمل بالتوازي.
+  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ mode: "live", ledgerMode: "enforce", stableSeconds: 90, expectedAccountEmail: "ozkkhallouf@gmail.com", edgeUrl: "https://example.invalid/notify", noBalancePartiesPath: noBal, lockPort: 20000 + Math.floor(Math.random() * 9000) }));
   const snapDir = path.join(pd, "snap");
   fs.mkdirSync(snapDir);
   const raw = full([HIST]);
