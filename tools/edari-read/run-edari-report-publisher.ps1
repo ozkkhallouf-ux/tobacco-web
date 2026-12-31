@@ -84,7 +84,8 @@ $producer = Join-Path $repoRoot 'accounting-provider\workers\edari-report-produc
 $publisher = Join-Path $repoRoot 'accounting-provider\workers\edari-report-publisher.js'
 $snapshotScript = Join-Path $PSScriptRoot 'edari-snapshot.ps1'
 $ameenAgent = Join-Path $repoRoot 'tools\ameen-sync-agent.ps1'
-foreach ($f in @($producer, $publisher, $snapshotScript, $ameenAgent)) {
+$bulletinLib = Join-Path $repoRoot 'tools\lib\bulletin-stock.ps1'
+foreach ($f in @($producer, $publisher, $snapshotScript, $ameenAgent, $bulletinLib)) {
     if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw ('edari report publisher: missing ' + (Split-Path -Leaf $f)) }
 }
 if ($MaxAgeMinutes -lt 1 -or $MaxAgeMinutes -gt 120) { throw 'edari report publisher: MaxAgeMinutes must be 1..120' }
@@ -228,15 +229,18 @@ $p = Invoke-Node $producerArgs
 if ($p.Code -ne 0) { Write-PublisherLog ('FAIL producer exit={0} {1}' -f $p.Code, (Limit $p.Last)); throw 'edari report publisher: producer failed' }
 
 # ---- 3. Ameen report builders, loaded as definitions only ----
-$parseErrors = $null
-$agentAst = [System.Management.Automation.Language.Parser]::ParseFile($ameenAgent, [ref]$null, [ref]$parseErrors)
-if ($parseErrors -and @($parseErrors).Count -gt 0) { throw 'edari report publisher: ameen-sync-agent.ps1 does not parse' }
 $builderNames = @('Normalize-ItemName', 'To-Number', 'To-IsoDate', 'New-TextFromCodePoints', 'Test-TextContains',
     'Get-LowStockRule', 'Read-JsonArray', 'Build-InventoryReport', 'Build-CustomerBalanceReport')
 # Top-level definitions only (searchNestedScriptBlocks = false): nothing inside the agent's functions or loop.
-$builderDefs = @($agentAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) |
-    Where-Object { $builderNames -contains $_.Name })
-if ($builderDefs.Count -ne $builderNames.Count) { throw 'edari report publisher: Ameen report builders not found in ameen-sync-agent.ps1' }
+# The name and number helpers live in lib\bulletin-stock.ps1, the report builders in the agent.
+$builderDefs = @(foreach ($builderFile in @($bulletinLib, $ameenAgent)) {
+    $parseErrors = $null
+    $builderAst = [System.Management.Automation.Language.Parser]::ParseFile($builderFile, [ref]$null, [ref]$parseErrors)
+    if ($parseErrors -and @($parseErrors).Count -gt 0) { throw ('edari report publisher: {0} does not parse' -f (Split-Path -Leaf $builderFile)) }
+    $builderAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false) |
+        Where-Object { $builderNames -contains $_.Name }
+})
+if ($builderDefs.Count -ne $builderNames.Count) { throw 'edari report publisher: report builders not found in ameen-sync-agent.ps1 and lib\bulletin-stock.ps1' }
 foreach ($d in $builderDefs) { . ([ScriptBlock]::Create($d.Extent.Text)) }
 
 Add-Type -AssemblyName System.Web.Extensions

@@ -11,6 +11,8 @@
 #      --apply), exit non-zero, and no secret value reaches the log;
 #   4. the same failure without the flag reports nothing (dry run);
 #   5. the lock is released when the process ends (next run is not BUSY).
+#   6. the wrapper's own builder step finds every report builder in the repo files
+#      (2026-12-31: moving two helpers to lib\bulletin-stock.ps1 stopped every cycle).
 # node is replaced by a fake .cmd (-NodeExe) that records its arguments, so
 # there is no Edari, no Ameen, no network and no Supabase.
 #
@@ -72,6 +74,22 @@ $envFile = Join-Path $base 'worker.env'
 [IO.File]::WriteAllText($envFile, ("TOBACCO_SUPABASE_PUBLIC_KEY=pk`r`nACCOUNTING_WORKER_EMAIL=w@example.invalid`r`nACCOUNTING_WORKER_PASSWORD=" + $secret + "`r`n"), $utf8)
 
 try {
+    Write-Host '6. report builders load and build'
+    $src = [IO.File]::ReadAllText($wrapper)
+    $from = $src.IndexOf('$builderNames = @('); $to = $src.IndexOf('Add-Type -AssemblyName System.Web.Extensions')
+    Assert-True ($from -gt 0 -and $to -gt $from) 'the builder step is where the test expects it'
+    $built = & {
+        $ameenAgent = Join-Path $repoRoot 'tools\ameen-sync-agent.ps1'
+        $bulletinLib = Join-Path $repoRoot 'tools\lib\bulletin-stock.ps1'
+        . ([ScriptBlock]::Create($src.Substring($from, $to - $from)))
+        $stockRow = [PSCustomObject]@{ item_name = 'Sample Item'; stock_qty = 100; unit1_name = 'pack'; unit2_name = 'box'; unit2_factor = 50 }
+        $balanceRow = [PSCustomObject]@{ customer_name = 'Sample Customer'; balance = 5; credit_limit = 0; remaining_limit = 0
+            last_payment_amount = 0; last_payment_date = $null; last_payment_notes = ''; recent_payments_json = '[]'; recent_movements_json = '[]' }
+        @{ Stock = (Build-InventoryReport -Rows @($stockRow) -LowThreshold 50); Balances = (Build-CustomerBalanceReport -Rows @($balanceRow)) }
+    }
+    Assert-True (@($built.Stock.Items).Count -eq 1) 'the inventory report is built from one row'
+    Assert-True (@($built.Balances.Items).Count -eq 1) 'the balance report is built from one row'
+
     Write-Host '1. lock held -> BUSY'
     $s1 = Join-Path $base 'state1'
     New-Item -ItemType Directory -Path $s1 -Force | Out-Null
