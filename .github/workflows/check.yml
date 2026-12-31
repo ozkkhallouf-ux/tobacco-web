@@ -486,8 +486,8 @@ jobs:
         shell: powershell
         run: .\tools\tests\Test-EdariAutoPrintResident.ps1
 
-      # المسار السريع للمراقب (fastPath): الخطة من العامل المقيم، والقراءة تُعاد إن كبرت الفاتورة أثناءها. قارئ وعامل وهميان.
-      - name: Edari autoprint - fast path (resident plan, read repeated while the invoice grows)
+      # المسار السريع للمراقب (fastPath): الخطة من العامل المقيم، والقراءة بعد استقرار الحفظ. قارئ وعامل وهميان.
+      - name: Edari autoprint - fast path (resident plan, settle first, one read)
         shell: powershell
         run: .\tools\tests\Test-EdariAutoPrintFastPath.ps1
 
