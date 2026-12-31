@@ -200,6 +200,25 @@ await test("الجرد: الربط المعتمد وحده، كل المستود
   await o.close();
 });
 
+await test("الجرد: مادة موقوفة نهائياً لها رصيد تظهر في قسم مستقل، خارج الفروقات وخارج غير المرتبط، وفي Excel وPDF", async () => {
+  const data = DATA(), book = BOOK();
+  data.links.push({ ...link("L9", "item", I[3], null), relation: "retired", to_cards: [] });
+  book.stock[2026].stores = [{ num: "1", name: "المركز" }];
+  const o = await open({ data, book }), p = o.page;
+  await p.click("[data-tab=count]");
+  const text = await p.locator("[data-body]").innerText();
+  assert.match(text, /قيمة النقص\s*100 \$[\s\S]*صافي الفرق\s*-40 \$/);
+  assert.doesNotMatch(text, /ليست فروقات/);
+  assert.match(text, /موقوفة نهائياً لها رصيد دفتري: 1/);
+  assert.match(await row(p, "مادة بلا ربط").innerText(), /70 كروز[\s\S]*المركز: 70[\s\S]*350 \$/);
+  await p.click("[data-fs=excel]");
+  assert.deepEqual(await p.evaluate(() => window.__aoa.find((r) => r[0] === "مادة بلا ربط").slice(5, 9)), [70, 5, 350, "المركز: 70"]);
+  await p.click("[data-fs=print]");
+  assert.match(await p.evaluate(() => window.__print), /موقوفة نهائياً[\s\S]*مادة بلا ربط/);
+  assert.deepEqual(await o.writes(), []);
+  await o.close();
+});
+
 await test("من تبويب الزبائن: «إنهاء التعامل» لمن عليه رصيد يفتح التسوية محدَّداً، ولا يكتب شيئاً", async () => {
   const o = await open(), p = o.page;
   await p.click("[data-tab=party]");
