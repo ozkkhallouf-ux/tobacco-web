@@ -29,6 +29,7 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { createReceiptStream, StreamError } = require("./receipt-stream-client");
+const { createReceiptLink, LinkError } = require("./receipt-link");
 const { createDirectReceiptSender } = require("./receipt-direct-ssh");
 const { assertPrintMapping, buildCanonicalInvoices } = require("../adapters/edari-odbc/print-source");
 const { emissionDecision, accountingDocKey, fingerprint } = require("../lib/canonical-invoice");
@@ -637,11 +638,19 @@ function sharedStreamFor(root, rcfg = null) {
   sharedStreams.set(key, st);
   return st;
 }
-function closeSharedStreams() { for (const st of sharedStreams.values()) if (st) st.close(); sharedStreams.clear(); }
+// القناة الدائمة (receipt.link): تعيش مع عملية --serve وحدها، ويفتحها تسخين الإقلاع.
+let sharedLink = null;
+function openReceiptLink(rcfg, factory = createReceiptLink) {
+  const c = rcfg && rcfg.link;
+  if (sharedLink || !residentMode || !rcfg || rcfg.dispatch !== "remote" || !c || c.enabled !== true) return Boolean(sharedLink);
+  sharedLink = factory(c, { log: (m) => console.error(m) });
+  return true;
+}
+function closeSharedStreams() { if (sharedLink) { sharedLink.close(); sharedLink = null; } for (const st of sharedStreams.values()) if (st) st.close(); sharedStreams.clear(); }
 
 // M2: rcfg.stream === true ⇒ قناة ssh مقيمة (أمر stream) بدل PowerShell+ssh لكل فاتورة. تفشل قبل أي كتابة ⇒ المسار الفردي؛
 // تفشل بعد الكتابة ⇒ in_doubt بلا إعادة. `streamFactory` للاختبار.
-function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null, directFactory = null) {
+function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null, directFactory = null, { link = sharedLink, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const script = path.join(REPO, "tools", "cashier-reprint", "cashier-reprint.ps1");
   const root = rcfg.cashierRoot || path.join(process.env.ProgramData || "C:\\ProgramData", "OZK", "CashierReprint");
   const timeoutMs = Math.max(30, Math.min(600, Number(rcfg.timeoutSeconds) || 240)) * 1000;
@@ -662,15 +671,27 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
     return direct;
   };
   let streamTried = false;
-  // سؤال جهاز الطابعة عن المعرّف (قراءة فقط، أمر status الفردي). «not_received» وحده يعني يقيناً أنه لم يصل؛
-  // أي رد آخر أو تعذّر السؤال ⇒ يبقى غير مؤكد (in_doubt) كما كان.
-  const requestNeverArrived = (requestId) => {
+  const linkFallbacks = {};
+  // سؤال جهاز الطابعة عن المعرّف (قراءة فقط، أمر status الفردي). null = تعذّر السؤال أو رد من جهاز آخر.
+  const askStatus = (requestId) => {
     const r = run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Mode", "Status", "-Root", root, "-RequestId", requestId], { encoding: "utf8", timeout: 60000, windowsHide: true }) || {};
-    if (r.error) return false;
+    if (r.error) return null;
     const reply = lastJsonLine(r.stdout) || {};
     let expected = null;
     try { expected = JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8").replace(/^\uFEFF/, "")).remoteExpectedHostName || null; } catch { expected = null; }
-    return Boolean(expected) && reply.Status === "not_received" && reply.Host === expected;
+    return expected && reply.Host === expected ? reply : null;
+  };
+  // «not_received» وحده يعني يقيناً أنه لم يصل؛ أي رد آخر أو تعذّر السؤال ⇒ يبقى غير مؤكد (in_doubt) كما كان.
+  const requestNeverArrived = (requestId) => (askStatus(requestId) || {}).Status === "not_received";
+  // القناة الدائمة (receipt-link.js) بعد إذن الطباعة ثم انقطاعها: يُسأل الجهاز عن المعرّف مرات قليلة، ولا يُعاد
+  // الإرسال أبداً مهما كان الجواب. بلا نتيجة نهائية مسجّلة هناك ⇒ in_doubt.
+  const outcomeAfterGo = async (requestId) => {
+    for (let i = 0; i < 3; i++) {
+      await sleep(1500);
+      const s = askStatus(requestId);
+      if (s && s.Status && !["in_progress", "not_received", "unknown"].includes(s.Status)) return s;
+    }
+    return { Status: "link_unconfirmed" };
   };
   const getStreamer = () => {
     if (streamer || streamTried) return streamer;
@@ -684,6 +705,28 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
   const dispatch = async (artifact, meta = {}) => {
     if (!meta.key) throw new Error("remote receipt: invoice key required");
     const requestId = receiptRequestId(meta.key, meta.attempt);
+    if (link) {
+      const t0 = Date.now();
+      let reply = null;
+      try { reply = await link.send({ requestId, payload: fs.readFileSync(artifact) }); }
+      catch (e) {
+        if (!(e instanceof LinkError)) throw e; // ملف الإيصال نفسه غير مقروء: لم يُرسل شيء
+        if (e.phase === "after_go") reply = await outcomeAfterGo(requestId);
+        else { // لم يُؤذن بالطباعة: المسار التالي بالمعرّف نفسه
+          linkFallbacks[e.reason] = (linkFallbacks[e.reason] || 0) + 1;
+          console.error(`receipt link not used (${e.reason}); falling back to ssh`);
+        }
+      }
+      if (reply) {
+        const verdict = classifyRemoteReceipt(reply);
+        if (verdict.ok) return { printer: "remote", host: reply.Host || null, requestId, confirmation: reply.Confirmation, timing: { viaLink: true, ...reply.Timing, sshRoundTripMs: Date.now() - t0 } };
+        const err = new Error(`remote receipt ${verdict.reason}: ${String(reply.Message || "").slice(0, 200)}`);
+        err.inDoubt = verdict.inDoubt;
+        err.reason = verdict.reason;
+        err.requestId = requestId;
+        throw err;
+      }
+    }
     const streamer = getStreamer();
     if (streamer) {
       const t0 = Date.now();
@@ -745,6 +788,7 @@ function createRemoteReceiptDispatch(rcfg, run = spawnSync, streamFactory = null
   dispatch.warm = async () => { const st = getStreamer(); if (st) { try { await st.warm(); } catch { /* يُفتح عند الحاجة */ } } };
   dispatch.close = () => { if (streamFactory && streamer) streamer.close(); };
   dispatch.streamStats = () => ({ fallbacks: streamFallbacks, recoveries: streamRecoveries, open: Boolean(streamer && streamer.isOpen()) });
+  dispatch.linkStats = () => ({ ...linkFallbacks });
   dispatch.directStats = () => ({ sends: directSends, fallbacks: directFallbacks });
   return dispatch;
 }
@@ -785,7 +829,7 @@ function acquireLock(file) {
 }
 
 // --plan: خطة القراءة للدورة التالية من ملفات الحالة وحدها (لا قفل، لا كتابة، لا اتصال بالإداري).
-function planOnly({ cfg, stateDir, fiscalYear = BARE_ID_YEAR, noBalance, modesFile, print, windowStart = null }) {
+function planOnly({ cfg, stateDir, fiscalYear = BARE_ID_YEAR, noBalance, modesFile, print, windowStart = null, fullPassMinutes = 10 }) {
   const modesLoaded = loadModes(modesFile, loadEdariAccess());
   const domains = roleFor("print_auto", "edari", modesLoaded).role === "produce" ? modesLoaded.modes.domains : null;
   const cutoverAt = domains ? (domains.invoices.cutoverAt || domains.print_auto.cutoverAt || null) : null;
@@ -794,7 +838,7 @@ function planOnly({ cfg, stateDir, fiscalYear = BARE_ID_YEAR, noBalance, modesFi
   const printEnabled = print && fs.existsSync(path.join(stateDir, FLAG_NAME)) && (cfg.ledgerMode || "off") === "enforce" && Number.isFinite(Date.parse(windowStart || ""));
   const sync = loadState(path.join(yearStateDir(stateDir, fiscalYear), "sync-state.json"));
   const printLog = loadPrintLog(path.join(yearStateDir(stateDir, fiscalYear), "print-log.json"));
-  const p = snapshotPlan({ sync, printLog, printEnabled, now: new Date(), fullPassMinutes: cfg.fullPassMinutes || 10 });
+  const p = snapshotPlan({ sync, printLog, printEnabled, now: new Date(), fullPassMinutes });
   return { status: "plan", plan: { read: !p.baseline && Boolean(p.cursor), baseline: p.baseline, cursor: p.cursor, fullPass: p.fullPass, skipLedgerAccounts: [...(noBalance || [])] } };
 }
 
@@ -830,6 +874,13 @@ function createResidentRpc({ env = process.env, signIn = (e) => require("./edari
     };
   };
   provider.warm = async () => { try { await ensure(); return true; } catch { return false; } };
+  // اتصال HTTPS الدافئ: node يغلقه بعد ثوانٍ من الخمول، فأول طلب بعدها يدفع مصافحة جديدة (~670 بدل ~210 ms إلى
+  // us-west-2، قياس 31/12). يُستدعى لحظة رؤية فاتورة جديدة، بالتوازي مع قراءتها، فتجد المطالبةُ الاتصال مفتوحاً.
+  provider.touch = async (fetchImpl = globalThis.fetch) => {
+    if (!identity) return;
+    const base = String(identity.SUPABASE_URL || "https://dyxbirfpxeocqffnfdeb.supabase.co").replace(/\/$/, "");
+    try { await (await fetchImpl(`${base}/auth/v1/health`, { headers: { apikey: identity.TOBACCO_SUPABASE_PUBLIC_KEY }, signal: AbortSignal.timeout(5000) })).text(); } catch { /* المطالبة تفتح اتصالها */ }
+  };
   provider.hasIdentity = () => Boolean(identity);
   return provider;
 }
@@ -853,10 +904,17 @@ async function serve(input = process.stdin, output = process.stdout, { rpcProvid
       const ok = await rpcProvider.warm();
       // اختياري: req.config = ملف إعداد العامل ⇒ تُفتح قناة الإيصال المقيمة الآن (تحية فقط، بلا إرسال).
       let stream = null;
-      if (req.config) { try { stream = await warmReceiptStream(req.config); } catch { stream = false; } }
-      send({ id: req.id || null, warm: ok, stream });
+      let link = null;
+      if (req.config) {
+        try { link = openReceiptLink((JSON.parse(fs.readFileSync(req.config, "utf8").replace(/^\uFEFF/, "")) || {}).receipt); }
+        catch (e) { link = false; console.error(`receipt link: off (${e.message})`); }
+        try { stream = await warmReceiptStream(req.config); } catch { stream = false; }
+      }
+      send({ id: req.id || null, warm: ok, stream, link });
       continue;
     }
+    // خطة القراءة من العملية المقيمة بدل node جديد لكل فاتورة (~0.3 ث)، ومعها إيقاظ اتصال الدفتر.
+    if (req.op === "plan" && rpcProvider.touch) rpcProvider.touch();
     try {
       const r = await main(req.argv || [], { rpcProvider, requestAtMs: Date.now() });
       send({ id: req.id || null, code: r.status === "refused_print_unmapped" ? 3 : 0, summary: summary(r) });
@@ -895,9 +953,12 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
   // قبل أي شيء آخر: بلا قسم print مثبت لا قفل ولا لقطة ولا اتصال.
   try { assertPrintMapping(mapping); } catch (err) { if (err.code === "PRINT_UNMAPPED") return { status: "refused_print_unmapped", missing: err.missing }; throw err; }
   const noBalance = readNoBalanceParties(cfg.noBalancePartiesFile || null);
+  // المرور الكامل (~2 ث إضافية، كل 10 دقائق) يكشف الحذف ولا يلزم فاتورة جديدة: --new-invoice يؤجّله إلى أول دورة خاملة
+  // (كل 30 ث)، وبحدّ أقصى ضعف المدة كي لا يؤجَّل بلا نهاية في الازدحام.
+  const fullPassMinutes = (cfg.fullPassMinutes || 10) * (argv.includes("--new-invoice") ? 2 : 1);
   // --plan: خطة القراءة فقط (لا قفل، لا كتابة، لا اتصال)، كي يقرأ مراقب -Watch اللقطة باتصاله المفتوح قبل الدورة.
   // read=false ⇒ الدورة خاملة أو خط أساس، فلا قراءة مسبقة (الخمول لا يتصل بالإداري).
-  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, fiscalYear, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print"), windowStart: arg("window-start") });
+  if (argv.includes("--plan")) return planOnly({ cfg, stateDir, fiscalYear, noBalance, modesFile: arg("modes", MODES_PATH), print: argv.includes("--print"), windowStart: arg("window-start"), fullPassMinutes });
   fs.mkdirSync(stateDir, { recursive: true });
   const release = acquireLock(path.join(stateDir, "autoprint.lock"));
   let dispatch = {};
@@ -924,7 +985,7 @@ async function main(argv, { rpcProvider = null, requestAtMs = null } = {}) {
       }),
       noBalance, detectedAt: arg("detected-at"), windowStart: arg("window-start"),
       retailSypRateFallback: cfg.retailSypRateFallback || null,
-      targets: cfg.targets, fullPassMinutes: cfg.fullPassMinutes || 10, maxSaveAgeMinutes: cfg.maxSaveAgeMinutes,
+      targets: cfg.targets, fullPassMinutes, maxSaveAgeMinutes: cfg.maxSaveAgeMinutes,
       log: (m) => console.error(typeof m === "string" ? m : JSON.stringify(m)),
     });
     fs.writeFileSync(path.join(stateDir, "last-report.json"), JSON.stringify(report, null, 1));
@@ -959,4 +1020,4 @@ if (require.main === module && process.argv.includes("--serve")) {
 }
 
 module.exports = {
-  createResidentRpc, serve, receiptPhases, queueBalanceAlert, BALANCE_ALERTS_FILE, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, streamOptionsFrom, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };
+  createResidentRpc, serve, openReceiptLink, receiptPhases, queueBalanceAlert, BALANCE_ALERTS_FILE, timedRpc, reusedNumberDecision, FLAG_NAME, LOG_SCHEMA, DEFAULT_TARGETS, INCREMENTAL_QUERIES, FULL_QUERIES, BASELINE_QUERIES, PRETAKEN_MAX_AGE_MS, DEFAULT_MAX_SAVE_AGE_MINUTES, staleSave, loadPrintLog, runCycle, snapshotPlan, acceptPreTaken, createSnapshotTaker, createRealDispatch, createRemoteReceiptDispatch, streamOptionsFrom, classifyRemoteReceipt, receiptRequestId, acquireLock, main, summary };

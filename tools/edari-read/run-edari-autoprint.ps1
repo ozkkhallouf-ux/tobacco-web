@@ -141,6 +141,10 @@ $allowed = @('TOBACCO_SUPABASE_PUBLIC_KEY', 'ACCOUNTING_WORKER_EMAIL', 'ACCOUNTI
 # start or dead, the cycle falls back to the one-shot node process exactly as before; a hung resident is killed
 # (an unfinished dispatch is then in_doubt on the next cycle, never reprinted automatically).
 $script:residentEnabled = $false
+# config.json "fastPath": true (off by default; needs residentWorker): the read plan comes from the resident instead of a
+# new node process, the probe runs every 100 ms, and the
+# 10-minute deletion pass waits for an idle cycle. No print decision changes.
+$script:fastPath = $false
 $script:rw = $null
 $script:rwNextTryAt = [datetime]::MinValue
 $script:rwSeq = 0
@@ -231,10 +235,11 @@ function Sync-ResidentWorker {
 # One worker cycle. The flag is read here, so removing it stops paper from the next cycle.
 # -SnapshotDir: a snapshot the watcher has just read (used only if the worker's plan still matches).
 function Invoke-AutoPrintCycle {
-    param([string]$SnapshotDir = '', [string]$DetectedAt = '')
+    param([string]$SnapshotDir = '', [string]$DetectedAt = '', [switch]$NewInvoice)
     $doPrint = [bool]($Print -and (Test-Path -LiteralPath $flag -PathType Leaf))
     $nodeArgs = $baseArgs
     if ($doPrint) { $nodeArgs += '--print' }
+    if ($NewInvoice) { $nodeArgs += '--new-invoice' }
     if ($SnapshotDir) { $nodeArgs += @('--snapshot-dir', $SnapshotDir) }
     if ($DetectedAt) { $nodeArgs += @('--detected-at', $DetectedAt) }
     if ($doPrint -and $script:residentEnabled -and $null -ne $script:rw) {
@@ -345,8 +350,17 @@ function Watch-CycleHealth([int]$Code) {
 
 # The worker's read plan for the next cycle (no lock, nothing written, no Edari connection), or $null.
 function Get-AutoPrintPlan {
+    param([switch]$NewInvoice)
     $planArgs = $baseArgs + @('--plan')
     if ($Print -and (Test-Path -LiteralPath $flag -PathType Leaf)) { $planArgs += '--print' }
+    if ($NewInvoice) { $planArgs += '--new-invoice' }
+    if ($script:fastPath -and $null -ne $script:rw) {
+        $reply = Send-ResidentRequest -Request ([ordered]@{ id = 'plan'; op = 'plan'; argv = @($planArgs | Select-Object -Skip 1) }) -TimeoutMs 5000
+        if ($null -ne $reply) {
+            if (-not ($reply.PSObject.Properties.Name -contains 'summary') -or $null -eq $reply.summary) { return $null }
+            return (ConvertTo-AutoPrintPlan (ConvertTo-Json -InputObject $reply.summary -Compress -Depth 6))
+        }
+    }
     $raw = @(); $code = 1
     try {
         $ErrorActionPreference = 'Continue'
@@ -357,9 +371,13 @@ function Get-AutoPrintPlan {
     if ($code -ne 0) { return $null }
     $line = @($raw | Where-Object { -not ($_ -is [System.Management.Automation.ErrorRecord]) } | ForEach-Object { [string]$_ } | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
     if ($line.Count -eq 0) { return $null }
-    try { $plan = ConvertFrom-Json $line[0] } catch { return $null }
+    return (ConvertTo-AutoPrintPlan $line[0])
+}
+
+function ConvertTo-AutoPrintPlan([string]$Json) {
+    try { $plan = ConvertFrom-Json $Json } catch { return $null }
     if (-not ($plan.PSObject.Properties.Name -contains 'read') -or -not $plan.read -or $plan.baseline -or -not $plan.cursor) { return $null }
-    return [pscustomobject]@{ Json = $line[0]; Plan = $plan }
+    return [pscustomobject]@{ Json = $Json; Plan = $plan }
 }
 
 if ($Watch) {
@@ -379,9 +397,11 @@ if ($Watch) {
         Assert-EdariReadOnlySelect -Sql $probeSql
         $conn = $null; $last = $null; $backoff = 0
         if (($cfgObj.PSObject.Properties.Name -contains 'residentWorker') -and [bool]$cfgObj.residentWorker) { $script:residentEnabled = $true }
+        $pollMs = $PollMilliseconds   # the parameter itself refuses less than 250
+        if ($script:residentEnabled -and ($cfgObj.PSObject.Properties.Name -contains 'fastPath') -and [bool]$cfgObj.fastPath) { $script:fastPath = $true; $pollMs = 100 }
         $lastCycle = [Diagnostics.Stopwatch]::StartNew()
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        Write-WorkerLog ('WATCH start alias={0} pollMs={1} settleMs={2} backstopS={3}' -f $alias, $PollMilliseconds, $SettleMilliseconds, $BackstopSeconds)
+        Write-WorkerLog ('WATCH start alias={0} pollMs={1} settleMs={2} backstopS={3} fast={4}' -f $alias, $pollMs, $SettleMilliseconds, $BackstopSeconds, $script:fastPath)
         function Close-WatchConnection($Connection) {
             if ($null -eq $Connection) { return }
             try { $Connection.Close(); $Connection.Dispose() }
@@ -391,6 +411,23 @@ if ($Watch) {
             $rows = Invoke-EdariSelect -Connection $script:conn -Sql $probeSql -TimeoutSeconds 10 -MaxRows 1
             if ($rows.Count -lt 1) { return '' }
             return [string]$rows[0]['MaxLine']
+        }
+        # Targeted snapshot over the open connection (see header). '' = the worker reads its own snapshot: logged,
+        # never fatal, never a print decision.
+        function Read-WatchSnapshot([switch]$NewInvoice) {
+            try {
+                $planInfo = Get-AutoPrintPlan -NewInvoice:$NewInvoice
+                if ($null -eq $planInfo) { return '' }
+                $p = $planInfo.Plan
+                $skipIds = @(@($p.skipLedgerAccounts) | Where-Object { $null -ne $_ -and [string]$_ -ne '' } | ForEach-Object { [long]$_ })
+                return [string](Save-EdariAutoPrintSnapshot -Connection $script:conn -OutRoot $snapRoot -Since ([datetime]$p.cursor) -FullPass:([bool]$p.fullPass) -SkipLedgerAccounts $skipIds -Alias $alias -Plan $planInfo.Json)
+            } catch {
+                Write-WorkerLog ('WATCH pre-read skipped: ' + (Protect-EdariErrorText -Text ([string]$_.Exception.Message)))
+                return ''
+            }
+        }
+        function Remove-WatchSnapshot([string]$Dir) {
+            if ($Dir -and (Test-Path -LiteralPath $Dir)) { Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue }
         }
         while ($WatchMinutes -le 0 -or $clock.Elapsed.TotalMinutes -lt $WatchMinutes) {
             # A deploy is starting: leave at once so the gate can drain and swap the files; the task
@@ -407,9 +444,10 @@ if ($Watch) {
                 $value = Get-ProbeValue
                 $changed = ($null -ne $last -and $value -ne $last)
                 $detectedAt = $(if ($changed) { (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ') } else { '' })
+                $fast = [bool]($changed -and $script:fastPath)
+                $settle = [Diagnostics.Stopwatch]::StartNew()
                 if ($changed -and $SettleMilliseconds -gt 0) {
                     # Saved completely = the probe has stopped moving (head and every line written).
-                    $settle = [Diagnostics.Stopwatch]::StartNew()
                     do {
                         $before = $value
                         Start-Sleep -Milliseconds $SettleMilliseconds
@@ -421,27 +459,14 @@ if ($Watch) {
                 if ($first -or $changed -or $lastCycle.Elapsed.TotalSeconds -ge $BackstopSeconds) {
                     $why = $(if ($first) { 'start' } elseif ($changed) { 'new-line' } else { 'backstop' })
                     $sw = [Diagnostics.Stopwatch]::StartNew()
-                    # Targeted snapshot over the open connection (see header). Any failure here only means
-                    # the worker reads its own snapshot: logged, never fatal, never a print decision.
                     $snapDir = ''; $preMs = -1
-                    if (-not $first) {
-                        try {
-                            $planInfo = Get-AutoPrintPlan
-                            if ($null -ne $planInfo) {
-                                $p = $planInfo.Plan
-                                $skipIds = @(@($p.skipLedgerAccounts) | Where-Object { $null -ne $_ -and [string]$_ -ne '' } | ForEach-Object { [long]$_ })
-                                $snapDir = Save-EdariAutoPrintSnapshot -Connection $script:conn -OutRoot $snapRoot -Since ([datetime]$p.cursor) -FullPass:([bool]$p.fullPass) -SkipLedgerAccounts $skipIds -Alias $alias -Plan $planInfo.Json
-                                $preMs = $sw.ElapsedMilliseconds
-                            }
-                        } catch {
-                            $snapDir = ''
-                            Write-WorkerLog ('WATCH pre-read skipped: ' + (Protect-EdariErrorText -Text ([string]$_.Exception.Message)))
-                        }
-                    }
-                    try { $results = @(Invoke-AutoPrintCycle -SnapshotDir $snapDir -DetectedAt $detectedAt) }
-                    finally {
+                    try {
+                        if (-not $first) { $snapDir = Read-WatchSnapshot -NewInvoice:$fast }
+                        if ($snapDir) { $preMs = $sw.ElapsedMilliseconds }
+                        $results = @(Invoke-AutoPrintCycle -SnapshotDir $snapDir -DetectedAt $detectedAt -NewInvoice:$fast)
+                    } finally {
                         # The worker deletes the snapshot it used; this only removes one it never reached (names, balances).
-                        if ($snapDir -and (Test-Path -LiteralPath $snapDir)) { Remove-Item -LiteralPath $snapDir -Recurse -Force -ErrorAction SilentlyContinue }
+                        Remove-WatchSnapshot $snapDir
                     }
                     $results | Select-Object -SkipLast 1 | ForEach-Object { Write-Output $_ }
                     Send-BalanceAlerts
@@ -449,7 +474,7 @@ if ($Watch) {
                     if ($changed) { Write-WorkerLog ('WATCH trigger={0} probe={1} detectedAt={2} preReadMs={3} cycleMs={4} exit={5}' -f $why, $value, $detectedAt, $preMs, $sw.ElapsedMilliseconds, $results[-1]) }
                     $lastCycle.Restart()
                 }
-                Start-Sleep -Milliseconds $PollMilliseconds
+                Start-Sleep -Milliseconds $pollMs
             } catch {
                 $msg = Protect-EdariErrorText -Text ([string]$_.Exception.Message)
                 Close-WatchConnection $conn

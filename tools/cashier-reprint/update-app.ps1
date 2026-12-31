@@ -57,7 +57,7 @@ if (-not $worker.EndsWith($tail) -or -not (Test-Path -LiteralPath $worker -PathT
 $workerRoot = $worker.Substring(0, $worker.Length - $tail.Length)
 
 $plan = @()
-foreach ($n in 'cashier-reprint-lib.ps1', 'cashier-reprint-edari.ps1', 'cashier-reprint.ps1', 'cashier-reprint-ui.ps1') {
+foreach ($n in 'cashier-reprint-lib.ps1', 'cashier-reprint-edari.ps1', 'cashier-receipt-link.ps1', 'cashier-reprint.ps1', 'cashier-reprint-ui.ps1') {
     $plan += [pscustomobject]@{ from = [IO.Path]::Combine($SourceRoot, 'tools', 'cashier-reprint', $n); to = Join-Path $app $n }
 }
 foreach ($rel in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'edari-worker-files.json') -Raw -Encoding UTF8 | ConvertFrom-Json).files) {
