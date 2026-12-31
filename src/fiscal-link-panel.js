@@ -11,6 +11,8 @@
   const FROM_YEAR = 2026, TO_YEAR = 2027;
   const TABS = [["item", "المواد"], ["party", "الزبائن والموردون"], ["account", "الحسابات"], ["cashbox", "الصناديق"], ["store", "المستودعات (اختياري)"], ["log", "سجل التغييرات"]];
   const RELATIONS = { one_to_one: "واحد لواحد", merge: "دمج", split: "تقسيم", new: "جديدة", retired: "أُنهي التعامل" };
+  // مادة موقوفة ليست زبوناً أُنهي التعامل معه.
+  const relationText = (relation, entity) => (relation === "retired" && entity === "item" ? "موقوفة نهائياً" : RELATIONS[relation]);
   // تبويبات التسوية والجرد (src/fiscal-settlement.js، الهجرة 76)؛ بلا الهجرة لا تظهر.
   const S = window.ozkFiscalSettlement || null;
   const MANY = new Set(["cashbox", "store"]);
@@ -73,8 +75,8 @@
   }
 
   // فئات المطابقة الذكية (الهجرة 77). تعارض الوحدة أو العامل يُحسب من البطاقات الآن: تصحيح البطاقة يرفعه بلا تحليل جديد.
-  const CATS = [["high", "عالية الثقة"], ["review", "تحتاج مراجعة"], ["conflict", "تعارض أو تكرار"], ["old", `${FROM_YEAR} بلا مقابل`], ["new", `${TO_YEAR} بلا مقابل`], ["done", "معتمدة"]];
-  const catOf = (r) => (r.kind === "proposal" ? (r.problem || r.cls === "conflict" ? "conflict" : r.cls || "review") : r.kind === "unmatched" ? "old" : r.kind === "new" ? "new" : r.kind === "drift" ? "conflict" : "done");
+  const CATS = [["high", "عالية الثقة"], ["review", "تحتاج مراجعة"], ["conflict", "تعارض أو تكرار"], ["old", `${FROM_YEAR} بلا مقابل`], ["new", `${TO_YEAR} بلا مقابل`], ["done", "معتمدة"], ["stopped", "موقوفة نهائياً"]];
+  const catOf = (r) => (r.kind === "proposal" ? (r.problem || r.cls === "conflict" ? "conflict" : r.cls || "review") : r.kind === "unmatched" ? "old" : r.kind === "new" ? "new" : r.kind === "drift" ? "conflict" : r.relation === "retired" ? "stopped" : "done");
   const pairKey = (r) => `${r.from[0].seq}|${r.to[0].seq}`;
 
   // نموذج العرض لتبويب واحد: نقي، يُختبر بلا DOM.
@@ -161,7 +163,7 @@
     const div = data.syp_divisor;
     let badge, note = "", acts = "";
     const pick = button("pick", "اختيار آخر", i), smart = r.reason ? `${known(r.confidence) ? `<b>ثقة <bdi>${esc(r.confidence)}%</bdi></b> · ` : ""}${esc(r.reason)}` : "";
-    if (r.kind === "approved") { badge = ["g", r.relation === "retired" ? "مراجَع" : "معتمد"]; note = `${RELATIONS[r.relation]} · <bdi>${esc(String(r.at || "").slice(0, 10))}</bdi>`; acts = button("edit", "تعديل", i) + button("unlink", "فك الربط", i); }
+    if (r.kind === "approved") { badge = ["g", r.relation !== "retired" ? "معتمد" : entity === "item" ? "موقوفة نهائياً" : "مراجَع"]; note = `${r.relation === "retired" && entity === "item" ? "لا تحتاج بطاقة جديدة" : RELATIONS[r.relation]} · <bdi>${esc(String(r.at || "").slice(0, 10))}</bdi>`; acts = button("edit", "تعديل", i) + button("unlink", "فك الربط", i); }
     else if (r.kind === "closed") { badge = ["g", "مراجَع"]; note = "أُنهي التعامل، والقرار في «تسوية الأرصدة»"; }
     else if (r.kind === "drift") { badge = ["r", "تغيّرت البطاقة"]; note = "حُذفت، أو تغيّرت وحدتها أو عاملها أو عملتها بعد اعتمادك"; acts = button("edit", "تعديل", i) + button("unlink", "فك الربط", i); }
     else if (r.kind === "proposal" && r.cls === "conflict") { badge = ["r", "تعارض"]; note = smart; acts = button("pick", "مراجعة واختيار", i, true); }
@@ -176,7 +178,7 @@
       const bal = entity === "cashbox" ? boxCheck(r.from, [], div).problem : null;
       // زبون أو حساب عليه رصيد: ينتهي بقرار تسوية بسببه وقيمته، لا بضغطة هنا.
       const owes = (entity === "party" || entity === "account") && r.from[0].nature !== "nominal" && !(known(r.from[0].balance) && Number(r.from[0].balance) === 0);
-      const end = entity === "party" || entity === "account" ? "إنهاء التعامل" : "أُوقفت";
+      const end = entity === "party" || entity === "account" ? "إنهاء التعامل" : entity === "item" ? "موقوفة نهائياً" : "أُوقفت";
       badge = ["r", "بلا مقابل"]; note = bal ? "لا يُوقف قبل أن يُقفل صفراً" : smart; acts = button("pick", "بحث", i) + (bal ? "" : owes && S && data.decisions ? button("settle", end, i) : button("approve", end, i));
     } else {
       const bal = entity === "cashbox" ? boxCheck([], r.to, div).problem : null;
@@ -200,7 +202,7 @@
     const time = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString("en-GB", { timeZone: "Asia/Damascus", dateStyle: "short", timeStyle: "short" }); };
     if (!(log || []).length) return `<p class="fl-m">لا تغييرات بعد.</p>`;
     return `<table><thead><tr><th>الوقت</th><th>الإجراء</th><th>النوع</th><th>الربط</th></tr></thead><tbody>${log.map((x) => `<tr><td data-l="الوقت"><bdi>${esc(time(x.at))}</bdi></td><td data-l="الإجراء">${x.action === "approve" ? "اعتماد" : "فك ربط"}</td>`
-      + `<td data-l="النوع">${esc((TABS.find((t) => t[0] === x.link.entity) || [])[1])} · ${esc(RELATIONS[x.link.relation])}</td><td data-l="الربط">${names(x.link.from_cards)} ← ${names(x.link.to_cards)}</td></tr>`).join("")}</tbody></table>`;
+      + `<td data-l="النوع">${esc((TABS.find((t) => t[0] === x.link.entity) || [])[1])} · ${esc(relationText(x.link.relation, x.link.entity))}</td><td data-l="الربط">${names(x.link.from_cards)} ← ${names(x.link.to_cards)}</td></tr>`).join("")}</tbody></table>`;
   }
 
   function settlementLog(log) {
