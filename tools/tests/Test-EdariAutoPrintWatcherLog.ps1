@@ -50,6 +50,16 @@ try {
   $lines = @(Read-Log)
   Assert 'waiting line goes out first, nothing lost' ($lines.Count -eq 4 -and $lines[2].EndsWith(' three') -and $lines[3].EndsWith(' four') -and $script:logPending.Count -eq 0)
 
+  # still blocked at exit: side file
+  $lock = [IO.File]::Open($logFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  try {
+    Write-WorkerLog 'five'
+    Close-WorkerLog
+  } finally { $lock.Dispose() }
+  $side = @(Get-ChildItem -LiteralPath $dir -Filter 'worker-2026-12.pending-*.log')
+  Assert 'exit while blocked writes a side file' ($side.Count -eq 1 -and ([IO.File]::ReadAllText($side[0].FullName)).Contains(' five') -and $script:logPending.Count -eq 0)
+  Assert 'the main log was not touched while blocked' (@(Read-Log).Count -eq 4)
+
   # owner alert while cycles keep failing (functions from the script; the sender and the clock are replaced)
   $health = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Watch-CycleHealth' }, $true))
   Assert 'the health function exists' ($health.Count -eq 1)
@@ -78,16 +88,6 @@ try {
   $threw = $false
   try { Step 2 16 } catch { $threw = $true }
   Assert 'a failed alert never stops the watcher' (-not $threw)
-
-  # still blocked at exit: side file
-  $lock = [IO.File]::Open($logFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-  try {
-    Write-WorkerLog 'five'
-    Close-WorkerLog
-  } finally { $lock.Dispose() }
-  $side = @(Get-ChildItem -LiteralPath $dir -Filter 'worker-2026-12.pending-*.log')
-  Assert 'exit while blocked writes a side file' ($side.Count -eq 1 -and ([IO.File]::ReadAllText($side[0].FullName)).Contains(' five') -and $script:logPending.Count -eq 0)
-  Assert 'the main log was not touched while blocked' (@(Read-Log).Count -eq 4)
 } finally {
   Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
