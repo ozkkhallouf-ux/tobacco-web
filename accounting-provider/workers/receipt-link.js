@@ -134,7 +134,7 @@ function createReceiptLink(cfg, {
           else if (m.op === "result") {
             // نتيجة قبل go = رفض (معرّف مكرر، بصمة، نموذج): لا ورقة.
             timing.linkDoneMs = Date.now() - t0;
-            end(resolve, { Status: String(m.Status || ""), Confirmation: String(m.Confirmation || ""), Message: String(m.Message || ""), Host: c.clientHost, Timing: { ...(m.Timing || {}), ...timing } });
+            end(resolve, { Status: String(m.Status || ""), Confirmation: String(m.Confirmation || ""), Message: String(m.Message || ""), Host: c.clientHost, Timing: { ...m.Timing, ...timing } });
           }
         },
       };
