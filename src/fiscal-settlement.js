@@ -135,12 +135,22 @@
 
   // ---------------------------------------------------------------- فروقات الجرد: نموذج نقي
   // المواد المرتبطة ربطاً معتمداً وحدها، بالوحدة الأولى (الربط يشترط تطابقها)، وكل المستودعات مجموعة: النقل بينها ليس نقصاً.
+  const storeText = (snapshot, row) => Object.entries(row.stores || {}).filter(([, q]) => Number(q) !== 0).map(([id, q]) => `${((snapshot.stores || []).find((s) => String(s.num) === id) || {}).name || `مستودع ${id}`}: ${num(q, 3)}`).join("، ");
   function countReport(data, stock) {
     const a = stock && stock[data.from_year], b = stock && stock[data.to_year];
-    const out = { from: a || null, to: b || null, shortage: [], surplus: [], match: [], unlinkedOld: 0, unlinkedNew: 0, noCost: 0, totals: { shortage: 0, surplus: 0, net: 0 } };
+    const out = { from: a || null, to: b || null, shortage: [], surplus: [], match: [], stopped: [], unlinkedOld: 0, unlinkedNew: 0, noCost: 0, totals: { shortage: 0, surplus: 0, net: 0 } };
     if (!a || !b) return out;
     const old = new Map(a.rows.map((r) => [String(r.seq), r])), fresh = new Map(b.rows.map((r) => [String(r.seq), r])), usedOld = new Set(), usedNew = new Set();
     for (const l of data.links || []) {
+      // مادة أوقفها المالك: رصيدها الدفتري للمراجعة وحده، خارج الفروقات ومجاميعها، بلا شطب.
+      if (l.entity === "item" && l.relation === "retired") {
+        const x = old.get(String(l.from_cards[0].seq)), cost = x && Number(x.cost) > 0 ? Number(x.cost) : null;
+        if (!x) continue;
+        usedOld.add(x);
+        const book = Number(x.qty);
+        if (book !== 0) out.stopped.push({ name: x.name, code: x.code || "", unit: x.unit, unit2: x.unit2, factor: Number(x.factor) > 0 ? Number(x.factor) : null, book, stores: storeText(a, x), cost, value: cost === null ? null : round(book * cost, 2) });
+        continue;
+      }
       if (l.entity !== "item" || l.relation !== "one_to_one") continue;
       const x = old.get(String(l.from_cards[0].seq)), y = fresh.get(String(l.to_cards[0].seq));
       if (!x || !y) continue;
@@ -157,7 +167,7 @@
     out.unlinkedOld = a.rows.filter((r) => Number(r.qty) !== 0 && !usedOld.has(r)).length;
     out.unlinkedNew = b.rows.filter((r) => Number(r.qty) !== 0 && !usedNew.has(r)).length;
     const top = (p, q) => Math.abs(q.value || 0) - Math.abs(p.value || 0) || Math.abs(q.diff) - Math.abs(p.diff);
-    out.shortage.sort(top); out.surplus.sort(top); out.match.sort((p, q) => p.name.localeCompare(q.name, "ar"));
+    out.shortage.sort(top); out.surplus.sort(top); out.stopped.sort((p, q) => Math.abs(q.value || 0) - Math.abs(p.value || 0)); out.match.sort((p, q) => p.name.localeCompare(q.name, "ar"));
     out.totals.shortage = round(out.shortage.reduce((s, r) => s - (r.value || 0), 0), 2);
     out.totals.surplus = round(out.surplus.reduce((s, r) => s + (r.value || 0), 0), 2);
     out.totals.net = round(out.totals.surplus - out.totals.shortage, 2);
@@ -229,6 +239,13 @@
     return `<h2>${title}: ${rows.length}</h2><table class="fs-t"><thead><tr><th>المادة</th><th>الختامي الدفتري</th><th>الافتتاحي الفعلي</th><th>الزيادة</th><th>النقص</th><th>الكلفة الوسطية المرجعية</th><th>قيمة الفرق</th><th>نسبة الفرق</th><th>حالة المطابقة</th></tr></thead><tbody>${rows.map((r) => `<tr data-q="${esc(norm(`${r.name} ${r.oldName}`))}"><td data-l="المادة">${esc(r.name)}${r.oldName !== r.name ? `<small>كان: ${esc(r.oldName)}</small>` : ""}</td><td data-l="الختامي الدفتري">${qtyText(r.book, r)}</td><td data-l="الافتتاحي الفعلي">${qtyText(r.counted, r)}</td><td data-l="الزيادة">${r.surplus ? qtyText(r.surplus, r) : "—"}</td><td data-l="النقص">${r.shortage ? qtyText(r.shortage, r) : "—"}</td>`
       + `<td data-l="الكلفة المرجعية">${r.cost === null ? "غير معروفة" : `<bdi>${num(r.cost, 3)} $</bdi><small>لكل ${esc(r.unit || "وحدة")}</small>`}</td><td data-l="قيمة الفرق">${r.value === null ? "غير معروفة" : cash(r.value, "USD")}</td><td data-l="النسبة">${r.percent === null ? "—" : `<bdi dir="ltr">${num(r.percent, 1)}%</bdi>`}</td><td data-l="الحالة">${title}</td></tr>`).join("")}</tbody></table>`;
   }
+  // العدّ الفعلي يُكتب باليد: المادة بلا بطاقة في السنة الجديدة فلا جرد لها في الإداري.
+  function stoppedTable(rows) {
+    if (!rows.length) return "";
+    const total = round(rows.reduce((s, r) => s + (r.value || 0), 0), 2);
+    return `<h2>مواد موقوفة نهائياً لها رصيد دفتري: ${rows.length}</h2><p class="fl-m">للمراجعة مقابل العدّ الفعلي، وليست ضمن الفروقات. لا تُنقل كمياتها، ولا يُسجَّل لها شطب. صافي قيمتها الدفترية ${cash(total, "USD")}.</p>`
+      + `<table class="fs-t"><thead><tr><th>المادة</th><th>الرصيد الدفتري</th><th>المستودعات</th><th>الكلفة الوسطية المرجعية</th><th>القيمة الدفترية</th><th>العدّ الفعلي</th></tr></thead><tbody>${rows.map((r) => `<tr data-q="${esc(norm(`${r.name} ${r.code}`))}"><td data-l="المادة">${esc(r.name)}<small><bdi>${esc(r.code)}</bdi></small></td><td data-l="الرصيد الدفتري">${qtyText(r.book, r)}${r.book < 0 ? "<small>رصيد سالب</small>" : ""}</td><td data-l="المستودعات"><small>${esc(r.stores)}</small></td><td data-l="الكلفة المرجعية">${r.cost === null ? "غير معروفة" : `<bdi>${num(r.cost, 3)} $</bdi>`}</td><td data-l="القيمة الدفترية">${r.value === null ? "غير معروفة" : cash(r.value, "USD")}</td><td data-l="العدّ الفعلي"></td></tr>`).join("")}</tbody></table>`;
+  }
   const at = (s) => (s ? new Date(s.taken_at).toLocaleString("en-GB", { timeZone: "Asia/Damascus", dateStyle: "short", timeStyle: "short" }) : "—");
   function countHead(rep, data) {
     const t = rep.totals, card = (l, v) => `<div class="fl-k">${l}<b><bdi dir="ltr">${v}</bdi></b></div>`;
@@ -242,7 +259,7 @@
     if (!rep.from || !rep.to) return `<p class="fl-m">لم تصل لقطة المخزون لإحدى السنتين بعد.</p>`;
     const fin = (y, s) => `<button type="button" data-fs="final" data-id="${esc(s.id)}" data-v="${s.final_at ? "" : "1"}">${s.final_at ? `إعادة فتح لقطة ${y}` : `تثبيت لقطة ${y}`}</button>`;
     return `${countHead(rep, data)}<div class="fs-bar">${fin(data.from_year, rep.from)}${fin(data.to_year, rep.to)}<button type="button" data-fs="excel">Excel</button><button type="button" data-fs="print">طباعة أو PDF</button></div>`
-      + `<input type="search" data-filter placeholder="بحث باسم المادة" aria-label="بحث في الجدول" value="${esc(ui.filter)}">${SECTIONS.map(([k, t]) => countTable(rep[k], t)).join("")}`;
+      + `<input type="search" data-filter placeholder="بحث باسم المادة" aria-label="بحث في الجدول" value="${esc(ui.filter)}">${SECTIONS.map(([k, t]) => countTable(rep[k], t)).join("")}${stoppedTable(rep.stopped)}`;
   }
 
   // ---------------------------------------------------------------- التصدير
@@ -254,7 +271,9 @@
   function countSheet(rep, data) {
     const head = ["المادة", `الاسم في ${data.from_year}`, "الوحدة", "الوحدة الثانية", "العامل", `الختامي الدفتري ${data.from_year}`, `الافتتاحي الفعلي ${data.to_year}`, "الزيادة", "النقص", "الكلفة الوسطية المرجعية $", "قيمة الفرق $", "نسبة الفرق %", "حالة المطابقة"];
     return [head, ...SECTIONS.flatMap(([k, t]) => rep[k].map((r) => [r.name, r.oldName, r.unit || "", r.unit2 || "", r.factor ?? "", r.book, r.counted, r.surplus, r.shortage, r.cost ?? "غير معروفة", r.value ?? "غير معروفة", r.percent ?? "", t])),
-      [], ["إجمالي قيمة النقص $", rep.totals.shortage], ["إجمالي قيمة الزيادة $", rep.totals.surplus], ["صافي الفرق $", rep.totals.net], ["مواد غير مرتبطة خارج المقارنة", rep.unlinkedOld + rep.unlinkedNew]];
+      [], ["إجمالي قيمة النقص $", rep.totals.shortage], ["إجمالي قيمة الزيادة $", rep.totals.surplus], ["صافي الفرق $", rep.totals.net], ["مواد غير مرتبطة خارج المقارنة", rep.unlinkedOld + rep.unlinkedNew],
+      ...(rep.stopped.length ? [[], ["مواد موقوفة نهائياً لها رصيد دفتري (خارج الفروقات)"], ["المادة", "الرمز", "الوحدة", "الوحدة الثانية", "العامل", "الرصيد الدفتري", "الكلفة الوسطية المرجعية $", "القيمة الدفترية $", "المستودعات", "العدّ الفعلي"],
+        ...rep.stopped.map((r) => [r.name, r.code, r.unit || "", r.unit2 || "", r.factor ?? "", r.book, r.cost ?? "غير معروفة", r.value ?? "غير معروفة", r.stores, ""])] : [])];
   }
   // خلية تبدأ بـ= أو + تبقى نصاً: aoa_to_sheet يكتب السلسلة نصاً لا معادلة.
   function excel(aoa, sheet, file) {
@@ -316,7 +335,7 @@
       const title = tab === "count" ? `فروقات الجرد السنوي ${data.from_year}–${data.to_year}` : tab === "dead" ? `الديون الميتة، أكثر من ${ui.idle} يوم بلا دفعة` : `تسوية الأرصدة الافتتاحية ${data.to_year}`;
       const rep = tab === "count" ? countReport(data, book.stock) : null;
       const error = act === "excel" ? excel(rep ? countSheet(rep, data) : settleSheet(shown, data), { count: "فروقات الجرد", dead: "الديون الميتة", settle: "تسوية الأرصدة" }[tab], `${title.replace(/[،–\s]+/g, "-")}-${day}.xlsx`)
-        : printPage(title, rep ? countHead(rep, data) + SECTIONS.map(([k, t]) => countTable(rep[k], t)).join("") : (tab === "dead" ? deadTotals(shown) : summaryHtml(summary(rows))) + settlePrint(shown, data));
+        : printPage(title, rep ? countHead(rep, data) + SECTIONS.map(([k, t]) => countTable(rep[k], t)).join("") + stoppedTable(rep.stopped) : (tab === "dead" ? deadTotals(shown) : summaryHtml(summary(rows))) + settlePrint(shown, data));
       ctx.message(error);
     }
     return true;

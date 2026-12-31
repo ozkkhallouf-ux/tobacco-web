@@ -171,14 +171,16 @@ await test("الزبائن والحسابات: عملة مختلفة بضغطت�
 await test("المطابقة الذكية: فئات، واعتماد جماعي لعالية الثقة وحدها بتأكيد، والتعارض والمراجعة وتغيّر الاسم خارج الدفعة", async () => {
   const d = DATA();
   const m = (from, to, cls, confidence, reason, names) => { const n = (y, s) => (s ? d.cards.find((c) => c.year === y && c.entity === "item" && c.seq === s).name : null); return { entity: "item", from_seq: from, to_seq: to, from_name: n(2026, from), to_name: n(2027, to), class: cls, confidence, reason, ...names }; };
-  d.links = [];
-  d.cards.push(item(2026, "8", "سيغار تجريبي", 20, "علبة"), item(2027, "18", "سيغار تجريبي", 20), item(2026, "9", "قديم وحيد"), item(2026, "10", "اسم سابق"), item(2027, "20", "اسم معدّل"));
+  const stopped = item(2026, "30", "مادة أوقفها المالك");
+  d.links = [{ id: "R1", entity: "item", relation: "retired", from_cards: [stopped], to_cards: [], approved_at: "2026-12-31T09:00:00Z" }];
+  d.cards.push(stopped, item(2026, "8", "سيغار تجريبي", 20, "علبة"), item(2027, "18", "سيغار تجريبي", 20), item(2026, "9", "قديم وحيد"), item(2026, "10", "اسم سابق"), item(2027, "20", "اسم معدّل"));
   const matches = [m("1", "11", "high", 95, "أُضيف وصف"), m("2", "12", "high", 98, "إملاء"), m("3", "13", "high", 99, "الاسم نفسه"), m("7", "17", "high", 99, "الاسم نفسه"), m("8", "18", "high", 99, "الاسم نفسه", { from_name: "سيغار تجريبي", to_name: "سيغار تجريبي" }), m("4", "14", "review", 60, "لون غير مؤكد"),
     m("5", "15", "conflict", 50, "بطاقتان بالاسم نفسه"), { entity: "item", from_seq: "9", to_seq: null, from_name: "قديم وحيد", to_name: null, class: "old_only", confidence: null, reason: "رصيدها الدفتري 40" }, { entity: "item", from_seq: "10", to_seq: "20", from_name: "اسم سابق", to_name: "اسم قبل التعديل", class: "high", confidence: 97, reason: "س" }];
   const o = await openPanel({ role: "owner", data: d, matches }, { width: 1280, height: 1400 });
   if (process.env.SHOT) await o.page.screenshot({ path: `${process.env.SHOT}-smart.png` });
   const cats = (await o.page.locator("[data-catbtn]").allInnerTexts()).join("|");
-  assert.match(cats, /عالية الثقة 2\|تحتاج مراجعة 1\|تعارض أو تكرار 5\|2026 بلا مقابل 2\|2027 بلا مقابل 0\|معتمدة 0/);
+  assert.match(cats, /عالية الثقة 2\|تحتاج مراجعة 1\|تعارض أو تكرار 5\|2026 بلا مقابل 2\|2027 بلا مقابل 0\|معتمدة 0\|موقوفة نهائياً 1/);
+  assert.match(await row(o.page, "مادة أوقفها المالك").innerText(), /موقوفة نهائياً[\s\S]*لا تحتاج بطاقة جديدة/);
   assert.match(await row(o.page, "أزرق").innerText(), /ثقة 98%/);
   assert.match(await row(o.page, "قديم وحيد").innerText(), /رصيدها الدفتري 40/);
   assert.match(await row(o.page, "اسم معدّل").innerText(), /تغيّر اسم البطاقة بعد التحليل/);
