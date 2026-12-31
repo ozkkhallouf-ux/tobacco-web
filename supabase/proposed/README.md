@@ -623,6 +623,6 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 77 — مقترحات المطابقة الذكية للمواد والاعتماد الجماعي (2026-12-31، طلب المالك)
 
-`77-fiscal-match-proposals.sql` والتراجع `77-fiscal-match-proposals-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 75 و76. جدول `fiscal_match_proposals` للعرض وحده،
+`77-fiscal-match-proposals.sql` والتراجع `77-fiscal-match-proposals-rollback.sql`. **مطبَّقة على الإنتاج 2026-12-31 (النسخة `20261231041000`)، لا تُعاد.** تتبع 75 و76. جدول `fiscal_match_proposals` للعرض وحده،
 ودالتا المالك `fiscal_match_read` و`fiscal_links_approve_high`، وتعديل فحص الوحدة في `fiscal_link_approve`. بلا بيانات في الملف: المقترحات تُدخل منفصلة ولا تُرفع
 إلى المستودع. الموقع يعمل كما كان حتى تُطبَّق. الفحص: `supabase/tests/fiscal-match-proposals.sql`.

@@ -316,6 +316,33 @@ function Send-BalanceAlerts {
     }
 }
 
+# Owner alert when receipts stop (2026-12-31: a power cut left the state files unreadable, every cycle failed closed and
+# nobody was told). Printing on + cycles failing for $FailAlertMinutes in a row => one message (server dedupe 60 min,
+# local retry every 15 min in case the network was the fault). Carries no invoice data. Never fatal, never a print decision.
+$FailAlertMinutes = 3
+$script:failSince = $null
+$script:failAlertNext = [datetime]::MinValue
+function Get-AutoPrintNow { return (Get-Date) }
+function Send-FailAlert([int]$Minutes) {
+    $notify = Join-Path (Join-Path $repoRoot 'tools') 'send-telegram-notification.ps1'
+    $text = [regex]::Unescape('\uD83D\uDEA8 \u0637\u0628\u0627\u0639\u0629 \u0625\u064A\u0635\u0627\u0644\u0627\u062A \u0627\u0644\u0645\u0641\u0631\u0642 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A\u0629 \u0645\u062A\u0648\u0642\u0641\u0629 \u0639\u0644\u0649 OZK2026 \u0645\u0646\u0630 {0} \u062F\u0642\u064A\u0642\u0629: \u0643\u0644 \u062F\u0648\u0631\u0629 \u062A\u0641\u0634\u0644\u060C \u0641\u0644\u0627 \u064A\u062E\u0631\u062C \u0625\u064A\u0635\u0627\u0644 \u0623\u064A \u0641\u0627\u062A\u0648\u0631\u0629 \u062C\u062F\u064A\u062F\u0629. \u0627\u0637\u0628\u0639\u0647\u0627 \u0645\u0646 \u0623\u062F\u0627\u0629 \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0637\u0628\u0627\u0639\u0629 \u062D\u062A\u0649 \u064A\u064F\u0639\u0627\u0644\u062C \u0627\u0644\u0639\u0637\u0644.')
+    & $notify -Message ($text -f $Minutes) -EventType 'edari_autoprint_down' -DedupeKey 'edari-autoprint-down' -DedupeMinutes 60 *> $null
+}
+function Watch-CycleHealth([int]$Code) {
+    try {
+        if ($Code -eq 0 -or -not ($Print -and (Test-Path -LiteralPath $flag -PathType Leaf))) { $script:failSince = $null; $script:failAlertNext = [datetime]::MinValue; return }
+        $now = Get-AutoPrintNow
+        if ($null -eq $script:failSince) { $script:failSince = $now; return }
+        $minutes = [int][Math]::Floor(($now - $script:failSince).TotalMinutes)
+        if ($minutes -lt $FailAlertMinutes -or $now -lt $script:failAlertNext) { return }
+        $script:failAlertNext = $now.AddMinutes(15)
+        Send-FailAlert -Minutes $minutes
+        Write-WorkerLog ('FAIL-ALERT cycles failing for {0} min (last exit={1})' -f $minutes, $Code)
+    } catch {
+        Write-WorkerLog ('FAIL-ALERT skipped: ' + [string]$_.Exception.Message)
+    }
+}
+
 # The worker's read plan for the next cycle (no lock, nothing written, no Edari connection), or $null.
 function Get-AutoPrintPlan {
     $planArgs = $baseArgs + @('--plan')
@@ -418,6 +445,7 @@ if ($Watch) {
                     }
                     $results | Select-Object -SkipLast 1 | ForEach-Object { Write-Output $_ }
                     Send-BalanceAlerts
+                    Watch-CycleHealth ([int]$results[-1])
                     if ($changed) { Write-WorkerLog ('WATCH trigger={0} probe={1} detectedAt={2} preReadMs={3} cycleMs={4} exit={5}' -f $why, $value, $detectedAt, $preMs, $sw.ElapsedMilliseconds, $results[-1]) }
                     $lastCycle.Restart()
                 }
