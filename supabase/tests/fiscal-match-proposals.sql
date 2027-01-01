@@ -8,6 +8,9 @@ create function public.accounting_worker_request_guard() returns void language p
 \i supabase/proposed/75-fiscal-year-links.sql
 \i supabase/proposed/76-fiscal-settlements.sql
 \i supabase/proposed/77-fiscal-match-proposals.sql
+\i supabase/proposed/78-fiscal-match-boxes.sql
+\i supabase/proposed/78-fiscal-match-boxes-rollback.sql
+\i supabase/proposed/78-fiscal-match-boxes.sql
 insert into fiscal_year_cards (year,entity,seq,name,unit,unit2,factor) values
 (2026,'item','1','أ','كروز','كرتونة',50),(2027,'item','11','أ جديد','كروز','كرتونة',50),(2026,'item','2','ب','كروز','كرتونة',50),(2027,'item','12','ب','كروز','كرتونة',25),
 (2026,'item','3','ج','علبة','كرتونة',20),(2027,'item','13','ج','كروز','كرتونة',20),(2026,'item','4','د','كروز','كرتونة',50),(2027,'item','14','د','كرتونة','كروز',50),
@@ -18,6 +21,14 @@ create function pg_temp.fails(q text, want text) returns void language plpgsql a
   begin execute q; exception when others then if sqlerrm not like '%'||want||'%' then raise exception 'wanted % got %', want, sqlerrm; end if; ok := true; end;
   if not ok then raise exception 'did not fail: %', q; end if; end $$;
 grant execute on all functions in schema pg_temp to public;
+-- الهجرة 78: صندوق ومستودع يُقبلان، ونوع مجهول يُرفض؛ والاعتماد يبقى مشروطاً بالافتتاحي.
+insert into fiscal_year_cards (year,entity,seq,name,currency,balance) values (2026,'cashbox','1','ص','USD',70),(2027,'cashbox','11','ص','USD',0);
+begin;
+insert into fiscal_match_proposals (from_year,to_year,entity,from_seq,to_seq,from_name,to_name,class,confidence,reason) values (2026,2027,'cashbox','1','11','ص','ص','high',99,'س'),(2026,2027,'store','1','1','م','م','high',99,'س');
+set local t.owner = '1';
+select pg_temp.fails($q$select public.fiscal_links_approve_high('cashbox',2026,2027,'[{"from":"1","to":"11"}]',1)$q$, 'balance_difference');
+rollback;
+select pg_temp.fails($q$insert into fiscal_match_proposals (from_year,to_year,entity,from_seq,to_seq,from_name,to_name,class,confidence,reason) values (2026,2027,'other','1','11','ص','ص','review',80,'س')$q$, 'check');
 select pg_temp.fails($q$insert into fiscal_match_proposals (from_year,to_year,entity,from_seq,to_seq,from_name,to_name,class,confidence,reason) values (2026,2027,'item','4','14','د','د','high',80,'س')$q$, 'check');
 select pg_temp.fails($q$insert into fiscal_match_proposals (from_year,to_year,entity,from_seq,to_seq,from_name,to_name,class,confidence,reason) values (2026,2027,'item','1','14','أ','د','review',80,'س')$q$, 'fiscal_match_old_once');
 set role authenticated;

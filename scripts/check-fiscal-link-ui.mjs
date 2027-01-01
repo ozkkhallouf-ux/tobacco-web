@@ -116,6 +116,23 @@ await test("الصناديق: دمج يدوي متطابق يُعتمد، وفر
   await o.close();
 });
 
+await test("مقترح صندوق افتتاحيه لم يُدخل ينتظر ولا يُعتمد، وافتتاحي مختلف يبقى تعارضاً", async () => {
+  const d = DATA();
+  d.cards.push(box(2026, "20", "صندوق قديم م", "USD", 70), box(2027, "21", "صندوق جديد م", "USD", 0));
+  const p = (from, to, a, b) => ({ entity: "cashbox", from_seq: from, to_seq: to, from_name: a, to_name: b, class: "review", confidence: 85, reason: "الوظيفة والعملة نفسهما" });
+  const o = await openPanel({ role: "owner", data: d, matches: [p("20", "21", "صندوق قديم م", "صندوق جديد م"), p("3", "8", "صندوق تجريبي سوري", "صندوق تجريبي سوري")] });
+  await o.page.click("[data-tab=cashbox]");
+  const waiting = row(o.page, "صندوق قديم م");
+  assert.match(await waiting.innerText(), /ينتظر الافتتاحي[\s\S]*ثقة 85%/);
+  assert.equal(await waiting.getAttribute("data-cat"), "review");
+  assert.equal(await waiting.locator("[data-act=approve], [data-act=factor]").count(), 0);
+  assert.equal(await row(o.page, "سوري").getAttribute("data-cat"), "conflict");
+  await o.page.check('input[name=from][value="20"]'); await o.page.check('input[name=to][value="21"]'); await o.page.click("[data-picker] button"); await o.page.waitForTimeout(80);
+  assert.match(await o.page.locator("[data-msg]").innerText(), /لم يُدخل بعد/);
+  assert.deepEqual(await o.writes(), []);
+  await o.close();
+});
+
 await test("رفض الخادم يظهر بنص مفهوم، والخروج يغلق كل شيء، والسجل يُعرض", async () => {
   const o = await openPanel({ role: "owner", data: DATA(), error: "already_linked" });
   await row(o.page, "أزرق").locator("[data-act=approve]").click();

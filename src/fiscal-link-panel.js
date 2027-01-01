@@ -22,6 +22,7 @@
     currency_needs_review: "عملة البطاقتين مختلفة. راجعها ثم أكّد.",
     currency_mismatch: "عملة الصناديق مختلفة. لا يُربط صندوق دولار بصندوق ليرة.", currency_required: "عملة أحد الصناديق غير معروفة.",
     balance_unknown: "رصيد أحد الصناديق غير معروف بعد.", balance_difference: "الإقفال لا يطابق الافتتاحي. حُلّ الفرق أولاً.",
+    opening_pending: "الرصيد الافتتاحي لم يُدخل بعد. يُفتح الاعتماد حين يطابق الإقفال.",
     already_linked: "إحدى البطاقات مرتبطة من قبل. فكّ ربطها أولاً.", card_not_found: "إحدى البطاقات لم تعد موجودة. حدّث الصفحة.",
     merge_split_not_allowed: "الدمج والتقسيم للصناديق والمستودعات فقط.", sides_do_not_match_relation: "اختر بطاقة واحدة على الأقل، ولا تجمع عدة بطاقات في الجهتين معاً.",
   };
@@ -47,7 +48,7 @@
     const div = all[0].currency === "SYP" ? Number(sypDivisor) || 1 : 1;
     const sum = (list) => list.reduce((a, c) => a + Number(c.balance), 0);
     const difference = Math.round((sum(to) - sum(from) / div) * 100) / 100;
-    return { closing: sum(from), converted: sum(from) / div, opening: sum(to), difference, problem: difference === 0 ? null : "balance_difference" };
+    return { closing: sum(from), converted: sum(from) / div, opening: sum(to), difference, problem: difference === 0 ? null : to.length && from.length && to.every((c) => Number(c.balance) === 0) ? "opening_pending" : "balance_difference" };
   }
 
   function problemOf(entity, from, to, sypDivisor) {
@@ -76,7 +77,7 @@
 
   // فئات المطابقة الذكية (الهجرة 77). تعارض الوحدة أو العامل يُحسب من البطاقات الآن: تصحيح البطاقة يرفعه بلا تحليل جديد.
   const CATS = [["high", "عالية الثقة"], ["review", "تحتاج مراجعة"], ["conflict", "تعارض أو تكرار"], ["old", `${FROM_YEAR} بلا مقابل`], ["new", `${TO_YEAR} بلا مقابل`], ["done", "معتمدة"], ["stopped", "موقوفة نهائياً"]];
-  const catOf = (r) => (r.kind === "proposal" ? (r.problem || r.cls === "conflict" ? "conflict" : r.cls || "review") : r.kind === "unmatched" ? "old" : r.kind === "new" ? "new" : r.kind === "drift" ? "conflict" : r.relation === "retired" ? "stopped" : "done");
+  const catOf = (r) => (r.kind === "proposal" ? (r.cls !== "conflict" && r.problem === "opening_pending" ? "review" : r.problem || r.cls === "conflict" ? "conflict" : r.cls || "review") : r.kind === "unmatched" ? "old" : r.kind === "new" ? "new" : r.kind === "drift" ? "conflict" : r.relation === "retired" ? "stopped" : "done");
   const pairKey = (r) => `${r.from[0].seq}|${r.to[0].seq}`;
 
   // نموذج العرض لتبويب واحد: نقي، يُختبر بلا DOM.
@@ -133,7 +134,7 @@
       entity, rows, smart: matches.length > 0, freeOld, freeNew, total: cards.length, linked: cards.filter((c) => used.has(key(c))).length,
       percent: cards.length ? Math.floor((cards.filter((c) => used.has(key(c))).length / cards.length) * 100) : 0,
       proposals: count((r) => r.kind === "proposal" && !r.problem && r.cls !== "conflict"), unmatched: count((r) => r.kind === "unmatched" || r.kind === "new"),
-      conflicts: count((r) => r.kind === "drift" || r.odd.length || (r.kind === "proposal" && (r.problem || r.cls === "conflict"))),
+      conflicts: count((r) => r.kind === "drift" || r.odd.length || (r.kind === "proposal" && catOf(r) === "conflict")),
     };
   }
 
@@ -172,7 +173,7 @@
       if (r.cls === "high") acts = `<label class="fl-c"><input type="checkbox" data-high="${esc(pairKey(r))}"${skipped.has(pairKey(r)) ? "" : " checked"}> ضمن الجماعي</label>${acts}`;
     }
     else if (r.kind === "proposal") {
-      badge = ["r", REVIEW[r.problem] ? REVIEW[r.problem][0] : "تعارض"]; note = `${esc(ERRORS[r.problem])}${smart ? `<br>${smart}` : ""}`;
+      badge = r.problem === "opening_pending" ? ["y", "ينتظر الافتتاحي"] : ["r", REVIEW[r.problem] ? REVIEW[r.problem][0] : "تعارض"]; note = `${esc(ERRORS[r.problem])}${smart ? `<br>${smart}` : ""}`;
       acts = (REVIEW[r.problem] ? button("factor", "مراجعة", i, true) : "") + pick;
     } else if (r.kind === "unmatched") {
       const bal = entity === "cashbox" ? boxCheck(r.from, [], div).problem : null;
