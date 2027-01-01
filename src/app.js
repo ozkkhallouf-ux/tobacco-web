@@ -1327,7 +1327,7 @@ function customerCurrency(item) {
 // تقرير مزامنة الذمم يرسل رصيد ac000 بعملة الأساس (الدولار) لكل الزبائن.
 // لا نعيد تحويله حسب عملة الفاتورة أو إعداد الوصل كي لا نصغّر حساباً دولارياً خطأً.
 function customerBalanceSortValue(item) {
-  return customerBalance(item);
+  return customerDebtValue(item);
 }
 
 // حارس تصدير المستندات: نقرتان سريعتان تنتجان رقمَي سند مختلفين للحركة نفسها.
@@ -2800,7 +2800,7 @@ async function printOverdueReport() {
     <tr style="background:${i % 2 === 0 ? "#fff" : "#fdf8ee"}">
       <td style="padding:8px 10px;border:1px solid #d8c890;text-align:center">${i + 1}</td>
       <td style="padding:8px 10px;border:1px solid #d8c890">${escapeHtml(item.customer_name || item.name || "—")}</td>
-      <td style="padding:8px 10px;border:1px solid #d8c890;direction:ltr;text-align:left;font-family:var(--ozk-font,monospace);font-variant-numeric:tabular-nums">${escapeHtml(customerAmountText(item, customerBalance(item)))}</td>
+      <td style="padding:8px 10px;border:1px solid #d8c890;direction:ltr;text-align:left;font-family:var(--ozk-font,monospace);font-variant-numeric:tabular-nums">${escapeHtml(customerBalanceDisplay(item))}</td>
       <td style="padding:8px 10px;border:1px solid #d8c890;text-align:center;color:${item.daysSince === null ? "#888" : item.daysSince >= 7 ? "#b00" : "#9a6000"};font-weight:bold">${item.daysSince === null ? "—" : item.daysSince + " يوم"}</td>
     </tr>`).join("");
   const html = `
@@ -5484,7 +5484,7 @@ function downloadFilteredCustomerBalances() {
   assertExcelSupport();
   const rows = items.map((item) => [
     item.name || "",
-    customerBalance(item),
+    customerDebtValue(item),
     customerLimit(item) > 0 ? customerLimit(item) : "",
     customerLimit(item) > 0 ? customerRemainingLimit(item) : "",
     customerLastPaymentAmount(item) > 0 ? customerLastPaymentAmount(item) : "",
@@ -6046,6 +6046,18 @@ function customerBalance(item) {
   return Number(item?.balance || 0);
 }
 
+// رصيد الزبون للحكم (مدين/دائن/مسدَّد، الحالة، الفلاتر، المتأخرون): بالدولار، لكن اتجاهه وصفره من عملة الحساب.
+// طلب عمر 2027-01-01: لا نحاسب الزبون على فرق سعر الصرف، فحساب ليرة مسدَّد بالليرة صفر ولو بقي له فرق بالدولار،
+// ولا يظهر اسمه مديناً ولا دائناً. `balance` نفسه لا يتغيّر. حساب الدولار والتقرير القديم كما كانا.
+function customerDebtValue(item) {
+  const balance = customerBalance(item);
+  const own = receivablesNativeBalance(item);
+  if (!own) return balance;
+  if (own.amount === 0) return 0;
+  const size = Math.abs(balance) || 0.001;
+  return own.amount > 0 ? size : -size;
+}
+
 // نص رصيد الزبون للعرض بعملة حسابه الأصلية (طلب عمر 2026-12-15): حساب الليرة يُعرض بالليرة من تقرير الذمم
 // (الرصيد بعملة الحساب عبر receivablesNativeBalance، من الإداري CTot1 − CTot2)، لا بالدولار وحده. `balance` (الدولار) لا يتغيّر،
 // ومنه تبقى الحالة والحد والإجماليات الدولارية؛ حساب بلا رصيد بعملته معروف يبقى بالدولار كما كان.
@@ -6261,7 +6273,7 @@ function applyCustomerLimits(items) {
     const ameenLimit = Number(item?.creditLimit || 0);
     const internalLimit = Number(savedLimit?.creditLimit || 0);
     const effectiveLimit = internalLimit > 0 ? internalLimit : ameenLimit;
-    const balance = customerBalance(item);
+    const balance = customerDebtValue(item);
 
     return {
       ...item,
@@ -6292,7 +6304,7 @@ function overdueCustomers(thresholdDays = 3) {
   const items = latestCustomerBalanceItems();
   const now = new Date();
   return items
-    .filter((item) => customerBalance(item) > 0)
+    .filter((item) => customerDebtValue(item) > 0)
     .map((item) => {
       const dateStr = item.lastPaymentDate || "";
       let daysSince = null;
@@ -6411,9 +6423,9 @@ function formatInvoiceMoney(value) {
 function customerFilterCounts(items) {
   return {
     all: items.length,
-    debit_balance: items.filter((item) => customerBalance(item) > 0).length,
-    credit_balance: items.filter((item) => customerBalance(item) < 0).length,
-    clear: items.filter((item) => customerBalance(item) === 0).length,
+    debit_balance: items.filter((item) => customerDebtValue(item) > 0).length,
+    credit_balance: items.filter((item) => customerDebtValue(item) < 0).length,
+    clear: items.filter((item) => customerDebtValue(item) === 0).length,
     over_limit: items.filter((item) => item.status === "over_limit").length,
     near_limit: items.filter((item) => item.status === "near_limit").length,
     no_limit: items.filter((item) => customerLimit(item) <= 0).length
@@ -6434,9 +6446,9 @@ function matchesCustomerSearch(item, query) {
 function filterCustomerItems(items, filter, query) {
   return items.filter((item) => {
     if (!matchesCustomerSearch(item, query)) return false;
-    if (filter === "debit_balance") return customerBalance(item) > 0;
-    if (filter === "credit_balance") return customerBalance(item) < 0;
-    if (filter === "clear") return customerBalance(item) === 0;
+    if (filter === "debit_balance") return customerDebtValue(item) > 0;
+    if (filter === "credit_balance") return customerDebtValue(item) < 0;
+    if (filter === "clear") return customerDebtValue(item) === 0;
     if (filter === "over_limit") return item.status === "over_limit";
     if (filter === "near_limit") return item.status === "near_limit";
     if (filter === "no_limit") return customerLimit(item) <= 0;
@@ -10144,7 +10156,7 @@ function customerBalanceSection(report) {
         ${overdue.slice(0, 20).map((item) => `
           <div class="overdue-row">
             <span class="overdue-name">${escapeHtml(item.customer_name || item.name || "—")}</span>
-            <span class="overdue-balance">${escapeHtml(customerAmountText(item, customerBalance(item)))}</span>
+            <span class="overdue-balance">${escapeHtml(customerBalanceDisplay(item))}</span>
             <span class="overdue-days ${item.daysSince === null ? "overdue-unknown" : item.daysSince >= 7 ? "overdue-critical" : "overdue-warn"}">
               ${item.daysSince === null ? "تاريخ دفع غير معروف" : `${item.daysSince} يوم`}
             </span>
@@ -10205,7 +10217,7 @@ function customerBalanceSection(report) {
       ${whatsappBroadcastPanel()}
       ${customerDetailsPanel(detailItem)}
       <div class="inventory-list inventory-list-dense customer-results" data-customer-results>
-        ${filtered.length ? groupedAccordion("balances", filtered, { groupOf: (i) => customerBalance(i) > 0 ? "زبائن مدينون" : (customerBalance(i) < 0 ? "زبائن دائنون (لهم)" : "متوازنون"), rowOf: customerBalanceRow, query: state.customerSearch }) : '<p class="muted">لا توجد زبائن تطابق البحث والفلتر الحالي.</p>'}
+        ${filtered.length ? groupedAccordion("balances", filtered, { groupOf: (i) => customerDebtValue(i) > 0 ? "زبائن مدينون" : (customerDebtValue(i) < 0 ? "زبائن دائنون (لهم)" : "متوازنون"), rowOf: customerBalanceRow, query: state.customerSearch }) : '<p class="muted">لا توجد زبائن تطابق البحث والفلتر الحالي.</p>'}
       </div>
       
     </section>
@@ -11749,7 +11761,7 @@ function salesCustomerPanel() {
   // متبقّي الفاتورة بالدولار كي يتوافق مع عملة الأرصدة
   const remainingUsd = mode === "mufrak" ? (rate > 0 ? totals.remaining / rate : 0) : totals.remaining;
 
-  const balance = customerBalance(cust);
+  const balance = customerDebtValue(cust);
   const limit = customerLimit(cust);
   const projected = balance + remainingUsd;
 
@@ -14797,7 +14809,7 @@ function updateCustomerBalanceResults() {
 
   if (results) {
     results.innerHTML = filtered.length
-      ? groupedAccordion("balances", filtered, { groupOf: (i) => customerBalance(i) > 0 ? "زبائن مدينون" : (customerBalance(i) < 0 ? "زبائن دائنون (لهم)" : "متوازنون"), rowOf: customerBalanceRow, query: state.customerSearch })
+      ? groupedAccordion("balances", filtered, { groupOf: (i) => customerDebtValue(i) > 0 ? "زبائن مدينون" : (customerDebtValue(i) < 0 ? "زبائن دائنون (لهم)" : "متوازنون"), rowOf: customerBalanceRow, query: state.customerSearch })
       : '<p class="muted">لا توجد زبائن تطابق البحث والفلتر الحالي.</p>';
     bindAccordions(results);
     bindCustomerLimitForms(results);

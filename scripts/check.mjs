@@ -1138,10 +1138,11 @@ if (!/<th>آخر دفعة<\/th>/.test(appJs)
 }
 
 // أرصدة الذمم تأتي موحّدة بالدولار من ac000 ولا يجوز تحويلها ثانية حسب تصنيف الزبون.
+// الترتيب بـ customerDebtValue: القيمة بالدولار نفسها، واتجاهها وصفرها من عملة الحساب (بلا فرق صرف، 2027-01-01).
 const balanceQuery = readFileSync("tools/ameen-customer-balances-query.sql", "utf8");
 if (!/coalesce\(ac\.Debit, 0\) - coalesce\(ac\.Credit, 0\)/i.test(balanceQuery)
   || /as balance[\s\S]{0,120}cu\.Debit/i.test(balanceQuery)
-  || !/function customerBalanceSortValue\(item\)\s*\{\s*return customerBalance\(item\);\s*\}/.test(appJs)
+  || !/function customerBalanceSortValue\(item\)\s*\{\s*return customerDebtValue\(item\);\s*\}/.test(appJs)
   || !/function receivablesReportModel\(items, mode = "print"\) \{[\s\S]*?groups\.base\.map\(\(item\) => \(\{ item, amount: customerBalance\(item\), currency: "\$" \}\)\)/.test(appJs)) {
   console.error("Receivables must use and sort the USD base balance from ac000 without a second conversion.");
   failed = true;

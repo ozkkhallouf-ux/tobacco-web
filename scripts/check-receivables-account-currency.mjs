@@ -190,6 +190,9 @@ test("استخراج دوال تقرير الذمم", () => {
     customerLastPaymentDate: /function customerLastPaymentDate\(item\) \{[\s\S]*?\n\}\n/,
     customerLimit: /function customerLimit\(item\) \{[\s\S]*?\n\}\n/,
     customerBalanceTotals: /function customerBalanceTotals\(items\) \{[\s\S]*?\n\}\n/,
+    customerDebtValue: /function customerDebtValue\(item\) \{[\s\S]*?\n\}\n/,
+    deriveCustomerStatus: /function deriveCustomerStatus\(balance, limit\) \{[\s\S]*?\n\}\n/,
+    filterCustomerItems: /function filterCustomerItems\(items, filter, query\) \{[\s\S]*?\n\}\n/,
     customerBalanceSortValue: /function customerBalanceSortValue\(item\) \{[\s\S]*?\n\}\n/,
     threshold: /const RECEIVABLES_NATIVE_SETTLED_BELOW = [^;]+;/,
     receivablesNativeBalance: /function receivablesNativeBalance\(item\) \{[\s\S]*?\n\}\n/,
@@ -207,10 +210,11 @@ test("استخراج دوال تقرير الذمم", () => {
     formatMoney: (v) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 }).format(Number(v || 0)),
     todayIsoDate: () => "2026-01-01",
     latestCustomerBalanceItems: () => box.__items,
+    matchesCustomerSearch: () => true,
     state: { customerBalanceReports: [] }
   };
   vm.createContext(box);
-  vm.runInContext(`${source}\nthis.receivablesReportGroups = receivablesReportGroups; this.receivablesPdfMarkup = receivablesPdfMarkup;`, box);
+  vm.runInContext(`${source}\nthis.receivablesReportGroups = receivablesReportGroups; this.receivablesPdfMarkup = receivablesPdfMarkup; this.customerDebtValue = customerDebtValue; this.deriveCustomerStatus = deriveCustomerStatus; this.filterCustomerItems = filterCustomerItems;`, box);
 });
 
 const fixture = () => [
@@ -242,6 +246,25 @@ test("الدولاري والتقرير القديم ومجهول العملة �
   const g = box.receivablesReportGroups(fixture());
   // مقارنة نصية: مصفوفة vm من عالم آخر فلا تطابق deepEqual الصارمة.
   assert.equal(g.base.map((i) => i.name).sort().join(" | "), ["تقرير قديم بلا حقول", "حساب دولاري", "ليري رصيده بعملته مجهول"].sort().join(" | "));
+});
+test("صفحة الزبائن: فرق الصرف وحده لا يجعل حساباً ليرياً مسدَّداً مديناً ولا دائناً", () => {
+  const names = (filter) => box.filterCustomerItems(fixture(), filter, "").map((i) => i.name).sort().join(" | ");
+  const join = (...list) => list.sort().join(" | ");
+  assert.equal(names("clear"), join("حساب ليري مسدَّد", "حساب ليري بكسر ليرة", "دولاري مسدَّد"));
+  // الاتجاه بعملة الحساب: دولار سالب وليرة موجبة ⇒ مدين.
+  assert.equal(names("debit_balance"), join("حساب ليري اتجاهه مقلوب", "حساب دولاري", "تقرير قديم بلا حقول", "ليري رصيده بعملته مجهول"));
+  assert.equal(names("credit_balance"), join("حساب ليري دائن"));
+  const settled = fixture()[0];
+  assert.equal(box.deriveCustomerStatus(box.customerDebtValue(settled), 50), "clear", "فرق صرف أكبر من الحد لا يُعدّ تجاوزاً");
+  assert.equal(box.customerDebtValue({ balance: 0, accountCurrency: "ل.س.", accountCurrencyIsBase: false, balanceAccountCcy: 900 }) > 0, true, "رصيد ليرة حقيقي بدولار صفر يبقى مديناً");
+});
+test("كل قوائم صفحة الزبائن تحكم بـ customerDebtValue", () => {
+  for (const name of ["applyCustomerLimits", "overdueCustomers", "customerFilterCounts"]) {
+    const body = appJs.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}\\n`))?.[0] || "";
+    assert.match(body, /customerDebtValue\(item\)/, name);
+    assert.doesNotMatch(body, /customerBalance\(item\)/, name);
+  }
+  assert.doesNotMatch(appJs, /groupOf: \(i\) => customerBalance\(i\)/);
 });
 test("balance لا يُعدَّل على العناصر", () => {
   const items = fixture();
