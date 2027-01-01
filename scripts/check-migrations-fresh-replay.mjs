@@ -16,13 +16,14 @@ const PREREQUISITES = [
   "20260905170000_credit_and_reports_replay_prerequisite.sql",
   "20260914130100_out_of_chain_features_replay_prerequisite.sql",
   "20260914130200_smart_inventory_replay_prerequisite.sql",
+  "20260929235650_default_privileges_replay_prerequisite.sql",
 ];
 const read = (f) => readFileSync(f, "utf8");
 
 for (const f of PREREQUISITES) {
   assert.ok(files.includes(f), `${f}: متطلب إعادة التشغيل مفقود`);
   // لا عبارة خارج كتلة محروسة: هذا ما يجعل الملف بلا أثر على الإنتاج.
-  const outside = read(`${DIR}/${f}`).replace(/do \$guard\$\nbegin\n  if [\s\S]*?\nend\n\$guard\$;/g, "").replace(/--.*$/gm, "").trim();
+  const outside = read(`${DIR}/${f}`).replace(/do \$guard\$\n(?:declare\n  v record;\n)?begin\n  if [\s\S]*?\nend\n\$guard\$;/g, "").replace(/--.*$/gm, "").trim();
   assert.equal(outside, "", `${f}: عبارة خارج كتلة الحراسة`);
 }
 const inventory = read("supabase/smart-inventory.sql");
@@ -108,9 +109,8 @@ create function net.http_post(url text, body jsonb default '{}', params jsonb de
 create schema supabase_migrations authorization postgres;
 create table supabase_migrations.schema_migrations (version text primary key, statements text[], name text);
 alter table supabase_migrations.schema_migrations owner to postgres;
-alter default privileges for role postgres in schema public grant all on tables to anon, authenticated, service_role;
-alter default privileges for role postgres in schema public grant all on sequences to anon, authenticated, service_role;
-alter default privileges for role postgres in schema public grant all on functions to anon, authenticated, service_role;
+-- مشاريع Supabase الجديدة: بلا select/insert/update/delete تلقائي (مقروء من قاعدة Preview، 2027-01-01).
+alter default privileges for role postgres in schema public grant truncate, references, trigger on tables to anon, authenticated, service_role;
 alter database replay set search_path = "$user", public, extensions;
 `;
 // كل ما قد يغيّره ملف متطلبات: كائنات وأعمدة ودوال وسياسات ومشغّلات وصلاحيات وصفوف الإعداد.
@@ -124,6 +124,7 @@ select md5(string_agg(x, E'\\n' order by x)) || ':' || count(*) from (
          where n.nspname in ('public', 'private', 'price_feed_private') and p.prokind = 'f'
   union all select 'pol ' || polrelid::regclass || polname || polcmd::text || polpermissive || coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), '') from pg_policy
   union all select 'trg ' || pg_get_triggerdef(oid) from pg_trigger where not tgisinternal
+  union all select 'def ' || defaclrole::regrole || defaclobjtype::text || defaclacl::text from pg_default_acl
   union all select 'con ' || conrelid::regclass || conname || pg_get_constraintdef(oid) from pg_constraint where connamespace = 'public'::regnamespace
 ) s;`;
 
@@ -181,9 +182,12 @@ try {
 
   // القاعدة الجديدة مغلقة على الزائر: لا قراءة لجداول الأعمال التي أنشأتها ملفات المتطلبات.
   const open = ok(psql("postgres", "replay", ["-c", `select string_agg(t, ',') from unnest(array['customer_credit_limits','inventory_reports','sales_line_items','item_costs','app_secrets',
-    'ameen_warehouse_stock_reports','inventory_recon_sessions','ameen_item_snapshot','supplier_item_offers','smart_inventory_sessions','approved_price_sync_feed']) t
+    'ameen_warehouse_stock_reports','inventory_recon_sessions','ameen_item_snapshot','supplier_item_offers','smart_inventory_sessions','approved_price_sync_feed','bot_config']) t
     where has_table_privilege('anon', 'public.' || t, 'select')`]), "anon");
   assert.equal(open, "", `anon يقرأ: ${open}`);
+  const noRls = ok(psql("postgres", "replay", ["-c", `select string_agg(relname, ',') from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity
+    and (has_table_privilege('anon', oid, 'select') or has_table_privilege('authenticated', oid, 'select'))`]), "rls");
+  assert.equal(noRls, "", `جدول ممنوح لـanon/authenticated بلا RLS: ${noRls}`);
   console.log(`✅ check-migrations-fresh-replay: ${files.length} هجرة طُبّقت على قاعدة فارغة، والمتطلبات بلا أثر على قاعدة قائمة`);
 } finally {
   if (started) run("pg_ctl", ["-D", data, "-m", "immediate", "-w", "stop"]);
