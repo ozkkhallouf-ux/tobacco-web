@@ -132,6 +132,7 @@ export const CHECKS = [
   'check-manual-a4-print.mjs',
   'check-master-item-coverage-dedup.mjs',
   'check-migration-drift-guard.mjs',
+  'check-migrations-fresh-replay.mjs',
   'check-movement-line-kinds.mjs',
   'check-new-duplicate-guid-guard.mjs',
   'check-overdue-report-print-path.mjs',

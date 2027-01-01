@@ -89,8 +89,9 @@ grant execute on function public.accounting_worker_request_guard() to anon, auth
 
 alter role authenticator set pgrst.db_pre_request = 'public.accounting_worker_request_guard';
 
-insert into supabase_migrations.schema_migrations (version, name, statements)
-values ('20261201190000', 'accounting_worker_isolation', array['-- applied from supabase/proposed/33-accounting-worker-isolation.sql (atomic paste)']);
+-- التسجيل في supabase_migrations.schema_migrations محذوف من هذه النسخة وحدها: Supabase CLI وPreview يسجّلان
+-- إصدار كل ملف بأنفسهما بـinsert عادي، فالتسجيل المزدوج يُفشل إعادة التشغيل (duplicate key). ملف اللصق
+-- اليدوي في supabase/proposed/ يبقى يسجّله. على الإنتاج الإصدار مسجّل، فلا يُعاد تشغيل هذا الملف.
 
 select set_config('ozk.migration33_apply_ran', 'yes', false);
 

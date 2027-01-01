@@ -1222,8 +1222,8 @@ end $$;
 -- set_config غير المحلي داخل معاملة يثبت بعد commit ويُلغى إن فشلت.
 select set_config('ozk.migration32_apply_ran', 'yes', false);
 
--- تسجيل الإصدار داخل المعاملة نفسها: يُسجَّل فقط إن نجح كل ما سبق.
-insert into supabase_migrations.schema_migrations (version, name, statements)
-values ('20261201180000', 'accounting_provider_control', array['-- applied from supabase/proposed/32-accounting-provider-control.sql (atomic paste)']);
+-- التسجيل في supabase_migrations.schema_migrations محذوف من هذه النسخة وحدها: Supabase CLI وPreview يسجّلان
+-- إصدار كل ملف بأنفسهما بـinsert عادي، فالتسجيل المزدوج يُفشل إعادة التشغيل (duplicate key). ملف اللصق
+-- اليدوي في supabase/proposed/ يبقى يسجّله. على الإنتاج الإصدار مسجّل، فلا يُعاد تشغيل هذا الملف.
 
 commit;

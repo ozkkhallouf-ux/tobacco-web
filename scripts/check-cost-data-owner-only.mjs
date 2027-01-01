@@ -24,10 +24,12 @@ const FIXTURE = read("scripts/fixtures/cost-data-prod-baseline.sql");
 const CLIENT = read("src/supabase-client.js");
 
 // --- عقود ثابتة ----------------------------------------------------------------
-// 24 مطبَّقة على الإنتاج (2026-10-25، الإصدار 20261025024900): النص مجمَّد، والنسخة المسجّلة مطابقة حرفياً.
+// 24 مطبَّقة على الإنتاج (2026-10-25، الإصدار 20261025024900): النص مجمَّد.
 // البصمة على نهايات LF: نسخة Windows بـcore.autocrlf=true تحمل CRLF والنص نفسه.
 assert.equal(crypto.createHash("sha256").update(MIGRATION.replace(/\r\n/g, "\n")).digest("hex"), "7b55af00c95b0ed3923f32412ab3cb9b55aa390af8631cdaf51d1aa03e7bcab6", "proposed/24 يجب أن يبقى مطابقاً للنسخة المطبَّقة");
-assert.equal(read("supabase/migrations/20261025024900_cost_data_owner_only.sql"), MIGRATION, "migrations/20261025024900_cost_data_owner_only.sql يجب أن تطابق proposed/24 حرفياً");
+// نسخة supabase/migrations/ تختلف عن هذا النص بأسطر التحقق المعدّدة حرفياً في check-migrations-fresh-replay.mjs وحدها
+// («المالك لا يرى صفاً» ليس فشلاً على قاعدة فارغة)؛ ذلك الفحص يرفض أي فرق آخر.
+assert.match(read("scripts/check-migrations-fresh-replay.mjs"), /"24-cost-data-owner-only", "20261025024900_cost_data_owner_only"/, "مطابقة نسخة الهجرة 24 لم تعد مفحوصة");
 assert.match(MIGRATION, /^begin;/m, "الهجرة يجب أن تكون معاملة واحدة");
 assert.match(MIGRATION, /migration 24 guard: already applied/, "الحارس يجب أن يرفض التطبيق المكرر");
 assert.doesNotMatch(MIGRATION, /\b(delete\s+from|truncate\s+(table\s+)?public|update\s+public\.)/i,

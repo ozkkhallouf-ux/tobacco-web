@@ -40,6 +40,12 @@ begin
 
   select count(*) into v_count from auth.users
    where lower(coalesce(raw_app_meta_data ->> 'role', '')) = 'accounting_worker';
+  -- قاعدة فارغة (Supabase Preview، reset محلي): لا حسابات إطلاقاً، فلا عامل يُسجَّل والإدراج أدناه يبقى بلا صفوف.
+  -- أي قاعدة فيها حساب واحد على الأقل تبقى تحت الشرط الكامل.
+  if not exists (select 1 from auth.users) then
+    raise warning 'migration 34: no auth users (fresh database), no accounting worker registered';
+    return;
+  end if;
   if v_count <> 1 then
     raise exception 'migration 34 guard: expected exactly one accounting_worker account, found %', v_count;
   end if;
@@ -57,8 +63,9 @@ insert into public.accounting_provider_workers (user_id, label, added_by)
 select id, 'accounting worker (Windows)', 'migration 34 (owner approval)'
   from auth.users where lower(coalesce(raw_app_meta_data ->> 'role', '')) = 'accounting_worker';
 
-insert into supabase_migrations.schema_migrations (version, name, statements)
-values ('20261201200000', 'accounting_worker_register', array['-- applied from supabase/proposed/34-accounting-worker-register.sql (atomic paste)']);
+-- التسجيل في supabase_migrations.schema_migrations محذوف من هذه النسخة وحدها: Supabase CLI وPreview يسجّلان
+-- إصدار كل ملف بأنفسهما بـinsert عادي، فالتسجيل المزدوج يُفشل إعادة التشغيل (duplicate key). ملف اللصق
+-- اليدوي في supabase/proposed/ يبقى يسجّله. على الإنتاج الإصدار مسجّل، فلا يُعاد تشغيل هذا الملف.
 
 do $$ begin perform set_config('ozk.migration34_apply_ran', 'yes', false); end $$;
 
