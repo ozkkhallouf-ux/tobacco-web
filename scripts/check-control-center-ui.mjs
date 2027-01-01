@@ -535,17 +535,19 @@ await test("السيولة: صندوق بلا رصيد ⇒ «غير مكتمل»
 // ---------------------------------------------------------------------------
 // المشروع 5: تبويب الربحية
 // ---------------------------------------------------------------------------
-const pfFact = (n, extra = {}) => ({ factKey: String(n).padStart(64, "0"), day: dDay(-1), partyId: "501", partyName: "زبون تجريبي أ", itemId: String(n), itemName: `مادة تجريبية ${n}`,
+// الفترة الافتراضية من أول الشهر إلى اليوم: «أمس» يقع خارجها في اليوم الأول من كل شهر، فالبيانات بتاريخ اليوم.
+const PF_DAY = dDay(0);
+const pfFact = (n, extra = {}) => ({ factKey: String(n).padStart(64, "0"), day: PF_DAY, partyId: "501", partyName: "زبون تجريبي أ", itemId: String(n), itemName: `مادة تجريبية ${n}`,
   groupId: "1", groupName: "مجموعة تجريبية", channel: "wholesale", kind: "sale", posted: true, lines: 1, qty: 10, bonusQty: 0, grossUsd: 100, discountUsd: 0, cogsUsd: 80,
   costedLines: 1, missingCostLines: 0, missingFxLines: 0, ...extra });
 const PROFIT_DATA = (reports) => ({
   facts: [pfFact(1), pfFact(2, { partyId: "502", partyName: "زبون تجريبي ب", grossUsd: 300, cogsUsd: 290, channel: "retail" }), pfFact(3, { kind: "sale_return", grossUsd: -20, cogsUsd: -16 })],
   reports, receivables: [{ partyId: "502", balanceUsd: 4000 }], total: 3, truncated: false, observedAt: new Date().toISOString()
 });
-const PROFIT_REPORT = { report_date: dDay(-1), source: "edari", sales_gross: 400, sales_cost: 370, discounts_from_heads: 0, returns: 20, returns_cost: 16,
+const PROFIT_REPORT = { report_date: PF_DAY, source: "edari", sales_gross: 400, sales_cost: 370, discounts_from_heads: 0, returns: 20, returns_cost: 16,
   discounts_from_journal: 0, extras_from_journal: 0, gross_profit: 26, expenses: 6, net_profit: 20, missing_cost_lines: 0 };
 // الحكم النهائي يتطلب تقريراً لكل يوم في الفترة: باقي الأيام تقارير صفرية (لا بيع ولا مصاريف). ما خارج الفترة يُهمل.
-const PROFIT_REPORTS_FULL = [PROFIT_REPORT, ...Array.from({ length: 41 }, (_, i) => -40 + i).filter((o) => o !== -1).map((o) => ({
+const PROFIT_REPORTS_FULL = [PROFIT_REPORT, ...Array.from({ length: 41 }, (_, i) => -40 + i).filter((o) => o !== 0).map((o) => ({
   report_date: dDay(o), source: "edari", sales_gross: 0, sales_cost: 0, discounts_from_heads: 0, returns: 0, returns_cost: 0,
   discounts_from_journal: 0, extras_from_journal: 0, gross_profit: 0, expenses: 0, net_profit: 0, missing_cost_lines: 0 }))];
 
