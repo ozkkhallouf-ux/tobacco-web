@@ -276,6 +276,7 @@ test("استخراج دوال آخر فاتورة/آخر دفعة ومستند �
     customerLastPaymentAmount: /function customerLastPaymentAmount\(item\) \{[\s\S]*?\n\}\n/,
     customerLastPaymentDate: /function customerLastPaymentDate\(item\) \{[\s\S]*?\n\}\n/,
     customerBalanceTotals: /function customerBalanceTotals\(items\) \{[\s\S]*?\n\}\n/,
+    customerDebtValue: /function customerDebtValue\(item\) \{[\s\S]*?\n\}\n/,
     customerBalanceSortValue: /function customerBalanceSortValue\(item\) \{[\s\S]*?\n\}\n/,
     threshold: /const RECEIVABLES_NATIVE_SETTLED_BELOW = [^;]+;/,
     receivablesNativeBalance: /function receivablesNativeBalance\(item\) \{[\s\S]*?\n\}\n/,
