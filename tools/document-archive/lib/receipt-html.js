@@ -15,11 +15,11 @@ function money(n, digits = 2) {
   return x.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: digits });
 }
 
-// USD → «$ 1,350» · SYP → «1,350 ل.س» · غيرهما → ISO. الدولار بخانتين، والليرة بلا كسور.
+// USD → «$ 1,350» · SYP → «1,350 ل.س» · غيرهما → ISO. الدولار بخانتين، والليرة بكسرها إن وُجد (الليرة الجديدة).
 function amt(iso, value) {
   const code = String(iso || "").trim().toUpperCase();
   if (code === "USD" || code === "") return `<span dir="ltr">$ ${money(value, 2)}</span>`;
-  if (code === "SYP") return `<span dir="ltr">${money(value, 0)}</span> ل.س`;
+  if (code === "SYP") return `<span dir="ltr">${money(value, Number.isInteger(Number(value)) ? 0 : 2)}</span> ل.س`;
   return `<span dir="ltr">${money(value, 2)} ${esc(code)}</span>`;
 }
 

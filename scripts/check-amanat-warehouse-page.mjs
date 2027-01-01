@@ -94,6 +94,12 @@ const api = sandbox.api;
 // ── حارس بنيوي: لا مسار رئيسي يقرأ الامانة ──────────────────────────────────
 check(api.isAmanatWarehouseKey(AMANAT_GUID.toLowerCase()) && !api.isAmanatWarehouseKey("مستودع الامانة"),
   "المطابقة بالـGUID (بلا حساسية لحالة الأحرف) لا بالاسم");
+{
+  // شركة 2027: «بضاعة الأمانة» بمعرّف جديد، فتُعرف بعلامة الناشر separate لا بالاسم.
+  const rep = (name, separate) => ({ summary: { warehouseKey: `edari:${name}`, warehouseName: name, separate }, items: [] });
+  check(api.amanatWarehouseSheet([rep("مستودع المركز", false), rep("بضاعة الأمانة", true)])?.warehouseName === "بضاعة الأمانة"
+    && api.amanatWarehouseSheet([rep("مستودع المركز", false)]) === null, "الأمانة في شركة جديدة: بعلامة separate وحدها");
+}
 const pdfMarkupSrc = fnSrc("inventoryReportPdfMarkup");
 const amanatRefs = pdfMarkupSrc.match(/amanat/gi) || [];
 check(amanatRefs.length === 4 && /\$\{pagesMarkup\}\$\{amanatResult \? amanatWarehousePageMarkup\(amanatResult\) : ""\}<\/div>`;/.test(pdfMarkupSrc),

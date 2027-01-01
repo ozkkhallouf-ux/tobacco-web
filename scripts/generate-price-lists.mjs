@@ -56,6 +56,12 @@ const SYP_RATE = await fetchExchangeRate();
 // الزبائن. السعر الفعلي المعروض داخل الصفحة يأتي من SYP_RATE أعلاه دائماً.
 const SYP_FILE_TAG = "14050";
 const VALIDITY = Number(get("--validity") ?? 30);
+// سعر الصرف رقم قد يحمل كسراً (142.50 لليرة الجديدة): الصحيح بلا كسور، وغيره بخانتين على الأقل. لا يُقرَّب في العرض أبداً.
+function formatExchangeRate(value) {
+  const rate = Number(value) || 0;
+  return rate.toLocaleString("en-US", { minimumFractionDigits: Number.isInteger(rate) ? 0 : 2, maximumFractionDigits: 4 });
+}
+
 function formatBulletinEnglishInteger(value) {
   const number = Number(value);
   const rounded = Number.isFinite(number) ? Math.round(number) : 0;
@@ -690,7 +696,7 @@ writeFileSync(
     pageItems: sypItems,
     titleSuffix: "سوري",
     badgeClass: "badge-syp",
-    badgeLabel: `${newSyriaFlag} ليرة — مفرق — صرف ${formatBulletinEnglishInteger(SYP_RATE)}`,
+    badgeLabel: `${newSyriaFlag} ليرة — مفرق — صرف ${formatExchangeRate(SYP_RATE)}`,
     unitLabel: "سعر المفرق للكروز",
     baseUnit: "كروز",
     pdfFile: `price-list-syp-${SYP_FILE_TAG}.pdf`,
@@ -795,7 +801,7 @@ const indexHtml = `<!DOCTYPE html>
     <div class="card-icon">🇸🇾</div>
     <div class="card-title">نشرة السوري — مفرق</div>
     <div class="card-unit">سعر المفرق للوحدة الواحدة</div>
-    <div class="card-desc">بالليرة السورية<br>صرف ${formatBulletinEnglishInteger(SYP_RATE)} ل.س/دولار</div>
+    <div class="card-desc">بالليرة السورية<br>صرف ${formatExchangeRate(SYP_RATE)} ل.س/دولار</div>
     <div class="card-btn">عرض وطباعة</div>
   </a>
   <a class="card" href="price-list-usd.html" target="_blank">

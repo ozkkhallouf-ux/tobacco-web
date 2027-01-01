@@ -6,11 +6,13 @@
 // بلا معامل ⇒ خطأ صريح. المعامل من بطاقة المادة وحدها، ولا قيمة افتراضية له.
 // ============================================================================
 
-// أسماء المستودعات كما في خريطة الإداري edari-odbc.mapping.json (stores). الأمانة مستبعدة من تقرير المخزون (قرار المالك).
+// store: الاسم الموحّد داخل البوت. names: اسم المستودع نفسه في شركات الإداري (خريطة كل سنة edari-odbc.mapping*.json ← stores)؛
+// سنة تغيّر الاسم يُضاف اسمها هنا. المستودع الذي لا يوجد في شركة السنة النشطة لا يُعرض ولا تُقبل مناقلة منه أو إليه.
+// الأمانة مستبعدة من تقرير المخزون (قرار المالك).
 export const WAREHOUSES = Object.freeze([
-  { key: "main", store: "دوما الأساسي", label: "الرئيسي", words: ["رييسي", "اساسي"] },
-  { key: "reserve", store: "دوما الاحتياطي", label: "الاحتياطي", words: ["احتياطي", "احتياط"] },
-  { key: "center", store: "مركز", label: "المركز", words: ["مركز"] },
+  { key: "main", store: "دوما الأساسي", names: ["دوما الأساسي"], label: "الرئيسي", words: ["رييسي", "اساسي"] },
+  { key: "reserve", store: "دوما الاحتياطي", names: ["دوما الاحتياطي", "مستودع الإحتياطي"], label: "الاحتياطي", words: ["احتياطي", "احتياط"] },
+  { key: "center", store: "مركز", names: ["مركز", "مستودع المركز"], label: "المركز", words: ["مركز"] },
 ]);
 
 const DIGITS = { "٠": 0, "١": 1, "٢": 2, "٣": 3, "٤": 4, "٥": 5, "٦": 6, "٧": 7, "٨": 8, "٩": 9, "۰": 0, "۱": 1, "۲": 2, "۳": 3, "۴": 4, "۵": 5, "۶": 6, "۷": 7, "۸": 8, "۹": 9 };
@@ -28,6 +30,17 @@ export function normalize(value) {
     .replace(/\u0001/gu, ".")
     .replace(/\s+/gu, " ").trim();
 }
+
+const byName = (name) => WAREHOUSES.find((w) => w.names.some((n) => normalize(n) === normalize(name)));
+// كميات مادة بالأسماء الموحّدة. storeNames: مستودعات شركة السنة النشطة كما ينشرها الإداري؛ كلها تظهر ولو كانت صفراً.
+// تقرير بلا storeNames (ناشر أقدم) ⇒ المستودعات المعروفة كلها، كما كان. مستودع غير معروف يبقى باسمه.
+export function canonicalStores(stores, storeNames) {
+  const known = storeNames ? storeNames.map(byName).filter(Boolean) : WAREHOUSES;
+  const out = Object.fromEntries(known.map((w) => [w.store, 0]));
+  for (const [name, qty] of stores) { const key = byName(name)?.store || name; out[key] = (out[key] || 0) + qty; }
+  return out;
+}
+export const hasWarehouse = (items, key) => { const { store } = WAREHOUSES.find((w) => w.key === key); return items.some((i) => Object.hasOwn(i.stores, store)); };
 
 // تهجئات متداولة لكلمة واحدة. ما يغيّر المعنى (فضي/سيلفر، ذهبي/غولد) ليس هنا: لا يُفترض أنهما مادة واحدة.
 const SPELLING = Object.freeze({
@@ -119,7 +132,7 @@ export function searchItems(items, text, { limit = 20 } = {}) {
   const { words, found } = findWarehouses(text);
   const whIdx = new Set(found.map((f) => f.index));
   const kept = words.filter((w, i) => !whIdx.has(i) && !(w === "دوما" && whIdx.has(i + 1)) && !STOP.has(w));
-  const warehouse = found.length === 1 ? found[0].key : null;
+  const warehouse = found.length === 1 && hasWarehouse(items, found[0].key) ? found[0].key : null;
   const query = tokens(kept.join(" "));
   const result = (status, list) => ({ status, items: list.slice(0, limit), more: Math.max(0, list.length - limit), warehouse });
   if (!query.length) return result("empty", []);
@@ -271,6 +284,8 @@ export function parseTransfer(items, text) {
   const raw = messageLines(text);
   const header = raw.length > 1 ? parseHeader(raw[0]) : null;
   if (!header) return null;
+  const closed = [header.from, header.to].find((key) => !hasWarehouse(items, key));
+  if (closed) return { error: "closed", closed };
   return { ...header, ...parseLines(items, raw.slice(1), WAREHOUSES.find((w) => w.key === header.from).store) };
 }
 
@@ -279,6 +294,7 @@ export function parseReceipt(items, text) {
   const raw = messageLines(text);
   const header = raw.length > 1 ? parseReceiptHeader(raw[0]) : null;
   if (!header || header.error) return header;
+  if (!hasWarehouse(items, header.to)) return { error: "closed", closed: header.to };
   return { ...header, ...parseLines(items, raw.slice(1), null) };
 }
 

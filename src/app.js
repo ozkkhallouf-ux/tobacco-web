@@ -358,7 +358,7 @@ const state = {
   seenRequestIds: new Set(),
   globalSearch: "",
   syriaCurrency: "USD",
-  syriaExchangeRate: readJson("syria-exchange-rate", 14050),
+  syriaExchangeRate: readJson("syria-exchange-rate", 0), // 0 = غير معروف بعد: لا حساب بالليرة حتى يصل السعر المعتمد
   syriaRateConfirmed: false,
   bulletinPdfTheme: readJson("bulletin-pdf-theme", "dark") === "light" ? "light" : "dark",
   openSections: {},
@@ -4233,6 +4233,12 @@ function freshPublishedBulletinUrl(path) {
   return `${path}${separator}fresh=${Date.now()}`;
 }
 
+// سعر الصرف رقم قد يحمل كسراً (142.50 لليرة الجديدة): الصحيح بلا كسور، وغيره بخانتين على الأقل. لا يُقرَّب في العرض أبداً.
+function formatExchangeRate(value) {
+  const rate = Number(value) || 0;
+  return rate.toLocaleString("en-US", { minimumFractionDigits: Number.isInteger(rate) ? 0 : 2, maximumFractionDigits: 4 });
+}
+
 function formatBulletinEnglishInteger(value) {
   const number = Number(value);
   const rounded = Number.isFinite(number) ? Math.round(number) : 0;
@@ -4487,7 +4493,7 @@ function bulletinRenderPlan(dataset) {
     // لا من state لحظة الرسم. قراءتهما من مصدرين مختلفين كانت تسمح بخروج نشرة
     // تحمل شارة بسعر صرف جديد وأسعاراً محسوبة بسعر صرف قديم (أو العكس).
     badgeLabelHtml: useSyria
-      ? `${syriaFlag} ليرة — مفرق — صرف ${formatBulletinEnglishInteger(exchangeRate)}`
+      ? `${syriaFlag} ليرة — مفرق — صرف ${formatExchangeRate(exchangeRate)}`
       : "💵 دولار أمريكي — جملة",
     unitLabel: useSyria ? "سعر المفرق للكروز" : "سعر الكرتونة (جملة)",
     baseUnit: useSyria ? "كروز" : "كرتونة",
@@ -4705,7 +4711,7 @@ async function publishBulletin(options = {}) {
     if (resp.status === 204) {
       state.bulletinStatus = {
         type: "success",
-        msg: `✅ تم إرسال سعر الصرف ${rate.toLocaleString()} — ستتولد النسختان الداكنة والفاتحة خلال دقيقتين، وبعدها افتح الروابط العلوية.`,
+        msg: `✅ تم إرسال سعر الصرف ${formatExchangeRate(rate)} — ستتولد النسختان الداكنة والفاتحة خلال دقيقتين، وبعدها افتح الروابط العلوية.`,
       };
     } else if (resp.status === 401 || resp.status === 403) {
       localStorage.removeItem("gh_publish_token");
@@ -4765,7 +4771,7 @@ function prepareBulletinItems(useSyria = false, exchangeRate = Number(state.syri
 
   if (useSyria) {
     // نشرة المفرّق: سعر المفرق يُدخل بسعر الكرتونة بالدولار → يقسم على عدد الكروز ثم × سعر الصرف
-    const rate = Number(exchangeRate) || 1;
+    const rate = Number(exchangeRate) || 0;
     items = items
       .map((item) => {
         const retail = itemRetailPrice(item);
@@ -7209,7 +7215,7 @@ function pricing() {
         <div class="newsletter-primary-actions">
           <button class="button secondary" type="button" data-action="refresh-ameen">تحديث المخزون</button>
           <label style="display:flex;align-items:center;gap:8px;font-weight:700">سعر الصرف اليوم
-            <input data-published-exchange-rate type="number" min="1" step="1" value="${escapeHtml(state.syriaExchangeRate)}" style="width:120px;padding:8px;border:1px solid var(--line);border-radius:8px" aria-label="سعر صرف الليرة السورية مقابل الدولار">
+            <input data-published-exchange-rate type="number" min="0" step="0.01" value="${escapeHtml(state.syriaExchangeRate || "")}" style="width:120px;padding:8px;border:1px solid var(--line);border-radius:8px" aria-label="سعر صرف الليرة السورية مقابل الدولار">
           </label>
           <div role="group" aria-label="لون معاينة وملف PDF" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             <strong style="font-size:0.9rem">لون PDF:</strong>
@@ -9592,7 +9598,8 @@ function isAmanatWarehouseKey(key) {
 // مرتبة بترتيب مجموعات تقرير المخزون. null = لم يصل تقرير لهذا المستودع (لا نخترع صفراً).
 function amanatWarehouseSheet(warehouseReports, mainItems = []) {
   const report = (Array.isArray(warehouseReports) ? warehouseReports : [])
-    .find((r) => isAmanatWarehouseKey(r?.summary?.warehouseKey));
+    // separate: علامة الناشر على المستودع المستبعد، أياً كان اسمه أو رقمه في شركة السنة النشطة.
+    .find((r) => r?.summary?.separate === true || isAmanatWarehouseKey(r?.summary?.warehouseKey));
   if (!report) return null;
   const metaByGuid = new Map();
   const metaByName = new Map();
@@ -12005,7 +12012,7 @@ function salesInvoice() {
             <button type="button" class="sales-mode-btn ${mode === "jumla" ? "active" : ""}" data-sales-mode="jumla">جملة · دولار</button>
             <button type="button" class="sales-mode-btn ${mode === "mufrak" ? "active" : ""}" data-sales-mode="mufrak">مفرق · سوري</button>
           </div>
-          ${mode === "mufrak" ? `<span class="sales-rate-chip" dir="ltr">${escapeHtml(formatMoney(state.syriaExchangeRate))} ل.س / $</span>` : ""}
+          ${mode === "mufrak" ? `<span class="sales-rate-chip" dir="ltr">${escapeHtml(formatExchangeRate(state.syriaExchangeRate))} ل.س / $</span>` : ""}
         </div>
 
         <div class="sales-header-grid">
@@ -12285,6 +12292,7 @@ function salesPriceRequestsCtx() {
     session: () => state.session,
     route: () => state.route,
     money: (value, mode) => salesMoney(value, mode),
+    exchangeRate: formatExchangeRate,
     fmtPlain: (value, mode) => salesFmtPlain(value, mode),
     stockForLine: (line) => salesStockSummary(salesItemByKey(line.key), line.unitKey, line.qty),
     // تكلفة وحدة السطر للمالك وحده (item_costs محمي بـRLS؛ غير المالك يرجع 0).
@@ -12637,7 +12645,7 @@ async function saveSalesInvoicePdf() {
     payLabel: state.salesPayMethod === "credit" ? "أجل" : "نقدي",
     dateLabel: new Intl.DateTimeFormat("ar-SA-u-ca-gregory-nu-latn", { dateStyle: "long" }).format(new Date()),
     curLabel: mode === "mufrak"
-      ? `ليرة سورية — صرف ${formatMoney(state.syriaExchangeRate)}`
+      ? `ليرة سورية — صرف ${formatExchangeRate(state.syriaExchangeRate)}`
       : "دولار أمريكي",
     rows: resolved.map((row) => {
       const item = salesItemByKey(row.key);
@@ -12957,7 +12965,7 @@ function printSalesInvoice() {
   const customer = state.salesCustomer.trim() || "زبون نقدي";
   const payLabel = state.salesPayMethod === "credit" ? "أجل" : "نقدي";
   const curLabel = mode === "mufrak"
-    ? `ليرة سورية (SYP) — صرف ${formatMoney(state.syriaExchangeRate)}`
+    ? `ليرة سورية (SYP) — صرف ${formatExchangeRate(state.syriaExchangeRate)}`
     : "دولار أمريكي (USD)";
 
   const rowsHtml = resolved
@@ -15114,7 +15122,7 @@ function render() {
           <form id="exchange-form">
             <label style="display:flex;flex-direction:column;gap:4px;font-size:0.82rem;margin-bottom:14px">
               السعر (ليرة سورية مقابل دولار واحد)
-              <input type="number" id="exchange-input" step="0.01" min="0" placeholder="مثال: 88000" value="${state.syriaExchangeRate}" required style="padding:8px 10px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:6px;font-family:monospace">
+              <input type="number" id="exchange-input" step="0.01" min="0" value="${state.syriaExchangeRate || ""}" required style="padding:8px 10px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:6px;font-family:monospace">
             </label>
             <div style="display:flex;gap:10px;justify-content:flex-end">
               <button class="btn btn-secondary" type="button" onclick="state.showExchangeModal = false; render()">إلغاء</button>
@@ -15192,7 +15200,7 @@ function render() {
           <div class="price-preview-bar">
             <div class="price-preview-titles">
               <h2>👁 معاينة النشرة قبل التصدير</h2>
-              <p class="muted">${escapeHtml(dataset.items.length)} صنف — ${escapeHtml(pageCount)} صفحة${useSyria ? ` — مفرّق بالليرة — صرف ${escapeHtml(formatBulletinEnglishInteger(dataset.exchangeRate))}` : " — جملة بالدولار"}</p>
+              <p class="muted">${escapeHtml(dataset.items.length)} صنف — ${escapeHtml(pageCount)} صفحة${useSyria ? ` — مفرّق بالليرة — صرف ${escapeHtml(formatExchangeRate(dataset.exchangeRate))}` : " — جملة بالدولار"}</p>
               <p class="muted">${escapeHtml(bulletinSalesNote())}</p>
               ${plan.fallbackFont ? '<p class="price-preview-font-warning" role="alert">⚠️ لم يُحمَّل خط النشرة الرسمي (Cairo) — أغلق المعاينة وحدّث الصفحة قبل التصدير.</p>' : ""}
             </div>
@@ -15882,7 +15890,7 @@ function render() {
       refreshBulletinStatusNotice();
       return;
     }
-    scheduleBulletinPublish({ label: `سعر الصرف ${rate.toLocaleString()}`, cloudFallback: false });
+    scheduleBulletinPublish({ label: `سعر الصرف ${formatExchangeRate(rate)}`, cloudFallback: false });
     // لا نعيد رسم الصفحة هنا: إعادة الرسم أثناء blur كانت تستبدل زر المعاينة
     // أو النشر قبل وصول click إليه، فتضيع النقرة الأولى للمستخدم.
   });

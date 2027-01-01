@@ -13,7 +13,7 @@
 // ============================================================================
 import "./telegram-format.js";
 import { timingSafeEqualText } from "./document-archive.js";
-import { WAREHOUSES, searchItems, suggestTransfers, parseReceiptHeader, findWarehouses, splitQuantity, formatQty, formatBase, formatFactor, factorMissing, totalOf } from "./stock-bot-text.js";
+import { WAREHOUSES, canonicalStores, searchItems, suggestTransfers, parseReceiptHeader, findWarehouses, splitQuantity, formatQty, formatBase, formatFactor, factorMissing, totalOf } from "./stock-bot-text.js";
 import { ACTIONS, RECEIPT_EXAMPLE, allowed, applyPending, draftFrom, isRecord, pendingList, pickOption, transferCard } from "./stock-bot-transfers.js";
 
 const GROUP_ID_RE = /^-\d{5,20}$/;
@@ -53,16 +53,15 @@ export function freshnessLine(fr, now) {
   return `🔴 ليست كمية مباشرة: المزامنة مع الإداري متأخرة. آخر تحديث ناجح ${when(fr.at)} (قبل ${ago(now - fr.at)}).`;
 }
 
-export function buildItems(details, stock) {
+export function buildItems(details, stock, storeNames = null) {
   const units = new Map((stock || []).map((r) => [String(r.itemGuid), r]));
   return (details || []).map((d) => {
     const u = units.get(String(d.itemGuid)) || {};
-    const stores = {};
-    for (const s of d.stores || []) {
+    const stores = canonicalStores((d.stores || []).map((s) => {
       const q = Number(s.qty);
       if (!Number.isFinite(q)) throw new HttpError(502, "bad_quantity");
-      stores[s.name] = (stores[s.name] || 0) + q;
-    }
+      return [s.name, q];
+    }), storeNames);
     return { id: String(d.itemGuid), code: String(d.num || ""), name: String(d.name || ""), unit1: u.unit1Name || "", unit2: u.unit2Name || "", factor: Number(d.unit2Factor) || 0, stores };
   });
 }
@@ -78,7 +77,7 @@ export function itemMessage(item, { fr, now, warehouse = null }) {
     `📦 ${f.name(item.name)}`,
     `الكود: \u2066${item.code || "—"}\u2069${factor ? `  |  ${factor}` : ""}`,
     "",
-    ...WAREHOUSES.map((w) => row(w.label, item.stores[w.store] || 0, w.key === warehouse)),
+    ...WAREHOUSES.filter((w) => Object.hasOwn(item.stores, w.store)).map((w) => row(w.label, item.stores[w.store], w.key === warehouse)),
     ...extra.map(([n, q]) => row(f.name(n), q)),
     `الإجمالي: ${formatQty(item, total)}${factor ? ` = ${formatBase(item, total)}` : ""}`,
     "",
@@ -128,7 +127,7 @@ const HELP = join([
   "إن وُجدت أكثر من مادة تظهر أزرار لتختار منها.",
   "",
   "لتسجيل مناقلة، اكتب المسار في السطر الأول وكل مادة في سطر:",
-  "الرئيسي إلى المركز",
+  "الاحتياطي إلى المركز",
   "ماستر طويل ورق 5 كرتونة",
   "غلواز كوين أحمر 1 كرتونة و10 كروز",
   "",
@@ -177,13 +176,13 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
 
   // accounting_provider_modes محجوب عن service_role عمداً. لا حاجة إليه: لو عاد المجال إلى الأمين يتوقف ناشر الإداري فتتقادم last_sync_at.
   async function loadStock() {
-    const latest = (source) => rest(`inventory_reports?select=items&source=eq.${source}&summary->>provider=eq.edari&order=created_at.desc&limit=1`);
+    const latest = (source) => rest(`inventory_reports?select=items,storeNames:summary->storeNames&source=eq.${source}&summary->>provider=eq.edari&order=created_at.desc&limit=1`);
     const [details, stock, status] = await Promise.all([
       latest("ameen_item_details"), latest("ameen_sql_agent"),
       rest("accounting_provider_status?select=connection,last_sync_at&domain=eq.stock&provider=eq.edari"),
     ]);
     if (!details[0] || !stock[0]) throw new HttpError(502, "report_missing");
-    return { items: buildItems(details[0].items, stock[0].items), fr: freshness(status[0], now()) };
+    return { items: buildItems(details[0].items, stock[0].items, details[0].storeNames), fr: freshness(status[0], now()) };
   }
 
   // الرد في الموضوع نفسه (Topic) الذي وصلت منه الرسالة.
@@ -328,7 +327,7 @@ export function createStockBot({ env, fetchImpl, log = () => {}, now = () => Dat
     if (text.length > 120 || !isForBot(cfg, m)) return null;
     // مناقلة مكتوبة في سطر واحد: لا تُخمَّن حدودها، ولا تُعامل كاستعلام.
     if (new Set(findWarehouses(text).found.map((w) => w.key)).size === 2 && splitQuantity(text).pairs) {
-      return reply(cfg, m, join(["لم تُسجَّل. لتسجيل مناقلة اكتب المسار في السطر الأول وكل مادة في سطر:", "الرئيسي إلى المركز", "ماستر طويل ورق 5 كرتونة"]));
+      return reply(cfg, m, join(["لم تُسجَّل. لتسجيل مناقلة اكتب المسار في السطر الأول وكل مادة في سطر:", "الاحتياطي إلى المركز", "ماستر طويل ورق 5 كرتونة"]));
     }
     if (parseReceiptHeader(text)) return reply(cfg, m, join(["لم تُسجَّل. لتسجيل استلام اكتب الشركة والمستودع في السطر الأول وكل مادة في سطر:", ...RECEIPT_EXAMPLE]));
     return answerQuery(cfg, m, text);

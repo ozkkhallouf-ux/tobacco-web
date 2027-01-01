@@ -199,7 +199,7 @@
 
     return `<div class="spr-detail">
       <h3>فاتورة #${r.id} — ${esc(r.customerName || "نقدي")} <span class="spr-status is-${esc(r.status)}">${esc(statusLabel(r.status))}</span></h3>
-      <p class="muted">${r.mode === "mufrak" ? `مفرق · ل.س${r.rate ? ` · صرف ${esc(ctx.money(r.rate, "mufrak"))}` : ""}` : "جملة · دولار"} · ${r.payMethod === "cash" ? "نقدي" : "أجل"}${r.note ? ` · ${esc(r.note)}` : ""}</p>
+      <p class="muted">${r.mode === "mufrak" ? `مفرق · ل.س${r.rate ? ` · صرف ${esc(ctx.exchangeRate(r.rate))}` : ""}` : "جملة · دولار"} · ${r.payMethod === "cash" ? "نقدي" : "أجل"}${r.note ? ` · ${esc(r.note)}` : ""}</p>
       <div class="inv-table-wrap"><table class="inv-table spr-table">
         <thead><tr><th>الصنف</th><th>الوحدة</th><th>الكمية</th><th>الإفرادي ${sym}</th><th>الإجمالي ${sym}</th></tr></thead>
         <tbody>${linesHtml}</tbody>

@@ -1057,10 +1057,12 @@
   }
 
   // تقريب تجاري للأسفل حسب حجم الحد وعملته — بلا كسور (مطابق للمحاكاة).
-  function commercialRound(value, currency) {
+  // usdPerUnit: قيمة وحدة العملة بالدولار. الليرة الجديدة (منذ شركة 2027) وحدة منها = 100 قديمة، فخطواتها أصغر بمئة مرة.
+  function commercialRound(value, currency, usdPerUnit = null) {
     if (!(value > 0)) return 0;
+    const old = usdPerUnit > 0.001 ? 100 : 1;
     const steps = currency && currency !== CONFIG.baseCurrency
-      ? [[10000000, 100000], [100000000, 500000], [Infinity, 1000000]]
+      ? [[10000000 / old, 100000 / old], [100000000 / old, 500000 / old], [Infinity, 1000000 / old]]
       : [[1000, 100], [10000, 250], [Infinity, 500]];
     const step = steps.find(([below]) => value < below)[1];
     return Math.floor(value / step + 1e-9) * step;
@@ -2033,7 +2035,7 @@
       const value = commercialRound(auto.limitBase, CONFIG.baseCurrency);
       return { creditLimit: value, creditLimitDisplay: value };
     }
-    const display = commercialRound(auto.limitBase / fx.rate, fx.currency);
+    const display = commercialRound(auto.limitBase / fx.rate, fx.currency, fx.rate);
     return { creditLimit: round(display * fx.rate, 3), creditLimitDisplay: display };
   }
 

@@ -75,6 +75,14 @@ test("لا مطابقة بين عملتين: سند دولار لا يسدد ت�
   assert.equal(st(r, "1").status, "pending");
 });
 
+test("فرق التقريب المقبول يتبع الليرة: 5000 قديمة = 50 جديدة، فلا يُعد نقص 4,000 ليرة جديدة سداداً", () => {
+  const paid = (amount, got, y) => st(ev([inst("1", { currency: "SYP", amount, createdAt: `${y}-01-02T09:00:00Z`, dueDate: `${y}-01-10` })],
+    [rec("r1", { currency: "SYP", amount: got, date: `${y}-01-05` })], `${y}-01-06`), "1").status;
+  assert.equal(paid(1500000, 1496000, 2026), "fully_paid");
+  assert.equal(paid(15000, 14960, 2027), "fully_paid");
+  assert.equal(paid(15000, 11000, 2027), "partially_paid");
+});
+
 test("تعهد بعملة تخالف عملة حساب الزبون ⇒ تحتاج مراجعة بلا مطابقة آلية", () => {
   const r = ev([inst("1", { currency: "SYP", amount: 1500000, accountCurrency: "USD" })], [rec("r1", { currency: "SYP", amount: 1500000 })], "2026-12-05");
   assert.equal(st(r, "1").reviewNeeded, true);

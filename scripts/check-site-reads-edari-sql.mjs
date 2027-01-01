@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // فحص الهجرة المقترحة 69 (مخزون المستودعات ولقطة المواد من الإداري) على Postgres مؤقت معزول: initdb في مجلد مؤقت،
-// مقبس محلي، بلا شبكة وبلا بيانات إنتاج (كل الأسماء والكميات وهمية). دوال الجرد الذكي من supabase/smart-inventory.sql.
+// ومعها 79 (حماية سعر الصرف) و80 (مستودعات السنة النشطة). مقبس محلي، بلا شبكة وبلا بيانات إنتاج (كل الأسماء والكميات وهمية). دوال الجرد الذكي من supabase/smart-inventory.sql.
 import { readFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -8,6 +8,14 @@ import assert from "node:assert/strict";
 
 const MIG = readFileSync("supabase/proposed/69-site-reads-edari.sql", "utf8");
 const RB = readFileSync("supabase/proposed/69-site-reads-edari-rollback.sql", "utf8");
+const proposed = (f) => readFileSync(`supabase/proposed/${f}.sql`, "utf8");
+// كما في الإنتاج: numeric(12,4)، صف واحد، والموظفون يكتبون عبر RLS.
+const RATE_TABLE = `create table public.bulletin_exchange_rate (id smallint primary key default 1 check (id = 1), syp_per_usd numeric(12,4) not null check (syp_per_usd > 0),
+  updated_at timestamptz not null default now(), updated_by uuid);
+alter table public.bulletin_exchange_rate enable row level security;
+create policy r on public.bulletin_exchange_rate for select to authenticated using (true);
+create policy i on public.bulletin_exchange_rate for insert to authenticated with check (public.is_staff());
+create policy u on public.bulletin_exchange_rate for update to authenticated using (public.is_staff()) with check (public.is_staff());`;
 const SMART = readFileSync("supabase/smart-inventory.sql", "utf8");
 const M24 = readFileSync("supabase/migrations/20261025024900_cost_data_owner_only.sql", "utf8");
 const results = [];
@@ -218,6 +226,60 @@ if (!pgBin) {
       refresh();
       assert.equal(psql("select count(*) from public.ameen_warehouse_stock_reports where summary->>'provider' = 'edari' and created_at < now() - interval '2 days'"), "1");
       assert.equal(psql("select count(*) from public.ameen_warehouse_stock_reports where summary->>'provider' is null"), "3");
+    });
+    // ── 80: بعد الانتقال إلى شركة جديدة بأسماء مستودعات أخرى ──
+    test("80: بلا storeNames السلوك كما كان، ومعها تخرج مستودعات السنة المقفلة وتظهر الجديدة ولو فارغة، والعودة تعيدها", () => {
+      const shown = () => JSON.parse(as("inventory_counter", "select public.smart_inventory_available_warehouses()")).map((w) => w.warehouseName).sort();
+      const fn = () => psql("select md5(prosrc) || coalesce(proacl::text, '') from pg_proc where proname = 'refresh_edari_warehouse_stock'");
+      const was = fn();
+      const sessions = () => psql("select string_agg(s::text, '|' order by s.id) from public.smart_inventory_sessions s");
+      const quantities = () => psql("select md5(string_agg(id || items::text, '|' order by id)) from public.ameen_warehouse_stock_reports");
+      psql(proposed("80-warehouses-by-active-year"));
+      assert.match(psql(proposed("80-warehouses-by-active-year"), { fail: true }), /already registered/);
+      const old = shown();
+      refresh();
+      assert.deepEqual(shown(), old);
+      const sess = sessions();
+      const y27 = { storeNames: ["مستودع المركز", "مستودع الإحتياطي"], separateStores: [{ name: "بضاعة الأمانة", items: [{ itemGuid: B, qty: 9 }] }] };
+      report("ameen_item_details", details(y27, [[{ name: "مستودع المركز", qty: 7 }], []]));
+      assert.equal(refresh(), "3");
+      assert.deepEqual(shown(), ["بضاعة الأمانة", "مستودع الإحتياطي", "مستودع المركز"].sort());
+      assert.deepEqual(latest("مستودع المركز").q, { "ماستر": 7, "كينغ": 0 });
+      assert.deepEqual(latest("مستودع الإحتياطي").q, { "ماستر": 0, "كينغ": 0 });
+      assert.deepEqual([latest("بضاعة الأمانة").s.separate, latest("بضاعة الأمانة").q["كينغ"]], [true, 9]);
+      assert.equal(latest("مركز").s.provider, "edari_closed_year");
+      assert.equal(sessions(), sess);
+      const q1 = quantities();
+      psql(proposed("80-warehouses-by-active-year-rollback"));
+      assert.equal(quantities(), q1);
+      assert.equal(fn(), was);
+      for (const n of old) assert.ok(shown().includes(n), n);
+      psql("delete from public.ameen_warehouse_stock_reports where summary->>'warehouseName' in ('مستودع المركز', 'مستودع الإحتياطي', 'بضاعة الأمانة')");
+      report("ameen_item_details", details());
+    });
+    test("79: التحديث اليومي يمر، والقفزة تُرفض، والتبديل للمالك مرة واحدة", () => {
+      const rate = () => psql("select trim_scale(syp_per_usd) from public.bulletin_exchange_rate");
+      const staff = (sql, opts) => psql(`set t.role = 'employee'; set t.uid = '${STAFF}'; set role authenticated; ${sql}`, opts);
+      const save = (v) => `insert into public.bulletin_exchange_rate(id, syp_per_usd) values (1, ${v}) on conflict (id) do update set syp_per_usd = excluded.syp_per_usd`;
+      const swap = (a, b, opts, role = "owner") => psql(`set t.role = '${role}'; set role authenticated; select public.bulletin_rate_redenominate(${a}, ${b})`, opts);
+      psql(RATE_TABLE);
+      psql("grant select, insert, update on public.bulletin_exchange_rate to authenticated; grant execute on all functions in schema auth to authenticated");
+      psql(save(15000));
+      psql(proposed("79-bulletin-rate-guard"));
+      assert.equal(rate(), "15000", "لا تغيّر السعر الحالي");
+      staff(save(15250.5));
+      assert.match(staff(save(150), { fail: true }), /بعيد جداً/);
+      assert.match(swap(15250.5, 150.25, { fail: true }, "employee"), /owner only/);
+      assert.match(swap(15000, 150.25, { fail: true }), /لم يتغيّر شيء/);
+      swap(15250.5, 150.25);
+      assert.equal(rate(), "150.25");
+      assert.match(swap(15250.5, 1.5, { fail: true }), /لم يتغيّر شيء/, "لا تبديل مرتين");
+      assert.match(staff(save(15250.5), { fail: true }), /بعيد جداً/, "تبويب قديم لا يعيد الليرة القديمة");
+      staff(save(151.75));
+      assert.equal(rate(), "151.75");
+      psql(proposed("79-bulletin-rate-guard-rollback"));
+      assert.equal(rate(), "151.75");
+      psql("drop table public.bulletin_exchange_rate");
     });
     const snap = (role) => JSON.parse(as(role, "select jsonb_agg(to_jsonb(s) order by item_number) from public.list_ameen_item_snapshot() s"));
     test("لقطة المواد من الإداري: المخزون والمبيع الصافي والكلفة، وبلا سعر شراء من الأمين", () => {

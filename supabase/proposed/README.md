@@ -630,3 +630,13 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 ## Migration 78 — مقترحات المطابقة للصناديق والمستودعات (2026-12-31، طلب المالك)
 
 `78-fiscal-match-boxes.sql` والتراجع `78-fiscal-match-boxes-rollback.sql`. المطبَّق فعلاً يُعرف من `schema_migrations`. تتبع 77 وتوسّع قيد النوع وحده. الفحص: `supabase/tests/fiscal-match-proposals.sql`.
+
+## Migration 79 — حماية سعر صرف الموقع وتبديل العملة مرة واحدة (2027-01-01، طلب المالك)
+
+`79-bulletin-rate-guard.sql` والتراجع `79-bulletin-rate-guard-rollback.sql`. **مقترحة، غير مطبَّقة.** لا تغيّر السعر الحالي. ترفض حفظ سعر أبعد من ثلاثة أضعاف الحالي، وتضيف
+`bulletin_rate_redenominate(المتوقع، الجديد)` للمالك. الفحص: `scripts/check-site-reads-edari-sql.mjs`.
+
+## Migration 80 — مستودعات السنة النشطة وحدها (2027-01-01، طلب المالك)
+
+`80-warehouses-by-active-year.sql` والتراجع `80-warehouses-by-active-year-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 69. لا أثر لها قبل أن يرسل الناشر `summary.storeNames`
+(إصدار Windows). الفحص نفسه.
