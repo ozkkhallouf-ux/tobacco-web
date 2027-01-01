@@ -124,7 +124,7 @@ function transfersTable(db, p, init) {
   if (init.method === "PATCH") { assert.ok(p.has("id") && p.has("rev")); for (const t of rows) Object.assign(t, body); }
   return [200, structuredClone(rows)];
 }
-function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026-12-22T11:59:20Z" }, rest = 200, role = "owner", report = true, cronToken = CRON, db = [], dbStatus = 200 } = {}) {
+function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026-12-22T11:59:20Z" }, rest = 200, role = "owner", report = true, cronToken = CRON, db = [], dbStatus = 200, items = ITEMS, storeNames } = {}) {
   const env = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "svc", STOCK_TELEGRAM_BOT_TOKEN: TOKEN, STOCK_TELEGRAM_CHAT_ID: String(CHAT), STOCK_WEBHOOK_SECRET: SECRET, TELEGRAM_BOT_TOKEN: `600:${"O".repeat(35)}`, ...over };
   const s = { sent: [], logs: [], calls: 0, db };
   const json = (c, b) => new Response(JSON.stringify(b), { status: c });
@@ -143,7 +143,7 @@ function edge({ env: over = {}, status = { connection: "ok", last_sync_at: "2026
     if (!u.pathname.endsWith("/inventory_reports")) return json(403, {});
     assert.match(q, /summary->>provider=eq\.edari/);
     if (!report) return json(200, []);
-    return json(200, [{ items: q.includes("item_details") ? ITEMS.map((i) => ({ itemGuid: i.id, num: i.code, name: i.name, unit2Factor: i.factor, stores: Object.entries(i.stores).map(([name, qty]) => ({ name, qty })) })) : ITEMS.map((i) => ({ itemGuid: i.id, unit1Name: i.unit1, unit2Name: i.unit2 })) }]);
+    return json(200, [{ storeNames, items: q.includes("item_details") ? items.map((i) => ({ itemGuid: i.id, num: i.code, name: i.name, unit2Factor: i.factor, stores: Object.entries(i.stores).map(([name, qty]) => ({ name, qty })) })) : ITEMS.map((i) => ({ itemGuid: i.id, unit1Name: i.unit1, unit2Name: i.unit2 })) }]);
   };
   const handle = createStockBot({ env: (k) => env[k], fetchImpl, log: (m) => s.logs.push(m), now: () => NOW });
   const post = (route, body, headers = { "x-telegram-bot-api-secret-token": SECRET }) => handle(new Request(`https://x.supabase.co/functions/v1/stock-bot/${route}`, { method: "POST", headers, body: JSON.stringify(body) }));
@@ -329,7 +329,7 @@ await test("المساء: المعلّقة تُذكَّر أولاً وتُخص�
 });
 
 await test("المناقلة: أطول بطاقة وقائمة ضمن حد تيليغرام", () => {
-  const long = Array.from({ length: 26 }, (_, i) => ({ id: `edari-item:${i}`, code: String(5000 + i), name: `${"معسل مزايا تفاحتين بحريني طويل ".repeat(3)}${5000 + i}`, unit1: "كروز", unit2: "كرتونة", factor: 50, stores: { [V]: 149 } }));
+  const long = Array.from({ length: 26 }, (_, i) => ({ id: `edari-item:${i}`, code: String(5000 + i), name: `${"معسل مزايا تفاحتين بحريني طويل ".repeat(3)}${5000 + i}`, unit1: "كروز", unit2: "كرتونة", factor: 50, stores: { [V]: 149, [C]: 0 } }));
   const text = (n) => `احتياطي إلى مركز\n${long.slice(0, n).map((i) => `${i.code} 99999 كرتونة و49 كروز`).join("\n")}`;
   assert.match(draftFrom(long, text(26)).problems[0], /أكثر من 25/);
   const { row } = draftFrom(long, text(25));
@@ -385,6 +385,28 @@ await test("المساء: استلام معلّق يفسّر السالب في �
   const neg = (to_key) => applyPending([by("0000")], [{ kind: "receipt", status: "pending", from_key: null, to_key, lines: [line] }])[0].stores;
   assert.deepEqual(neg("center"), { [M]: 100, [V]: 4400, [C]: -71 });
   assert.deepEqual(neg("main"), by("0000").stores);
+});
+
+const M27 = "مستودع المركز", V27 = "مستودع الإحتياطي";
+const ITEMS27 = ITEMS.map((i) => ({ ...i, stores: Object.fromEntries(Object.entries(i.stores).filter(([n]) => n !== M).map(([n, q]) => [n === V ? V27 : M27, q])) }));
+await test("شركة 2027: أسماء المستودعات الجديدة تُقرأ بكمياتها، و«الرئيسي» غير الموجود لا يظهر ولا تُقبل مناقلته", async () => {
+  const e = edge({ items: ITEMS27, storeNames: [V27, M27] });
+  await e.say("ماستر طويل ورق");
+  for (const x of ["الاحتياطي: 88 كرتونة", "المركز: سالب (3 كرتونة و21 كروز)", "الإجمالي: 84 كرتونة و29 كروز"]) assert.ok(last(e).includes(x), `${x}\n${last(e)}`);
+  assert.doesNotMatch(last(e), /الرئيسي|مستودع ال/);
+  await e.say("قديش غلواز كوين أحمر بالاحتياطي");
+  assert.match(last(e), /👉 الاحتياطي: 10 كرتونة/);
+  await e.say("فحم الزعيم 54 قطعة");
+  assert.match(last(e), /المركز: 0/, "مستودع قائم بلا كمية يظهر صفراً");
+  for (const head of ["الرئيسي إلى المركز", "استلام من شركة النخلة إلى الرئيسي"]) {
+    await e.say(`${head}\nغلواز كوين أحمر 1 كرتونة`);
+    assert.match(last(e), /«الرئيسي» غير موجود/, head);
+  }
+  assert.equal(e.s.db.length, 0);
+  await e.say("مستودع الاحتياطي إلى مستودع المركز\nغلواز كوين أحمر 1 كرتونة");
+  assert.deepEqual([e.s.db[0].from_key, e.s.db[0].to_key, e.s.db[0].lines[0].available], ["reserve", "center", 500]);
+  await e.post("negative-stock", {}, { "x-ozk-stock-token": CRON });
+  assert.match(last(e), /الاحتياطي إلى المركز[\s\S]*ماستر طويل ورق/);
 });
 
 await test("الهجرة 67: نوع الحركة على الجدول نفسه بلا صلاحية جديدة، والتراجع يرفض حذف استلامات", () => {

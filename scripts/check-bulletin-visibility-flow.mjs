@@ -167,7 +167,7 @@ const api = createServer(async (req, res) => {
     return send(out.status, out.body);
   }
   if (name === "inventory_reports" && /ameen_sql_agent|not\.in/.test(url.search)) return send(200, JSON.stringify(stockReport()));
-  if (name === "bulletin_exchange_rate") return send(200, JSON.stringify([{ id: 1, syp_per_usd: 14050, rate: 14050, syp_rate: 14050, value: 14050 }]));
+  if (name === "bulletin_exchange_rate") return send(200, JSON.stringify([{ id: 1, syp_per_usd: RATE }]));
   if (req.method === "GET") return send(200, "[]");
   return send(404, JSON.stringify({ code: "PGRST202", message: "not in test" }));
 });
@@ -260,6 +260,7 @@ rmSync(path.join(work, "scripts/.cache"), { recursive: true, force: true });
 writeFileSync(path.join(work, "preload.mjs"), `const real = globalThis.fetch;
 globalThis.fetch = (u, o) => { if (new URL(u).origin !== ${JSON.stringify(SUPABASE)}) throw new Error("external " + u);
   const headers = { ...(o?.headers || {}) }; delete headers.Authorization; return real(${JSON.stringify(API)} + String(u).slice(${SUPABASE.length}), { ...o, headers }); };`);
+const RATE = 142.5; // سعر بكسر (الليرة الجديدة): يُحسب به ويُطبع كما هو بلا تقريب
 const BULLETINS = ["price-list-usd", "price-list-syp-14050", "price-list-wazari-usd", "price-list-wazari-syp-14050"];
 async function generate() {
   // غير متزامن: الوسيط يعمل في هذه العملية نفسها.
@@ -298,6 +299,21 @@ try {
   });
   const before = await generate();
   assert.deepEqual(listedIn(before, ITEMS.MARL), ["price-list-usd", "price-list-syp-14050"], "الصنف في النشرتين العامتين قبل الإخفاء");
+  for (const f of BULLETINS) assert.equal(before[f].includes("صرف 142.50"), f === "price-list-syp-14050", `${f}: سعر الصرف المطبوع`);
+  assert.ok(!Object.values(before).some((html) => /صرف (143|142<|14,?050)/.test(html)), "السعر لا يُقرَّب ولا يُثبَّت");
+  await step("واجهة السعر: كسر مقبول، وما يُحسب ويُطبع بالليرة هو السعر المعتمد نفسه", async () => {
+    const out = await page.evaluate(async () => {
+      const s = (0, eval)("state");
+      const { dataset } = window.buildBulletinDataset(true, "dark");
+      const markup = window.customerPricePdfMarkup(dataset);
+      const input = document.createElement("template");
+      input.innerHTML = `<input type="number" min="0" step="0.01" value="${s.syriaExchangeRate}">`;
+      return { rate: s.syriaExchangeRate, valid: input.content.firstChild.checkValidity(), badge: markup.includes("صرف 142.50"), none: window.buildBulletinDataset.call(null, (s.syriaExchangeRate = 0, true), "dark").ok, prices: dataset.items.map((i) => i.unit2Price), format: [window.formatExchangeRate(15850), window.formatExchangeRate(142.5), window.formatExchangeRate(142.125)], back: (s.syriaExchangeRate = 142.5) };
+    });
+    assert.deepEqual([out.rate, out.valid, out.badge, out.none], [142.5, true, true, false]);
+    assert.ok(out.prices.length > 0 && out.prices.every((p) => Number.isInteger(p) && p < 100000));
+    assert.deepEqual(out.format, ["15,850", "142.50", "142.125"]);
+  });
 
   run(M70);
   assert.match(run(M70, { ok: false }).stderr, /already registered/, "التطبيق المكرر يُرفض");

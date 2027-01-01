@@ -22,7 +22,7 @@
         "owner: cards and links finished and approved",
         "owner: physical count entered as opening stock",
         "owner: opening balances and settlements approved",
-        "owner: new-lira exchange rate set on the site (about 150 per dollar, not 14,050)",
+        "owner: new-lira exchange rate switched on the site (bulletin_rate_redenominate, migration 79) and entered in Edari 2027 as a dated rate before the first sale day; owner decision 2027-01-01: 142.50",
         "owner: go for selling in 2027",
         "device: no-balance list for 2027 (years.2027 in no-balance-parties.json)",
         "device: 2026 closing snapshot for the previous-year tail"

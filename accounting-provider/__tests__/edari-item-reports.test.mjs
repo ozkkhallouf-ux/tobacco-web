@@ -75,6 +75,7 @@ test("item details: stores by name, trust store excluded, zero rows dropped, sam
   assert.deepEqual(r.warnings, [{ kind: "STORE_WITHOUT_NAME", storeId: "9" }]);
   assert.equal(r.summary.source, "ameen_item_details");
   assert.equal(r.summary.with_stores, 2);
+  assert.deepEqual(r.summary.storeNames, ["دوما الأساسي", "مركز"], "every open store of the company, without the excluded one");
   assert.deepEqual(r.summary.separateStores, [{ name: "مستودع الامانة", items: [{ itemGuid: "edari-item:5", qty: 999 }] }], "excluded store only in its own section");
   assert.ok(!/"[^"]*cost[^"]*":/i.test(JSON.stringify(r)), "no cost field");
   assert.throws(() => buildEdariItemDetails({ edariStock, stock, storeNames: {} }), /excludedStores/);
@@ -112,5 +113,15 @@ test("migration 49 and its rollback touch only the two kinds, Ameen scripts stan
     const ps = fs.readFileSync(new URL(`../../tools/${file}`, import.meta.url), "utf8");
     assert.match(ps, new RegExp(`if \\(-not \\$${flag} -and -not \\(Test-OzkAmeenDomainActive -Domain "stock"`), `${file} gated on stock`);
     assert.ok(ps.indexOf("Test-OzkAmeenDomainActive") < ps.indexOf("AMEEN_SQL_CONNECTION_STRING"), `${file}: gate before any Ameen connection`);
+  }
+});
+
+test("stock bot knows every open store name of every Edari company year", async () => {
+  const { WAREHOUSES } = await import("../../supabase/functions/_shared/stock-bot-text.js");
+  const config = (f) => require(`../config/${f}`);
+  const known = new Set(WAREHOUSES.flatMap((w) => w.names));
+  for (const [year, y] of Object.entries(config("fiscal-years.json").years)) {
+    const map = config(y.mapping);
+    for (const [id, name] of Object.entries(map.stores)) if (!map.stockExcludedStores.includes(id)) assert.ok(known.has(name), `${year}: ${name}`);
   }
 });

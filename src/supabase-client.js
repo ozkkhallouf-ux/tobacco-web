@@ -7,7 +7,7 @@
   const PURCHASE_INVOICES_KEY = "tobacco-purchase-invoices";
   // كاش غير رسمي فقط (offline) — المصدر الوحيد للحقيقة هو جدول Supabase bulletin_exchange_rate.
   const SYRIA_EXCHANGE_RATE_CACHE_KEY = "tobacco-syria-exchange-rate-cache";
-  const DEFAULT_SYRIA_EXCHANGE_RATE = 14050;
+  const UNKNOWN_SYRIA_EXCHANGE_RATE = 0; // لا سعر افتراضياً في الكود: بلا سعر معتمد تتوقف حسابات الليرة
 
   const defaultRequests = [
     {
@@ -1556,9 +1556,9 @@
 
     // مصدر الحقيقة الوحيد لسعر صرف الليرة السورية. لا استخدام آخر لهذا السعر
     // في كامل المشروع (لا localStorage مستقل، لا scripts/exchange-rate.json)
-    // سوى كقيمة افتراضية عند تعذّر الاتصال، ودائماً عبر readJson/writeJson هنا.
+    // سوى آخر سعر محفوظ عند تعذّر الاتصال، ودائماً عبر readJson/writeJson هنا.
     async getSyriaExchangeRate() {
-      if (!client) return readJson(SYRIA_EXCHANGE_RATE_CACHE_KEY, DEFAULT_SYRIA_EXCHANGE_RATE);
+      if (!client) return readJson(SYRIA_EXCHANGE_RATE_CACHE_KEY, UNKNOWN_SYRIA_EXCHANGE_RATE);
 
       const { data, error } = await client
         .from(exchangeRateTable)
@@ -1567,12 +1567,12 @@
         .limit(1);
 
       if (error || !data?.[0]) {
-        return readJson(SYRIA_EXCHANGE_RATE_CACHE_KEY, DEFAULT_SYRIA_EXCHANGE_RATE);
+        return readJson(SYRIA_EXCHANGE_RATE_CACHE_KEY, UNKNOWN_SYRIA_EXCHANGE_RATE);
       }
 
       const rate = Number(data[0].syp_per_usd);
       if (!Number.isFinite(rate) || rate <= 0) {
-        return readJson(SYRIA_EXCHANGE_RATE_CACHE_KEY, DEFAULT_SYRIA_EXCHANGE_RATE);
+        return readJson(SYRIA_EXCHANGE_RATE_CACHE_KEY, UNKNOWN_SYRIA_EXCHANGE_RATE);
       }
 
       writeJson(SYRIA_EXCHANGE_RATE_CACHE_KEY, rate);

@@ -83,6 +83,7 @@
     "check-manual-a4-print.mjs": 0.2,
     "check-master-item-coverage-dedup.mjs": 0.1,
     "check-migration-drift-guard.mjs": 0,
+    "check-migrations-fresh-replay.mjs": 6,
     "check-movement-line-kinds.mjs": 0,
     "check-new-duplicate-guid-guard.mjs": 0.1,
     "check-overdue-report-print-path.mjs": 0.8,

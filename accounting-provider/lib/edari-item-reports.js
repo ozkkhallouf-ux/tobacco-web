@@ -178,6 +178,8 @@ function buildEdariItemDetails({ edariStock, stock, storeNames = {}, excludedSto
       item_count: items.length,
       with_stores: items.filter((x) => x.stores.length > 0).length,
       note: "stores_only_no_cost",
+      // مستودعات شركة السنة النشطة (بلا المستبعدة): منها يعرف الموقع والبوت أي مستودع قائم وأيها يخص سنة مقفلة.
+      storeNames: Object.entries(storeNames).filter(([id]) => !excluded.has(id)).map(([, name]) => s(name)).sort(),
       separateStores: buildSeparateStores({ edariStock, stock, storeNames, excluded }),
       generated_at: new Date(now).toISOString(),
     },

@@ -33,7 +33,9 @@
     graceDays: 0,        // أيام سماح بعد الموعد قبل اعتبار السداد متأخراً
     breakAfterDays: 7,   // بعد الموعد + السماح + هذه المدة بلا سداد كامل ⇒ «غير ملتزم به»
     toleranceUsd: 0.5,   // فرق تقريب مقبول لاعتبار القسط مسدداً بالكامل (بالدولار)
-    toleranceSyp: 5000,  // وبالليرة
+    toleranceSyp: 50,    // وبالليرة الجديدة (شركة 2027 وما بعدها)
+    toleranceSypOld: 5000, // وبالليرة القديمة: التعهدات المنشأة قبل newSypFrom
+    newSypFrom: "2027-01-01",
     upcomingDays: 7,
     minSample: 2         // أقل عدد أقساط محسومة لاعتماد نسبة الالتزام في ترتيب «الأسوأ»
   });
@@ -45,7 +47,7 @@
 
   const opts = (o) => ({ ...DEFAULTS, ...o });
   const dayOf = (v) => (isDay(str(v).slice(0, 10)) ? str(v).slice(0, 10) : damascusDay(v));
-  const tol = (currency, o) => (currency === "SYP" ? o.toleranceSyp : o.toleranceUsd);
+  const tol = (i, o) => (i.currency !== "SYP" ? o.toleranceUsd : i.chainDay < o.newSypFrom ? o.toleranceSypOld : o.toleranceSyp);
 
   // installments: [{ id, promiseId, partyId, partyName, currency, amount, dueDate, createdAt, state: active|cancelled|rescheduled,
   //                 rescheduledTo?, rescheduledFrom?, responsible?, accountCurrency? }]
@@ -116,7 +118,7 @@
     }
 
     for (const i of list) {
-      const t = tol(i.currency, o);
+      const t = tol(i, o);
       const paidFull = i.allocated >= i.amount - t;
       const completedDate = paidFull && i.allocations.length ? i.allocations[i.allocations.length - 1].date : null;
       const lateLimit = addDays(i.dueDate, o.graceDays);

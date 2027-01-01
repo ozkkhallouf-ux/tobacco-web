@@ -249,7 +249,7 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 
 | الملف | الحالة | ما يفعله |
 |---|---|---|
-| `24-cost-data-owner-only.sql` | **مطبَّقة على الإنتاج 2026-10-25 ~02:49Z بموافقة المالك، الإصدار `20261025024900`** (معاملة واحدة بحارس وتحقق أدوار داخلي، عبر Management API؛ المحاولة الأولى بنسخة سابقة فشلت في التحقق الداخلي وأُلغيت كاملة بلا أثر. مسجَّلة حرفياً في `../migrations/20261025024900_cost_data_owner_only.sql`، sha256 `7b55af00…`) | `sales_line_items` و`ameen_item_snapshot`: القراءة المباشرة للمالك أو هوية المزامنة فقط. `list_ameen_item_snapshot()` (SECURITY DEFINER) تعيد اللقطة للطاقم بأعمدة التكلفة وآخر سعر شراء NULL. سياسة RESTRICTIVE على `inventory_reports` تحجب مصدرَي `ameen_daily_profit` و`ameen_purchase_invoices` عن غير المالك قراءةً وكتابةً. `supplier_item_offers` للمالك. سحب صلاحيات anon عن `item_costs` و`app_secrets` و`bot_config` و`v_item_supplier_comparison`، وTRUNCATE/REFERENCES/TRIGGER عن authenticated في `item_costs`، وكل الصلاحيات عن authenticated في `app_secrets` و`bot_config`. لا يمسّ أي بيانات. |
+| `24-cost-data-owner-only.sql` | **مطبَّقة على الإنتاج 2026-10-25 ~02:49Z بموافقة المالك، الإصدار `20261025024900`** (معاملة واحدة بحارس وتحقق أدوار داخلي، عبر Management API؛ المحاولة الأولى بنسخة سابقة فشلت في التحقق الداخلي وأُلغيت كاملة بلا أثر. sha256 الملف `7b55af00…`؛ نسخته في `../migrations/20261025024900_cost_data_owner_only.sql` تختلف بأسطر التحقق التي تفترض وجود بيانات، كي تعمل على قاعدة فارغة (الفرق محصور بفحص `check-migrations-fresh-replay.mjs`)) | `sales_line_items` و`ameen_item_snapshot`: القراءة المباشرة للمالك أو هوية المزامنة فقط. `list_ameen_item_snapshot()` (SECURITY DEFINER) تعيد اللقطة للطاقم بأعمدة التكلفة وآخر سعر شراء NULL. سياسة RESTRICTIVE على `inventory_reports` تحجب مصدرَي `ameen_daily_profit` و`ameen_purchase_invoices` عن غير المالك قراءةً وكتابةً. `supplier_item_offers` للمالك. سحب صلاحيات anon عن `item_costs` و`app_secrets` و`bot_config` و`v_item_supplier_comparison`، وTRUNCATE/REFERENCES/TRIGGER عن authenticated في `item_costs`، وكل الصلاحيات عن authenticated في `app_secrets` و`bot_config`. لا يمسّ أي بيانات. |
 | `24-cost-data-owner-only-rollback.sql` | **تراجع جاهز — غير مطبَّق** (بموافقة المالك فقط؛ إن طُبِّق يُسجَّل بإصداره كهجرة جديدة ولا يُحذف ملف `../migrations/20261025024900_…`) | يعيد السياسات والصلاحيات كما كانت حرفياً (أي يعيد التسرّب). |
 
 اختبار: `scripts/check-cost-data-owner-only.mjs` على نسخة بنية Production (`scripts/fixtures/cost-data-prod-baseline.sql`، بيانات اصطناعية): يثبت التسرّب قبل الهجرة، ثم سبعة أدوار بعدها (anon، موظف، طاقم بلا دور، حساب غريب، موظف جرد، المالك، هوية المزامنة بدوال الكتابة)، ثم أن بصمة السياسات والـACL بعد التراجع تطابق ما قبل الهجرة حرفياً. ترتيب التطبيق: الهجرة أولاً، ثم نشر الويب (`listItemSnapshots` يقرأ عبر الدالة ويرجع للجدول إن لم توجد). التقرير: `/mnt/project-files/cost-data-leak-audit/`.
@@ -313,7 +313,7 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 
 ## 32: التحكم بمزوّد المحاسبة لكل مجال (Dual Provider، 2026-12-01) — مطبَّقة على الإنتاج
 
-**طُبّقت 2026-12-01 (بين 19:07 و19:34Z) بموافقة المالك**، بالإصدار `20261201180000` (`accounting_provider_control`)، sha256 الملف `707ffb59…a192`. نسخة مطابقة بايتاً ببايت في `supabase/migrations/20261201180000_accounting_provider_control.sql`. التحقق بعد التطبيق PASS: 8 بصمات (الدوال، الأعمدة، القيود، الفهارس، المشغّل، السياسات، الصلاحيات، البذر) مطابقة لتطبيق محلي للملف، وبصمة صلاحيات كل ما سبق وجوده بلا تغيير.
+**طُبّقت 2026-12-01 (بين 19:07 و19:34Z) بموافقة المالك**، بالإصدار `20261201180000` (`accounting_provider_control`)، sha256 الملف `707ffb59…a192`. نسخته في `supabase/migrations/20261201180000_accounting_provider_control.sql` بلا سطر التسجيل الذاتي (CLI يسجّل الإصدار بنفسه؛ الفرق محصور بفحص `check-migrations-fresh-replay.mjs`). التحقق بعد التطبيق PASS: 8 بصمات (الدوال، الأعمدة، القيود، الفهارس، المشغّل، السياسات، الصلاحيات، البذر) مطابقة لتطبيق محلي للملف، وبصمة صلاحيات كل ما سبق وجوده بلا تغيير.
 
 | الملف | ما يفعله |
 |---|---|
@@ -364,7 +364,7 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 
 ## 33: عزل حساب عامل المحاسبة (2026-12-01) — مطبَّقة على الإنتاج
 
-**طُبّقت 2026-12-01 21:27:53Z بموافقة المالك**، بالإصدار `20261201190000` (`accounting_worker_isolation`)، sha256 الملف `62c6b856…1de4`. نسخة مطابقة بايتاً ببايت في `supabase/migrations/20261201190000_accounting_worker_isolation.sql`. التحقق بعد التطبيق PASS: متن الحارس مطابق للملف، وبصمة الصلاحيات بلا سطر authenticator بلا تغيير، وسطر authenticator زاد `pgrst.db_pre_request` وحده، ودوال 32 بلا تغيير. claude-assistant (v14) وweb-push (v9) منشوران قبلها بإصلاح العامل.
+**طُبّقت 2026-12-01 21:27:53Z بموافقة المالك**، بالإصدار `20261201190000` (`accounting_worker_isolation`)، sha256 الملف `62c6b856…1de4`. نسخته في `supabase/migrations/20261201190000_accounting_worker_isolation.sql` بلا سطر التسجيل الذاتي (CLI يسجّل الإصدار بنفسه؛ الفرق محصور بفحص `check-migrations-fresh-replay.mjs`). التحقق بعد التطبيق PASS: متن الحارس مطابق للملف، وبصمة الصلاحيات بلا سطر authenticator بلا تغيير، وسطر authenticator زاد `pgrst.db_pre_request` وحده، ودوال 32 بلا تغيير. claude-assistant (v14) وweb-push (v9) منشوران قبلها بإصلاح العامل.
 
 | الملف | ما يفعله |
 |---|---|
@@ -378,7 +378,7 @@ definition لهذا المراقب، وقد جرى تعديله (PR #220) بإص
 
 ## 34: تسجيل حساب عامل المحاسبة (2026-12-01) — مطبَّقة على الإنتاج
 
-**طُبّقت 2026-12-01 22:56:08Z بموافقة المالك**، بالإصدار `20261201200000` (`accounting_worker_register`)، sha256 الملف `76b9cdb6…214e`. نسخة مطابقة بايتاً ببايت في `supabase/migrations/20261201200000_accounting_worker_register.sql`. بصمات الصلاحيات والحسابات القديمة ودوال 32 والحارس بلا تغيير بعد التطبيق، وأوضاع المجالات كلها على الأمين. الشرط المسبق متحقق: حساب العامل أُنشئ بدوره لحظة الإنشاء، واختبارات العزل الحية الـ16 على الإنتاج PASS قبل تسجيله.
+**طُبّقت 2026-12-01 22:56:08Z بموافقة المالك**، بالإصدار `20261201200000` (`accounting_worker_register`)، sha256 الملف `76b9cdb6…214e`. نسخته في `supabase/migrations/20261201200000_accounting_worker_register.sql` بلا سطر التسجيل الذاتي (CLI يسجّل الإصدار بنفسه؛ الفرق محصور بفحص `check-migrations-fresh-replay.mjs`). بصمات الصلاحيات والحسابات القديمة ودوال 32 والحارس بلا تغيير بعد التطبيق، وأوضاع المجالات كلها على الأمين. الشرط المسبق متحقق: حساب العامل أُنشئ بدوره لحظة الإنشاء، واختبارات العزل الحية الـ16 على الإنتاج PASS قبل تسجيله.
 
 | الملف | ما يفعله |
 |---|---|
@@ -630,3 +630,13 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 ## Migration 78 — مقترحات المطابقة للصناديق والمستودعات (2026-12-31، طلب المالك)
 
 `78-fiscal-match-boxes.sql` والتراجع `78-fiscal-match-boxes-rollback.sql`. المطبَّق فعلاً يُعرف من `schema_migrations`. تتبع 77 وتوسّع قيد النوع وحده. الفحص: `supabase/tests/fiscal-match-proposals.sql`.
+
+## Migration 79 — حماية سعر صرف الموقع وتبديل العملة مرة واحدة (2027-01-01، طلب المالك)
+
+`79-bulletin-rate-guard.sql` والتراجع `79-bulletin-rate-guard-rollback.sql`. **مقترحة، غير مطبَّقة.** لا تغيّر السعر الحالي. ترفض حفظ سعر أبعد من ثلاثة أضعاف الحالي، وتضيف
+`bulletin_rate_redenominate(المتوقع، الجديد)` للمالك. الفحص: `scripts/check-site-reads-edari-sql.mjs`.
+
+## Migration 80 — مستودعات السنة النشطة وحدها (2027-01-01، طلب المالك)
+
+`80-warehouses-by-active-year.sql` والتراجع `80-warehouses-by-active-year-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 69. لا أثر لها قبل أن يرسل الناشر `summary.storeNames`
+(إصدار Windows). الفحص نفسه.

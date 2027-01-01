@@ -301,6 +301,7 @@ test("القالب: Cairo مضمَّن، وكل الحقول الأساسية، 
   assert.match(html, /رقم: 77/);
   assert.match(html, /زبون &lt;أ&gt;/, "الاسم مُهرَّب");
   assert.match(html, /351,250<\/span> ل\.س/);
+  assert.match(receiptTemplate.buildReceiptHtml({ ...doc, amount: 3562.5 }), /3,562\.5<\/span> ل\.س/, "كسر الليرة الجديدة لا يُقرَّب");
   assert.match(html, /المعادل: <span dir="ltr">\$ 25<\/span>/);
   assert.match(html, /الرصيد بعد الدفعة/);
   assert.match(html, /\$ 500/);

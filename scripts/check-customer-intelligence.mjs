@@ -1711,6 +1711,10 @@ if (!process.env.OZK_CI_TZ_CHILD) {
   assert.equal(engine.commercialRound(9960000, "SYP"), 9900000);
   assert.equal(engine.commercialRound(12345678, "SYP"), 12000000);
   assert.equal(engine.commercialRound(123456789, "SYP"), 123000000);
+  // الليرة الجديدة (100 قديمة): الحد نفسه بقيمته، بخطوات أصغر بمئة مرة.
+  for (const old of [9960000, 12345678, 123456789]) {
+    assert.equal(engine.commercialRound(old / 100, "SYP", 1 / 142.5), engine.commercialRound(old, "SYP", 1 / 14250) / 100);
+  }
 
   // 61) عدم تطابق عام بين سحب الدفتر وفواتير المبيع: «يحتاج مراجعة» بلا حد آلي، لا «ليس زبوناً».
   const notCust = row(G_NOTCUST);

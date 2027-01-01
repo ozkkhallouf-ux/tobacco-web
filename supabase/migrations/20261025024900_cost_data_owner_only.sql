@@ -145,6 +145,9 @@ do $verify$
 declare
   v_n integer;
   v_staff_email text := (select min(email) from public.staff_allowlist);
+  -- المنفّذ يتجاوز RLS: هل في الجدولين صفوف أصلاً؟ على قاعدة فارغة (Supabase Preview) «المالك لا يرى صفاً» ليس فقد صلاحية.
+  v_sales_rows boolean := exists (select 1 from public.sales_line_items);
+  v_snapshot_rows boolean := exists (select 1 from public.ameen_item_snapshot);
 begin
   -- عضو طاقم بدور employee (بريد من staff_allowlist نفسه حتى يمرّ is_staff()): لا تكلفة ولا ربح.
   perform set_config('request.jwt.claims', jsonb_build_object(
@@ -157,9 +160,11 @@ begin
   if v_n <> 0 then raise exception 'verify: employee still reads ameen_item_snapshot (%)', v_n; end if;
   select count(*) into v_n from public.inventory_reports where source in ('ameen_daily_profit', 'ameen_purchase_invoices');
   if v_n <> 0 then raise exception 'verify: employee still reads cost reports (%)', v_n; end if;
-  select count(*) into v_n from public.list_ameen_item_snapshot()
-    where average_cost is not null or last_purchase_price is not null;
-  if v_n <> 0 then raise exception 'verify: snapshot RPC leaks cost to employee (%)', v_n; end if;
+  if v_staff_email is not null then
+    select count(*) into v_n from public.list_ameen_item_snapshot()
+      where average_cost is not null or last_purchase_price is not null;
+    if v_n <> 0 then raise exception 'verify: snapshot RPC leaks cost to employee (%)', v_n; end if;
+  end if;
   reset role;
 
   -- المالك: يقرأ كما كان.
@@ -167,9 +172,9 @@ begin
     '{"sub":"00000000-0000-0000-0000-0000000000f1","email":"owner@verify.local","role":"authenticated","app_metadata":{"role":"owner"}}', true);
   set local role authenticated;
   select count(*) into v_n from public.sales_line_items;
-  if v_n = 0 then raise exception 'verify: owner lost sales_line_items'; end if;
+  if v_n = 0 and v_sales_rows then raise exception 'verify: owner lost sales_line_items'; end if;
   select count(*) into v_n from public.ameen_item_snapshot;
-  if v_n = 0 then raise exception 'verify: owner lost ameen_item_snapshot'; end if;
+  if v_n = 0 and v_snapshot_rows then raise exception 'verify: owner lost ameen_item_snapshot'; end if;
   reset role;
 
   if has_table_privilege('anon', 'public.app_secrets', 'select')

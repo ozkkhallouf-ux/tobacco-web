@@ -31,9 +31,9 @@ const PROBLEM = {
   fraction: "الكمية ليست عدداً صحيحاً",
   duplicate: "المادة مكررة، اجمعها في سطر واحد",
 };
-export const RECEIPT_EXAMPLE = ["استلام من شركة النخلة إلى الرئيسي", "ماستر طويل ورق 5 كرتونة"];
+export const RECEIPT_EXAMPLE = ["استلام من شركة النخلة إلى المركز", "ماستر طويل ورق 5 كرتونة"];
 const HEADER_PROBLEM = {
-  warehouse: "السطر الأول بلا مستودع واحد واضح (الرئيسي أو الاحتياطي أو المركز).",
+  warehouse: "السطر الأول بلا مستودع واحد واضح، مثل الاحتياطي أو المركز.",
   supplier: "السطر الأول بلا اسم الشركة.",
   internal: "هذه مناقلة بين مستودعين، فاكتب المسار وحده في السطر الأول، مثل: الاحتياطي إلى المركز",
 };
@@ -52,6 +52,7 @@ export function draftFrom(items, text) {
   const receipt = parseReceipt(items, text);
   const t = receipt || parseTransfer(items, text);
   if (!t) return null;
+  if (t.error === "closed") return { problems: [`المستودع «${store(t.closed).label}» غير موجود في شركة الإداري لهذه السنة.`] };
   if (t.error) return { problems: [HEADER_PROBLEM[t.error], ...(t.error === "internal" ? [] : ["مثال:", ...RECEIPT_EXAMPLE])] };
   if (!t.lines.length) return { problems: ["لا يوجد أي مادة تحت السطر الأول."] };
   if (t.lines.length > MAX_LINES) return { problems: [`أكثر من ${MAX_LINES} مادة. قسّمها على رسالتين.`] };
