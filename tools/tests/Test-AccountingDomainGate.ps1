@@ -130,6 +130,47 @@ try {
     Assert 'جلسات: رمز المتصل يُستعمل ولا يُغلق' ($m['stock'] -eq 'edari' -and ($script:http -join '; ') -eq 'Get /rest/v1/accounting_provider_modes?select=domain,primary_provider Bearer caller')
   }
 
+  # ٩ب) حفظ الذاكرة: إنشاء ثم استبدال بلا ملف tmp متروك، وبلا قراءة للمجلدات الأعلى (حالة OZKSync على OZK2026).
+  function Stock-Of([string]$Path) { $c = Read-OzkDomainGateCache $Path; if ($null -eq $c) { return '' }; return [string]$c.Modes['stock'] }
+  function Tmp-Count([string]$Dir) { return @([IO.Directory]::GetFiles($Dir, '*.tmp')).Count }
+  $saveDir = Join-Path $tempDir 'save'
+  $saved = Join-Path $saveDir 'cache.json'
+  Write-OzkDomainGateCache $saved (With 'stock' 'ameen')
+  Assert 'الذاكرة: تُنشأ أول مرة' ((Stock-Of $saved) -eq 'ameen')
+  Write-OzkDomainGateCache $saved (With 'stock' 'edari')
+  Assert 'الذاكرة: تُستبدل القديمة' ((Stock-Of $saved) -eq 'edari')
+  Assert 'الذاكرة: لا ملف tmp بعد النجاح' ((Tmp-Count $saveDir) -eq 0)
+  $blocked = Join-Path $saveDir 'blocked'
+  New-Item -ItemType Directory -Path $blocked -Force | Out-Null
+  Write-OzkDomainGateCache $blocked (With 'stock' 'edari')
+  Assert 'الذاكرة: لا ملف tmp بعد الفشل، ولا استثناء' ((Tmp-Count $saveDir) -eq 0)
+  if ($env:OS -eq 'Windows_NT') {
+    # مجلدان أعلى متتاليان بلا أي صلاحية للمستخدم الحالي، والمجلد الأخير بصلاحية كاملة.
+    $outer = Join-Path $tempDir 'outer'
+    $inner = Join-Path $outer 'inner'
+    $logs = Join-Path $inner 'logs'
+    New-Item -ItemType Directory -Path $logs -Force | Out-Null
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $full = [Security.AccessControl.FileSystemRights]::FullControl
+    $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, $full, $inherit, 'None', 'Allow')))
+    [IO.Directory]::SetAccessControl($logs, $acl)
+    $deep = Join-Path $logs 'cache.json'
+    $deny = New-Object Security.AccessControl.FileSystemAccessRule($me, [Security.AccessControl.FileSystemRights]'ReadData, ReadAttributes, ReadExtendedAttributes', 'None', 'None', 'Deny')
+    try {
+      foreach ($d in @($inner, $outer)) { $a = [IO.Directory]::GetAccessControl($d, 'Access'); $a.AddAccessRule($deny); [IO.Directory]::SetAccessControl($d, $a) }
+      Write-OzkDomainGateCache $deep (With 'stock' 'ameen')
+      Write-OzkDomainGateCache $deep (With 'stock' 'edari')
+      $deepText = [IO.File]::ReadAllText($deep)
+      $deepTmp = Tmp-Count $logs
+    } finally {
+      foreach ($d in @($outer, $inner)) { $a = [IO.Directory]::GetAccessControl($d, 'Access'); [void]$a.RemoveAccessRule($deny); [IO.Directory]::SetAccessControl($d, $a) }
+    }
+    Assert 'الذاكرة: تُحفظ والمجلدات الأعلى محجوبة' ($deepText -match '"stock":"edari"' -and $deepTmp -eq 0)
+  }
+
   # ١٠) مخزون النشرة بعد تحويل المخزون إلى الإداري (lib\bulletin-stock.ps1): اختيار التقرير بلا شبكة.
   $agentPath = Join-Path $repoRoot 'tools\ameen-sync-agent.ps1'
   . (Join-Path $repoRoot 'tools\lib\bulletin-stock.ps1')

@@ -100,15 +100,23 @@ function Read-OzkDomainGateCache([string]$Path) {
     }
 }
 
+# لا Move-Item هنا: في PowerShell 5.1 يفحص المجلدات الأعلى، وحساب المزامنة (OZKSync) لا يملك قراءتها تحت ملف المستخدم،
+# فكان يفشل بصمت ويترك ملف tmp كل دقيقة والذاكرة قديمة. نداءات .NET لا تحتاج إلا صلاحية المجلد نفسه.
 function Write-OzkDomainGateCache([string]$Path, [hashtable]$Modes) {
+    $tmp = ''
     try {
         $dir = Split-Path -Parent $Path
         if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
         $body = [ordered]@{ fetchedAt = (Get-Date).ToUniversalTime().ToString('o'); modes = $Modes } | ConvertTo-Json -Compress
         $tmp = "$Path.$PID.tmp"
         [IO.File]::WriteAllText($tmp, $body, (New-Object System.Text.UTF8Encoding($false)))
-        Move-Item -LiteralPath $tmp -Destination $Path -Force
-    } catch { }
+        # [NullString]::Value لا $null: يمرّره 5.1 نصاً فارغاً فيرفضه Replace.
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($tmp, $Path) }
+    } catch {
+        Write-Host ('ACCOUNTING-GATE cache not saved: {0}' -f $_.Exception.GetBaseException().GetType().Name)
+        if ($tmp) { try { [IO.File]::Delete($tmp) } catch { } }
+    }
 }
 
 # المزوّد الأساسي للمجال كما تراه البوابة: @{ Primary = 'ameen'|'edari'|'off'|...; From = 'cache'|'live'|'last-known' }،
