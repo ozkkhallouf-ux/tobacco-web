@@ -110,6 +110,8 @@
   },
   "print": {
     "unitByOUnt": { "0": "unit1", "1": "unit1", "2": "unit2" },
+    "entryUnitByOUnt": { "0": "unit1", "1": "unit2", "2": "unit2" },
+    "entryUnitEvidence": "Live read-only query on OZK2026 2027-01-02 (edari2026 lines typed in Edari since 2026-12-10, items with UFactor2 > 1): wholesale OUnt=1: 508 of 525 lines are whole second units and the rest are halves (25 of 50); wholesale OUnt=0: 650 of 755 lines are below one second unit. Repeating prices exist because the user typed the second-unit price (12.0833 x 12 = 145; 0.354166 x 24 = 8.5). So OUnt = index of the unit the user picked (0 first, 1 second) while Quant and Price stay in the first unit. Used for the A4 sheet only; unitByOUnt keeps the canonical line, its fingerprint and the 80mm receipt unchanged.",
     "qtyIn": "base",
     "partyKey": "Seq",
     "currencyByCurr": { "0": "USD", "2": "SYP" },

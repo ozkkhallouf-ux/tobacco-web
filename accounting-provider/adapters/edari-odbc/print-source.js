@@ -111,6 +111,24 @@ const DEFAULT_KINDS = Object.freeze(["sale", "sale_return"]);
 // opts.bonusKinds: الأنواع التي تقبل سطر هدية (OBonus) مستقلاً بلا قيمة. الافتراضي المشتريات وحدها كما كان، فالطباعة
 // الآلية واليدوية لا تتغيّر؛ عامل الأرشيف يضيف المرتجعين صراحةً (طلب عمر 2026-12-20: مرتجع الهدية بلا قيمة كأصلها).
 const DEFAULT_BONUS_KINDS = Object.freeze(["purchase"]);
+
+// سطر فاتورة الجملة A4 كما أُدخل في الإداري (طلب عمر 2027-01-02): الوحدة التي اختارها المستخدم وكميتها وسعرها، بلا تحويل
+// تلقائي إلى الكرتونة، ومعه ما تعادله الكمية بالكرتونة لإجمالي أسفل الفاتورة وحده. للرسم فقط وخارج البصمة.
+// OUnt في الإداري ترتيب وحدة الإدخال: 0 الأولى و1 الثانية (mapping.print.entryUnitByOUnt)، والكمية محفوظة دائماً بالأولى.
+// الكرتونة: الوحدة الثانية في بطاقة المادة نفسها (كرتونة/طرد/شرحة) بمعاملها. بطاقة بلا وحدة ثانية أو معاملها 1 أو أقل ⇒
+// cartons = null، فيظهر الإجمالي «غير متاح» ويُبلَّغ عن المادة؛ لا معامل افتراضي أبداً.
+const r9 = (x) => Math.round(x * 1e9) / 1e9;
+function sheetLine({ item, ount, baseQty, basePrice, conv, print }) {
+  const factor = num(item.UFactor2), unit1 = str(item.Unt1), unit2 = str(item.Unt2);
+  const entered = (print.entryUnitByOUnt || print.unitByOUnt)[ount];
+  const second = entered === "unit2" && unit2 !== "" && factor > 0;
+  return {
+    unit: second ? unit2 : unit1, factor: second ? factor : 1,
+    qty: r9(second ? baseQty / factor : baseQty), price: r6(conv(second ? basePrice * factor : basePrice)),
+    cartons: unit2 !== "" && factor > 1 ? baseQty / factor : null,
+  };
+}
+
 function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
   const p = assertPrintMapping(mapping);
   const kinds = Array.isArray(opts.kinds) && opts.kinds.length ? opts.kinds : DEFAULT_KINDS;
@@ -208,30 +226,31 @@ function buildCanonicalInvoices(snap, ref, mapping, opts = {}) {
         }
         const qtyEntry = p.qtyIn === "base" ? l.qty / factor : l.qty;
         const priceEntry = p.qtyIn === "base" ? l.price * factor : l.price;
+        // فاتورة الجملة ومرتجعها وحدهما (ورقة A4)؛ المفرق وإيصال 80mm والمشتريات بلا sheet فلا تتغيّر.
+        const onSheet = p.displayCarton === true && book.channel === "wholesale";
+        const sheet = (qty, price) => (!onSheet ? {} : { sheet: sheetLine({
+          item, ount: str(l.unit), baseQty: qty * factor, basePrice: price / factor, conv, print: p,
+        }) });
         const bonusLine = () => {
           const bonusEntry = p.qtyIn === "base" ? num(l.bonus) / factor : num(l.bonus);
+          const gift = sheet(bonusEntry, 0);
           const cf = num(item.UFactor2), bc = bonusEntry / cf;
           if (p.displayCarton === true && which === "unit1" && cf > 1 && str(item.Unt2) && Math.abs(bc - Math.round(bc)) < 1e-9) {
-            return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cf, qty: Math.round(bc), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true };
+            return { itemId: l.item_id, unit: str(item.Unt2), unitFactor: cf, qty: Math.round(bc), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true, ...gift };
           }
-          return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(bonusEntry), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true };
+          return { itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(bonusEntry), price: 0, storeId: l.store_id, unitCost: l.unit_cost, bonus: true, ...gift };
         };
         // سطر هدية خالص (كمية مشتراة صفر، مثبت في الإداري: فاتورتا مشتريات قديمتان): يُطبع سطر الهدية وحده، لا سطر كمية صفر.
         const withBonus = (main) => (!l.bonus ? [main] : num(l.qty) === 0 ? [bonusLine()] : [main, bonusLine()]);
-        // قرار المالك (2026-12-02): وحدة الإدخال الأصلية إن عُرفت؛ والإداري يحفظ كل أسطر البيع بالوحدة الأولى
+        // السطر المحاسبي الموحّد (الموقع، المفرق، البصمة) كما كان: الإداري يحفظ كل أسطر البيع بالوحدة الأولى
         // (OUnt=0 في 65,575 سطراً، phase N)، فتُعرض بالكرتونة حين تكون الكمية عدداً صحيحاً من الكراتين
         // حسب عامل المادة نفسها، وإلا بالوحدة الأولى. إجمالي السطر لا يتغيّر (كمية/عامل × سعر×عامل).
         const cartonF = num(item.UFactor2);
         const cartons = qtyEntry / cartonF;
         if (p.displayCarton === true && which === "unit1" && cartonF > 1 && str(item.Unt2) && qtyEntry > 0 && Math.abs(cartons - Math.round(cartons)) < 1e-9) {
-          return withBonus({ itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost });
+          return withBonus({ itemId: l.item_id, unit: str(item.Unt2), unitFactor: cartonF, qty: Math.round(cartons), price: conv(priceEntry * cartonF), storeId: l.store_id, unitCost: l.unit_cost, ...sheet(qtyEntry, priceEntry) });
         }
-        // الوحدة الثانية ولو كسرية في فاتورة الجملة A4 وحدها (طلب عمر 2026-12-30: 75 كروز ⇒ 1.5 كرتونة، 30 علبة ⇒ 1.5 طرد):
-        // السطر المحاسبي يبقى بوحدته وكميته وسعره، وتُرفق وحدة العرض ومعاملها من بطاقة المادة نفسها، أياً كان اسمها، خارج
-        // البصمة (canonical-invoice.js)، فيحوّلها print-model عند الرسم. بطاقة بلا وحدة ثانية أو بلا معامل ⇒ وحدتها الأصلية.
-        const display = p.displayCarton === true && book.channel === "wholesale" && which === "unit1" && cartonF > 1 && qtyEntry > 0 && str(item.Unt2)
-          ? { displayUnit: { unit: str(item.Unt2), factor: cartonF } } : {};
-        return withBonus({ itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost, ...display });
+        return withBonus({ itemId: l.item_id, unit: unitName, unitFactor: factor, qty: r6(qtyEntry), price: conv(priceEntry), storeId: l.store_id, unitCost: l.unit_cost, ...sheet(qtyEntry, priceEntry) });
       });
       const canonical = toCanonical("edari", {
         docId: h.doc_id, number: h.number, kind: book.kind, channel: book.channel,

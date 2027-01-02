@@ -63,6 +63,19 @@ function sypFactor(currencyIso, currencyVal, sypPerUsd) {
   return k;
 }
 
+// سعر الوحدة بالليرة من فاتورة دولار: ليرة صحيحة إن أعاد «الكمية × السعر» إجمالي السطر المطبوع، وإلا بأقل منازل (حتى 3)
+// تعيده. لازم منذ الليرة الجديدة ووحدة الإدخال الأصلية: 5 كروز × 1,250 = 6,250 بينما السطر 6,249 (السعر 1,249.82).
+// إجمالي السطر وإجمالي الفاتورة لا يُحسبان من هذا السعر، فلا يتغيّران. سطر الأمين (بلا cartons) كما كان.
+function unitPriceSyp(it, lineTotal, k, conv) {
+  const whole = conv(it.unitPrice);
+  if (k === 1 || it.cartons === undefined) return whole;
+  for (let d = 0; d < 3; d++) {
+    const v = Number((Number(it.unitPrice) * k).toFixed(d));
+    if (Math.round(v * Number(it.qty)) === lineTotal) return v;
+  }
+  return Number((Number(it.unitPrice) * k).toFixed(3));
+}
+
 // head: { guid, number, date, customer, total, discount, extra } بعملة الفاتورة. pricedItems: أسطر مثبتة الأسعار
 // ({ name, unit, qty, unitPrice, lineTotal }) بعملة الفاتورة. k: sypFactor. يُرجع كائن القالب بالليرة وحدها.
 function sypFromPricedItems(head, pricedItems, k, customerPhone) {
@@ -70,7 +83,10 @@ function sypFromPricedItems(head, pricedItems, k, customerPhone) {
   // وإجمالي البضاعة = مجموع أسطر الليرة المطبوعة لا «إجمالي الرأس × السعر»: الرأس مقرّب لخانتين بالدولار،
   // وضربه بالسعر يُظهر فرقاً عن مجموع الأسطر (36 ل.س على فاتورة حقيقية) فلا تتطابق الفاتورة مع نفسها.
   const conv = k === 1 ? (x) => round2(Number(x)) : (x) => Math.round(Number(x) * k);
-  const items = pricedItems.map((it) => ({ name: it.name, unit: it.unit, qty: it.qty, ...(it.qtyDigits ? { qtyDigits: it.qtyDigits } : {}), ...(it.total ? { total: it.total } : {}), unitPrice: conv(it.unitPrice), lineTotal: conv(it.lineTotal) }));
+  const items = pricedItems.map((it) => {
+    const lineTotal = conv(it.lineTotal);
+    return { name: it.name, unit: it.unit, qty: it.qty, ...(it.qtyDigits ? { qtyDigits: it.qtyDigits } : {}), ...(it.cartons !== undefined ? { cartons: it.cartons } : {}), unitPrice: unitPriceSyp(it, lineTotal, k, conv), lineTotal };
+  });
   const total = k === 1 ? conv(head.total) : items.reduce((sum, it) => sum + it.lineTotal, 0);
   return {
     guid: head.guid,

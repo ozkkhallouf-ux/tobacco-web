@@ -178,18 +178,22 @@ function totalText(qty) {
   }
 }
 
-// إجمالي كمية فاتورة الجملة A4 (طلب عمر 2026-12-30): كل سطر يحمل total {unit, qty} بكامل الدقة من نموذج الطباعة، ولكل وحدة
-// مجموعها بترتيب أول ظهور والكرتونة أولاً، بمنزلة عشرية واحدة كحد أقصى تُقرَّب عند العرض وحده. كرتونة وحدها ⇒ «إجمالي الكمية
-// بالكرتونة»، ومعها أو بدلها وحدات أخرى ⇒ «إجمالي الكمية». سطر بلا total (الأمين، المشتريات، المفرق) ⇒ null، فالسطر القديم.
-function unitTotals(items) {
-  if (!items.length || !items.every((it) => it.total && Number.isFinite(it.total.qty))) return null;
-  const m = new Map();
-  for (const { total } of items) m.set(total.unit, (m.get(total.unit) || 0) + total.qty);
-  const list = [...m].sort((x, y) => (y[0] === "كرتونة") - (x[0] === "كرتونة"));
-  return {
-    label: list.length === 1 && list[0][0] === "كرتونة" ? "إجمالي الكمية بالكرتونة" : "إجمالي الكمية",
-    text: list.map(([unit, qty]) => `${totalText(qty)} ${unit}`.trim()).join(" + "),
-  };
+// إجمالي كمية فاتورة الجملة A4 (طلب عمر 2027-01-02): كل سطر يحمل cartons (ما تعادله كميته بالكرتونة بمعامل بطاقة مادته، بكامل
+// الدقة)، فيُجمع بعد التحويل ويُطبع بالكرتونة وحدها، بمنزلة عشرية واحدة كحد أقصى تُقرَّب مرة واحدة عند العرض.
+// مادة بلا معامل (cartons = null) ⇒ «غير متاح» بدل مجموع ناقص أو معامل مختلق، وأسماؤها في missing للتنبيه.
+// سطر بلا الحقل أصلاً (الأمين، المشتريات، المفرق) ⇒ null، فالسطر القديم كما كان.
+function cartonTotal(items) {
+  if (!items.length || !items.every((it) => it.cartons === null || Number.isFinite(it.cartons))) return null;
+  const missing = [...new Set(items.filter((it) => it.cartons === null).map((it) => it.name))];
+  const label = "إجمالي الكمية";
+  if (missing.length) return { label, text: "غير متاح", missing };
+  return { label, text: `${totalText(items.reduce((a, it) => a + it.cartons, 0))} كرتونة`, missing };
+}
+
+// أسماء مواد الفاتورة التي لا معامل كرتونة في بطاقتها، للتنبيه (معاينة الأداة وسجل الأرشيف).
+function missingCartonItems(items) {
+  const t = cartonTotal(items);
+  return t ? t.missing : [];
 }
 
 // فاصل tbody الذيل: ما بعده (آخر سطر من الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
@@ -287,7 +291,7 @@ function buildInvoiceHtml(inv, { linePrices = false, accountRows = true, roadInv
   const priced = (linePrices === true || detail) && pricedItems(items);
   // بلا أعمدة أسعار (الطباعة اليدوية والتلقائية): مبلغ الفاتورة في آخر خانة كما كان قبل #455،
   // ومجموع الكميات بجانب عبارة «إجمالي الفاتورة» (طلب المالك 2026-11-30، فاتورة 1400).
-  const totals = unitTotals(items);
+  const totals = cartonTotal(items);
   const qtyTotal = totals ? `${totals.label}: ${esc(totals.text)}` : quantityTotalHtml(items);
   const brand = brandImages();
   const phone = customerPhoneText(inv.customerPhone);
@@ -546,4 +550,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, unitTotals, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };
+module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, cartonTotal, missingCartonItems, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };
