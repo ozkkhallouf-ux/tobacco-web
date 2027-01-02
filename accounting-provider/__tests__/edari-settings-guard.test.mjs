@@ -1,4 +1,5 @@
 // مراقب إعدادات الإداري (طلب عمر 2026-12-15): السعر الأساسي، السعر اليومي، «آخر سعر» — بيانات وهمية فقط.
+import "./helpers/as-of-2026.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -121,17 +122,19 @@ test("العامل يكتب النتيجة UTF-8 إلى --out", () => {
 });
 
 // الليرة الجديدة في شركة 2027: سعر يومي بكسر فوق الأساسي، بالخريطة المعتمدة نفسها وبالقارئين (الإيصال التلقائي وA4).
-test("2027: سعر يومي بكسر (142.50) يُقرأ كاملاً في الإيصال وA4 وبلا تنبيه، ويوم إضافته نفسه لا يعتمده الإيصال", () => {
+test("2027: سعر يومي بكسر (143.25) يُقرأ كاملاً في الإيصال وA4 وبلا تنبيه، ويوم إضافته نفسه لا يعتمده الإيصال", () => {
   const map = require("../config/edari-odbc.mapping-2027.json");
   const { fileSypPerUsd } = require("../lib/edari-syp-rate.js");
   const { edariSypPerUsd } = require("../../tools/manual-a4-print/lib/edari-source.js");
   const { sypFromPricedItems } = require("../../tools/manual-a4-print/lib/syp-view.js");
-  const rows = [{ Seq: 1, Curr: 1, Date: null, Equal: 1 / 150 }, { Seq: 2, Curr: 1, Date: "2027-01-02T00:00:00+03:00", Equal: 1 / 142.5 }];
+  const rows = [{ Seq: 1, Curr: 1, Date: null, Equal: 1 / 142.5 }, { Seq: 2, Curr: 1, Date: "2027-01-02T00:00:00+03:00", Equal: 1 / 143.25 }];
   const auto = (day) => fileSypPerUsd(rows, day, { sypCurrCodes: ["1"], ...map.print.retailSypRate });
-  assert.equal(auto("2027-01-03").rate, 142.5);
+  assert.equal(auto("2027-01-03").rate, 143.25);
   assert.equal(auto("2027-01-02"), null);
-  assert.equal(edariSypPerUsd(rows, "2027-01-03", map), 142.5);
+  // السعر الأساسي وحده (142.50 «بداية التعامل») يكفي من أول يوم بيع، بلا سعر مؤرَّخ.
+  assert.equal(fileSypPerUsd(rows.slice(0, 1), "2027-01-02", { sypCurrCodes: ["1"], ...map.print.retailSypRate }).rate, 142.5);
+  assert.equal(edariSypPerUsd(rows, "2027-01-03", map), 143.25);
   assert.deepEqual(evaluateEdariSettings({ checkedAt: "2027-01-03T09:00:00Z", rates: rows, users: [] }, map.settingsGuard).alerts.filter((a) => /rate|base|daily/i.test(a.kind)), []);
-  const a4 = sypFromPricedItems({ total: 30.5, discount: 0, extra: 0 }, [{ name: "مادة", unit: "كروز", qty: 2, unitPrice: 7.3, lineTotal: 14.6 }, { name: "مادة", unit: "كروز", qty: 1, unitPrice: 15.9, lineTotal: 15.9 }], 142.5, null);
-  assert.deepEqual([a4.items.map((i) => i.lineTotal), a4.total], [[2081, 2266], 4347]);
+  const a4 = sypFromPricedItems({ total: 30.5, discount: 0, extra: 0 }, [{ name: "مادة", unit: "كروز", qty: 2, unitPrice: 7.3, lineTotal: 14.6 }, { name: "مادة", unit: "كروز", qty: 1, unitPrice: 15.9, lineTotal: 15.9 }], 143.25, null);
+  assert.deepEqual([a4.items.map((i) => i.lineTotal), a4.total], [[2091, 2278], 4369]);
 });

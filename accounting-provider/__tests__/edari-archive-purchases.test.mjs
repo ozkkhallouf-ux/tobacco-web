@@ -2,6 +2,7 @@
 // Drive وEdge والدفتر وهمية بالذاكرة، وفواتير ودفتر إداري مصطنعة بالكامل. بلا شبكة ولا بيانات زبائن حقيقية.
 //
 // اتجاه الرصيد: Tot1 − Tot2 موجب = مدين (عليه). شراء بضاعة من الطرف يُنقص ما عليه بقيمة الفاتورة ناقص المدفوع منها.
+import "./helpers/as-of-2026.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

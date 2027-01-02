@@ -30,13 +30,16 @@ function setup(raw = RAW(), alias = "edari2027") {
     noBalance: put("nb.json", { schema: "x", parties: ["219"], years: { 2027: ["100"] } }),
     tail: put("tail.json", { schema: "ozk.previous-year-tail.v1", year: 2026, builtAt: "2026-12-31T20:00:00Z" }) };
 }
-const ready = () => { const c = structuredClone(CFG); delete c.years[2027].pending; return c; };
+// قبل التفعيل: 2026 نشطة و2027 قيد التأسيس، بلا شروط ناقصة.
+const ready = () => { const c = structuredClone(CFG); c.active = 2026; c.years[2026].status = "active"; c.years[2027].status = "founding"; delete c.years[2027].pending; return c; };
 const bad = (rows) => rows.filter((r) => r.status !== "PASS");
 
-test("today's configuration waits on the owner's conditions and never passes", () => {
-  const rows = check({ year: 2027, ...setup() });
+test("a year with an unmet condition waits and never passes; the committed configuration is the active year", () => {
+  const c = ready(); c.years[2027].pending = ["owner: one", "device: two"];
+  const rows = check({ year: 2027, ...setup(), config: c });
   assert.equal(exitCode(rows), 2);
-  assert.deepEqual(bad(rows).map((r) => r.detail), CFG.years[2027].pending);
+  assert.deepEqual(bad(rows).map((r) => r.detail), c.years[2027].pending);
+  assert.deepEqual(bad(check({ year: 2027, ...setup(), after: true })), []);
 });
 
 test("everything met: ready; no customer name or phone is printed", () => {

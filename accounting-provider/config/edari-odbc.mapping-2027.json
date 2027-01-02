@@ -203,7 +203,7 @@
   },
   "settingsGuard": {
     "sypCurr": 1,
-    "baseSypPerUsd": 150,
+    "baseSypPerUsd": 142.5,
     "dailyMin": 100,
     "dailyMax": 300
   },

@@ -11,11 +11,12 @@ const EA = require("../workers/edari-archive.js");
 const cfg = (over = {}) => ({ schema: FY.SCHEMA, active: 2027, years: {
   2026: { alias: "edari2026", status: "closed", mapping: "a.json" }, 2027: { alias: "edari2027", status: "active", mapping: "b.json" } }, ...over });
 
-test("committed config: 2026 active, 2027 still founding", () => {
+test("committed config: 2027 active, 2026 closed but still readable", () => {
   const c = FY.loadFiscalYears();
-  assert.equal(c.active, 2026);
-  assert.equal(FY.requireActiveAlias("edari2026"), 2026);
-  assert.throws(() => FY.requireActiveAlias("edari2027"), { code: "FISCAL_YEAR_NOT_ACTIVE" });
+  assert.equal(c.active, 2027);
+  assert.equal(FY.requireActiveAlias("edari2027"), 2027);
+  assert.deepEqual(FY.readableYears(), [2027, 2026]);
+  assert.throws(() => FY.requireActiveAlias("edari2026"), { code: "FISCAL_YEAR_NOT_ACTIVE" });
   assert.equal(FY.yearForAlias("EDARI2027"), 2027);
   assert.throws(() => FY.yearForAlias("edari2025"), { code: "FISCAL_ALIAS_UNKNOWN" });
 });
