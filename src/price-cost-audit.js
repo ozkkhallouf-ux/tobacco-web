@@ -57,13 +57,13 @@
 
   const REASONS = Object.freeze({
     cost_missing: "لا توجد تكلفة مسجّلة لهذه المادة",
-    cost_zero: "التكلفة صفر في الأمين",
+    cost_zero: "التكلفة صفر في الإداري",
     cost_invalid: "تكلفة غير صالحة",
     cost_currency: "عملة التكلفة ليست الدولار",
     cost_row_stale: "تكلفة المادة لم تُحدَّث مع آخر رفع",
-    no_guid: "لا معرّف أمين للمادة — لا مطابقة بالاسم",
+    no_guid: "لا معرّف محاسبي للمادة — لا مطابقة بالاسم",
     factor_invalid: "عامل الوحدة الثانية غير صالح",
-    factor_mismatch: "عامل الوحدة في السعر المحفوظ يخالف الأمين",
+    factor_mismatch: "عامل الوحدة في السعر المحفوظ يخالف الإداري",
     ratio_implausible: "فرق غير منطقي بين السعر والتكلفة — يُرجَّح اختلاف الوحدة"
   });
 
@@ -186,7 +186,7 @@
   }
 
   function sourceStatus(input) {
-    if (!input.stock || !input.stock.available) return { ok: false, reason: "لا يوجد تقرير مخزون حديث من الأمين — لا يمكن تحديد نطاق النشرة" };
+    if (!input.stock || !input.stock.available) return { ok: false, reason: "لا يوجد تقرير مخزون حديث من الإداري — لا يمكن تحديد نطاق النشرة" };
     const prices = input.prices || {};
     if (prices.status !== "ok") {
       return {
@@ -205,7 +205,7 @@
     if (costs.status !== "ok") {
       return { ok: false, reason: `تعذّر تحميل التكاليف${costs.error ? ` (${costs.error})` : ""} — لا أحكام دون تكلفة` };
     }
-    if (!costIndex.byGuid.size) return { ok: false, reason: "لا توجد بيانات تكلفة مرفوعة من الأمين" };
+    if (!costIndex.byGuid.size) return { ok: false, reason: "لا توجد بيانات تكلفة مرفوعة من الإداري" };
     if (!Number.isFinite(costIndex.newestMs)) return { ok: false, reason: "تاريخ رفع التكلفة غير معروف" };
     const ageHours = (now - costIndex.newestMs) / 3600000;
     if (ageHours > THRESHOLDS.costFeedMaxAgeHours) {
