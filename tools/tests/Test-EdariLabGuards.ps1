@@ -46,7 +46,8 @@ try {
   Assert 'training: alias EDARI-TRAINING refused' (Throws { New-EdariConnString -Port 16000 -Alias 'EDARI-TRAINING' } 'training company refused')
   Assert 'training: other port too' (Throws { New-EdariConnString -Port 16100 -Alias 'ozk_train_copy' } 'training company refused')
   Assert 'training: embedded path refused' (Throws { New-EdariConnString -DataPath 'C:\OZK-MIG\x\sandbox-a\edari_train' } 'training company refused')
-  Assert 'live port: unknown alias refused' (Throws { New-EdariConnString -Port 16000 -Alias 'edari2027' } 'not a live company alias')
+  # A year that is not in fiscal-years.json: a registered company year stops being unknown the day it is activated.
+  Assert 'live port: unknown alias refused' (Throws { New-EdariConnString -Port 16000 -Alias 'edari2099' } 'not a live company alias')
   Assert 'live port: live alias case-insensitive' ((New-EdariConnString -Port 16000 -Alias 'EDARI2026') -match 'Database=EDARI2026')
 
   # Provider native DLL folder: first on this process PATH, once, nothing else lost.
