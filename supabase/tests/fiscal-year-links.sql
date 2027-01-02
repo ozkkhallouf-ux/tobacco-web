@@ -7,6 +7,9 @@ create function public.accounting_provider_assert_worker() returns void language
 create function public.accounting_worker_request_guard() returns void language plpgsql stable set search_path = '' as $$ begin perform array['/rpc/accounting_edari_publish_report', '/rpc/control_ingest_batch']; end $$;
 create table public.guard_before as select prosrc from pg_proc where oid = 'public.accounting_worker_request_guard()'::regprocedure;
 \i supabase/proposed/75-fiscal-year-links.sql
+\i supabase/proposed/83-cashbox-half-cent.sql
+\i supabase/proposed/83-cashbox-half-cent-rollback.sql
+\i supabase/proposed/83-cashbox-half-cent.sql
 insert into fiscal_year_cards (year,entity,seq,name,unit,unit2,factor,currency,balance) values
 (2026,'item','1','أ','كروز','كرتونة',50,null,null),(2027,'item','1','أ','كروز','كرتونة',50,null,null),
 (2026,'item','2','ب','كروز','كرتونة',50,null,null),(2027,'item','2','ب','كروز','كرتونة',25,null,null),(2027,'item','3','ج','علبة',null,null,null,null),
@@ -41,6 +44,11 @@ select pg_temp.fails($q$select public.fiscal_link_approve('cashbox',2026,2027,'{
 select pg_temp.fails($q$select public.fiscal_link_approve('cashbox',2026,2027,'{3}','{7}')$q$, 'currency_mismatch');
 select pg_temp.fails($q$select public.fiscal_link_approve('cashbox',2026,2027,'{4}','{7}')$q$, 'balance_unknown');
 select pg_temp.fails($q$select public.fiscal_link_approve('cashbox',2026,2027,'{4}','{}')$q$, 'balance_difference');
+-- باقي نصف سنت يُقبل، وما فوقه يُرفض. المعاملة الفرعية تُلغى فلا أثر على الفحوص التالية.
+begin; reset role; insert into fiscal_year_cards (year,entity,seq,name,currency,balance) values (2026,'cashbox','88','باق','USD',-0.005),(2026,'cashbox','89','باق أكبر','USD',-0.006),(2027,'cashbox','20','صفر','USD',0),(2027,'cashbox','21','صفر ب','USD',0); set role authenticated;
+select pg_temp.fails($q$select public.fiscal_link_approve('cashbox',2026,2027,'{89}','{21}')$q$, 'balance_difference');
+select public.fiscal_link_approve('cashbox',2026,2027,'{88}','{20}') is not null as half_cent;
+rollback; set role authenticated; set t.owner = '1';
 reset role; update fiscal_year_cards set balance = 2000 where year=2027 and seq='8' and entity='cashbox'; set role authenticated;
 select public.fiscal_link_approve('cashbox',2026,2027,'{3}','{8}') is not null as syp;
 do $$ declare j jsonb := public.fiscal_links_read(2026,2027); i uuid; begin

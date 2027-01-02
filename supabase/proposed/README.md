@@ -633,17 +633,21 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 ## Migration 79 — حماية سعر صرف الموقع وتبديل العملة مرة واحدة (2027-01-01، طلب المالك)
 
-`79-bulletin-rate-guard.sql` والتراجع `79-bulletin-rate-guard-rollback.sql`. **مقترحة، غير مطبَّقة.** لا تغيّر السعر الحالي. ترفض حفظ سعر أبعد من ثلاثة أضعاف الحالي، وتضيف
+`79-bulletin-rate-guard.sql` والتراجع `79-bulletin-rate-guard-rollback.sql`. **مطبَّقة على الإنتاج 2027-01-02 (النسخة `20270101170000`)، لا تُعاد.** لا تغيّر السعر الحالي. ترفض حفظ سعر أبعد من ثلاثة أضعاف الحالي، وتضيف
 `bulletin_rate_redenominate(المتوقع، الجديد)` للمالك. الفحص: `scripts/check-site-reads-edari-sql.mjs`.
 
 ## Migration 80 — مستودعات السنة النشطة وحدها (2027-01-01، طلب المالك)
 
-`80-warehouses-by-active-year.sql` والتراجع `80-warehouses-by-active-year-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 69. لا أثر لها قبل أن يرسل الناشر `summary.storeNames`
+`80-warehouses-by-active-year.sql` والتراجع `80-warehouses-by-active-year-rollback.sql`. **مطبَّقة على الإنتاج 2027-01-02 (النسخة `20270101170100`)، لا تُعاد.** تتبع 69. لا أثر لها قبل أن يرسل الناشر `summary.storeNames`
 (إصدار Windows). الفحص نفسه.
 
-`81-price-sync-alert-names.sql` والتراجع `81-price-sync-alert-names-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 50. تنبيه تيليغرام لمزامنة الأسعار يكتب اسم الصنف، ويسكت عن صنف قديم بلا بطاقة هذه السنة وبلا كمية.
+`81-price-sync-alert-names.sql` والتراجع `81-price-sync-alert-names-rollback.sql`. **مطبَّقة على الإنتاج 2027-01-02 (النسخة `20270102110000`)، لا تُعاد.** تتبع 50. تنبيه تيليغرام لمزامنة الأسعار يكتب اسم الصنف، ويسكت عن صنف قديم بلا بطاقة هذه السنة وبلا كمية.
 
 ## Migration 82 — كسور أسعار المواد في رسائل تيليغرام (2027-01-02، طلب المالك)
 
 `82-telegram-decimals.sql` والتراجع `82-telegram-decimals-rollback.sql`. **مطبَّقة على الإنتاج 2027-01-02 (`telegram_item_price_decimals`) بموافقة المالك، لا تُعاد.**
 دالة `ozk_fmt_num` (حتى خانتين) في رسالتي تعديل السعر والمادة الجديدة وحدهما؛ الدفعات والأرصدة والمبيعات تبقى أعداداً صحيحة. السبب: `#` ليست خانة رقم في `to_char`.
+
+## Migration 83 — باقي نصف سنت في الصندوق (2027-01-02)
+
+`83-cashbox-half-cent.sql` والتراجع `83-cashbox-half-cent-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 75. ربط الصندوق يقبل باقياً حتى 0.005 بعملته، وما فوقه يبقى مرفوضاً. الفحص: `supabase/tests/fiscal-year-links.sql`.
