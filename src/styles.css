@@ -4047,3 +4047,8 @@ details[open]>.acc-summary::after{transform:rotate(180deg)}
   .dsc-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dsc-panel{padding:8px 8px 6px}
 }
+
+/* صف ستارة التدقيق يفتح بطاقة تسعير المادة */
+.price-audit-table tbody tr { cursor: pointer; }
+.price-audit-table tbody tr:hover { background: rgba(201, 161, 74, 0.12); }
+.price-audit-open { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-align: start; cursor: pointer; }
