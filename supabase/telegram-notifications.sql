@@ -329,6 +329,17 @@ for each row execute function public.tg_notify_payment();
 -- ============================================================
 -- Triggers — مجال: تغييرات الأسعار (تجميع عند التعديل الجماعي)
 -- ============================================================
+-- تنسيق أرقام المواد وأسعارها بخانتين عشريتين كحد أقصى ('#' ليست خانة رقم في to_char).
+create or replace function public.ozk_fmt_num(v numeric)
+returns text
+language sql
+immutable
+set search_path = ''
+as $f$
+  select rtrim(pg_catalog.to_char(v, 'FM999,999,999,990.99'), '.')
+$f$;
+revoke execute on function public.ozk_fmt_num(numeric) from public, anon, authenticated;
+
 create or replace function public.tg_notify_price_changes()
 returns trigger language plpgsql security definer set search_path = public
 as $$
@@ -361,9 +372,9 @@ begin
       msg := '💰 تعديل سعر: ' || r.item_name;
       if r.old_price is distinct from r.new_price then
         msg := msg || chr(10) || 'السعر: '
-            || coalesce(to_char(r.old_price, 'FM999,999,999,990.##'), '—')
+            || coalesce(public.ozk_fmt_num(r.old_price), '—')
             || ' ← '
-            || coalesce(to_char(r.new_price, 'FM999,999,999,990.##'), '—');
+            || coalesce(public.ozk_fmt_num(r.new_price), '—');
       end if;
       perform public.notify_telegram('price_change', msg, 'price:' || r.item_key, 10);
     end loop;
@@ -398,7 +409,7 @@ begin
     for r in select coalesce(item_name, item_key) as item_name, sale_price from new_rows loop
       perform public.notify_telegram('price_item_new',
         '🆕 مادة جديدة في اللائحة: ' || r.item_name
-        || case when r.sale_price is not null then chr(10) || 'السعر: ' || to_char(r.sale_price, 'FM999,999,999,990.##') else '' end,
+        || case when r.sale_price is not null then chr(10) || 'السعر: ' || public.ozk_fmt_num(r.sale_price) else '' end,
         null, 0);
     end loop;
   end if;
@@ -1196,9 +1207,9 @@ begin
       msg := '💰 تعديل سعر: ' || r.item_name;
       if r.old_price is distinct from r.new_price then
         msg := msg || chr(10) || 'السعر: '
-            || coalesce(to_char(r.old_price, 'FM999,999,999,990.##'), '—')
+            || coalesce(public.ozk_fmt_num(r.old_price), '—')
             || ' ← '
-            || coalesce(to_char(r.new_price, 'FM999,999,999,990.##'), '—');
+            || coalesce(public.ozk_fmt_num(r.new_price), '—');
       end if;
       perform public.notify_telegram('price_change', msg, 'price:' || r.item_key, 10);
     end loop;
