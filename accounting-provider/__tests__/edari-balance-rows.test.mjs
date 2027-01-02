@@ -62,9 +62,10 @@ test("balance rows: refused when an Ameen party is unmapped or an Edari balance 
 });
 
 test("balance rows: last activity columns present when invoice dates are supplied", () => {
-  const r = buildEdariBalanceRows({ ...base(), lastInvoices: { 8201: { lastSale: "2026-12-01", lastPurchase: null } } });
+  const r = buildEdariBalanceRows({ ...base(), lastInvoices: { 8201: { lastSale: "2026-12-01", lastPurchase: null, lastSaleUsd: 475 } } });
   const a = r.rows.find((x) => x.customer_guid === "g-a");
   assert.equal(a.last_sale_invoice_date, "2026-12-01");
+  assert.deepEqual([a.last_sale_invoice_amount, a.last_purchase_invoice_amount], [475, null]);
   assert.equal(r.rows.find((x) => x.customer_guid === "g-s").last_disbursement_date, "2026-12-02");
 });
 
@@ -127,4 +128,14 @@ test("balance rows: a voucher-unit receipt (ForBill 2) is a payment even when it
   // بلا قائمة الرؤوس أيضاً: ForBill = 2 وحده يكفي.
   const noHeads = buildEdariBalanceRows({ ...input, invoiceHeadIds: null }).rows.find((x) => x.customer_guid === "g-a");
   assert.equal(noHeads.last_payment_amount, 3500);
+});
+
+// طلب عمر 2027-01-02: الديون الشخصية (المجموعة 125) في تقرير الذمم كالزبائن، ولا تُعدّ سنداتها سندات زبون لمجموعة الموظفين.
+test("personal debts: read from the 2027 chart, shown as customers, kept as their own kind", () => {
+  const { attachChart } = require("../lib/fiscal-year");
+  const accounts_raw = [["7", "13"], ["94", "12104"], ["93", "12103"], ["31", "221"], ["133", "125"]].map(([Seq, Num]) => ({ Seq, Num, SubCount: 1 }));
+  assert.equal(attachChart({ accounts_raw }, "edari2027").chart.partyMaster["133"], "personal");
+  const r = buildEdariBalanceRows({ ...base(), native: true, parties: [{ partyId: "8201", code: "1", name: "دين", kind: "personal", currency: "USD" }] });
+  const x = r.rows.find((y) => y.customer_name === "دين");
+  assert.deepEqual([x.account_class, x.is_supplier, x.last_payment_amount], ["customer", 0, 40]);
 });

@@ -243,6 +243,8 @@ test("balance وآخر دفعة القديمة لم يتغيّرا", () => {
   assert.match(sql, /select top 1 case when acp\.Name = N'الموردون' then en\.Debit else en\.Credit end as last_payment_amount, en\.Date as last_payment_date/);
 });
 test("وكيل المزامنة يمرّر الحقول الأربعة ويرفع العلامة فقط إن حملها الاستعلام", () => {
+  assert.match(agent, /lastSaleInvoiceAmount = if \(\$null -eq \$row\.last_sale_invoice_amount\) \{ \$null \}/);
+  assert.match(agent, /lastPurchaseInvoiceAmount = if \(\$null -eq \$row\.last_purchase_invoice_amount\) \{ \$null \}/);
   for (const f of ["lastSaleInvoiceDate = To-IsoDate $row.last_sale_invoice_date", "lastPurchaseInvoiceDate = To-IsoDate $row.last_purchase_invoice_date",
     "lastReceiptDate = To-IsoDate $row.last_receipt_date", "lastDisbursementDate = To-IsoDate $row.last_disbursement_date"]) {
     assert.ok(agent.includes(f), `مفقود في الوكيل: ${f}`);
@@ -395,7 +397,7 @@ test("الترتيب حسب آخر فاتورة/آخر دفعة: الأحدث و
 });
 
 const pdfItems = () => [
-  { name: "زبون اشترى اليوم", balance: 120, accountClass: "customer", lastSaleInvoiceDate: "2026-10-22T00:00:00", lastReceiptDate: "2026-10-21T00:00:00", lastPaymentAmount: 50, lastPaymentDate: "2026-10-21T00:00:00" },
+  { name: "زبون اشترى اليوم", balance: 120, accountClass: "customer", lastSaleInvoiceDate: "2026-10-22T00:00:00", lastSaleInvoiceAmount: 75.5, lastReceiptDate: "2026-10-21T00:00:00", lastPaymentAmount: 50, lastPaymentDate: "2026-10-21T00:00:00" },
   { name: "مورد", balance: -300, accountClass: "supplier", lastPurchaseInvoiceDate: "2026-10-20T00:00:00", lastDisbursementDate: "2026-10-19T00:00:00" },
   { name: "ليري", balance: -2, accountCurrency: "ل.س.", accountCurrencyIsBase: false, balanceAccountCcy: 700, accountClass: "customer" }
 ];
@@ -421,12 +423,12 @@ test("مستند الذمم PDF: جدول الزبائن وجدول المورد
   const c = cellsOf(html, "زبون اشترى اليوم");
   assert.equal(c.length, 4, "عدد خلايا صف الزبون بعد الرقم والاسم");
   assert.equal(plain(c[0]), "$120");
-  assert.equal(plain(c[1]), "اليوم|2026-10-22");
+  assert.equal(plain(c[1]), "اليوم|2026-10-22|$75.50", "آخر فاتورة: المدة ثم التاريخ ثم القيمة");
   assert.equal(plain(c[2]), "أمس|2026-10-21|$50", "آخر دفعة: المدة ثم التاريخ ثم القيمة");
   assert.equal(c[3], "", "خانة الملاحظات ليست فارغة");
   const s = cellsOf(html, "مورد");
   assert.equal(plain(s[0]), "$300", "رصيد المورد الدائن موجب في عمود «دائن (له)»");
-  assert.equal(plain(s[1]), "منذ يومين|2026-10-20");
+  assert.equal(plain(s[1]), "منذ يومين|2026-10-20", "قيمة فاتورة غير معروفة لا تُخترع");
   assert.equal(plain(s[2]), "منذ 3 أيام|2026-10-19", "قيمة بلا lastPaymentAmount لا تُخترع");
 });
 test("مستند الذمم PDF: القيمة لا تُربط بدفعة تاريخها مختلف، ولا بسطر الدور الآخر", () => {
@@ -471,7 +473,7 @@ test("الواجهة: الصف وخيارات الترتيب والتصدير و
   for (const v of ["lastInvoiceDesc", "lastInvoiceAsc", "lastPaymentDesc", "lastPaymentAsc"]) {
     assert.match(appJs, new RegExp(`<option value="${v}"`));
   }
-  assert.match(appJs, /"آخر فاتورة \(منذ\)", "آخر دفعة \(منذ\)"\]/);
+  assert.match(appJs, /"آخر فاتورة \(منذ\)", "قيمة آخر فاتورة \(\$\)", "آخر دفعة \(منذ\)"\]/);
   assert.match(appJs, /\$\{customerLastActivityMetrics\(item\)\}/);
 });
 

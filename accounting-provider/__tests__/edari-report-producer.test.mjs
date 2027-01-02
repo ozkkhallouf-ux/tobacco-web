@@ -94,14 +94,16 @@ test("producer: approved identities ⇒ stock and balance rows in the Ameen quer
 test("last invoices per party: posted, dated sale/purchase heads only", () => {
   const books = { "4:1": { kind: "sale" }, "1:0": { kind: "purchase" }, "5:1": { kind: "sale_return" } };
   const heads = [
-    { book_code: "4:1", posted: true, date: "2026-12-01T00:00:00", party_id: "8201" },
+    { book_code: "4:1", posted: true, date: "2026-12-01T00:00:00", party_id: "8201", doc_id: "9", total: 1000, discount: 50, rate: 0.5 },
+    { book_code: "4:1", posted: true, date: "2026-12-01T00:00:00", party_id: "8201", doc_id: "8", total: 7, discount: 0, rate: 1 },
     { book_code: "4:1", posted: true, date: "2026-11-01T00:00:00", party_id: "8201" },
     { book_code: "4:1", posted: false, date: "2026-12-02T00:00:00", party_id: "8201" },
     { book_code: "4:1", posted: true, date: "1899-12-30T00:00:00", party_id: "8201" },
     { book_code: "1:0", posted: true, date: "2026-10-01T00:00:00", party_id: "3101" },
     { book_code: "5:1", posted: true, date: "2026-12-02T00:00:00", party_id: "8201" },
   ];
-  assert.deepEqual(lastInvoicesByParty(heads, books), { 8201: { lastSale: "2026-12-01", lastPurchase: null }, 3101: { lastSale: null, lastPurchase: "2026-10-01" } });
+  assert.deepEqual(lastInvoicesByParty(heads, books), {
+    8201: { lastSale: "2026-12-01", lastPurchase: null, lastSaleUsd: 475, lastPurchaseUsd: null }, 3101: { lastSale: null, lastPurchase: "2026-10-01", lastSaleUsd: null, lastPurchaseUsd: null } });
 });
 
 test("customer invoices: a 60-day window like the Ameen sync, never the report day alone (Codex on f135f85f)", async () => {

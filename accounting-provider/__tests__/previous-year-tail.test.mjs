@@ -34,15 +34,61 @@ test("the closed year's last weeks stay on the site, and the same internal numbe
   assert.deepEqual([r.invoices.summary.customers, r.invoices.summary.bills], [2, 3]);
   assert.deepEqual(r.purchases.items[0].invoices.map((i) => i.guid), ["edari:2027:2", "edari:8"]);
   assert.deepEqual([r.itemSales.items[0].saleQty, r.itemSales.items[0].saleInvoiceCount, r.itemSales.items.length], [7, 2, 1]);
-  assert.deepEqual([out.invoices, out.statements, out.statementsNotContinued], [2, 1, 1]);
+  assert.deepEqual([out.invoices, out.statements, out.openingAdjustments], [2, 2, 1]);
 });
 
-test("a statement continues only when the old closing equals the new opening", () => {
+test("a statement always continues; a different opening shows as one explicit adjustment line", () => {
   const r = reports();
   mergeYearTail({ reports: r, tail: tail(), year: 2027, invoicesFrom: "2026-11-04" });
   const [a, b] = r.movements.items;
   assert.deepEqual([a.openingBalance, a.movements.length, a.closingBalance], [0, 2, 40]);
-  assert.deepEqual([b.openingBalance, b.movements.length], [8, 1]);
+  assert.deepEqual([b.openingBalance, b.movements.length, b.closingBalance], [0, 3, 9]);
+  const gap = b.movements[1];
+  assert.deepEqual([gap.date, gap.debit, gap.credit, gap.balance, gap.docPrev, gap.lineKind, gap.billGuid], ["2027-01-01", 1, 0, 8, 7, "adjustment", ""]);
+  // كل رصيد متحرك = سابقه + مدين − دائن، حتى الختامي.
+  for (const g of r.movements.items) assert.equal(g.movements.reduce((x, m) => x + m.debit - m.credit, g.openingBalance), g.closingBalance);
+});
+
+const balanceRow = (guid, o = {}) => ({ customer_name: "ز", customer_guid: guid, balance: 0, is_supplier: 0, last_payment_amount: 0, last_payment_date: null, last_payment_notes: "", recent_payments_json: "[]",
+  payments_in_window: 0, payments_window_start: "2026-10-05", last_sale_invoice_date: null, last_sale_invoice_amount: null, last_purchase_invoice_date: null, last_purchase_invoice_amount: null, last_receipt_date: null, last_disbursement_date: null, ...o });
+const kinds = () => {
+  const t = tail(), m = (date, lineKind, debit, credit, billGuid = "") => ({ date, debit, credit, balance: 0, billGuid, notes: "", lineKind });
+  t.customerMovements = [
+    { customerGuid: "c1", openingBalance: 0, closingBalance: 0, movements: [m("2026-12-01", "sale", 90, 0, "edari:3"), m("2026-12-20", "sale", 100, 0, "edari:4"), m("2026-12-20", "discount", 0, 4, "edari:4"), m("2026-12-21", "payment", 0, 186)] },
+    { customerGuid: "s1", openingBalance: 0, closingBalance: 0, movements: [m("2026-12-02", "purchase", 0, 70, "edari:9"), m("2026-12-03", "payment_out", 70, 0)] },
+  ];
+  t.lastActivity = [
+    balanceRow("c1", { last_sale_invoice_date: "2026-03-20", last_sale_invoice_amount: 96, last_receipt_date: "2026-12-21", last_payment_date: "2026-12-21", last_payment_amount: 186, recent_payments_json: '[{"amount":186,"date":"2026-12-21"},{"amount":9,"date":"2026-02-01"}]' }),
+    balanceRow("s1", { last_purchase_invoice_date: "2026-12-02", last_purchase_invoice_amount: 70, last_disbursement_date: "2026-12-03", last_payment_date: "2026-12-03", last_payment_amount: 70 }),
+  ];
+  return t;
+};
+
+test("last invoice and payment come from the closed year only when the new year has none", () => {
+  const r = reports();
+  r.movements.items = [];
+  r.balances = { ok: true, rows: [balanceRow("c1"), balanceRow("s1", { is_supplier: 1 }), balanceRow("new")] };
+  const t = kinds();
+  const out = mergeYearTail({ reports: r, tail: t, year: 2027, invoicesFrom: "2026-11-04" });
+  const [c, v, n] = r.balances.rows;
+  assert.deepEqual([c.last_sale_invoice_date, c.last_sale_invoice_amount, c.last_receipt_date, c.last_payment_amount, c.payments_in_window], ["2026-03-20", 96, "2026-12-21", 186, 1]);
+  assert.deepEqual([v.last_purchase_invoice_date, v.last_purchase_invoice_amount, v.last_disbursement_date, v.last_payment_amount], ["2026-12-02", 70, "2026-12-03", 70]);
+  assert.deepEqual(n, balanceRow("new"));
+  assert.equal(out.lastActivity, 2);
+  // بلا رصيد ولا حركة هذه السنة: تاريخه القريب يبقى في كشفه.
+  assert.deepEqual(r.movements.items.map((g) => [g.customerGuid, g.movements.length]), [["c1", 4], ["s1", 2]]);
+  // مستند السنة الجديدة يسبق، ودفعات السنتين معاً.
+  const r2 = reports();
+  r2.balances = { ok: true, rows: [balanceRow("c1", { last_sale_invoice_date: "2027-01-02", last_sale_invoice_amount: 5, last_receipt_date: "2027-01-02", last_payment_amount: 7, last_payment_date: "2027-01-02", recent_payments_json: '[{"amount":7,"date":"2027-01-02"}]', payments_in_window: 1 })] };
+  mergeYearTail({ reports: r2, tail: kinds(), year: 2027, invoicesFrom: "2026-11-04" });
+  const x = r2.balances.rows[0];
+  assert.deepEqual([x.last_sale_invoice_amount, x.last_receipt_date, x.last_payment_amount, x.payments_in_window, JSON.parse(x.recent_payments_json).map((p) => p.amount)], [5, "2027-01-02", 7, 2, [7, 186, 9]]);
+});
+
+test("the line-kind mark survives only when both years carry a kind on every line", () => {
+  const typed = (t) => { const r = reports(); r.movements.summary.lineKinds = "v1"; for (const g of r.movements.items) for (const m of g.movements) m.lineKind = "sale"; mergeYearTail({ reports: r, tail: t, year: 2027, invoicesFrom: "2026-11-04" }); return r.movements.summary.lineKinds; };
+  assert.equal(typed(kinds()), "v1");
+  assert.equal(typed(tail()), null);
 });
 
 test("a missing, wrong or incomplete tail stops the report; 2026 ids stay as they are", () => {
@@ -50,6 +96,9 @@ test("a missing, wrong or incomplete tail stops the report; 2026 ids stay as the
   assert.throws(() => mergeYearTail({ reports: reports(), tail: { ...tail(), year: 2027 }, year: 2027 }), { code: "YEAR_TAIL_INVALID" });
   const bad = reports(); bad.invoices.summary.complete = false;
   assert.throws(() => buildYearTail({ year: 2026, reports: bad, saleDays: [] }), { code: "YEAR_TAIL_INVALID" });
+  const closing = (o) => ({ ...reports(), balances: { ok: true, rows: [balanceRow("c1", { last_sale_invoice_date: "2026-03-20", last_sale_invoice_amount: 96 }), balanceRow("idle")] }, ...o });
+  assert.deepEqual(buildYearTail({ year: 2026, reports: closing(), saleDays: [] }).lastActivity.map((x) => [x.customer_guid, x.last_sale_invoice_amount]), [["c1", 96]]);
+  assert.throws(() => buildYearTail({ year: 2026, reports: closing({ balances: { ok: false } }), saleDays: [] }), { code: "YEAR_TAIL_INVALID" });
   const r = reports(); scopeDocuments(r, 2026);
   assert.equal(r.invoices.items[0].invoices[0].guid, "edari:5");
   assert.deepEqual(saleDaysOf({ invoices: [{ kind: "sale", date: "2026-12-30", lines: [{ itemId: "1", qty: 2 }, { itemId: "1", qty: 3 }] }], keyByItemId: { 1: "i1" } }), [{ date: "2026-12-30", itemGuid: "i1", saleQty: 5, returnQty: 0, sales: 1, returns: 0 }]);

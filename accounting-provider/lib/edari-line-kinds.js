@@ -227,7 +227,7 @@ function createLineKindClassifier({ accounts = [], parties = [], heads = [], led
     }
     switch (contra) {
       // القبض دفعة زبون فقط على حساب زبون (كتعريف الأرصدة)؛ الصرف من الصندوق للحساب payment_out.
-      case "cash": return debit ? "payment_out" : partyKind.get(s(e.accountId)) === "customer" ? "payment" : "other";
+      case "cash": return debit ? "payment_out" : ["customer", "personal"].includes(partyKind.get(s(e.accountId))) ? "payment" : "other";
       case "cash_diff": return "adjustment";
       case "discount":
       case "invoice_discount": return debit ? "adjustment" : "discount";
