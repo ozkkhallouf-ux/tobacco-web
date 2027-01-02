@@ -465,6 +465,7 @@ const buildGroups = (list) => {
       "مالبورو": "أصناف الحرة",
       "كينغ": "كينغ دوم",
       "كابتن": "كابتن بلاك",
+      "فيب": "فيبات",
     })[original] ?? original;
     if (!groupMap.has(g)) groupMap.set(g, []);
     groupMap.get(g).push(item);

@@ -75,4 +75,18 @@ for (const priceMode of ["jumla", "mufrak"]) {
   }
 }
 
+// فيب الفاخر ليس معسلاً (طلب المالك 2027-01-02): بطاقة لكل صنف في مجموعته، ولا يصله حفظ «فاخر نكهات».
+const vape = (name, price, qty) => ({ ...row(name, price, 5, qty, "قطعة"), groupName: "فيبات", unit2Name: "علبة" });
+const vapes = [vape("فيب فاخر نكهة أ 40 الف سحبة", 0, 10), vape("فيب فاخر نكهة ب 40 الف سحبة", 60, 40), vape("فيب فاخر 15 الف سحبة", 0, 92)];
+for (const priceMode of ["jumla", "mufrak"]) {
+  context.state.priceMode = priceMode;
+  context.pricingWorklistItems = () => [...vapes, ...fakher];
+  const cards = new Map(context.generalPricingWorklistItems().map((item) => [item.name, item]));
+  assert.deepEqual([...cards.get("فاخر نكهات").sourceKeys].sort(), ["معسل الفاخر نعنع", "معسل فاخر عنب"].sort(), `${priceMode}: حفظ النكهات لا يصل الفيبات`);
+  for (const item of vapes) {
+    assert.equal(cards.get(item.name)?.groupName, "فيبات", `${priceMode}: ${item.name} بطاقة مستقلة في مجموعة الفيبات`);
+    assert.equal(cards.get(item.name).sourceKeys, undefined);
+  }
+}
+
 console.log("check-price-bulletin-merged-line: passed (السطر المدموج بسعر النكهات ووحدتها، والفاخر 1 كيلو والربع مستقلان).");
