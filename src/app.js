@@ -3838,6 +3838,8 @@ function shishaPriceLabel(item) {
 function isGeneralShishaPriceItem(item) {
   const group = normalizeItemName(item.groupName || "");
   const name = normalizeItemName(item.name || item.itemName || "");
+  // «فيب فاخر» فيب لا معسل: بطاقته وسعره مستقلان ولا يُدمج مع «فاخر نكهات».
+  if (window.ozkBulletinLayout.isVapeItem(name)) return false;
   return ["معسل", "مزايا", "نخله"].some((word) => group.includes(word)) ||
     ["معسل", "مزايا", "نخله", "فاخر", "صفوه", "اسطوره"].some((word) => name.includes(word));
 }

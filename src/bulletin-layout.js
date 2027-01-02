@@ -455,6 +455,12 @@
     return /فاخر/u.test(name) && /كيلو|(^|\s)ربع(\s|$)/u.test(name);
   }
 
+  // الفيبات تحمل اسم «فاخر» لكنها ليست معسلاً (طلب المالك 2027-01-02): لكل صنف بطاقة تسعير
+  // وسطر باسمه، فحفظ سعر نكهات المعسل لا يصلها.
+  function isVapeItem(name) {
+    return /(^|\s)فيب(ات)?(\s|$)/u.test(name);
+  }
+
   // أصناف القيمة الأكثر تكراراً. التكرار يُعدّ في pool، والاختيار من items وحدها.
   function mostFrequent(items, pool, keyOf, breakTie) {
     const counts = new Map(items.map((item) => [keyOf(item), 0]));
@@ -491,6 +497,7 @@
     bestRank,
     pickRepresentative,
     isFakherSpecialPack,
+    isVapeItem,
     planLayout,
     layoutMetrics
   });
