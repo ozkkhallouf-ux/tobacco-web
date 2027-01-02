@@ -208,12 +208,14 @@
     "dailyMax": 300
   },
   "lineKinds": {
-    "verified": false,
+    "verified": true,
+    "evidence": "owner 2027-01-02 10:15Z: activate the smart limit for 2027 customers. Read-only device run of workers/edari-line-kinds-evidence.js on the 2027 publisher snapshot of 2027-01-02: 27 lines, every one classified (sale, sale_payment, discount, payment), 0 unknown, 0 other, 0 book mismatches. The 2026 movements keep the kinds already approved on 2026-12-13.",
     "openingVouchers": [],
-    "employeeParties": [],
+    "employeeParties": ["103", "104", "105", "106", "107", "134", "181", "207"],
+    "employeePartiesDecision": "carries over the owner decision of 2026-12-13 17:16Z (salary and employee-advance accounts are settle only, never a payment): the accounts under 123 in the 2027 chart, and the 2027 cards linked to the 2026 employee accounts.",
     "invoiceDiscountCodes": [
       "34"
     ],
-    "_comment": "Unverified = no line kinds, the smart credit limit stays off for 2027 documents until a device evidence run is reviewed and the owner approves (fail closed)."
+    "_comment": "No approved line overrides for 2027 yet, so no overridesSha256. A line the rules cannot decide stays unresolved and sends its customer to review (fail closed)."
   }
 }

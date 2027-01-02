@@ -64,10 +64,13 @@ function requireActiveAlias(alias, cfg = loadFiscalYears()) {
 
 // يرفق شجرة حسابات الشركة ورموز عملاتها باللقطة، بحسب الـalias المكتوب في manifest. alias غير مسجَّل (مختبر، اختبار) ⇒
 // بلا تغيير. حساب المجموعة موجود برمز آخر ⇒ خطأ: الإداري أعاد استعمال المعرّف، والقراءة به تخلط الزبائن بالصناديق.
+// personal: ديون شخصية (طلب عمر 2027-01-02) — في تقرير الذمم كالزبائن، ونوعها يبقى منفصلاً فلا تُرسل سنداتها إلى مجموعة الموظفين.
+const PARTY_KINDS = ["customer", "supplier", "personal"];
+
 function attachChart(raw, alias, cfg = loadFiscalYears()) {
   const y = Object.values(cfg.years).find((x) => x.alias.toLowerCase() === String(alias || "").trim().toLowerCase());
   if (!y || !y.chart) return raw;
-  const parties = y.chart.parties.filter((p) => ["customer", "supplier"].includes(p.kind));
+  const parties = y.chart.parties.filter((p) => PARTY_KINDS.includes(p.kind));
   // دليل كامل (فيه حسابات أب) ⇒ كل المجموعات مطلوبة. autoprint يقرأ حسابات الزبائن وحدها بلا آبائها ⇒ يُفحص ما حضر فقط.
   const full = (raw.accounts_raw || []).some((r) => Number(r.SubCount) > 0);
   const code = new Map((raw.accounts_raw || []).map((r) => [String(r.Seq).trim(), String(r.Num).trim()]));

@@ -325,6 +325,9 @@ function Build-CustomerBalanceReport($Rows) {
       # هي ما يميّز «لا يوجد» عن «استعلام قديم لا يحمل الأعمدة».
       lastSaleInvoiceDate = To-IsoDate $row.last_sale_invoice_date
       lastPurchaseInvoiceDate = To-IsoDate $row.last_purchase_invoice_date
+      # قيمة آخر فاتورة صافية بالدولار (طلب عمر 2027-01-02). null = غير معروفة، لا صفر.
+      lastSaleInvoiceAmount = if ($null -eq $row.last_sale_invoice_amount) { $null } else { [math]::Round((To-Number $row.last_sale_invoice_amount), 3) }
+      lastPurchaseInvoiceAmount = if ($null -eq $row.last_purchase_invoice_amount) { $null } else { [math]::Round((To-Number $row.last_purchase_invoice_amount), 3) }
       lastReceiptDate = To-IsoDate $row.last_receipt_date
       lastDisbursementDate = To-IsoDate $row.last_disbursement_date
     }

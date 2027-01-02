@@ -5497,10 +5497,11 @@ function downloadFilteredCustomerBalances() {
     customerLastPaymentDate(item) || "",
     customerStatusLabel(item.status),
     customerLastActivityText(customerLastActivity(item).invoice),
+    customerLastInvoiceAmount(item) || "",
     customerLastActivityText(customerLastActivity(item).payment)
   ]);
   const worksheet = window.XLSX.utils.aoa_to_sheet([
-    ["الزبون", "الرصيد", "الحد المسموح", "المتبقي من الحد", "آخر دفعة", "تاريخ آخر دفعة", "الحالة", "آخر فاتورة (منذ)", "آخر دفعة (منذ)"],
+    ["الزبون", "الرصيد", "الحد المسموح", "المتبقي من الحد", "آخر دفعة", "تاريخ آخر دفعة", "الحالة", "آخر فاتورة (منذ)", "قيمة آخر فاتورة ($)", "آخر دفعة (منذ)"],
     ...rows
   ]);
   const workbook = window.XLSX.utils.book_new();
@@ -6089,6 +6090,11 @@ function customerLastPaymentAmount(item) {
   return Number(item?.lastPaymentAmount || 0);
 }
 
+// قيمة آخر فاتورة للدور الأساسي (بيع للزبون، شراء للمورد).
+function customerLastInvoiceAmount(item) {
+  return Number(customerLastActivity(item).invoice[0]?.amount) || 0;
+}
+
 function customerLastPaymentDate(item) {
   return item?.lastPaymentDate || "";
 }
@@ -6174,8 +6180,8 @@ function lastActivityCell(value, noneLabel, hasMarker, now = new Date()) {
 // موسوماً إن وُجد له مستند فعلاً.
 function customerLastActivity(item, hasMarker = customerReportHasLastActivity(), now = new Date()) {
   const supplier = lastActivityRole(item) === "supplier";
-  const sale = { kind: "sale", tag: "بيع", value: item?.lastSaleInvoiceDate || "" };
-  const purchase = { kind: "purchase", tag: "شراء", value: item?.lastPurchaseInvoiceDate || "" };
+  const sale = { kind: "sale", tag: "بيع", value: item?.lastSaleInvoiceDate || "", amount: item?.lastSaleInvoiceAmount };
+  const purchase = { kind: "purchase", tag: "شراء", value: item?.lastPurchaseInvoiceDate || "", amount: item?.lastPurchaseInvoiceAmount };
   const receipt = { kind: "receipt", tag: "قبض", value: item?.lastReceiptDate || "" };
   const paid = { kind: "disbursement", tag: "دفع", value: item?.lastDisbursementDate || "" };
   const [mainInv, otherInv] = supplier ? [purchase, sale] : [sale, purchase];
@@ -8832,7 +8838,14 @@ function receivablesPaymentCellHtml(item, withActivity) {
 
 function receivablesInvoiceCellHtml(item, withActivity) {
   if (!withActivity) return `<span class="ln muted">بانتظار المزامنة</span>`;
-  return customerLastActivity(item, true).invoice.map((row) => receivablesActivityLines(row)).join("");
+  return customerLastActivity(item, true).invoice.map((row) => receivablesActivityLines(row, receivablesInvoiceAmountHtml(item, row))).join("");
+}
+
+// قيمة آخر فاتورة تحت تاريخها (طلب عمر 2027-01-02): صافية بالدولار ومن المستند نفسه صاحب التاريخ. غير معروفة ⇒ لا سطر.
+function receivablesInvoiceAmountHtml(item, row) {
+  const amount = Number(row.amount);
+  if (!(amount > 0) || (row.state !== "ok" && row.state !== "future")) return "";
+  return `<span class="pay-amt" dir="ltr">${escapeHtml(receivablesMoney(amount, "$", { whole: customerUsdWholeApplies(item) }))}</span>`;
 }
 
 const RECEIVABLES_CLASS_LABELS = { employee: "حساب موظف", asset: "حساب أصل", expense: "حساب مصروف", revenue: "حساب إيراد", cost: "حساب تكلفة", goods: "حساب بضاعة", other: "حساب آخر" };
@@ -8889,7 +8902,7 @@ function receivablesReportModel(items, mode = "print") {
         const rows = list.filter((e) => e.currency === currency)
           .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
         // فاصل صريح قبل حسابات كل عملة غير الدولار، فلا تُقرأ أرقامها امتداداً لعمود الدولار.
-        if (currency !== "$") blocks.push({ kind: "sub", html: `<tr class="sub sub-ccy"><td colspan="6">حسابات بـ${escapeHtml(currency)} (${escapeHtml(rows.length)} ${escapeHtml(spec.unit)}) <small>الرصيد بعملة الحساب، وقيمة آخر دفعة بالدولار</small></td></tr>` });
+        if (currency !== "$") blocks.push({ kind: "sub", html: `<tr class="sub sub-ccy"><td colspan="6">حسابات بـ${escapeHtml(currency)} (${escapeHtml(rows.length)} ${escapeHtml(spec.unit)}) <small>الرصيد بعملة الحساب، وقيمة آخر فاتورة وآخر دفعة بالدولار</small></td></tr>` });
         rows.forEach((e) => {
           seq += 1;
           const value = shown(e);
@@ -8936,7 +8949,7 @@ function receivablesReportModel(items, mode = "print") {
   const settledNote = groups.settled
     ? `${escapeHtml(groups.settled)} حساب بعملة غير الدولار مسدَّد بعملته (أقل من ${escapeHtml(RECEIVABLES_NATIVE_SETTLED_BELOW)} بعملة الحساب) فلا يُعرض ذمة؛ الباقي عليه بالدولار فرق صرف فقط. `
     : "";
-  const footHtml = `<p class="muted recv-foot">${settledNote}قيمة آخر دفعة بالدولار دائماً. خانة «ملاحظات» فارغة عمداً للكتابة اليدوية.</p>`;
+  const footHtml = `<p class="muted recv-foot">${settledNote}قيمة آخر فاتورة وآخر دفعة بالدولار دائماً. خانة «ملاحظات» فارغة عمداً للكتابة اليدوية.</p>`;
   return {
     tables,
     rowCount: entries.length,

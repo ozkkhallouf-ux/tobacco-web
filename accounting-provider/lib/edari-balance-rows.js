@@ -8,7 +8,7 @@
 //   balances     getBalances()  { accountId, balance (USD) } — الرصيد الرسمي (ميزان المراجعة)
 //   ledger       getLedger()    أسطر القيود المعتمدة (المرحّلة وغير المرحّلة حسب ledgerIncludesUnposted)
 //   cashAccountIds  معرّفات حسابات الصناديق (getCashMovement().cashboxes[].accountId)
-//   lastInvoices    اختياري: { partyId → { lastSale, lastPurchase } } من الفواتير. غيابه = علامة lastActivity فارغة،
+//   lastInvoices    اختياري: { partyId → { lastSale, lastPurchase, lastSaleUsd, lastPurchaseUsd } } من الفواتير (القيمة صافية بالدولار). غيابه = علامة lastActivity فارغة،
 //                   فيعرض الموقع «بانتظار المزامنة» بدل «لا توجد فواتير» الكاذبة.
 //   ameenParties آخر تقرير أرصدة من الأمين { customerGuid, customerAccountGuid, name, creditLimit } — منه حد
 //                الائتمان والمفاتيح فقط (حد الإداري غير مثبت بعد)، كي لا يتغيّر مفتاح أي زبون على الموقع.
@@ -124,6 +124,8 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
       ...accountCurrencyColumns(nativeById.get(id), balance),
       last_sale_invoice_date: inv ? inv.lastSale || null : null,
       last_purchase_invoice_date: inv ? inv.lastPurchase || null : null,
+      last_sale_invoice_amount: inv ? inv.lastSaleUsd ?? null : null,
+      last_purchase_invoice_amount: inv ? inv.lastPurchaseUsd ?? null : null,
       last_receipt_date: (cashLines.find((e) => !e.debit) || {}).date || null,
       last_disbursement_date: (cashLines.find((e) => e.debit) || {}).date || null,
     };
@@ -140,7 +142,7 @@ function buildEdariBalanceRows({ parties, balances, ledger, cashAccountIds, last
     if (!rows.length && !problems.length) problems.push({ kind: "NO_PARTIES" });
     if (problems.length) return { ok: false, rows: [], problems, ...extra };
     // علامة lastActivity في Build-CustomerBalanceReport تُرفع بوجود الأعمدة؛ بلا فواتير لا تُرسل الأعمدة أصلاً.
-    if (!lastInvoices) for (const r of rows) { delete r.last_sale_invoice_date; delete r.last_purchase_invoice_date; delete r.last_receipt_date; delete r.last_disbursement_date; }
+    if (!lastInvoices) for (const r of rows) { delete r.last_sale_invoice_date; delete r.last_purchase_invoice_date; delete r.last_sale_invoice_amount; delete r.last_purchase_invoice_amount; delete r.last_receipt_date; delete r.last_disbursement_date; }
     return { ok: true, rows, problems: [], ...extra };
   }
 
@@ -195,4 +197,4 @@ function ameenPartyGuidOf(mapResult, edariId) {
   }
 }
 
-module.exports = { buildEdariBalanceRows, ameenPartyGuidOf, PARTY_NS, WINDOW_DAYS };
+module.exports = { buildEdariBalanceRows, ameenPartyGuidOf, PARTY_NS, WINDOW_DAYS, RECENT_PAYMENTS };

@@ -67,17 +67,23 @@ function args(argv) {
   return out;
 }
 
-// آخر فاتورة بيع وشراء لكل طرف، من الرؤوس المرحّلة المؤرّخة وحدها (رأس بلا تاريخ لا يقع في أي يوم).
+// آخر فاتورة بيع وشراء لكل طرف وقيمتها الصافية بالدولار، من الرؤوس المرحّلة المؤرّخة وحدها (رأس بلا تاريخ لا يقع في أي يوم).
+// فاتورتان في اليوم نفسه: الأحدث تسجيلاً (رقم المستند الداخلي الأكبر).
 function lastInvoicesByParty(heads, books) {
-  const out = {};
+  const out = {}, docs = new Map();
   for (const h of heads) {
     const b = books[s(h.book_code)];
     const d = s(h.date).slice(0, 10);
     if (!b || !h.posted || !DAY.test(d) || d.startsWith("1899-12-30") || !s(h.party_id)) continue;
     const field = b.kind === "sale" ? "lastSale" : b.kind === "purchase" ? "lastPurchase" : null;
     if (!field) continue;
-    const p = (out[s(h.party_id)] ||= { lastSale: null, lastPurchase: null });
-    if (!p[field] || d > p[field]) p[field] = d;
+    const p = (out[s(h.party_id)] ||= { lastSale: null, lastPurchase: null, lastSaleUsd: null, lastPurchaseUsd: null });
+    const k = `${s(h.party_id)}|${field}`, doc = Number(h.doc_id) || 0;
+    if (p[field] && (d < p[field] || (d === p[field] && doc < docs.get(k)))) continue;
+    const usd = (Number(h.total) - Number(h.discount || 0)) * Number(h.rate);
+    p[field] = d;
+    p[`${field}Usd`] = Number.isFinite(usd) ? Math.round(usd * 1000) / 1000 : null;
+    docs.set(k, doc);
   }
   return out;
 }
@@ -196,8 +202,8 @@ async function produceReports({ snapshotDir, ameenStock = [], ameenBalances = []
   scopeDocuments({ invoices, movements, purchases, transfers }, year);
   // بلا ذيل ⇒ خطأ: غيابه يُسقط فواتير آخر السنة الماضية من الموقع بصمت.
   const previousYear = newYear
-    ? mergeYearTail({ reports: { invoices, movements, purchases, itemSales, stock }, tail: previousTail, year, invoicesFrom: invoicesFrom || invoiceWindowFrom(date) }) : null;
-  const tail = tailOf ? buildYearTail({ year, reports: { invoices, movements, purchases }, saleDays: saleDaysOf({ invoices: (await adapter.getInvoicesChangedSince(null)).items, keyByItemId: stock.keyByItemId }), now: now || Date.now() }) : null;
+    ? mergeYearTail({ reports: { invoices, movements, purchases, itemSales, stock, balances }, tail: previousTail, year, invoicesFrom: invoicesFrom || invoiceWindowFrom(date) }) : null;
+  const tail = tailOf ? buildYearTail({ year, reports: { invoices, movements, purchases, balances }, saleDays: saleDaysOf({ invoices: (await adapter.getInvoicesChangedSince(null)).items, keyByItemId: stock.keyByItemId }), now: now || Date.now() }) : null;
 
   const brief = (r, n) => ({
     ok: !!r.ok, count: r.ok ? n : 0, problems: (r.problems || []).length, firstProblems: (r.problems || []).slice(0, 10),

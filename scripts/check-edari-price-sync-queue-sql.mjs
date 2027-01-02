@@ -14,6 +14,8 @@ const test = (name, fn) => {
   try { fn(); results.push(`  ✅ ${name}`); } catch (e) { failed += 1; results.push(`  ❌ ${name}\n     ${e && e.message}`); }
 };
 const apply50 = readFileSync("supabase/proposed/50-edari-price-sync-queue.sql", "utf8");
+const apply81 = readFileSync("supabase/proposed/81-price-sync-alert-names.sql", "utf8");
+const rollback81 = readFileSync("supabase/proposed/81-price-sync-alert-names-rollback.sql", "utf8");
 const rollback50 = readFileSync("supabase/proposed/50-edari-price-sync-queue-rollback.sql", "utf8");
 
 test("50: لا تكتب على approved_price_items ولا الأوضاع ولا أي جدول محاسبي، ولا تحذف شيئاً", () => {
@@ -226,6 +228,25 @@ end; $g$;
       }
       assert.match(call("/rpc/edari_price_sync_status") || "", /accounting_worker_not_allowed/);
       assert.match(call("/rest/v1/approved_price_items") || "", /accounting_worker_not_allowed/);
+    });
+    test("81: التنبيه باسم الصنف؛ صنف بلا بطاقة وبلا كمية يُغلق بصمت، وبكمية يُنبَّه عنه؛ التراجع يعيد دالة 50 حرفياً", () => {
+      const def = () => sql("select md5(prosrc) from pg_proc where oid = 'public.edari_price_sync_report(jsonb)'::regprocedure;");
+      const before = def();
+      sql(apply81);
+      assert.match(sqlError(apply81) || "", /already registered/);
+      const report = (stock, error) => {
+        sql(`update public.approved_price_items set stock_qty = ${stock}, sale_price = sale_price + 0.1 where item_code = '9112';`);
+        const n = Number(sql("select count(*) from private.outbox;"));
+        sql(`${WORKER}select public.edari_price_sync_report('[{"item_guid":"g-9112","upto_id":1,"status":"synced"},{"item_guid":"G-9112","upto_id":999,"status":"skipped","error":"${error}"}]');`);
+        assert.equal(sql("select status from public.edari_price_sync_queue where item_guid = 'G-9112' and source <> 'reconcile' order by id desc limit 1;"), "skipped");
+        return Number(sql("select count(*) from private.outbox;")) > n ? sql("select message from private.outbox order by id desc limit 1;") : "";
+      };
+      assert.equal(report(0, "NO_IDENTITY: x"), "");
+      assert.match(report(5, "NO_IDENTITY: x"), /\nB: موجود بالمخزون وبلا بطاقة مربوطة/);
+      assert.match(report(0, "FACTOR_MISMATCH"), /\nB: FACTOR_MISMATCH/);
+      sql(rollback81);
+      assert.equal(def(), before);
+      assert.match(sqlError(rollback81) || "", /not registered/);
     });
     test("التراجع: يزيل الطابور والدوال والمشغّل والإصدار، والأسعار كما هي، والتحديث بعده لا يفشل", () => {
       const prices = sql("select string_agg(item_code || '=' || sale_price, ',' order by item_code) from public.approved_price_items;");
