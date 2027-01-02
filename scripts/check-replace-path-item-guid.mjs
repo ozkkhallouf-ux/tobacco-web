@@ -566,6 +566,24 @@ await test("F1) upsert: الهوية المحفوظة تتقدّم على الم
   assert.equal(fake.captured.upserted[0].item_guid, GUID_OTHER);
 });
 
+await test("H) رمز البطاقة من الجرد يصل في المسارين حين لا رمز محفوظ، والمحفوظ لا يُدهَس (بلا رمز لا يصل السعر إلى الإداري)", async () => {
+  for (const [saved, expected] of [[null, "229"], ["9001", "9001"]]) {
+    const existingRows = [existingRow("مالبورو احمر", GUID_LIVE, { item_code: saved })];
+    const run = await runImport({
+      stockItems: [stockItem("مالبورو احمر", "مالبورو أحمر", GUID_LIVE, { itemCode: "229" })],
+      priceRows: [priceRow("مالبورو احمر", "مالبورو أحمر", 250)],
+      existingRows
+    });
+    assert.equal(run.captured.inserted[0].item_code, expected, "replace");
+    const fake = makeFakeSupabase({ existingRows });
+    await buildDataStore(fake).upsertApprovedPriceItems([
+      { itemKey: "مالبورو احمر", itemName: "مالبورو أحمر", itemGuid: GUID_LIVE, itemCode: "229", unit2Price: 250, unit2Factor: 50 }
+    ]);
+    assert.equal(fake.captured.upserted[0].item_code, expected, "upsert");
+  }
+  assert.match(APP_SOURCE, /itemCode: sourceItem\?\.itemCode \|\| sourceExisting\?\.itemCode \|\| ""/, "حفظ صفحة التسعير يمرّر الرمز");
+});
+
 await test("F2) upsert: حارس منع الصف المكرر الجديد ما زال يرفض قبل أي كتابة", async () => {
   const fake = makeFakeSupabase({ existingRows: [existingRow("اليغانس طويل فضي", GUID_OTHER)] });
   const dataStore = buildDataStore(fake);

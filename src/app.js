@@ -3611,6 +3611,7 @@ async function importLivePriceList(form) {
         // فيها الصفوف المكررة التي عالجها #257. نفس مصدر savePricingItem.
         // والمفاتيح الملتبسة لا تصل إلى هنا إطلاقاً: الاستيراد يرفضها أعلاه.
         itemGuid: stockItem?.itemGuid || "",
+        itemCode: stockItem?.itemCode || "",
         itemName: row.name,
         unit1Name: itemUnit1Name(stockItem),
         unit2Name: itemUnit2Name(stockItem),
@@ -5356,6 +5357,7 @@ async function savePricingItem(form) {
         // تختمهما مهمة أرقام الأصناف بنفس GUID فيعود الازدواج (Codex P1 على
         // PR #257؛ وهو ما وقع فعلاً في 13005/13006 كابتن بلاك «كوين» ← «كور»).
         itemGuid: sourceItem?.itemGuid || sourceExisting?.itemGuid || "",
+        itemCode: sourceItem?.itemCode || sourceExisting?.itemCode || "",
         itemName: sourceItem?.name || sourceExisting?.itemName || itemName,
         unit1Name: (sourceItem ? itemUnit1Name(sourceItem) : sourceExisting?.unit1Name) || unit1Name,
         unit2Name: (sourceItem ? itemUnit2Name(sourceItem) : sourceExisting?.unit2Name) || unit2Name,

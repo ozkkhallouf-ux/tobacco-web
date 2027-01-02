@@ -535,10 +535,13 @@
     // يعرف الهوية قيمةَ NULL فوق هوية محفوظة — مسارا الحفظ يُثبّتان القيمة
     // النهائية بأنفسهما بعد قراءة الصفوف الحالية.
     const trustedGuid = String(input.itemGuid ?? "").trim();
+    // رمز البطاقة من الجرد الحي: صف بلا رمز لا يدخل طابور مزامنة الأسعار ولا مصدر الكاتب، فيبقى سعر المادة صفراً على الإداري.
+    const trustedCode = String(input.itemCode ?? "").trim();
     return {
       item_key: cleanText(input.itemKey, 240),
       item_name: cleanText(input.itemName, 240),
       ...(trustedGuid ? { item_guid: trustedGuid } : {}),
+      ...(trustedCode ? { item_code: trustedCode } : {}),
       sale_price: cleanSalePrice,
       stock_qty: Number.isFinite(stockQty) ? stockQty : 0,
       stock_status: cleanText(input.stockStatus, 40),
@@ -1711,7 +1714,7 @@
         .filter((item) => item.item_key && item.item_name && item.sale_price > 0)
         .map((rec) =>
           numberByKey
-            ? { ...rec, item_number: numberByKey[rec.item_key] ?? null, item_code: codeByKey[rec.item_key] ?? null }
+            ? { ...rec, item_number: numberByKey[rec.item_key] ?? null, item_code: codeByKey[rec.item_key] ?? rec.item_code ?? null }
             : rec
         )
         // هوية البطاقة تُكتب مع الصف نفسه، بنفس نمط replaceApprovedPriceItems:
@@ -1832,7 +1835,7 @@
         .map((rec) => ({
           ...rec,
           item_number: numberByKey[rec.item_key] ?? null,
-          item_code: codeByKey[rec.item_key] ?? null,
+          item_code: codeByKey[rec.item_key] ?? rec.item_code ?? null,
           // الأسبقية للهوية **المحفوظة** ثم الموثوقة الواردة — نفس ترتيب
           // upsertApprovedPriceItems وللسبب نفسه: هوية صفٍّ قائم مرجع لا
           // يُدهَس، فبطاقتان تتصادمان على نفس الاسم المطبّع كانتا ستعيدان
