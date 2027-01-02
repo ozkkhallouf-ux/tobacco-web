@@ -183,6 +183,11 @@
       "1": "unit1",
       "2": "unit2"
     },
+    "entryUnitByOUnt": {
+      "0": "unit1",
+      "1": "unit2",
+      "2": "unit2"
+    },
     "qtyIn": "base",
     "partyKey": "Seq",
     "currencyByCurr": {

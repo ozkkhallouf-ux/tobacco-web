@@ -22,6 +22,14 @@ function invalid(msg) {
   return e;
 }
 
+function sheetOf(x, i) {
+  if (!s(x.unit)) throw invalid(`line ${i}: sheet unit required`);
+  return {
+    unit: s(x.unit), factor: n(x.factor, `line ${i} sheet factor`), qty: n(x.qty, `line ${i} sheet qty`),
+    price: n(x.price, `line ${i} sheet price`), cartons: x.cartons == null ? null : n(x.cartons, `line ${i} sheet cartons`),
+  };
+}
+
 // raw: كائن محايد يجهّزه المزوّد. يرمي عند أي نقص بدل اختلاق قيمة.
 function toCanonical(provider, raw) {
   if (provider !== "ameen" && provider !== "edari") throw invalid(`unknown provider ${provider}`);
@@ -50,9 +58,8 @@ function toCanonical(provider, raw) {
       unitCost: l.unitCost == null ? null : n(l.unitCost, `line ${i} unitCost`),
       // سطر هدية (فاتورة مشتريات من الإداري، 2026-12-19): كمية مسلّمة بلا قيمة. الحقل غائب لكل سطر عادي.
       ...(l.bonus === true ? { bonus: true } : {}),
-      // وحدة عرض A4 الجملة (print-source.js، 2026-12-30): للرسم وحده وخارج البصمة، فلا تُحسب الفاتورة المؤرشفة «معدّلة».
-      ...(l.displayUnit && s(l.displayUnit.unit) && Number(l.displayUnit.factor) > 1
-        ? { displayUnit: { unit: s(l.displayUnit.unit), factor: Number(l.displayUnit.factor) } } : {}),
+      // سطر ورقة A4 الجملة كما أُدخل (print-source.js، 2027-01-02): للرسم وحده وخارج البصمة، فلا تُحسب الفاتورة المؤرشفة «معدّلة».
+      ...(l.sheet ? { sheet: sheetOf(l.sheet, i) } : {}),
     };
   });
   return {

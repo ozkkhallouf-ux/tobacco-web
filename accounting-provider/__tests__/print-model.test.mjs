@@ -10,8 +10,6 @@ const { buildInvoiceHtml } = require("../../tools/invoice-print/invoice-html.js"
 
 const NAMES = { "item-a": "مالبورو أحمر", "item-b": "<b>ونستون</b> & سلفر" };
 const itemName = (id) => NAMES[id];
-// «إجمالي الكمية بالكرتونة» (طلب عمر 2026-12-30) هو الفرق الوحيد المقصود عن ورقة الأمين؛ بدونه تبقى مطابقة حرفياً.
-const plain = (m) => ({ ...m, items: m.items.map(({ total, ...it }) => it) });
 
 // فاتورة جملة بالليرة مع تدوير (extra) ودفعة أولى ووحدتين مختلفتين، كما يبنيها groupIntoInvoices.
 const ameenObject = {
@@ -31,15 +29,14 @@ const canonical = toCanonical("edari", {
 
 test("print model: canonical (any provider) renders byte-identical HTML to today's Ameen auto-print", () => {
   const model = toPrintModel(canonical, { itemName, balance: { found: true, value: 12500.5 } });
-  assert.equal(buildInvoiceHtml(plain(model)), buildInvoiceHtml(ameenObject));
-  assert.match(buildInvoiceHtml(model), /إجمالي الكمية بالكرتونة: 2 كرتونة/);
+  assert.equal(buildInvoiceHtml(model), buildInvoiceHtml(ameenObject));
   assert.equal(model.firstPay, 1000);
   assert.equal(model.items[1].qty, 0.3);
 });
 
 test("print model: missing balance prints «غير متاح», exactly like the watcher", () => {
   const model = toPrintModel(canonical, { itemName });
-  const html = buildInvoiceHtml(plain(model));
+  const html = buildInvoiceHtml(model);
   assert.equal(html, buildInvoiceHtml({ ...ameenObject, customerBalanceFound: false, customerBalance: null }));
   assert.ok(html.includes("غير متاح"));
 });

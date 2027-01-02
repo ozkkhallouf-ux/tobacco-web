@@ -555,6 +555,8 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       contentChecked: checked.checked, editedAt: editedAtFor(version, c.updatedAt, p), ...(catchUp ? { catchUp: true } : {}),
       ...(p.historicalEdit ? { historicalEdit: true } : {}),
     }));
+    const noFactor = (template.cartonTotal && template.cartonTotal(p.model.items) || { missing: [] }).missing;
+    if (noFactor.length) emit("invoice_carton_factor_missing", { jobId, number: c.number, items: noFactor });
     emit(version > 1 ? "invoice_edited" : "invoice_detected", { jobId, docType, number: c.number, version, checked: checked.checked, catchUp });
     return "created";
   }
