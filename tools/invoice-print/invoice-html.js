@@ -190,6 +190,12 @@ function cartonTotal(items) {
   return { label, text: `${totalText(items.reduce((a, it) => a + it.cartons, 0))} كرتونة`, missing };
 }
 
+// أسماء مواد الفاتورة التي لا معامل كرتونة في بطاقتها، للتنبيه (معاينة الأداة وسجل الأرشيف).
+function missingCartonItems(items) {
+  const t = cartonTotal(items);
+  return t ? t.missing : [];
+}
+
 // فاصل tbody الذيل: ما بعده (آخر سطر من الجدول + الإجمالي + الخاتمة) كتلة واحدة في الطباعة.
 const TAIL_OPEN = `</tbody><tbody class="tail">`;
 
@@ -544,4 +550,4 @@ ${brand.watermark ? `<img class="wm" src="${brand.watermark}" alt="">` : ""}
 </html>`;
 }
 
-module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, cartonTotal, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };
+module.exports = { balanceSide, buildInvoiceHtml, invoiceSummary, officialFont, brandImages, quantityTotals, qtyText, cartonTotal, missingCartonItems, customerPhoneText, money2, unitPrice2, customerUsdMoney, TAIL_OPEN };

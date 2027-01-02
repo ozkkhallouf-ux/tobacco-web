@@ -413,7 +413,7 @@ function createApp(deps) {
     const s = resolveSource();
     return s && s.source ? s : AMEEN_SOURCE;
   }
-  const { buildInvoiceHtml, cartonTotal } = deps.template || require(path.join(APP_DIR, "..", "invoice-print", "invoice-html.js"));
+  const { buildInvoiceHtml, missingCartonItems = () => [] } = deps.template || require(path.join(APP_DIR, "..", "invoice-print", "invoice-html.js"));
   const previewDir = path.join(cfg.dataDir, "previews");
   fs.mkdirSync(previewDir, { recursive: true });
 
@@ -724,7 +724,7 @@ function createApp(deps) {
       mode: modeName,
       invoice: { ...publicHeader(header), items: inv.items.length, customerPhone: Boolean(inv.customerPhone) },
       // مواد بلا معامل كرتونة في بطاقتها: إجمالي الكمية يُطبع «غير متاح»، ويُبلَّغ المستخدم بأسمائها ليكمل البطاقة في الإداري.
-      missingCartonFactor: ((cartonTotal && cartonTotal(inv.items)) || { missing: [] }).missing,
+      missingCartonFactor: missingCartonItems(inv.items),
       previousPrints: log.successfulPrints(guid).slice(-5),
       autoPrint: autoPrintInfo(cfg, guid),
     };
