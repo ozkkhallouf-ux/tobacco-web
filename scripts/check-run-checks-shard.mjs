@@ -241,7 +241,14 @@ ok(code.lastIndexOf('writeFileSync(options.report') > code.indexOf('for (const n
 // 6) الـworkflows: الفحصان الإلزاميان `check` و`validate` وظيفتا تجميع لا تمرّران نتيجة ناقصة
 // ---------------------------------------------------------------------------
 const repoRoot = path.resolve(scriptsDir, '..');
-for (const [file, job] of [['check.yml', 'check'], ['decision-engine-check.yml', 'validate']]) {
+// pages.yml: نفس الضمانات، وشرطه الإضافي وحيد — التخطّي حين أثبت verified نجاح الـcommit نفسه.
+const AGG_IF = '    if: ${{ always() }}';
+const PAGES_AGG_IF = "    if: ${{ always() && needs.verified.result == 'success' && needs.verified.outputs.code != 'true' }}";
+for (const [file, job, aggIf, needs, shardIf] of [
+  ['check.yml', 'check', AGG_IF, 'check-shard', null],
+  ['decision-engine-check.yml', 'validate', AGG_IF, 'validate-shard', null],
+  ['pages.yml', 'check', PAGES_AGG_IF, 'verified, check-shard', "    if: needs.verified.outputs.code != 'true'"],
+]) {
   const wf = readFileSync(path.join(repoRoot, '.github', 'workflows', file), 'utf8');
   const where = `${file} (${job})`;
   const block = (id) => {
@@ -253,14 +260,15 @@ for (const [file, job] of [['check.yml', 'check'], ['decision-engine-check.yml',
   const shards = block(`${job}-shard`);
   // اسم السياق الإلزامي = معرّف الوظيفة؛ name: كان سيغيّره ويكسر الـruleset بصمت.
   ok(!/^    name:/m.test(agg), `${where}: التجميع بلا name: — السياق الإلزامي يبقى "${job}"`);
-  ok(/^    if: \$\{\{ always\(\) \}\}$/m.test(agg), `${where}: التجميع if: always() — المتخطّاة تُحسب ناجحة`);
-  ok(new RegExp(`^    needs: \\[${job}-shard\\]$`, 'm').test(agg), `${where}: التجميع ينتظر الـshards`);
+  ok(agg.split('\n').includes(aggIf), `${where}: التجميع if: always() — المتخطّاة تُحسب ناجحة`);
+  ok(agg.split('\n').includes(`    needs: [${needs}]`), `${where}: التجميع ينتظر الـshards`);
   ok(new RegExp(`SHARDS_RESULT: \\$\\{\\{ needs\\.${job}-shard\\.result \\}\\}`).test(agg)
     && /if \[ "\$SHARDS_RESULT" != "success" \]; then[\s\S]*?exit 1/.test(agg), `${where}: يفشل ما لم تكن النتيجة success`);
   ok(agg.indexOf('Require every shard to succeed') < agg.indexOf('verify-check-shards.mjs'), `${where}: شرط النجاح أول خطوة`);
   ok(!/continue-on-error/.test(agg + shards), `${where}: لا continue-on-error في التجميع ولا الـshards`);
   ok(/^      fail-fast: false$/m.test(shards), `${where}: fail-fast: false — كل الـshards تكمل`);
-  ok(!/^    if:/m.test(shards), `${where}: لا if: على وظيفة الـshards — تخطّيها يجب أن يمرّ عبر فشل التجميع لا عبر شرط`);
+  eq(shards.split('\n').filter((l) => l.startsWith('    if:')), shardIf ? [shardIf] : [],
+    `${where}: لا شرط على وظيفة الـshards غير المتوقع`);
   ok(/if-no-files-found: error/.test(shards), `${where}: رفع التقرير يفشل إن غاب`);
   const matrix = /^        shard: \[([0-9, ]+)\]$/m.exec(shards);
   ok(matrix, `${where}: matrix الـshards`);
