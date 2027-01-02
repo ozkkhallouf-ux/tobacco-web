@@ -1,5 +1,6 @@
 // مصدر الإداري لعامل أرشفة Drive + تيليغرام (workers/edari-archive.js) — Drive وEdge والدفتر وهمية بالذاكرة،
 // وفواتير إداري مصطنعة. بلا شبكة ولا بيانات زبائن حقيقية.
+import "./helpers/as-of-2026.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

@@ -199,11 +199,11 @@
       "max": 1000
     },
     "displayCarton": true,
-    "evidence": "Column meanings are Edari's own and proven on the 2026 company. Different in 2027: SYP is currency 1, and it is the new lira (owner 2026-12-30: two zeros removed, base rate 150 per dollar in File17n), so the sane range of a rate is 50-1000."
+    "evidence": "Column meanings are Edari's own and proven on the 2026 company. Different in 2027: SYP is currency 1, and it is the new lira (owner 2026-12-30: two zeros removed; base rate 142.50 per dollar since 2027-01-01), so the sane range of a rate is 50-1000."
   },
   "settingsGuard": {
     "sypCurr": 1,
-    "baseSypPerUsd": 150,
+    "baseSypPerUsd": 142.5,
     "dailyMin": 100,
     "dailyMax": 300
   },

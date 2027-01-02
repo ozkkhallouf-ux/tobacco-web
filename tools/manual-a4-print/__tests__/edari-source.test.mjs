@@ -1,6 +1,7 @@
 // أداة A4 اليدوية — مصدر الإداري (المرحلة A) ببيانات وهمية فقط: بلا ODBC وبلا SQL وبلا طابعة.
 // مسار الأمين بلا ملف أوضاع يبقى كما هو بايتاً ببايت؛ مسار الإداري يرسم «فاتورة الطريق» نفسها؛
 // المنقولة من الأمين وما قبل التحويل لا تُطبع؛ الرقم المكرر يعرض كل السجلات للاختيار.
+import "../../../accounting-provider/__tests__/helpers/as-of-2026.cjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

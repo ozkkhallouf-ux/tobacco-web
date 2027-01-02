@@ -1,4 +1,5 @@
 // عامل الطباعة الآلية للإداري: بيانات وهمية فقط، بلا طابعة وبلا شبكة وبلا قاعدة بيانات.
+import "./helpers/as-of-2026.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

@@ -1,4 +1,5 @@
 // نوع كل سطر في دفتر زبائن الإداري (lineKinds v1) وبوابة اعتماده في المنتِج. بيانات وهمية فقط.
+import "./helpers/as-of-2026.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

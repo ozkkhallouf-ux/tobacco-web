@@ -1,4 +1,5 @@
 // معاينة أثر تصنيف دفتر الإداري على الحد الذكي (workers/edari-smart-limit-preview.js). بيانات وهمية فقط.
+import "./helpers/as-of-2026.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

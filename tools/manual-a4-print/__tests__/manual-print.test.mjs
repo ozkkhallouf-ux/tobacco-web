@@ -1,5 +1,6 @@
 // اختبارات أداة الطباعة اليدوية A4 — بلا SQL حقيقي وبلا طابعة.
 // المصدر الوهمي يحاكي صفوف الأمين؛ المحوّل إلى PDF حقيقي (Chromium) إن وُجد.
+import "../../../accounting-provider/__tests__/helpers/as-of-2026.cjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

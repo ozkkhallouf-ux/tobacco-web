@@ -97,16 +97,17 @@ function snap(alias, raw, finishedAt = new Date().toISOString()) {
 
 test("worker: dry run touches no network; apply sends both years, or none when one is bad", async () => {
   const dirs = [snap("edari2027", R27), snap("edari2026", R26)], sent = [];
+  // قبل التفعيل: 2026 نشطة و2027 قيد التأسيس.
+  const before = structuredClone(CFG); before.active = 2026; before.years[2026].status = "active"; before.years[2027].status = "founding";
   const getRpc = async () => async (name, args) => { sent.push([name.replace(/^accounting_fiscal_|_publish$/g, ""), args.p_year]); return { changed: 1 }; };
   const dry = await run({ dirs, getRpc: () => assert.fail("network in dry run") });
   assert.equal(dry.years[2027].cashbox, 2);
   assert.ok(!JSON.stringify(dry).includes("صندوق"));
-  await run({ dirs, apply: true, getRpc });
+  await run({ dirs, apply: true, getRpc, config: before });
   assert.deepEqual(sent, [["cards", 2026], ["stock", 2026], ["cards", 2027], ["stock", 2027]]);
   sent.length = 0;
   // بعد التفعيل: افتتاحي السنة الجديدة وجردها محفوظان من قبل أول بيع، فلا يُستبدلان برصيد وكمية بعد البيع.
-  const live = structuredClone(CFG); live.active = 2027; live.years[2026].status = "closed"; live.years[2027].status = "active";
-  await run({ dirs, apply: true, getRpc, config: live });
+  await run({ dirs, apply: true, getRpc });
   assert.deepEqual(sent, [["cards", 2026], ["stock", 2026], ["cards", 2027]]);
   sent.length = 0;
   for (const bad of [[dirs[1], dirs[1]], [dirs[1], snap("edari2027", { ...R27, items_raw: [] })], [dirs[1], snap("edari2027", R27, "2020-01-01T00:00:00Z")], [dirs[1], snap("other", R27)]]) await assert.rejects(run({ dirs: bad, apply: true, getRpc }));
@@ -152,7 +153,7 @@ test("reading a snapshot uses the chart of its own company, so 2027 USD boxes ne
 
 test("prices are read and written on the active year only", () => {
   const { createLivePsIo } = require("../workers/edari-price-live");
-  assert.throws(() => createLivePsIo("edari2027", { apply: true, maxBatch: 1, levels: [1], run: () => assert.fail("reached Edari") }), { code: "FISCAL_YEAR_NOT_ACTIVE" });
+  assert.throws(() => createLivePsIo("edari2026", { apply: true, maxBatch: 1, levels: [1], run: () => assert.fail("reached Edari") }), { code: "FISCAL_YEAR_NOT_ACTIVE" });
   const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
   const w = read("tools/edari-write/edari-price-write.ps1");
   for (const mode of ["live plan", "live probe"]) assert.match(w, new RegExp(`Assert-EdariActiveYear -Alias \\$LiveAlias\\r?\\n  \\$full = "[^"]*\\(${mode}`));
@@ -161,15 +162,15 @@ test("prices are read and written on the active year only", () => {
 
 test("mapping and the no-balance list follow the active year; the 2026 list never reaches another year", () => {
   const { activeMappingFile, noBalanceList, validateFiscalYears } = require("../lib/fiscal-year");
-  assert.equal(path.basename(activeMappingFile()), "edari-odbc.mapping.json");
+  assert.equal(path.basename(activeMappingFile()), "edari-odbc.mapping-2027.json");
   const next = structuredClone(CFG);
-  next.active = 2027; next.years[2026].status = "closed"; next.years[2027].status = "active";
+  next.years[2027].pending = ["owner: one"];
   assert.throws(() => validateFiscalYears(next), { code: "FISCAL_YEAR_NOT_READY" }); // شرط جاهزية ناقص
   next.years[2027].pending = [];
   const bare = structuredClone(next); delete bare.years[2027].mapping;
   assert.throws(() => validateFiscalYears(bare), { code: "FISCAL_CONFIG_INVALID" }); // لا تفعيل بلا mapping
   assert.equal(path.basename(activeMappingFile(validateFiscalYears(next))), "edari-odbc.mapping-2027.json");
-  assert.deepEqual(noBalanceList({ parties: ["1"] }), ["1"]);
+  assert.deepEqual(noBalanceList({ parties: ["1"] }, 2026), ["1"]);
   assert.throws(() => noBalanceList({ parties: ["1"] }, 2027), { code: "FISCAL_NO_BALANCE_LIST_MISSING" });
   assert.deepEqual(noBalanceList({ parties: ["1"], years: { 2027: ["9"] } }, 2027), ["9"]);
   // لا عامل يثبّت ملف 2026 باسمه.
