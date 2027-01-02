@@ -22,7 +22,7 @@ const step = async (label, fn) => { await fn(); results.push(`  PASS ${label}`);
 try {
 // --- 1) بوابة النشر السريع --------------------------------------------------------------
 const PAGES = read(".github/workflows/pages.yml");
-const lookup = PAGES.match(/id: lookup[\s\S]*?run: \|\n([\s\S]*?)\n\n {2}check:/)[1].replace(/^ {10}/gm, "");
+const lookup = PAGES.match(/id: lookup[\s\S]*?run: \|\n([\s\S]*?)\n\n(?: {2}#[^\n]*\n)* {2}check-shard:/)[1].replace(/^ {10}/gm, "");
 const bin = path.join(work, "bin");
 mkdirSync(bin);
 writeFileSync(path.join(bin, "gh"), `#!/bin/bash
@@ -56,8 +56,9 @@ else await step("بوابة النشر: تُتخطّى إعادة الفحص ف�
   assert.equal(verified({ event: "workflow_dispatch", runs: "fail" }), "code=false", "تعذّر القراءة ⇒ فحص كامل");
 });
 await step("بوابة النشر: deploy لا يعمل بلا فحص ناجح أو إثبات سابق", () => {
-  assert.match(PAGES, /check:\n {4}needs: verified\n {4}if: needs\.verified\.outputs\.code != 'true'/);
-  assert.match(PAGES, /needs: \[verified, check\]/);
+  assert.match(PAGES, /\n {2}check-shard:\n {4}name: [^\n]+\n {4}needs: verified\n {4}if: needs\.verified\.outputs\.code != 'true'\n/);
+  assert.match(PAGES, /\n {2}check:\n {4}needs: \[verified, check-shard\]\n {4}if: \$\{\{ always\(\) && needs\.verified\.result == 'success' && needs\.verified\.outputs\.code != 'true' \}\}\n/);
+  assert.match(PAGES, /\n {2}deploy:\n {4}needs: \[verified, check\]\n/);
   assert.match(PAGES, /!cancelled\(\) && needs\.verified\.result == 'success' &&\s*\(needs\.check\.result == 'success' \|\| \(needs\.check\.result == 'skipped' && needs\.verified\.outputs\.code == 'true'\)\)/);
   assert.match(PAGES, /group: pages\n {2}cancel-in-progress: false/, "النشر الجاري لا يُقطع");
   assert.match(PAGES, /workflow_run\.conclusion == 'success'/);

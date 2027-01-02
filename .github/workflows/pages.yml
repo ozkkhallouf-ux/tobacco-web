@@ -47,10 +47,21 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
-  check:
+  # بوابة `npm run check` مقسّمة إلى 5 shards متوازية — نفس تصميم check.yml وضماناته.
+  # 5 لأن أثقل فحص منفرد (~280s) يضع حداً أدنى لأطول shard: ‏4 ⇒ ‏~340s، و5 ⇒ ‏~280s،
+  # و6 لا تنقص شيئاً (قياس 6 تشغيلات pages.yml، 2027-01-01/02).
+  # كل shard على عدّاء مستقل بخدمة postgres:16 خاصة به، والتنفيذ داخله تسلسلي كما كان.
+  check-shard:
+    name: check shard ${{ matrix.shard }}/5
     needs: verified
     if: needs.verified.outputs.code != 'true'
-    runs-on: ubuntu-latest
+    # مثبّت كبيئة الـPR (check.yml): ubuntu-latest صار 26.04 والفحوص تشترط PostgreSQL 16.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     services:
       postgres:
         image: postgres:16
@@ -68,6 +79,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -79,19 +92,77 @@ jobs:
         run: npm ci
 
       - name: Install Postgres client
-        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-client
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null; then
+            echo "psql غير مثبّت مسبقاً على العدّاء — تثبيت احتياطي من apt"
+            sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-client
+          fi
+          psql --version
+          psql --version | grep -qE '\(PostgreSQL\) 16\.'
 
       - name: Install Playwright Chromium browser
-        run: npx playwright install --with-deps chromium
+        uses: ./.github/actions/install-playwright-chromium
 
-      - name: Run project check
+      - name: Run project check (shard ${{ matrix.shard }}/5)
         env:
           PGHOST: 127.0.0.1
           PGPORT: "5432"
           PGUSER: postgres
           PGPASSWORD: postgres
           PGDATABASE: postgres
-        run: npm run check
+          SHARD: ${{ matrix.shard }}
+        run: npm run check -- --shard "$SHARD/5" --weights scripts/checks.weights.json --report "$RUNNER_TEMP/check-shard-reports/check-shard-$SHARD.json"
+
+      # التقرير يُكتب فقط إن نجحت كل فحوص الـshard؛ غيابه وحده يُفشل التجميع.
+      # اسمه يحمل الـSHA فلا يُقبل تقرير لنسخة كود أخرى.
+      - name: Upload shard report
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-shard-report-${{ github.sha }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/check-shard-reports/check-shard-${{ matrix.shard }}.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # وظيفة التجميع تحمل الاسم `check` (يبحث عنه `verified` ويشترطه `deploy`).
+  # always(): عند فشل shard أو إلغائها تفشل صراحةً ولا تصير «متخطّاة». تُتخطّى فقط
+  # حين يثبت verified أن هذا الـcommit بعينه نجح فحصه الكامل سابقاً.
+  check:
+    needs: [verified, check-shard]
+    if: ${{ always() && needs.verified.result == 'success' && needs.verified.outputs.code != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require every shard to succeed
+        env:
+          SHARDS_RESULT: ${{ needs.check-shard.result }}
+        run: |
+          echo "نتيجة الـshards: $SHARDS_RESULT"
+          if [ "$SHARDS_RESULT" != "success" ]; then
+            echo "::error::check: الـshards لم تنجح كلها (النتيجة: $SHARDS_RESULT) — لا نشر."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Download shard reports
+        uses: actions/download-artifact@v4
+        with:
+          pattern: check-shard-report-${{ github.sha }}-*
+          path: ${{ runner.temp }}/check-shard-reports
+          merge-multiple: true
+
+      - name: Verify every check ran exactly once
+        run: node scripts/verify-check-shards.mjs --dir "$RUNNER_TEMP/check-shard-reports" --total 5 --weights scripts/checks.weights.json
 
   deploy:
     needs: [verified, check]
@@ -106,6 +177,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -155,8 +228,10 @@ jobs:
           path: scripts/.cache/bulletin-sales-rank.json
           key: bulletin-sales-rank-${{ github.run_id }}
 
+      # نفس الأمر `npx playwright install --with-deps chromium` من كاش موثوق (يُكتب من main
+      # فتقرؤه PRs أيضاً).
       - name: Install Playwright Chromium browser
-        run: npx playwright install --with-deps chromium
+        uses: ./.github/actions/install-playwright-chromium
 
       # النشرة التي لم يتغيّر محتواها تُعاد ملفاتها المنشورة كما هي (بمطابقة SHA-256).
       - name: Generate PDFs
