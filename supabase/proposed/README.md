@@ -640,3 +640,5 @@ payloadVersion 1، العملة `$`، مفتاح فريد = معرّف الأم�
 
 `80-warehouses-by-active-year.sql` والتراجع `80-warehouses-by-active-year-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 69. لا أثر لها قبل أن يرسل الناشر `summary.storeNames`
 (إصدار Windows). الفحص نفسه.
+
+`81-price-sync-alert-names.sql` والتراجع `81-price-sync-alert-names-rollback.sql`. **مقترحة، غير مطبَّقة.** تتبع 50. تنبيه تيليغرام لمزامنة الأسعار يكتب اسم الصنف، ويسكت عن صنف قديم بلا بطاقة هذه السنة وبلا كمية.
