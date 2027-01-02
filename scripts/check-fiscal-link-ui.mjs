@@ -116,6 +116,19 @@ await test("الصناديق: دمج يدوي متطابق يُعتمد، وفر
   await o.close();
 });
 
+await test("صندوق قديم باقيه نصف سنت يُعتمد بصندوق افتتاحيه صفر، وما فوقه لا", async () => {
+  const d = DATA();
+  d.cards.push(box(2026, "30", "صندوق نصف سنت", "USD", -0.005), box(2026, "31", "صندوق أكبر", "USD", -0.006), box(2027, "32", "صندوق صفر", "USD", 0));
+  const o = await openPanel({ role: "owner", data: d });
+  await o.page.click("[data-tab=cashbox]");
+  const submit = async () => { await o.page.click("[data-picker] button"); await o.page.waitForTimeout(80); };
+  await o.page.check('input[name=from][value="31"]'); await o.page.check('input[name=to][value="32"]'); await submit();
+  assert.deepEqual(await o.writes(), []);
+  await o.page.uncheck('input[name=from][value="31"]'); await o.page.check('input[name=from][value="30"]'); await submit();
+  assert.deepEqual((await o.writes())[0][1].p_from, ["30"]);
+  await o.close();
+});
+
 await test("مقترح صندوق افتتاحيه لم يُدخل ينتظر ولا يُعتمد، وافتتاحي مختلف يبقى تعارضاً", async () => {
   const d = DATA();
   d.cards.push(box(2026, "20", "صندوق قديم م", "USD", 70), box(2027, "21", "صندوق جديد م", "USD", 0));

@@ -47,7 +47,8 @@
     if (all.some((c) => !known(c.balance))) return { problem: "balance_unknown" };
     const div = all[0].currency === "SYP" ? Number(sypDivisor) || 1 : 1;
     const sum = (list) => list.reduce((a, c) => a + Number(c.balance), 0);
-    const difference = Math.round((sum(to) - sum(from) / div) * 100) / 100;
+    // باقٍ مقداره نصف سنت فأقل من تقريب السنة القديمة ليس فرقاً (الهجرة 83).
+    const raw = sum(to) - sum(from) / div, difference = Math.abs(raw) <= 0.005 + 1e-9 ? 0 : Math.round(raw * 100) / 100;
     return { closing: sum(from), converted: sum(from) / div, opening: sum(to), difference, problem: difference === 0 ? null : to.length && from.length && to.every((c) => Number(c.balance) === 0) ? "opening_pending" : "balance_difference" };
   }
 
