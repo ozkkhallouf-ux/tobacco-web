@@ -6944,7 +6944,7 @@ function priceAuditMoney(value) {
 function priceAuditItemCell(row) {
   const meta = [row.code ? `رمز ${row.code}` : "", row.groupName, row.bulletinLabel].filter(Boolean).join(" · ");
   const clearance = row.clearanceHint ? '<span class="price-audit-tag" title="الاسم يدل على صلاحية قريبة — راجع إن كان السعر تصفية مقصودة">تصفية صلاحية؟</span>' : "";
-  return `<td data-label="المادة" class="price-audit-item"><strong>${escapeHtml(row.name)}</strong>${clearance}<small>${escapeHtml(meta)}</small></td>`;
+  return `<td data-label="المادة" class="price-audit-item"><button type="button" class="price-audit-open" data-price-audit-open="${escapeHtml(row.key)}" title="افتح تسعير المادة"><strong>${escapeHtml(row.name)}</strong></button>${clearance}<small>${escapeHtml(meta)}</small></td>`;
 }
 
 function priceAuditBelowRows(audit) {
@@ -7063,7 +7063,7 @@ function priceAuditPanels() {
           <small>${escapeHtml(stamp + costStamp + belowSplit)}</small>
         </summary>
         <div class="price-audit-body">
-          <p class="price-audit-note">التكلفة = متوسط تكلفة الأمين لكل وحدة أولى × عدد الوحدات في الوحدة الثانية، بالدولار. للعلم فقط — لا يُعدَّل أي سعر من هنا.</p>
+          <p class="price-audit-note">التكلفة = متوسط تكلفة الإداري لكل وحدة أولى × عدد الوحدات في الوحدة الثانية، بالدولار. للعلم فقط — لا يُعدَّل أي سعر من هنا.</p>
           <div class="price-audit-controls">
             <input type="search" data-price-audit-search="below" value="${escapeHtml(pa.belowQuery)}" placeholder="بحث بالاسم أو الرمز أو المجموعة" aria-label="بحث في المواد تحت التكلفة">
             ${priceAuditSortSelect("below", pa.belowSort)}
@@ -7105,8 +7105,56 @@ function updatePriceAuditResults(panel) {
   target.innerHTML = priceAuditResultsHtml(panel, audit);
 }
 
+// الضغط على مادة في ستارتي التدقيق يفتح بطاقة تسعيرها القائمة نفسها (لا نموذج ثانٍ):
+// البطاقة المدمجة تُطابَق بـsourceKeys كي يُحفظ السعر على كل أصناف المجموعة كالمعتاد.
+function findPricingForm(key) {
+  const forms = [...app.querySelectorAll("[data-form='pricing-item']")];
+  return forms.find((form) => form.dataset.itemKey === key)
+    || forms.find((form) => JSON.parse(form.dataset.sourceKeys || "[]").includes(key))
+    || null;
+}
+
+function openPricingFromAudit(key) {
+  let form = findPricingForm(key);
+  if (!form) {
+    // البطاقة مخفية ببحث أو بفلتر الظهور: يُصفَّيان ثم يُعاد الرسم.
+    state.pricingSearch = "";
+    state.pricingVisibilityFilter = "all";
+    render();
+    form = findPricingForm(key);
+  }
+  if (!form && state.priceMode !== "mufrak") {
+    // أقل من وحدة ثانية كاملة: لا تظهر إلا في عرض أصناف المفرق (بلا حفظ التفضيل).
+    state.priceMode = "mufrak";
+    render();
+    form = findPricingForm(key);
+  }
+  if (!form) {
+    showNoticeNow("error", "لم أجد بطاقة تسعير لهذه المادة.");
+    return;
+  }
+  const group = form.closest("details.acc-group");
+  if (group) {
+    group.open = true;
+    const pageKey = group.dataset.acc;
+    const openSet = state.openSections[pageKey] || (state.openSections[pageKey] = new Set());
+    openSet.add(group.dataset.accKey);
+  }
+  const inputs = [...form.querySelectorAll("input[name='wholesalePrice'], input[name='retailPrice']")];
+  const target = inputs.find((input) => !(Number(input.value) > 0)) || inputs[0];
+  (form.closest(".pricing-card") || form).scrollIntoView({ block: "center" });
+  target?.focus({ preventScroll: true });
+  target?.select?.();
+}
+
 function bindPriceAuditPanels(root) {
   const pa = state.priceAudit;
+  // مستمع واحد على القسم: جداول الستارتين تُعاد كتابتها عند البحث والفرز.
+  root.querySelector(".price-audit")?.addEventListener("click", (event) => {
+    const row = event.target.closest(".price-audit-table tbody tr");
+    const opener = row?.querySelector("[data-price-audit-open]");
+    if (opener) openPricingFromAudit(opener.dataset.priceAuditOpen);
+  });
   const openKey = { below: "belowOpen", unpriced: "unpricedOpen", unverifiable: "unverifiableOpen" };
   root.querySelectorAll("[data-price-audit-panel]").forEach((panel) => {
     panel.addEventListener("toggle", (event) => {

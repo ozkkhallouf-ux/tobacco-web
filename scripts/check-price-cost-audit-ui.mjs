@@ -133,6 +133,17 @@ async function openPricing({ session, viewport }) {
   check(/200/.test(unpricedText), "تكلفة المادة غير المسعّرة تظهر للمدير (4 × 50 = 200)");
   if (SHOTS) await page.locator(".price-audit").screenshot({ path: join(SHOTS, "desktop-unpriced.png") });
 
+  // الضغط على صف المادة يفتح بطاقة تسعيرها ويضع المؤشر في حقل السعر، بلا أي كتابة.
+  for (const name of ["صنف بلا سعر", "صنف مفرقه ناقص"]) {
+    await page.locator('[data-price-audit-results="unpriced"] tbody tr', { hasText: name }).locator("td").nth(1).click();
+    const opened = await page.evaluate(() => {
+      const el = document.activeElement;
+      const form = el?.closest("[data-form='pricing-item']");
+      return { item: form?.dataset.itemName || "", field: el?.name || "", open: form?.closest("details.acc-group")?.open !== false };
+    });
+    check(opened.item === name && opened.open && /Price$/.test(opened.field), `الضغط على «${name}» يفتح تسعيرها: ${JSON.stringify(opened)}`);
+  }
+
   await page.evaluate(() => (0, eval)("render")());
   const reopened = await page.evaluate(() => [...document.querySelectorAll(".price-audit-panel")].map((d) => d.open));
   check(reopened.every(Boolean), "الستارتان تبقيان مفتوحتين بعد إعادة رسم الصفحة");
