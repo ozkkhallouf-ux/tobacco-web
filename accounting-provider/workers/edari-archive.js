@@ -527,6 +527,12 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
     return p.historicalEdit ? Math.max(2, next) : next;
   }
 
+  // مادة بلا معامل كرتونة في بطاقتها: إجمالي الكمية «غير متاح»، وتُبلَّغ باسمها.
+  function reportMissingCartons(jobId, number, items) {
+    const missing = template.missingCartonItems(items);
+    if (missing.length) emit("invoice_carton_factor_missing", { jobId, number, items: missing });
+  }
+
   // فاتورة ثابتة: نسخة جديدة فقط إن اختلفت بصمتها عن آخر نسخة (كما يفعل عامل الأمين).
   async function archiveInvoice(id, p, { catchUp = false } = {}) {
     const c = p.canonical;
@@ -555,6 +561,7 @@ function createEdariArchive({ cfg, store, renderer, paper, getDrive = () => null
       contentChecked: checked.checked, editedAt: editedAtFor(version, c.updatedAt, p), ...(catchUp ? { catchUp: true } : {}),
       ...(p.historicalEdit ? { historicalEdit: true } : {}),
     }));
+    reportMissingCartons(jobId, c.number, p.model.items);
     emit(version > 1 ? "invoice_edited" : "invoice_detected", { jobId, docType, number: c.number, version, checked: checked.checked, catchUp });
     return "created";
   }

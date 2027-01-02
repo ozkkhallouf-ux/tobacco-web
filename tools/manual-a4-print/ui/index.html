@@ -295,6 +295,7 @@
       $("pdf").src = p.pdfUrl; $("pdf").style.display = "";
       const notes = [];
       notes.push(`المعاينة: ${p.pages} صفحة ${esc(p.paper)}`);
+      if ((p.missingCartonFactor || []).length) notes.push(`<b>تنبيه: إجمالي الكمية غير متاح — لا يوجد معامل كرتونة في بطاقة: ${p.missingCartonFactor.map(esc).join("، ")}</b>`);
       if (!p.fontOk) notes.push("<b>تحذير: خط Cairo لم يُضمَّن — الطباعة ممنوعة</b>");
       if (p.mode === "voucher") {
         notes.push(`${esc(DOCS[docType].noun)} من دفتر الإداري — المبلغ بعملة الصندوق كما قُيّد، والأرصدة بالدولار عند السند`);
